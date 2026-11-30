@@ -413,9 +413,17 @@ impl Mat4 {
     /// `self` is the mirror chain `P·V·reflect_y(height)`; the basis and the two tangents are
     /// the **drawn** frustum's (the camera's, grown by the guard band — pass `tan * guard`).
     /// The picture's rows (x, y and the depth row's `w`) keep the chain's own mapping;
-    /// the depth row becomes the water plane's signed distance, scaled so the drawn frustum's own
-    /// steepest (plane-normal-most) direction keeps its far plane — the reflected picture's far
-    /// edge stays a far edge.
+    /// the depth row becomes the water plane's signed distance, scaled so that nothing the
+    /// drawn frustum holds above the water reaches the far clip (`z <= w`).
+    ///
+    /// The bound. A point above the water is drawn on the pixel of the camera ray its mirror
+    /// image lies on: `R(p) = eye + t F`, with `F = forward + x right + y up` and so the view
+    /// depth `w = t`. Its height over the plane is `-(eye.y - plane) - t F.y`, so `z / w` of
+    /// `s (p.y - plane)` stays under `1` for every `t` exactly when `s (-F.y) <= 1`: only the
+    /// rays that look **down** matter, and the steepest of them is a corner of the frustum
+    /// (`F.y` is linear in `x` and `y`). The earlier fit (water2, round 48) sampled the
+    /// upward rays instead: with the top edge just over the horizon the scale came out far too
+    /// large and only a thin strip above the water was reflected.
     #[allow(clippy::too_many_arguments)]
     pub fn oblique_near_row(
         self,
@@ -427,55 +435,14 @@ impl Mat4 {
         tan_half_v: f32,
         plane_height: f32,
     ) -> Mat4 {
-        // The chain's new depth row: z* = s·(world.y − plane_height) in the chain's own
-        // w-space. The scale keeps the drawn frustum's steepest *inside-the-plane* direction
-        // (the one whose plane-distance grows fastest against its view depth, among the rays
-        // that stay above the water) at its own far plane — every other ray of the drawn
-        // frustum keeps its whole depth from then on. The rays sampled run to the frustum's
-        // full edges: round 48 found the scale taken at an inner ring (0.9 of the tangents,
-        // before the guard band grew them) let the drawn frustum's true top ray reach the
-        // height cap before its own far plane, and every reflection taller than the cap was
-        // cut by a straight line — the owner's "hard edge where the mirrored scene ends on a
-        // large water body".
-        let mut steepest: Option<f32> = None;
-        let eye_w = self.transform_point4(eye)[3];
-        if !eye_w.is_finite() {
+        let steepest_down = -forward.y + (right.y * tan_half_h).abs() + (up.y * tan_half_v).abs();
+        if !steepest_down.is_finite() || !eye.y.is_finite() || steepest_down <= 1e-6 {
+            // No ray of this drawn frustum looks down at the water: keep the chain as it is,
+            // the fragment rule alone excludes what lies below.
             return self;
         }
-        for iy in 0..=4 {
-            for ix in 0..=2 {
-                let py = iy as f32 / 2.0 - 1.0;
-                let px = ix as f32 - 1.0;
-                let dir = forward + right.scale(px * tan_half_h) + up.scale(py * tan_half_v);
-                let len = dir.length();
-                if !len.is_finite() || len <= 1e-6 {
-                    continue;
-                }
-                let dir = dir.scale(1.0 / len);
-                // Along this ray, the plane distance grows at `dir.y`, the view depth at the
-                // rate w-drow picks up per unit step; both rates are linear in the step, so
-                // their quotient decides the whole ray's clip asymmetry.
-                let share_rate = dir.y;
-                let depth_rate = self.transform_point4(eye + dir)[3] - eye_w;
-                if depth_rate <= 1e-5
-                    || !depth_rate.is_finite()
-                    || share_rate <= 1e-6
-                    || !share_rate.is_finite()
-                {
-                    continue;
-                }
-                let ratio = share_rate / depth_rate;
-                if steepest.is_none_or(|s: f32| ratio > s) {
-                    steepest = Some(ratio);
-                }
-            }
-        }
-        let Some(ratio) = steepest else {
-            // No ray of this drawn frustum stays above the plane (it looks only below): keep
-            // the chain as it is, the fragment rule alone excludes what lies below.
-            return self;
-        };
-        let scale = 1.0 / ratio;
+        // The small margin keeps the corner pixel's own depth inside the clip.
+        let scale = 0.999 / steepest_down;
         let mut m = self;
         m.0[0][2] = 0.0;
         m.0[1][2] = scale;
@@ -596,6 +563,76 @@ mod tests {
                 "{p:?}: {a:?} vs {b:?}"
             );
         }
+    }
+
+    /// The mirrored picture is never cut above the water (the owner's 2026-11-30 report: the
+    /// reeds reflected only in a band). At every pitch, every point above the plane that the
+    /// mirror's drawn frustum holds must pass the depth row's far clip (`z <= w`). The old fit
+    /// sampled the frustum's **upward** rays; the far clip is decided by the **downward** ones,
+    /// so with the top edge just over the horizon (about 22..25 degrees of RPG pitch) only a
+    /// strip above the water survived. The earlier test above held three low points at one
+    /// pitch, far from the camera, and never met the bound.
+    #[test]
+    fn the_oblique_near_row_never_cuts_the_reflection_above_the_water() {
+        let plane = 0.58_f32;
+        let aspect = 16.0 / 9.0;
+        let guard = crate::fluid::gpu::MIRROR_GUARD;
+        let mut checked = 0;
+        for pitch_deg in [
+            2.0_f32, 8.0, 15.0, 20.0, 22.5, 23.5, 24.5, 25.2, 26.0, 30.0, 40.0, 45.0, 60.0, 80.0,
+        ] {
+            let pitch = pitch_deg.to_radians();
+            let eye = Vec3::new(20.0, plane + 6.0, -20.0);
+            let aim = eye + Vec3::new(0.0, -pitch.sin(), pitch.cos()).scale(20.0);
+            let camera = Camera::look_at(eye, aim, Vec3::Y).with_clip(0.2, 2_000.0);
+            let forward = (camera.target - camera.eye).normalize_or(Vec3::Y);
+            let right = Vec3::Y
+                .cross(forward)
+                .normalize_or(Vec3::new(1.0, 0.0, 0.0));
+            let up = forward.cross(right);
+            let tan_v = (camera.fov_y_radians() * 0.5).tan();
+            let tan_h = tan_v * aspect;
+            let chain = camera.projection(aspect) * camera.view() * Mat4::reflect_y(plane);
+            let clipped = chain.oblique_near_row(
+                camera.eye,
+                forward,
+                right,
+                up,
+                tan_h * guard,
+                tan_v * guard,
+                plane,
+            );
+            // The points are found through the camera's own rays: a point whose mirror image
+            // lies on the ray `eye + t F` is the one the mirror pass draws on that pixel.
+            for iy in 0..=8 {
+                for ix in 0..=4 {
+                    for t in [1.0_f32, 5.0, 15.0, 40.0, 150.0, 900.0] {
+                        let px = (ix as f32 / 2.0 - 1.0) * 0.999;
+                        let py = (iy as f32 / 4.0 - 1.0) * 0.999;
+                        let f = forward
+                            + right.scale(px * tan_h * guard)
+                            + up.scale(py * tan_v * guard);
+                        let seen = camera.eye + f.scale(t);
+                        let point = Mat4::reflect_y(plane).transform_point(seen);
+                        if point.y <= plane + 1e-3 {
+                            continue;
+                        }
+                        checked += 1;
+                        let clip = clipped.transform_point4(point);
+                        assert!(
+                            clip[3] > 0.0 && clip[2] >= -1e-4 && clip[2] <= clip[3] * (1.0 + 1e-4),
+                            "pitch {pitch_deg}: the reflection of {point:?} ({:.1} over the water, \
+                             depth {:.1}) is cut: z {} w {}",
+                            point.y - plane,
+                            clip[3],
+                            clip[2],
+                            clip[3]
+                        );
+                    }
+                }
+            }
+        }
+        assert!(checked > 1_000, "the sweep must meet points: {checked}");
     }
 
     #[test]

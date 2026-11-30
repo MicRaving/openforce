@@ -141,6 +141,37 @@ fn key_black_ground(px: &mut [u8], w: usize, h: usize) {
     }
 }
 
+/// [`key_black_ground`] on a picture of `k` texels per shipped texel (ours,
+/// ASSETS-02-1): the ground is found on its `k x k` means, the shipped picture's
+/// size, and cut from the HD texels under the keyed ones. Keyed texel by texel, an upscale's
+/// own black outlines carry the flood from the edge into the icon.
+fn key_black_ground_at(px: &mut [u8], w: usize, h: usize, k: usize) {
+    if k <= 1 || !w.is_multiple_of(k) || !h.is_multiple_of(k) {
+        return key_black_ground(px, w, h);
+    }
+    let (sw, sh) = (w / k, h / k);
+    let mut sums = vec![[0u32; 4]; sw * sh];
+    for (i, texel) in px.as_chunks::<4>().0.iter().enumerate().take(w * h) {
+        if let Some(sum) = sums.get_mut((i / w / k) * sw + (i % w) / k) {
+            for (s, c) in sum.iter_mut().zip(texel) {
+                *s += u32::from(*c);
+            }
+        }
+    }
+    let mut small: Vec<u8> = sums
+        .iter()
+        .flat_map(|sum| sum.map(|s| u8::try_from(s / (k * k) as u32).unwrap_or(255)))
+        .collect();
+    let before = small.clone();
+    key_black_ground(&mut small, sw, sh);
+    for (i, texel) in px.as_chunks_mut::<4>().0.iter_mut().enumerate().take(w * h) {
+        let at = ((i / w / k) * sw + (i % w) / k) * 4 + 3;
+        if small.get(at) == Some(&0) && before.get(at) != Some(&0) {
+            texel[3] = 0;
+        }
+    }
+}
+
 /// The alpha channel of one of the shipped mask textures (`ui_btn_qs_action_alpha`,
 /// `ui_btn_alpha_actionspell`, `ui_btn_qs_grouprace_alpha`, ...: 64 x 64, a rounded square), the
 /// shape the original cuts a button's picture to (UI-01-76).
@@ -440,7 +471,7 @@ impl Skin {
             let texture = if stem.is_empty() {
                 None
             } else {
-                loader.texture(&stem)
+                loader.skin_texture(&stem)
             };
             quads.push(SkinQuad {
                 x0: left.position[0],
@@ -522,7 +553,7 @@ impl Skin {
                     u1: 1.0,
                     v0: 1.0,
                     v1: 0.0,
-                    texture: Some(Arc::new(cropped)),
+                    texture: Some(Arc::new(cropped.upscaled(tex.upscale_factor()))),
                     ..q.clone()
                 }
             })
@@ -549,11 +580,16 @@ impl Skin {
             };
             let (w, h) = (tex.width(), tex.height());
             let mut px = tex.rgba().to_vec();
-            key_black_ground(&mut px, w as usize, h as usize);
+            key_black_ground_at(
+                &mut px,
+                w as usize,
+                h as usize,
+                tex.upscale_factor() as usize,
+            );
             let Some(keyed) = Texture::from_rgba(w, h, px) else {
                 continue;
             };
-            q.texture = Some(Arc::new(keyed));
+            q.texture = Some(Arc::new(keyed.upscaled(tex.upscale_factor())));
             q.texture_stem = format!("{}#keyed@{},{}", atlas.texture_stem, atlas.u0, atlas.v0);
         }
         out
@@ -631,6 +667,7 @@ impl Skin {
             let Some(tex) = q.texture.as_deref() else {
                 continue;
             };
+            let smooth = smooth || tex.is_upscale();
             let (sx0, sx1, sy0, sy1) = q.pixel_span();
             let cx0 = scale.x(x + sx0);
             let cx1 = scale.x(x + sx1);
@@ -693,6 +730,7 @@ impl Skin {
     ) -> Option<Vec<[u8; 4]>> {
         let q = self.quads.get(quad)?;
         let tex = q.texture.as_deref()?;
+        let smooth = smooth || tex.is_upscale();
         if cols <= 0 || rows <= 0 {
             return None;
         }
@@ -750,6 +788,7 @@ impl Skin {
             let Some(tex) = q.texture.as_deref() else {
                 continue;
             };
+            let smooth = smooth || tex.is_upscale();
             let (sx0, sx1, sy0, sy1) = q.pixel_span();
             let cx0 = scale.x(x + sx0);
             let cx1 = scale.x(x + sx1);
@@ -926,6 +965,33 @@ impl UiScale {
     /// A canvas y as a surface row.
     pub fn y(&self, canvas: i32) -> i32 {
         (canvas as f32 * self.sy).round() as i32
+    }
+}
+
+#[cfg(test)]
+mod hd_key_tests {
+    /// An HD icon on its black ground with a one-texel black line running from the ground into
+    /// the picture, as an upscale's outlines do: the flood must not follow it.
+    #[test]
+    fn an_hd_icons_black_outline_does_not_carry_the_ground_into_the_picture() {
+        let (side, k) = (16usize, 2usize);
+        let mut px: Vec<u8> = (0..side * side)
+            .flat_map(|i| {
+                let (x, y) = (i % side, i / side);
+                let ground = !(4..12).contains(&x) || !(4..12).contains(&y);
+                let outline = x == 7 && y < 9;
+                if ground || outline {
+                    [0, 0, 0, 255]
+                } else {
+                    [200, 200, 200, 255]
+                }
+            })
+            .collect();
+        super::key_black_ground_at(&mut px, side, side, k);
+        let alpha = |x: usize, y: usize| px[(y * side + x) * 4 + 3];
+        assert_eq!(alpha(0, 0), 0, "the ground is cut");
+        assert_eq!(alpha(5, 5), 255);
+        assert_eq!(alpha(7, 6), 255, "the outline inside the icon stays");
     }
 }
 
@@ -1344,6 +1410,7 @@ const GRID_BAND_TEXELS: usize = 16_384;
 /// the nearest texel when the draw is 1:1). Big quads are sampled on every core, a band of rows
 /// each: the result is the single-threaded one, texel for texel.
 fn sample_grid(tex: &Texture, q: &SkinQuad, cols: i32, rows: i32, smooth: bool) -> Vec<[u8; 4]> {
+    let smooth = smooth || tex.is_upscale();
     let (cols_u, rows_u) = (cols.max(0) as usize, rows.max(0) as usize);
     let mut texels: Vec<[u8; 4]> = vec![[0; 4]; cols_u * rows_u];
     let u_of = |col: usize| q.u0 + (q.u1 - q.u0) * ((col as f32 + 0.5) / cols as f32);
@@ -1566,6 +1633,7 @@ impl Skin {
             let Some(tex) = q.texture.as_deref() else {
                 continue;
             };
+            let smooth = smooth || tex.is_upscale();
             let (sx0, sx1, sy0, sy1) = q.pixel_span();
             let cx0 = scale.x(x + sx0);
             let cx1 = scale.x(x + sx1);

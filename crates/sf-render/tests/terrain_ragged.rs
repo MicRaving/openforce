@@ -89,6 +89,7 @@ fn scene(over_weight: u8) -> Scene {
         layers: vec![red.clone(), blue.clone()].into(),
         detail_layers: vec![red, blue].into(),
         detail_is_base: vec![false, false],
+        mirrored: Vec::new(),
         d_variant_from: 2,
         cell_layers: vec![[1, 0, 0, 0]; side * side],
         cell_weights: vec![[over_weight, 255 - over_weight, 0, 0]; side * side],

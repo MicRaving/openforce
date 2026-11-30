@@ -1,0 +1,7 @@
+# The owner's settings that touch the water (2026-11-30): half-size reflections, HDR off.
+Graphic.Reflections = 1
+Graphic.Anisotropy = 3
+Graphic.TextureLevel = 2
+Graphic.LightingLevel = 2
+Graphic.ShadowLevel = 2
+Graphic.Hdr = 0

@@ -1,0 +1,40 @@
+# shadow26_ab_figure (lane shadow26; shadow26_ab's companion): the figure in the third
+# person on the monument's floor, for the base and the branch. As shadow26_ab, the same
+#
+# stills for the base f480c38af and for the lane's branch, to compare pair by pair. It uses
+# only steps the base knows. Run with the owner's settings: `OPENFORCE_LIGHTING=new`
+# (LightingLevel 2; ShadowLevel 2 is the default High) and `OPENFORCE_GAMEDATA` naming the
+# converted folder, read-only, for the HD textures and models. A review, no golden.
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 2560 1440
+set autostart on
+set speed 12
+set timeout 900
+
+wait 60s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+weather clear
+wait 4s
+
+# The owner's close view, then the hero onto the camera's target and one more notch in:
+# the third person, with the figure and the cast shadows on the monument.
+hour 10
+setup hero_at 367 239
+key home
+wait 3s
+wheel 4
+wait 2s
+wheel 4
+wait 4s
+wheel 6
+wait 4s
+setup hero_at 69 262
+wait 3s
+wheel 1
+wait 8s
+print camera
+expect camera.third_person == true
+capture figure_third

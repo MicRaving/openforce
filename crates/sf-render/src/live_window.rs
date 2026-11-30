@@ -387,6 +387,11 @@ pub struct LiveFrame {
     /// The camera's distance to what it looks at (the standard camera's zoom distance): the fog
     /// curve begins that far beyond it (RENDER-01-10). `None`: the camera's target distance.
     pub fog_shift: Option<f32>,
+    /// The half width of the original's shadow box for this frame's camera mode
+    /// (`gpu::standard_shadow_half`, `gpu::THIRD_PERSON_SHADOW_HALF`): the ground's shadow edge
+    /// is as wide as the original's map of that box draws it (RENDER-01-70). `None`: the camera's
+    /// target distance plus the standard margin.
+    pub shadow_half: Option<f32>,
     /// The visual effects to draw over the scene this frame (EFFECT-01-11); `None` draws none.
     pub effects: Option<crate::effects::EffectBatch>,
     /// Scene nodes an effect fades or tints, `(node, value)` with the value made by `effects::pack_fade_tint` (EFFECT-01-10).
@@ -451,6 +456,7 @@ impl LiveFrame {
             target_cursor: false,
             day_fraction: None,
             fog_shift: None,
+            shadow_half: None,
             effects: None,
             fades: Vec::new(),
             splashes: Vec::new(),
@@ -773,6 +779,7 @@ struct FrameJob {
     fades: Vec<(usize, f32)>,
     splashes: Vec<(Vec3, f32)>,
     fog_shift: Option<f32>,
+    shadow_half: Option<f32>,
     mesh_updates: Vec<crate::live::MeshUpdate>,
     hud: Option<HudLayer>,
     marks: Option<MarksLayer>,
@@ -1587,6 +1594,7 @@ impl RenderHost {
         if job.fog_shift.is_some() {
             self.renderer.set_fog_shift(job.fog_shift);
         }
+        self.renderer.set_original_shadow_half(job.shadow_half);
         for (at, strength) in &job.splashes {
             self.renderer.splash(*at, *strength);
         }
@@ -2921,6 +2929,7 @@ impl Host<'_> {
             target_cursor,
             day_fraction,
             fog_shift,
+            shadow_half,
             effects,
             fades,
             splashes,
@@ -3036,6 +3045,7 @@ impl Host<'_> {
                 fades,
                 splashes,
                 fog_shift,
+                shadow_half,
                 mesh_updates,
                 hud,
                 marks,
@@ -3829,11 +3839,22 @@ pub fn day_override() -> Option<f32> {
         let hour: f32 = std::env::var("OPENFORCE_HOUR").ok()?.trim().parse().ok()?;
         hour.is_finite().then(|| (hour / 24.0).rem_euclid(1.0))
     });
+    if FOLLOW_GAME_DAY.load(Ordering::Relaxed) {
+        return None;
+    }
     let set = f32::from_bits(OVERRIDE.load(Ordering::Relaxed));
     set.is_finite().then_some(set).or(env)
 }
 
 static OVERRIDE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
+
+/// Set while a scenario's `hour H run` hands the day back to the game's frames, over both pins.
+static FOLLOW_GAME_DAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Draw the day each frame brings, over the `hour` step's pin and `OPENFORCE_HOUR`.
+pub fn follow_game_day(on: bool) {
+    FOLLOW_GAME_DAY.store(on, Ordering::Relaxed);
+}
 
 /// Pin the day hour from here on (the scenario `hour` step); `None` gives the hour back to the
 /// boot pin or the game clock.

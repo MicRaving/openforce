@@ -74,6 +74,21 @@ pub fn is_terrain_level_stem(stem: &str) -> bool {
         .is_some_and(|(_, level)| !level.is_empty() && level.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Whether a texture stem is a terrain ground's picture: one of its levels
+/// ([`is_terrain_level_stem`]) or the file the ground is drawn from,
+/// `texture/landscape_island_<3 digits>_<kind>.dds` (MAP-01-T2). The alpha of both is the blend
+/// strip, not coverage.
+pub fn is_ground_stem(stem: &str) -> bool {
+    let lower = stem.to_ascii_lowercase();
+    is_terrain_level_stem(&lower)
+        || lower
+            .strip_prefix("landscape_island_")
+            .and_then(|rest| rest.split_once('_'))
+            .is_some_and(|(n, kind)| {
+                n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()) && !kind.is_empty()
+            })
+}
+
 /// Whether a manifest entry stamped `tool` is current for `key` (`hd:<stem>` for an HD source,
 /// the plain stem for an install texture). An entry of the current converter is; an entry of the
 /// previous one is too, except an HD terrain level, whose pixels the new colour restoration
@@ -229,6 +244,11 @@ mod tests {
         ));
         assert!(!entry_tool_is_current("hd:grass", "texfmt-2 x"));
         assert!(is_terrain_level_stem("landscape_island_003_grassd_l8.tga"));
+        assert!(is_ground_stem("landscape_island_003_grassd_l8"));
+        assert!(is_ground_stem("landscape_island_034_lavarockD"));
+        assert!(!is_terrain_level_stem("landscape_island_034_lavarockd"));
+        assert!(!is_ground_stem("landscape_island_worldd"));
+        assert!(!is_ground_stem("landscape_ruin_greenland_column1"));
         assert!(!is_terrain_level_stem(
             "landscape_attachment_overhang_grass"
         ));

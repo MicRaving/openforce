@@ -98,7 +98,10 @@ use sf_render::hud::Surface;
 use sf_render::R;
 
 pub use addons::AddOns;
-pub use assets::{AssetLoader, AssetSource, DirSource, OverlaySource, Texture};
+pub use assets::{
+    hd_sheet_counts, hd_sheet_matches, AssetLoader, AssetSource, DirSource, HdSheets,
+    OverlaySource, Texture,
+};
 pub use buildmenu::{BuildEntry, BuildMenuArt, BuildMenuView};
 pub use bust::Bust;
 pub use charcreate::{AbilityNames, CharAction, CharCreate, CharEntry, CharOutcome, Side};

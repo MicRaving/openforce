@@ -87,9 +87,12 @@ impl Game {
     /// The sides of this frame's hover rings, by name (`Own`, `Hostile`, `Object`, ...): the
     /// scenario probe's check of the ring colour under the pointer (UI-01-109).
     pub fn hover_ring_sides(&self) -> Vec<String> {
-        self.build_marks(self.viewport)
-            .circles
+        let marks = self.build_marks(self.viewport);
+        marks
+            .figures
             .iter()
+            .map(|f| &f.circle)
+            .chain(&marks.circles)
             .filter(|c| c.hover)
             .map(|c| format!("{:?}", c.side))
             .collect()
@@ -202,7 +205,7 @@ impl Game {
     /// The marks of this frame: selection circles and bars, the hover marker and bar, the bars of
     /// the figures in a fight, the damage numbers and the selection rectangle being dragged.
     pub(super) fn build_marks(&self, viewport: (u32, u32)) -> sf_render::marks::Marks {
-        use sf_render::marks::{BarReason, Circle, Floater, Marks, Occluder};
+        use sf_render::marks::{BarReason, Circle, FigureCircle, Floater, Marks, Occluder};
         // The `HealthBars` row (ours, UI-01-43): the level and the reveal key decide which bars
         // are drawn; the bars are still collected, so the gate is the only place one is dropped.
         let mut marks = Marks {
@@ -237,15 +240,18 @@ impl Game {
                 continue;
             }
             with_bar.insert(slot);
-            let (x, y, _) = self.drawn_at(slot, f);
-            marks.circles.push(Circle {
-                at: [x, y],
-                // The ring's radius is the figure's own select size times its record scale
-                // (0x008AC3D0 -> 0x00887F30, `max(1, that) * 0.5`): a base titan 0.9 units, a
-                // human or a hero 0.5 (FIG-STAT-T9).
-                radius: self.figure_ring_radius(slot, f),
-                side: self.side_of(f),
-                hover: is_hover,
+            let (x, y, ground) = self.drawn_at(slot, f);
+            marks.figures.push(FigureCircle {
+                circle: Circle {
+                    at: [x, y],
+                    // The ring's radius is the figure's own select size times its record
+                    // scale (0x008AC3D0 -> 0x00887F30, `max(1, that) * 0.5`): a base titan
+                    // 0.9 units, a human or a hero 0.5 (FIG-STAT-T9).
+                    radius: self.figure_ring_radius(slot, f),
+                    side: self.side_of(f),
+                    hover: is_hover,
+                },
+                ground,
             });
             marks.bars.push(self.bar_of(slot, f, BarReason::Selected));
         }
@@ -368,30 +374,19 @@ impl Game {
             });
             if let Some(f) = corpse {
                 let (x, y, ground) = self.drawn_at(slot, f);
-                marks.circles.push(Circle {
-                    at: [x, y],
-                    radius: self.figure_ring_radius(slot, f),
-                    side: if looting::check(&self.world, self.hero, slot).is_ok() {
-                        sf_render::marks::Side::Own
-                    } else {
-                        sf_render::marks::Side::Hostile
+                marks.figures.push(FigureCircle {
+                    circle: Circle {
+                        at: [x, y],
+                        radius: self.figure_ring_radius(slot, f),
+                        side: if looting::check(&self.world, self.hero, slot).is_ok() {
+                            sf_render::marks::Side::Own
+                        } else {
+                            sf_render::marks::Side::Hostile
+                        },
+                        hover: true,
                     },
-                    hover: true,
+                    ground,
                 });
-                // The lying body hides the ring's back like every drawn body (the occluder
-                // loop above skips the dead).
-                if let Some(solid) = self
-                    .live
-                    .figures
-                    .iter()
-                    .find(|v| v.index == slot)
-                    .and_then(|v| v.solid)
-                {
-                    marks.occluders.push(Occluder::from_solid(
-                        &solid,
-                        [x + solid.cx, y + solid.cy, ground],
-                    ));
-                }
             }
         }
         // The RTS objects: the selected monument, the selected deposit or portal, and the object
@@ -852,6 +847,7 @@ impl Game {
         &mut self,
         viewport: (u32, u32),
     ) -> Option<sf_render::marks::Overlay> {
+        self.scene_rings.clear();
         // Nor while a scenario's `view` step pins the capture camera: the marks project with the
         // game's camera (`self.view`), which then no longer draws the frame, so every ring and
         // bar would float where the game camera would show its figure (`collapse_classic_r60`:
@@ -860,6 +856,9 @@ impl Game {
             return None;
         }
         let marks = self.build_marks(viewport);
+        // The figures' rings go into the frame's scene pass (the caller adds them to the
+        // effect batch); the overlay draws the rest.
+        self.scene_rings = marks.scene_rings();
         crate::perf_probe::lap("marks_build");
         if marks.is_empty() {
             return None;

@@ -545,11 +545,11 @@ fn encode_bc7(rgba: &[u8], w: u32, h: u32, alpha: bool) -> Vec<u8> {
 }
 
 /// The mip chain the renderer would build, cut at the last level with a whole block. A terrain
-/// ground level (`texprep::is_terrain_level`) keeps its pixels as they are and gets a plain
-/// chain: its alpha is the ground's blend strip, not coverage.
+/// ground's picture (`curated_textures::is_ground_stem`) keeps its pixels as they are and gets a
+/// plain chain: its alpha is the ground's blend strip, not coverage.
 fn chain(stem: &str, rgba: &[u8], w: u32, h: u32) -> Vec<(u32, u32, Vec<u8>)> {
     let mut base = rgba.to_vec();
-    if sf_render::texprep::is_terrain_level(stem) {
+    if sf_assets::curated_textures::is_ground_stem(stem) {
         let rest = sf_render::texprep::mip_chain_plain(&base, w, h);
         let mut levels = vec![(w, h, base)];
         levels.extend(
@@ -1084,6 +1084,11 @@ pub fn decode_png_rgba(stem: &str, bytes: &[u8]) -> R<(Vec<u8>, u32, u32)> {
 /// The HD alpha/colour rules applied to one decoded RGBA8 (the upscale lane's PNG or a texture
 /// pack's file), then `convert_pixels` under the `hd:` key. The sheet alpha cap, the black-sheet
 /// 1-bit mask and the cut-out edge bleed are the ASSETS-02 rules.
+///
+/// A UI sheet ([`is_ui_sheet`]) takes none of them (ASSETS-02-2): they are rules
+/// for the world's alpha-tested cut-outs, the UI blends its alpha. A panel's soft black shadow
+/// reads as a black sheet, and the 1-bit mask then drew its half see-through fill solid or not
+/// at all.
 fn convert_hd_rgba(
     stem: &str,
     mut rgba: Vec<u8>,
@@ -1093,7 +1098,10 @@ fn convert_hd_rgba(
     source_bytes: u64,
     reference: Option<&[u8]>,
 ) -> R<Converted> {
-    if let Some(cap) = sheet_alpha_cap(reference) {
+    let ui = is_ui_sheet(stem);
+    // The world's rules need the shipped file; a UI sheet is kept as its upscale made it.
+    let rules = reference.filter(|_| !ui);
+    if let Some(cap) = sheet_alpha_cap(rules) {
         for p in rgba.as_chunks_mut::<4>().0 {
             p[3] = p[3].min(cap);
         }
@@ -1103,11 +1111,11 @@ fn convert_hd_rgba(
     // the shipped cut-out's mask (ASSETS-02, ours). A copy that spills nothing keeps its own
     // band: that is the upscaler's finer edge, not a defect.
     let mut mask_note = String::new();
-    if let Some(source) = reference
+    if let Some(source) = rules
         .and_then(|r| sf_image::decode(r).ok())
         .filter(|s| s.faces <= 1 && !is_normal_map(&s.pixels))
     {
-        if !sf_render::texprep::is_terrain_level(stem)
+        if !sf_assets::curated_textures::is_ground_stem(stem)
             && sf_render::texprep::cut_out_mask_spills(
                 &rgba,
                 w as usize,
@@ -1135,17 +1143,18 @@ fn convert_hd_rgba(
     // A translucent sheet (the install texture's own class) or an effect keeps its soft alpha: the
     // 1-bit mask would turn it into a cut-out (the curated audit flags that).
     // A terrain ground level's alpha is its blend strip: no mask, no bleed (round 46).
-    let terrain = sf_render::texprep::is_terrain_level(stem);
+    let terrain = sf_assets::curated_textures::is_ground_stem(stem);
     let black_sheet = !stem.starts_with("effect_")
         && !terrain
-        && sheet_alpha_cap(reference).is_none()
+        && !ui
+        && sheet_alpha_cap(rules).is_none()
         && sf_render::texprep::is_black_sheet_cut_out(&rgba, w as usize, h as usize);
     if black_sheet {
         // The shipped sheet's mask is 1-bit; the upscaler's soft ramp of alpha 1..127 round it is
         // blended at its own low opacity and leaves a light seam where two cards meet.
         sf_render::texprep::binarize_cut_out_alpha(&mut rgba);
     }
-    if !stem.starts_with("effect_") && !black_sheet && !terrain {
+    if !stem.starts_with("effect_") && !black_sheet && !terrain && !ui {
         sf_render::texprep::bleed_soft_edge_colour(&mut rgba, w as usize, h as usize);
     }
     convert_pixels(
@@ -1195,13 +1204,18 @@ pub(crate) fn encode_hd_repair(
     Ok((converted.entry, converted.files))
 }
 
+/// Whether `stem` is a UI atlas: drawn by the screens' own alpha blend, never alpha-tested.
+pub(crate) fn is_ui_sheet(stem: &str) -> bool {
+    stem.to_ascii_lowercase().starts_with("ui_")
+}
+
 /// Whether the cut-out mask rule still changes the HD output `<stem>.ktx2` of `files`: the shipped
 /// texture is a cut-out and the output's drawn set is not its mask ([`cut_out_mask_agrees`]). Only
 /// an output written before the rule (`texfmt-7`) is asked; one this rule wrote agrees by
 /// construction, so a current folder costs no read. `false` for an opaque or soft-sheet output, a
 /// terrain level, a normal map, or a source the install does not serve.
 fn cut_out_mask_pending(files: &FolderFiles, stem: &str, reference: Option<&[u8]>) -> bool {
-    if sf_render::texprep::is_terrain_level(stem) {
+    if sf_assets::curated_textures::is_ground_stem(stem) || is_ui_sheet(stem) {
         return false;
     }
     let Some(bytes) = files.read(&format!("{stem}.ktx2")) else {
@@ -1253,7 +1267,7 @@ fn convert_hd_png(stem: &str, bytes: &[u8], reference: Option<&[u8]>, tiled: boo
             source.width,
             source.height,
             tiled,
-            sf_render::texprep::is_terrain_level(stem),
+            sf_assets::curated_textures::is_ground_stem(stem),
         );
     }
     convert_hd_rgba(stem, rgba, w, h, hash, bytes.len() as u64, reference)
@@ -1360,7 +1374,7 @@ fn repair_hd_output(
             source.width,
             source.height,
             tiled,
-            sf_render::texprep::is_terrain_level(stem),
+            sf_assets::curated_textures::is_ground_stem(stem),
         );
     }
     convert_hd_rgba(
@@ -2666,7 +2680,7 @@ pub fn cmd_assets_convert_with(
                         // opaque outputs as they are and re-stamps their entries.
                         let opaque_output = alpha_only
                             && !force
-                            && !sf_render::texprep::is_terrain_level(stem)
+                            && !sf_assets::curated_textures::is_ground_stem(stem)
                             && hd_files
                                 .read(&format!("{stem}.ktx2"))
                                 .and_then(|b| Ktx2Image::parse(&b).ok())
@@ -3081,6 +3095,39 @@ pub fn alpha_loss(source: &[u8], decoded: &[u8]) -> AlphaLoss {
 )]
 mod tests {
     use super::*;
+
+    /// A UI panel as the shipped atlases have it: a hole, a see-through black shadow, a half
+    /// see-through fill and a solid frame. The world rules read it as a black sheet and cut it to
+    /// one bit (ASSETS-02-2); the same picture under a world stem still is.
+    #[test]
+    fn a_ui_sheet_keeps_its_see_through_alpha_and_a_world_sheet_takes_the_mask() {
+        let (w, h) = (64u32, 64u32);
+        let band = |y: u32| match y / 16 {
+            0 => [0, 0, 0, 0],
+            1 => [0, 0, 0, 32],
+            2 => [90, 90, 90, 136],
+            _ => [200, 180, 90, 255],
+        };
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| band(i / w)).collect();
+        let alphas = |stem: &str| -> Vec<u8> {
+            let converted = convert_hd_rgba(stem, rgba.clone(), w, h, 1, 1, None).unwrap();
+            let bytes = &converted.files[0].1;
+            let image = Ktx2Image::parse(bytes)
+                .unwrap()
+                .into_block_image()
+                .decode_mip0()
+                .unwrap();
+            [8, 24, 40, 56]
+                .map(|y| image.pixels[(y * w as usize + 32) * 4 + 3])
+                .to_vec()
+        };
+        let near =
+            |got: &[u8], want: [u8; 4]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 3);
+        let ui = alphas("ui_cnt0");
+        assert!(near(&ui, [0, 32, 136, 255]), "{ui:?}");
+        let world = alphas("nature_tree_branch");
+        assert!(near(&world, [0, 0, 255, 255]), "{world:?}");
+    }
 
     /// The repair path on the real ground19 material (`target/ground19`): gdA is the texfmt-6
     /// output of a ground level, gdB the texfmt-7 output from the *same* PNG source. Repairing

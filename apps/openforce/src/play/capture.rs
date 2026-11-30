@@ -186,10 +186,18 @@ impl Game {
                 }
             }
         }
-        let pass = art
-            .as_deref()
-            .zip(effects.as_ref())
-            .map(|(a, fx)| (a, fx.batch.clone(), fx.fades.as_slice()));
+        // The figures' rings are part of the scene (UI-01-299), under the same gate
+        // as the marks.
+        let rings = if self.in_cutscene() || crate::scenario::view().is_some() {
+            Vec::new()
+        } else {
+            self.build_marks((width, height)).scene_rings()
+        };
+        let pass = art.as_deref().zip(effects.as_ref()).map(|(a, fx)| {
+            let mut batch = fx.batch.clone();
+            batch.push_rings(&rings);
+            (a, batch, fx.fades.as_slice())
+        });
         sf_render::render_live_offscreen_with(
             &self.live,
             camera,

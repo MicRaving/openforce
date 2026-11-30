@@ -71,6 +71,10 @@ impl AssetSource for InstallArt {
         }
         self.vfs.read_virtual(&clean).ok()
     }
+
+    fn overridden(&self, path: &str) -> bool {
+        self.mods.read_virtual(path).is_ok()
+    }
 }
 
 #[cfg(test)]

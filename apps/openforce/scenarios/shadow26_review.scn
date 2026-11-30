@@ -1,0 +1,78 @@
+# shadow26_review (lane shadow26; RENDER-01-70/-2/-3; owner 2026-11-30: "ground
+# shadows are too soft and update visibly every second", and the blocky shadows on the
+# monument): borderless fullscreen at the monitor's resolution, not paused, every state held
+# 24-30 s of wall time, ending with `handover`. Run it with `--realtime` so the sun runs at the
+# game's own pace. Play it with the owner's settings: `OPENFORCE_LIGHTING=new`
+# (LightingLevel 2; ShadowLevel 2 is the default High) and `OPENFORCE_GAMEDATA` naming the
+# converted folder (read-only) for the HD textures and models.
+#   1. the monument's floor and stones from the closest zoom: the cast shadow's edge on
+#      objects is a ramp, no single-texel stairs;
+#   2. the third person on the same floor, the sun running: the figure's own shadow and the
+#      monument's glide, with filtered edges;
+#   3. a tower on cobbles in the late afternoon, the sun running: long ground shadows, their
+#      edge as wide as the original's at this zoom;
+#   4. a tree on grass in the morning, the sun running.
+# No shadow may stand and jump. `render.shadow_motion` prints the largest step between two
+# frames of the last ten seconds (a frame that stalls carries a longer step) and the original's
+# texel the ground edge is laid out in (the edge is 3.4 of them).
+# After the states the window is yours: the sun keeps running at the game's own pace (24
+# minutes a day). Space pauses: the shadows must stand still (the grey picture is the pause).
+set covers render
+set map map/campaign/000_Greyfell.map
+set windowmode borderless
+set autostart on
+set speed 12
+set timeout 900
+
+wait 60s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+weather clear
+wait 4s
+
+# State 1 - the monument close (22 s hold).
+hour 10
+setup hero_at 367 239
+key home
+wait 3s
+wheel 4
+wait 2s
+wheel 4
+wait 4s
+wheel 6
+wait 24sw
+print render.shadow_motion
+capture review_monument_close
+
+# State 2 - third person on the monument floor, the sun running (30 s hold).
+setup hero_at 69 262
+wait 3s
+wheel 1
+hour 15 run
+wait 30sw
+expect camera.third_person == true
+print render.shadow_motion
+capture review_third_person_running
+wheel -1
+wait 2s
+wheel -20
+wait 3s
+
+# State 3 - a tower on cobbles, late afternoon, the sun running (30 s hold).
+setup hero_at 190 297
+pan_to cell 194 293
+hour 16.25 run
+wait 30sw
+print render.shadow_motion
+capture review_tower_running
+
+# State 4 - a tree on grass, morning, the sun running (25 s hold).
+setup hero_at 174 304
+pan_to cell 178 300
+hour 7.75 run
+wait 26sw
+print render.shadow_motion
+capture review_tree_running
+
+handover

@@ -1579,6 +1579,9 @@ fn rts_overlay(t: &mut [ChunkOut], world: &sf_game::World) -> Result<(), SaveGam
             0x15 => {
                 c.payload = crate::rtssave::patch_players(&c.payload, world)?;
             }
+            // The production queues (0x21 v2): what the monuments are producing. The figure each entry
+            // reserved is in the figures chunk, so an empty map here left it inside for good.
+            0x21 => c.payload = crate::rtssave::write_queues(world),
             0x33 => {
                 c.payload = crate::rtssave::patch_slots(&c.payload, world)?;
             }

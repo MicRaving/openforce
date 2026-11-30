@@ -579,7 +579,15 @@ fn the_hovered_figure_is_the_live_one_under_the_cursor() {
         game.select(Some(2));
         game.build_marks(VIEWPORT)
     };
-    assert_eq!(marks.circles.len(), 1);
+    // The figure's ring is the scene's (UI-01-299), level on the figure's own
+    // drawn point - the same point its floor ring (`Aura2`) is placed from.
+    assert_eq!(marks.figures.len(), 1);
+    assert!(marks.circles.is_empty());
+    let (x, y, ground) = {
+        let figure = game.figure(2).expect("figure 2");
+        game.drawn_at(2, figure)
+    };
+    assert_eq!(marks.scene_rings()[0].at, [x, y, ground]);
     assert_eq!(marks.bars.len(), 1);
     assert!(
         marks.gate.shows(&marks.bars[0]),

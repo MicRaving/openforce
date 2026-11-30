@@ -74,6 +74,7 @@ use self::statistics::StatsUi;
 mod audio;
 mod creation;
 pub(crate) use creation::force_avatar_head;
+mod cursor;
 mod custom;
 mod flow;
 mod freegame;
@@ -517,6 +518,10 @@ impl sf_ui::AssetSource for SharedArt {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
         self.0.read(path)
     }
+
+    fn overridden(&self, path: &str) -> bool {
+        self.0.overridden(path)
+    }
 }
 
 /// [`art_loader`]'s fonts-only source over a base built once ([`shared_art`]): the HUD's faces
@@ -549,7 +554,7 @@ pub(super) fn art_loader(install: &Path, corpus: Option<&Path>) -> AssetLoader {
         .filter(|l| !l.font)
         .map(|l| language::overlay_dir(install, l.tag))
         .collect();
-    match corpus {
+    let loader = match corpus {
         Some(root) => AssetLoader::new(sf_ui::OverlaySource::new(
             DirSource::new(root),
             folders,
@@ -570,7 +575,8 @@ pub(super) fn art_loader(install: &Path, corpus: Option<&Path>) -> AssetLoader {
                 ))
             }
         },
-    }
+    };
+    loader.with_hd_sheets(hdtextures::ui_sheets())
 }
 
 // SAFETY: see the type's documentation: the value is the sole owner of everything it holds.
@@ -790,6 +796,12 @@ pub struct Shell {
     /// empty before a game and when the load resolved none.
     hero_name: String,
     cursor: (f32, f32),
+    /// The menu screens' cursor picture, loaded on first use (the inner `None`: no art).
+    menu_cursor_art: Option<Option<std::sync::Arc<sf_render::CursorImage>>>,
+    /// The screen picture with the composed cursor of the last frame (a scenario run).
+    menu_cursor_composed: cursor::Composed,
+    /// Whether the last frame was a menu screen's with the game's cursor on it.
+    menu_cursor_on: bool,
     last_frame: Instant,
     exit: bool,
     /// Where the windowed run may cache the intro's streams (`None`: the intro is skipped).
@@ -1020,6 +1032,9 @@ impl Shell {
             player: saves::DEFAULT_PLAYER.to_string(),
             hero_name: String::new(),
             cursor: (0.0, 0.0),
+            menu_cursor_art: None,
+            menu_cursor_composed: cursor::Composed::default(),
+            menu_cursor_on: false,
             last_frame: Instant::now(),
             exit: false,
             intro_cache: None,
@@ -1371,7 +1386,8 @@ impl LiveApp for Shell {
         // The warm-up frames themselves are excluded (the step advances inside `next_frame`).
         let warmed = self.warm_step >= WARM_DONE;
         self.replay_deferred();
-        let frame = self.next_frame(viewport);
+        let mut frame = self.next_frame(viewport);
+        self.add_menu_cursor(&mut frame);
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         if let Some(at) = self.click_probe.at {
             // The frames of the second after a click: the worst, and the first one that shows the

@@ -211,6 +211,9 @@ pub struct EffectLibrary {
     script_effects: BTreeMap<String, u32>,
     /// `DrwMeshChangeRenderMode`: mesh name (without `.msh`) -> render mode (`RM_*`).
     render_modes: BTreeMap<String, u8>,
+    /// `DrwSetPlayerColor(i, r, g, b)` (0x007D3890 -> 0x008ACF00, a table of twelve at
+    /// 0x00D7B1C0; `object_effect_init.lua`): the colours a `kDrwDimPlayer` track is tinted by.
+    player_colours: BTreeMap<u8, [f32; 3]>,
     /// The bone names the scripts give by text that no `kDrwBone*` row carries, in first-use
     /// order: name `i` is bone code `SKELETON_BONE_BASE + i` ([`Self::skeleton_bone_names`]).
     skeleton_bones: Vec<String>,
@@ -632,6 +635,12 @@ impl EffectLibrary {
         }
     }
 
+    /// Entry `index` of the script's player colour table (`DrwSetPlayerColor`), channels
+    /// `0..=1`.
+    pub fn player_colour(&self, index: u8) -> Option<[f32; 3]> {
+        self.player_colours.get(&index).copied()
+    }
+
     /// The render mode the scripts gave a mesh (`RenderMode`), if any.
     pub fn render_mode(&self, mesh: &str) -> Option<u8> {
         self.render_modes.get(mesh).copied()
@@ -971,9 +980,22 @@ fn install_host(
             Ok(Vec::new())
         }),
     );
+    let players = Rc::clone(sh);
+    st.set_global(
+        "DrwSetPlayerColor",
+        native("DrwSetPlayerColor", move |_, args| {
+            // The engine keeps entries 0..12 only (0x008ACF00).
+            if let Some(i) = num(args, 0).filter(|i| (0.0..12.0).contains(i)) {
+                players
+                    .borrow_mut()
+                    .player_colours
+                    .insert(i as u8, [1, 2, 3].map(|k| numf(args, k, 0.0)));
+            }
+            Ok(Vec::new())
+        }),
+    );
     // Calls that only steer the editor or the sound.
     for name in [
-        "DrwSetPlayerColor",
         "DrwSetTestJob",
         "DrwSetEffectPower",
         "ReloadEffects",

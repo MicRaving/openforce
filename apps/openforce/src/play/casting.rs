@@ -138,15 +138,16 @@ impl Game {
     }
 
     /// The figure whose own spells the bottom row shows (r60, `CUiMain` 0x009E3550: the row is the
-    /// selected figure's action page): the avatar when it is selected, else a single selected
-    /// summoned hero; `None` for any other selection.
+    /// selected figure's action page): the avatar or a summoned hero selected alone; `None` for
+    /// any other selection - several figures with the avatar or a hero among them get no row at
+    /// all (`0x009F2780`, UI-01-302).
     pub fn row_caster(&self) -> Option<u16> {
-        if self.hero_selected() {
-            return Some(self.hero);
-        }
         let [only] = self.selection[..] else {
             return None;
         };
+        if only == self.hero {
+            return Some(only);
+        }
         (0..sf_game::heroes::HERO_SLOTS)
             .filter_map(|p| u8::try_from(p).ok())
             .find_map(|p| {

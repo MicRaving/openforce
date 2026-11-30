@@ -131,6 +131,7 @@ fn scene() -> Scene {
         layers: Vec::new().into(),
         detail_layers: Vec::new().into(),
         detail_is_base: Vec::new(),
+        mirrored: Vec::new(),
         d_variant_from: 0,
         cell_layers: Vec::new(),
         cell_weights: Vec::new(),
@@ -310,4 +311,89 @@ fn a_red_box_over_the_lake_is_mirrored_in_it() {
         above_count == 0 && above_gain <= 20,
         "the object itself must not change: {above_count} pixels, best {above_gain}"
     );
+}
+
+/// The owner's report of 2026-11-30 ("the reeds are reflected only in a band and cut off"): a tall
+/// object standing in the water must be mirrored over its **whole height**, at every camera pitch
+/// and at both mirror sizes. The pitches around 22..25 degrees are the ones where the frame's top
+/// edge only just clears the horizon; the old depth row clipped the mirrored picture a little
+/// above the water there. The first test above looks at the box at 30 degrees, past that range,
+/// so it never saw it.
+#[test]
+fn a_tall_pillar_is_mirrored_over_its_whole_height_at_every_pitch() {
+    let Some(context) = GpuContext::create().unwrap() else {
+        println!("skipped: no wgpu adapter on this machine");
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let heights = [1.0_f32, 1.7, 2.4, 3.1];
+    let (px, pz) = (6.0_f32, 13.0_f32);
+    let eye = Vec3::new(6.0, 4.6, 4.0);
+    for (pitch, half) in [18.0_f32, 21.0, 23.0, 24.5, 26.0]
+        .into_iter()
+        .flat_map(|p| [(p, false), (p, true)])
+    {
+        // `Graphic.Reflections = 1`, the half-size mirror, and 2, the full one. The switch is
+        // process-wide; the other mirror test only reads the picture, at either size.
+        sf_render::set_mirror_half(half);
+        let mut scene = scene();
+        let aim = Vec3::new(6.0, eye.y - 8.0 * pitch.to_radians().tan(), 12.0);
+        scene.camera = sf_render::CameraSpec::named(
+            "tall pillar",
+            Camera::look_at(eye, aim, Vec3::Y).with_clip(0.2, 2_000.0),
+        );
+        scene.meshes[1] = cube(Vec3::new(px, heights[0], pz), 0.35);
+        for &h in &heights[1..] {
+            scene.meshes.push(cube(Vec3::new(px, h, pz), 0.35));
+            scene.nodes.push(Node {
+                mesh: scene.meshes.len() - 1,
+                transform: Mat4::IDENTITY,
+                kind: NodeKind::Object,
+                label: "red pillar".to_string(),
+                skinned: false,
+            });
+        }
+        let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+        renderer.set_clock(Some(0.0));
+        let render = |renderer: &mut GpuRenderer| {
+            renderer
+                .render_offscreen(
+                    &context.device,
+                    &context.queue,
+                    &scene,
+                    WIDTH,
+                    HEIGHT,
+                    format,
+                )
+                .unwrap()
+        };
+        renderer.set_reflection_enabled(true);
+        let _ = render(&mut renderer);
+        let on = render(&mut renderer);
+        renderer.set_reflection_enabled(false);
+        let off = render(&mut renderer);
+        let mut missing = Vec::new();
+        for &h in &heights {
+            let mirror = Mat4::reflect_y(WATER_LEVEL).transform_point(Vec3::new(px, h, pz));
+            let at = project(&scene, mirror);
+            assert!(
+                at.0 >= 0 && at.1 >= 0 && at.0 < WIDTH as i32 && at.1 < HEIGHT as i32,
+                "pitch {pitch}: the mirror of height {h} is off the frame: {at:?}"
+            );
+            let (best, count, _) = red_gain(&on, &off, at, 5);
+            println!(
+                "pitch {pitch} half {half} height {h}: mirror at {at:?}, best {best}, {count} px"
+            );
+            // A missing reflection shows the mirrored sky (red gain about 33 over the sky
+            // cube of the mirror-off frame); the pillar itself gains about 80.
+            if count < 4 || best < 55 {
+                missing.push(h);
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "pitch {pitch}, half {half}: the reflection is cut: heights {missing:?} are not mirrored"
+        );
+    }
+    sf_render::set_mirror_half(false);
 }

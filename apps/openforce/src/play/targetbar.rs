@@ -96,8 +96,12 @@ impl Game {
     /// finding: the quick spell bar changes only when the selection changes; the earlier
     /// hover-following of round 47 is retired). A single selected figure other than the
     /// hero is the target, the selected avatar shows its whole memory, nothing selected shows
-    /// nothing.
+    /// nothing, and several selected figures show nothing (`0x009E3550` builds the lists for a
+    /// selection of exactly one, UI-01-302).
     pub fn selected_bar_mode(&self) -> Option<BarMode> {
+        if self.selection.len() > 1 {
+            return None;
+        }
         let selected_other = match self.selection[..] {
             [only] if only != self.hero && self.bar_target_ok(only) => Some(only),
             _ => None,

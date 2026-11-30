@@ -17,6 +17,7 @@ pub mod draw;
 pub mod eval;
 pub mod library;
 pub mod movie;
+pub mod ring;
 
 pub use draw::{EffectArt, EffectBatch, EffectLight, EffectRenderer, MAX_EFFECT_LIGHTS};
 pub use eval::{
@@ -25,6 +26,7 @@ pub use eval::{
     BONE_COUNT, BONE_SHOOT, DISC_LIGHT, FLAME_GAIN, FLAME_RANGE, FLIGHT_CAP,
 };
 pub use library::{EffectLibrary, EffectObject, Element, LightElement, ObjectId};
+pub use ring::GroundRing;
 
 /// A figure's fade (`0..=1`, drawn as a dither in sixteenths) and `TargetColor` tint (`rgb`,
 /// four bits a channel) in one number, the form [`crate::GpuRenderer::set_node_fades`] takes.

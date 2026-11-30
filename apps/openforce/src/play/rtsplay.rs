@@ -512,6 +512,34 @@ impl Game {
             .collect()
     }
 
+    /// The race whose plans the bottom row shows, or `None` for no row (UI-01-302).
+    /// The engine's row holds only what every selected figure of the player's has (`0x009E2420`
+    /// in its intersecting mode, the only one the HUD sets, 0x009DD1C0). Its figures' lists
+    /// (`0x009E2350`, `0x009DF220`) are a plain worker's build actions, the avatar's and a rune
+    /// hero's spells, and nothing for anyone else - so the plans show only while every selected
+    /// own figure is a plain worker, of one race (the six build actions 9..14 are one per race:
+    /// inference from the six plan pages, not read from the data).
+    fn plan_row_race(&self) -> Option<u8> {
+        let player = self.player();
+        let mut race = None;
+        for slot in &self.selection {
+            let Some(f) = self.figure(*slot).filter(|f| f.owner == player) else {
+                continue;
+            };
+            if f.job.task != sf_game::rts::task::WORKER || !self.world.is_worker(*slot) {
+                return None;
+            }
+            match race {
+                None => race = Some(f.race),
+                Some(r) if self.world.engine_race(r) != self.world.engine_race(f.race) => {
+                    return None
+                }
+                Some(_) => {}
+            }
+        }
+        race
+    }
+
     /// The races whose boards the global build menu shows: every race the player has a worker
     /// of, else the hero's race. The hero's race only stands in while the player has no worker:
     /// the avatar's race byte is 0 (RACE-01), which the plan table reads as the human page, so
@@ -2975,22 +3003,9 @@ impl Game {
                 };
             }
         }
-        let workers = self.selected_workers();
-        // The plan row is the engine's page 2 (0x0099F550): a selection of the player's own
-        // figures with a **plain worker** among them (kind 2, 0x00A27A20). Employed artisans and
-        // other kinds alone have no plan row (UI-01-139b).
-        let plain_worker = |s: &u16| {
-            w.figure(*s)
-                .is_some_and(|f| f.job.task == sf_game::rts::task::WORKER)
-        };
-        if !workers.iter().any(plain_worker) {
+        let Some(race) = self.plan_row_race() else {
             return RtsView::default();
-        }
-        let race = workers
-            .iter()
-            .find(|s| plain_worker(s))
-            .and_then(|s| w.figure(*s))
-            .map_or(1, |f| f.race);
+        };
         let catalog = w.rts.catalog.clone();
         // The owner's seventh playtest: the hammer is gone (all figures that can build have no
         // other abilities), so the row starts with the plan buttons themselves.
@@ -3033,13 +3048,6 @@ impl Game {
                 action: RtsAction::Place(kind),
             }
         }));
-        let jobs: BTreeMap<u16, usize> = workers.iter().fold(BTreeMap::new(), |mut m, s| {
-            if let Some(f) = w.figure(*s) {
-                *m.entry(f.job.id.0).or_default() += 1;
-            }
-            m
-        });
-        let _ = jobs;
         // The selected workers' portraits fill the detail view; a note of the last order goes
         // on the state row.
         RtsView {

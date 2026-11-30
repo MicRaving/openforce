@@ -45,7 +45,7 @@ pub fn reference() -> String {
          settings. These are the keys that are not options-dialog rows:\n\
          \n\
          - `Game.Install` - the player's SpellForce installation (also found in the registry and the\n\
-           Steam libraries; see `docs/spec/SETUP-01-INSTALL.md`).\n\
+           Steam libraries).\n\
          - `Game.Gamedata` - the curated game folder the setup programme converted into.\n\
          - `Game.SaveDir` - where the savegames and the saved characters go. A **portable** copy -\n\
            one with a `saves` folder beside the exe - records that folder here at install time (or\n\

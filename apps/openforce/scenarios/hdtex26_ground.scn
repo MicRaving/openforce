@@ -1,0 +1,45 @@
+# hdtex26_ground: what the HD texture setting binds (owner 2026-11-30: "does not load several HD
+# textures (ground, icons)"), on Greyfell near the owner's spot. Evidence for ASSETS-02-1:
+# the ground array is the HD layers (512, the shipped ones are 256) and the HUD draws its
+# icon sheets from the HD folder, refusing the ones whose see-through alpha the HD copy lost.
+# It fails when either class is served low-res. Retired from the suite because the fixtures carry
+# no HD pack: set OPENFORCE_GAMEDATA to a converted folder that holds textures_hd.
+set retired evidence only: needs an HD pack, which the fixtures do not carry
+set hdtextures on
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 2560 1440
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+wait 3s
+speed 1
+setup peace
+weather clear
+wait 4s
+setup select_hero
+setup hero_at 367 239
+setup follow on
+wait 4s
+expect render.ground.arrays.base.side >= 512
+expect render.ui_sheets.hd > 0
+print render.ground.arrays
+print render.ui_sheets
+capture rts
+key i
+wait 2s
+capture charwin
+key escape
+wait 1s
+wheel 4
+wait 2s
+wheel 4
+wait 2s
+wheel 6
+wait 5s
+capture third

@@ -469,6 +469,26 @@ fn settings_json(s: &sf_ui::Settings) -> Value {
     Value::Object(root)
 }
 
+/// What the live terrain is drawn from (MAP-01-22): the two ground arrays as the
+/// renderer holds them, and per layer the files of its two stages with side and form.
+fn ground_json() -> Value {
+    let arrays: serde_json::Map<String, Value> = sf_render::gpu::ground_arrays()
+        .into_iter()
+        .map(|a| {
+            let shape = json!({
+                "layers": a.layers, "slices": a.slices, "side": a.side, "mips": a.mips,
+                "form": a.form, "mib": a.bytes as f64 / 1_048_576.0,
+            });
+            (a.stage.to_string(), shape)
+        })
+        .collect();
+    let files: Vec<Value> = sf_render::live::ground_files()
+        .into_iter()
+        .map(|f| json!({"ground": f.ground, "base": f.base, "second": f.detail}))
+        .collect();
+    json!({"arrays": arrays, "files": files})
+}
+
 fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
     let mut root = json!({
         "phase": shell.phase().name(),
@@ -570,6 +590,8 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
     });
     let (menu_event_ms, menu_frame_ms) = shell.menu_click_max();
     root["menu"] = json!({
+        // The game's cursor is on this menu screen's frame (UI-01-301).
+        "cursor": shell.menu_cursor_shown(),
         "max_event_ms": menu_event_ms,
         "max_frame_ms": menu_frame_ms,
         // J6's structural check: a menu screen built on the window thread (0 for a click series
@@ -2328,7 +2350,12 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "rain": {"slots": sf_render::gpu::precipitation_draw_stats().0, "draws": sf_render::gpu::precipitation_draw_stats().1, "clock": sf_render::gpu::precipitation_clock()},
         "hd_textures": sf_render::curated::hd_loads(),
         "converted_textures": sf_render::curated::converted_loads(),
+        "ground": ground_json(),
         "raw_textures": sf_render::curated::raw_loads(),
+        // The shadow light's steps over the last ten seconds of drawn frames (RENDER-01-71).
+        "shadow_motion": shadow_motion_json(),
+        // The UI sheets drawn from the HD folder or refused for their alpha (hdtex26).
+        "ui_sheets": {"hd": sf_ui::hd_sheet_counts().0, "refused": sf_ui::hd_sheet_counts().1},
         "shadow_light": {
             "sun_elevation": sf_render::gpu::last_shadow_elevations().0,
             "shadow_elevation": sf_render::gpu::last_shadow_elevations().1,
@@ -6187,6 +6214,26 @@ fn heroes_json(world: &sf_game::World, player: u16) -> Value {
         "summoned": summoned,
         "alive": alive,
         "queue": queued,
+    })
+}
+
+/// `render.shadow_motion`: the largest frame-to-frame steps of the shadow light and box over the
+/// last ten seconds (`sf_render::shadow_motion`).
+fn shadow_motion_json() -> Value {
+    let (steps, seconds) = sf_render::shadow_motion::last_ten_seconds();
+    json!({
+        "seconds": seconds,
+        "frames": steps.frames,
+        "moved": steps.moved,
+        "max_degrees": steps.max_degrees,
+        "max_shadow_cm": steps.max_shadow_cm,
+        "longest_still_seconds": steps.longest_still_seconds,
+        "max_texel_phase": steps.max_texel_phase,
+        // The sun box and its texel of the last frame, centimetres across the light.
+        "box_half_width": sf_render::shadow_motion::last_box().map(|b| b.0),
+        "texel_cm": sf_render::shadow_motion::last_box().map(|b| b.1),
+        // The original's texel the ground's 16 taps are laid out in: its edge is 3.4 of these.
+        "original_texel_cm": sf_render::gpu::last_original_shadow_texel() * 100.0,
     })
 }
 

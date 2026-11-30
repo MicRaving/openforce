@@ -284,6 +284,9 @@ pub struct Game {
     gate_leaf_names: std::cell::RefCell<std::collections::BTreeMap<u16, String>>,
     camera: StdCamera,
     hero: u16,
+    /// The figure rings of the last marks pass: the scene draws them as tori
+    /// (UI-01-299).
+    scene_rings: Vec<sf_render::effects::GroundRing>,
     /// Where each figure is drawn and which way it faces (FIG-JOB-T7).
     motions: BTreeMap<u16, FigureMotion>,
     /// The line the close-up walk draws the hero on (CAM-01-14, ours): set when the walk order
@@ -693,6 +696,7 @@ impl Game {
             last_group_key: None,
             dialog_digit: false,
             hover: None,
+            scene_rings: Vec::new(),
             frame_caches: std::cell::RefCell::new(frame_cache::FrameCache::default()),
             bar_latch: None,
             fog_cloak: cloak::Cloak::default(),
@@ -2787,7 +2791,7 @@ impl Game {
         // What the fog cloaks is not drawn: figures and buildings off the lit area, map objects
         // off the explored ground (FOG-01, `play/cloak.rs`).
         self.apply_cloak(&mut transforms);
-        let (effect_batch, fades) =
+        let (mut effect_batch, fades) =
             effects.map_or((None, Vec::new()), |fx| (Some(fx.batch), fx.fades));
         crate::perf_probe::lap("effects");
 
@@ -2891,6 +2895,10 @@ impl Game {
         let marks = self
             .marks_overlay(viewport)
             .and_then(sf_render::marks::Overlay::into_layer);
+        // The figures' rings are the scene's (the marks pass above collected them).
+        if let Some(batch) = effect_batch.as_mut() {
+            batch.push_rings(&self.scene_rings);
+        }
         crate::perf_probe::lap("hud_marks");
         // The developer menu is its own picture above the HUD (ours, G1/I10).
         let top = self.devmenu_layer(viewport);
@@ -2902,6 +2910,15 @@ impl Game {
             self.ui.as_mut().and_then(|ui| ui.menu_layer(viewport))
         };
         crate::perf_probe::lap("menu_layer");
+        // The original's shadow box of the camera mode (0x007E6000, 0x007E6080): a pinned,
+        // directed or cutscene view says nothing here.
+        let shadow_half = (!directed && crate::scenario::view().is_none()).then(|| {
+            if self.camera.third_person {
+                sf_render::gpu::THIRD_PERSON_SHADOW_HALF
+            } else {
+                sf_render::gpu::standard_shadow_half(self.camera.distance)
+            }
+        });
         // The frame's pointer answers go with it: between frames every question is asked afresh.
         self.frame_caches.borrow_mut().end();
         LiveFrame {
@@ -2923,10 +2940,9 @@ impl Game {
                 .ui
                 .as_ref()
                 .is_some_and(|ui| ui.software_cursor() && ui.cursor_drawn()),
-            day_fraction: Some(
-                f32::from(crate::scenario::day_fraction(self.sim_tick())) / 65_536.0,
-            ),
+            day_fraction: Some(crate::scenario::frame_day_fraction(self.sim_tick(), alpha)),
             fog_shift: Some(self.camera.distance),
+            shadow_half,
             effects: effect_batch,
             fades,
             splashes: self.take_splashes(),

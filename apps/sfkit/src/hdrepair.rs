@@ -332,7 +332,9 @@ pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<V
                 let entry = manifest.entries.get(&key);
                 // A terrain level's alpha is ground data, not coverage: the mask rule leaves it
                 // alone (the converter's own guard), so a rule repair does not name it.
-                if sf_render::texprep::is_terrain_level(&stem) {
+                // A UI sheet's alpha is blended, not a cut-out's mask (ASSETS-02-2).
+                if sf_render::texprep::is_terrain_level(&stem) || assets_convert::is_ui_sheet(&stem)
+                {
                     continue;
                 }
                 // A record of this rule is trusted: it was checked when it was written.

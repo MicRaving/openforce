@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Which files the ground is drawn from (MAP-01-22): the material row's own
+//! `texture/<name>.dds` (0x008A34F0 -> 0x0079AC10), and a file put over it reaches the terrain's
+//! layers, with the HD setting off and on. Skips without `SPELLFORCE_INSTALL` and
+//! `SPELLFORCE_CORPUS`.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use sf_image::PixelFormat;
+use sf_render::scene::{TextureData, TexturePixels};
+use sf_render::{build_live_scene_with, world_from_map_file, Art, LiveArt};
+use std::path::{Path, PathBuf};
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// A DXT1 file of `side` whose every block is `block`, with its whole chain.
+fn dxt1(side: u32, block: [u8; 8]) -> Vec<u8> {
+    let levels = side.ilog2() + 1;
+    let mut out = b"DDS ".to_vec();
+    let mut word = |v: u32| out.extend_from_slice(&v.to_le_bytes());
+    for v in [124, 0x000A_1007, side, side, side * side / 2, 0, levels] {
+        word(v);
+    }
+    for _ in 0..11 {
+        word(0);
+    }
+    for v in [32, 4, u32::from_le_bytes(*b"DXT1"), 0, 0, 0, 0, 0] {
+        word(v);
+    }
+    for v in [0x0040_1008, 0, 0, 0, 0] {
+        word(v);
+    }
+    for level in 0..levels {
+        let blocks = (side >> level).max(1).div_ceil(4).pow(2) as usize;
+        out.extend(block.repeat(blocks));
+    }
+    out
+}
+
+/// An HD copy: a solid BC7 KTX2 of `side`.
+fn ktx2(side: u32, colour: [u8; 4]) -> Vec<u8> {
+    let blocks = sf_render::ground_bc7::flat(colour, side).unwrap();
+    sf_image::blocks_to_ktx2(&blocks, 3).unwrap()
+}
+
+fn form(t: &TextureData) -> (u32, PixelFormat) {
+    match &t.pixels {
+        TexturePixels::Blocks(b) => (t.width, b.format),
+        TexturePixels::Rgba8(_) => panic!("{} is decoded", t.name),
+    }
+}
+
+fn mount(install: &Path, over: Option<&Path>) -> sf_io::vfs::Vfs {
+    let mut vfs = sf_io::vfs::Vfs::new();
+    sf_assets::gamedata::mount_install_base(&mut vfs, install, "").unwrap();
+    if let Some(over) = over {
+        vfs.add_directory("", over).unwrap();
+    }
+    vfs
+}
+
+#[test]
+fn a_replaced_landscape_island_file_reaches_the_ground() {
+    let (Some(install), Some(corpus)) = (
+        env_path("SPELLFORCE_INSTALL"),
+        env_path("SPELLFORCE_CORPUS"),
+    ) else {
+        eprintln!("skipped: SPELLFORCE_INSTALL / SPELLFORCE_CORPUS absent");
+        return;
+    };
+    let map = corpus.join("map/campaign/000_Greyfell.map");
+    if !map.is_file() {
+        eprintln!("skipped: no Greyfell");
+        return;
+    }
+    let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+    let scratch = std::env::temp_dir().join(format!("of-ground-files-{}", std::process::id()));
+    let over = scratch.join("over");
+    std::fs::create_dir_all(over.join("texture")).unwrap();
+
+    // The shipped files: the `.dds`, not a chart level, at its size and form with its own chain.
+    let shipped = Art::from_vfs(mount(&install, None), &db).unwrap();
+    shipped.set_curated_textures(None);
+    let base = shipped
+        .ground_file("landscape_island_001_base", false)
+        .unwrap();
+    assert_eq!(base.data.name, "texture/landscape_island_001_base.dds");
+    assert_eq!(form(&base.data), (256, PixelFormat::Bc1));
+    let detail = shipped
+        .ground_file("landscape_island_001_baseD", false)
+        .unwrap();
+    assert_eq!(detail.data.name, "texture/landscape_island_001_based.dds");
+    assert_eq!(form(&detail.data), (256, PixelFormat::Bc2));
+    assert!(!detail.mirrored);
+    // A chart level is the same picture with its rows the other way (the engine reads it bottom
+    // first), so a copy made from a level is drawn turned round.
+    let level = shipped
+        .decoded_texture_at("texture/terrain/landscape_island_075_stonemudd_l8.tga")
+        .unwrap();
+    let own = shipped
+        .ground_file("landscape_island_075_stonemudD", false)
+        .unwrap();
+    let (own, level) = (own.data.texels().unwrap(), level.texels().unwrap());
+    let apart = |turned: bool| -> u64 {
+        own.chunks(256 * 4)
+            .enumerate()
+            .map(|(y, row)| {
+                let other = if turned { 255 - y } else { y };
+                let other = &level[other * 256 * 4..][..256 * 4];
+                row.iter()
+                    .zip(other)
+                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                    .sum::<u64>()
+            })
+            .sum()
+    };
+    assert!(apart(true) * 3 < apart(false), "the level is upside down");
+
+    // Greyfell's own rows, so the replaced ones are drawn: every ground's base is replaced.
+    let doc = sf_map::MapDocument::load(&map).unwrap();
+    let names: Vec<String> = {
+        let msb = shipped.read("mesh/landscape_island_textures.msb").unwrap();
+        let msb = sf_assets::MsbDocument::parse(&msb).unwrap();
+        msb.submeshes
+            .iter()
+            .filter_map(|b| b.material_texture_name())
+            .map(|n| n.to_ascii_lowercase())
+            .collect()
+    };
+    for name in &names {
+        std::fs::write(
+            over.join(format!("texture/{name}.dds")),
+            dxt1(1024, [0x00, 0xf8, 0x00, 0xf8, 0, 0, 0, 0]),
+        )
+        .unwrap();
+    }
+    // The HD folder holds our upscale of every chart level: complete, so the tier is HD.
+    let gamedata = sf_assets::GamedataDir::at(scratch.join("gamedata"));
+    std::fs::create_dir_all(gamedata.textures_hd_dir()).unwrap();
+    let upscale = ktx2(64, [0, 0, 255, 255]);
+    for name in &names {
+        std::fs::write(gamedata.hd_texture(&format!("{name}_l8")), &upscale).unwrap();
+    }
+    let art = Art::from_vfs(mount(&install, Some(&over)), &db).unwrap();
+    art.set_curated_textures(Some(gamedata.clone()));
+    let world = world_from_map_file(&map).unwrap();
+    for hd in [false, true] {
+        art.set_hd_textures(hd);
+        let live_art = LiveArt::from_map(&art, &doc);
+        let live = build_live_scene_with(&world, None, Some(&live_art)).unwrap();
+        let surface = live.scene.terrain_surface.as_ref().unwrap();
+        let held = surface.layers.iter().chain(surface.detail_layers.iter());
+        let mut checked = 0;
+        for layer in held.filter(|l| !l.pixels_released() && !l.name.starts_with("flat ")) {
+            assert!(
+                layer.name.starts_with("texture/landscape_island_"),
+                "hd {hd}: {} is not the replaced file",
+                layer.name
+            );
+            assert_eq!(
+                form(layer),
+                (1024, PixelFormat::Bc1),
+                "hd {hd}: {}",
+                layer.name
+            );
+            checked += 1;
+        }
+        assert!(checked > 20, "hd {hd}: {checked} layers");
+        // A layer's file is held once however many layers draw it.
+        let mut seen = std::collections::HashSet::new();
+        for layer in surface
+            .detail_layers
+            .iter()
+            .filter(|l| !l.pixels_released())
+        {
+            assert!(seen.insert(&layer.name), "{} is held twice", layer.name);
+        }
+    }
+
+    // Nothing replaced: HD draws our upscale of the level until the HD folder has a copy of the
+    // `.dds` itself (the HRT pack), which wins; HD off draws the shipped file.
+    shipped.set_curated_textures(Some(gamedata.clone()));
+    shipped.set_hd_textures(true);
+    let found = shipped
+        .ground_file("landscape_island_001_base", true)
+        .unwrap();
+    assert_eq!(
+        found.data.name,
+        "textures_hd/landscape_island_001_base_l8.ktx2"
+    );
+    assert!(found.mirrored, "our upscale of a level");
+    std::fs::write(
+        gamedata.hd_texture("landscape_island_001_base"),
+        ktx2(128, [0, 255, 0, 255]),
+    )
+    .unwrap();
+    shipped.set_curated_textures(Some(gamedata));
+    let found = shipped
+        .ground_file("landscape_island_001_base", true)
+        .unwrap();
+    assert_eq!(
+        found.data.name,
+        "textures_hd/landscape_island_001_base.ktx2"
+    );
+    assert_eq!(form(&found.data), (128, PixelFormat::Bc7));
+    let found = shipped
+        .ground_file("landscape_island_001_base", false)
+        .unwrap();
+    assert_eq!(found.data.name, "texture/landscape_island_001_base.dds");
+    let _ = std::fs::remove_dir_all(&scratch);
+}

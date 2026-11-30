@@ -31,11 +31,12 @@ fixes for combat, the computer player, saves and what you see on screen.
 - **Formations:** a formation walks its saved route, and two members swap places as in the original.
 - **Saves:** more of the original's save chunks are read and written, an autosave is made when a session ends, and the load list shows the hero as that save has it.
 - **Loot:** scroll drops use the original's spell-class filter, and sealed combat arts can't be memorised.
-- **What you see:** shadows use the original's four-pass blur; figures behind walls show the original's shine-through colours; rings and hover rings are sorted into the original's colour groups (the colours themselves are OpenForce's); the portrait plays the figure's own movement; the lake ripples the original's way.
+- **What you see:** ground shadows have the original's edge (its own 16 samples; before, the edge was 1.6 times as wide) and glide with the sun instead of jumping about twice a second; figures behind walls show the original's shine-through colours; rings and hover rings are sorted into the original's colour groups (the colours themselves are OpenForce's); the portrait plays the figure's own movement; the lake ripples the original's way.
 - **Sound:** 3-D sounds respect their fall-off distance and the original's voice pools; equip and smithy sounds, and single ambient sounds, follow the original.
 
 ### Fixed
 - The top bar's resource icons are cut out again (they had turned into black boxes).
+- Water reflections are no longer cut off in a band when the camera is tilted a little, as in the close-up view; changing the reflection level in the options now takes effect on the water at once.
 - The update banner no longer promises an installation when you quit if automatic updates are off, and its Details opens the launcher on the right folder.
 - A click on an enemy that none of the selected figures may attack now walks them there, as in the original.
 - Loading a LAN checkpoint keeps each player's own view.

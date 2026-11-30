@@ -1,0 +1,49 @@
+# hdground26_ab (lane hdground26; MAP-01-22): the ground on the spot of the owner's
+# ground_bugs2.png / original_upscaledground.png - Greyfell, the paved bindstone plateau's west
+# corner, the hero at (386, 236) - as stills to compare build against build and pack against pack.
+# It uses only steps the base f480c38af knows. Run with the owner's settings
+# (`OPENFORCE_LIGHTING=new`) and `OPENFORCE_GAMEDATA` naming a converted folder, read-only.
+# Evidence for a comparison, no golden: needs an HD pack, which the fixtures do not carry.
+set retired evidence only: needs an HD pack, which the fixtures do not carry
+set hdtextures on
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 2560 1440
+set autostart on
+set speed 12
+set timeout 900
+
+wait 60s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+weather clear
+hour 11
+setup hero_at 386 236
+wait 6s
+
+# 1. The owner's framing: grass with pebbles, cobbles to the left, the paved slope to the right.
+view 541.5,58,322,542.5,54,332
+wait 2s
+capture near
+
+# 1b. The same at the owner zoom (the hero fills two fifths of the height).
+view 540.6,55.9,325.4,541.6,53.4,331
+wait 2s
+capture close
+
+# 2. The paved slope, close.
+view 541,57,327,546,55,334
+wait 2s
+capture slope
+
+# 3. The same ground from above: the repeats.
+view 541,78,326,541,54,333
+wait 2s
+capture above
+
+# 4. The standard view.
+view off
+pan_to hero
+wait 3s
+capture rts

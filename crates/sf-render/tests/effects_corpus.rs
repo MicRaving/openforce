@@ -1426,6 +1426,15 @@ fn the_heros_floor_ring_is_the_player_coloured_aura() {
     eprintln!("ring mesh {blue_mesh} blue {blue:?} red {red:?}");
     assert!(blue[0] < blue[2], "the blue owner's ring is blue: {blue:?}");
     assert!(red[0] > red[2], "the red owner's ring is red: {red:?}");
+    // UI-01-300: the engine's table is the shipped script's (`DrwSetPlayerColor`,
+    // 0x008ACF00), entry 0 - the campaign avatar's player - the cyan of the original's glow.
+    let first = lib.player_colour(0).expect("entry 0");
+    let want = [0.0, 174.0 / 255.0, 1.0];
+    assert!(
+        first.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-3),
+        "{first:?}"
+    );
+    assert!(lib.player_colour(11).is_some() && lib.player_colour(12).is_none());
 }
 
 /// lights21 finish2: the bindstone's light is the **data's**, and ours matches it. The script builds

@@ -616,6 +616,7 @@ fn build_game_ui(
                 ui.set_spell_art(
                     std::sync::Arc::new(move || {
                         AssetLoader::new(super::SharedArt(std::sync::Arc::clone(&source)))
+                            .with_hd_sheets(super::hdtextures::ui_sheets())
                     }),
                     meshes,
                 );

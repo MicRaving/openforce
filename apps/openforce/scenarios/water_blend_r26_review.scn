@@ -1,0 +1,54 @@
+# water_blend_r26_review (round 26, lane waterrefl26): the owner's live look at the water
+# reflection fix (RENDER-01-69). Borderless at the monitor's resolution, every state
+# held 22 s or more with the wind running, and the window is the owner's at the end (`handover`).
+# Run with the owner's half-size mirror from the fixture:
+#
+#   cargo run --release -p openforce -- run --scenario water_blend_r26_review
+set covers render
+set windowmode borderless
+set wallclock on
+set config apps/openforce/scenarios/fixtures/water_blend_r26.cfg.txt
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup peace
+weather clear
+setup reveal all
+setup building 2 330 212 complete
+wait 3s
+
+view 461.0,34.48,348.0,461.0,27.0,318.0
+wait 22s
+capture review_low
+
+view 461.0,40.04,348.0,461.0,27.0,318.0
+wait 22s
+capture review_rpg
+
+view 461.0,45.75,348.0,461.0,27.0,318.0
+wait 22s
+capture review_handover
+
+view 461.0,78.96,348.0,461.0,27.0,318.0
+wait 22s
+capture review_high
+
+# The same RPG pitch at night, then in rain.
+hour 22
+view 461.0,40.04,348.0,461.0,27.0,318.0
+wait 22s
+capture review_night
+hour 10
+weather rain
+wait 22s
+capture review_rain
+
+weather clear
+view off
+pan_to cell 333 218
+handover

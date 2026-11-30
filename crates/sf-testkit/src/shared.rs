@@ -469,7 +469,9 @@ fn remove_children(dir: &Path, unlinked: &mut usize) -> std::io::Result<()> {
             // with `remove_file`. The target is never opened. Whether the link points at a folder
             // is asked of the path (which follows it once), not of the reparse point's own
             // metadata, which does not always carry the directory bit.
-            if own.is_dir() || path.is_dir() {
+            // Elsewhere every symbolic link is unlinked as a file, whatever it points at:
+            // `remove_dir` on one is refused (`ENOTDIR`).
+            if cfg!(windows) && (own.is_dir() || path.is_dir()) {
                 std::fs::remove_dir(&path)?;
             } else {
                 std::fs::remove_file(&path)?;

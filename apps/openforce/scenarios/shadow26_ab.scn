@@ -1,0 +1,56 @@
+# shadow26_ab (lane shadow26; the owner's blocky and soft shadows of 2026-11-30): the same
+# stills for the base f480c38af and for the lane's branch, to compare pair by pair. It uses
+# only steps the base knows. Run with the owner's settings: `OPENFORCE_LIGHTING=new`
+# (LightingLevel 2; ShadowLevel 2 is the default High) and `OPENFORCE_GAMEDATA` naming the
+# converted folder, read-only, for the HD textures and models. A review, no golden.
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 2560 1440
+set autostart on
+set speed 12
+set timeout 900
+
+wait 60s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+weather clear
+wait 4s
+
+# 1. The owner's blocky picture: the monument's floor and stones (objects), their steps.
+hour 10
+setup hero_at 367 239
+key home
+wait 3s
+wheel 4
+wait 2s
+wheel 4
+wait 4s
+wheel 6
+wait 6s
+print camera
+capture monument_close
+wheel -20
+wait 4s
+
+# 2. A tower on cobbles, late afternoon: a long shadow on the ground. (No `reveal all`: ground
+# out of sight draws under the grey veil, so the hero stands at each place.)
+hour 16.5
+setup hero_at 190 297
+pan_to cell 194 293
+wait 8s
+capture tower_cobbles
+
+# 3. A tree on grass, morning.
+hour 8
+setup hero_at 174 304
+pan_to cell 178 300
+wait 8s
+capture tree_grass
+
+# 4. A shadow across the slope above the lake, late afternoon.
+hour 16.5
+setup hero_at 190 275
+pan_to cell 195 270
+wait 8s
+capture slope

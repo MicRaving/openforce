@@ -1,0 +1,64 @@
+# hdtex26_icons: the HUD's art from the HD pack (ASSETS-02-1) at 4K: the bottom bar,
+# the spell icons (bar, scrolls, book), the inventory, the merchant's window, the frames and the
+# portrait. It fails when no HD UI sheet is drawn while the setting is on. For the A/B, play a copy
+# with `set hdtextures off` and `expect render.ui_sheets.hd == 0`. Retired from the suite because
+# the fixtures carry no HD pack: set OPENFORCE_GAMEDATA to a converted folder that holds one
+# (docs/HRT.md: the UI overlay goes into its patches/ folder).
+set retired evidence only: needs an HD pack, which the fixtures do not carry
+set hdtextures on
+set covers ui
+set window 3840 2160
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 400s
+setup select_hero
+speed 3
+wait 1s
+setup peace
+key space
+wait 1s
+
+# Two scrolls into the book and one spell into the memory: the bar's, the book's and the bag's icons.
+setup scroll 191
+setup scroll 3983
+setup give 4410 1
+setup give 625 1
+setup give 2545 1
+click hud Inventory
+wait 10f
+click charwin page spellbook
+wait 10f
+drag charwin bag 0 to charwin book 1
+wait 10f
+drag charwin bag 0 to charwin book 2
+wait 10f
+drag charwin book 2 to charwin memory 5
+wait 10f
+capture spellbook
+key i
+wait 10f
+setup select_hero
+wait 10f
+capture hud
+key i
+wait 10f
+capture inventory
+key i
+wait 10f
+
+# The merchant.
+let m = nearest merchant
+setup hero_beside figure $m at 5
+setup copper 2000000
+key space
+wait 1s
+rclick figure $m
+wait_until trade.open == true within 20s
+wait 10f
+capture shop
+expect render.ui_sheets.hd > 0
+print render.ui_sheets

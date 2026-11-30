@@ -546,6 +546,59 @@ pub(crate) fn number_field(table: &sf_lua::Value, name: &str) -> Option<f64> {
         .as_number()
 }
 
+/// A ground picture ([`Art::ground_file`]); the texture's name is the file it came from.
+#[derive(Clone, Debug)]
+pub struct GroundFile {
+    pub data: TextureData,
+    /// The rows run bottom first, as the engine reads a chart level (0x008A13C0 and 0x008A0ED0:
+    /// `ORIGIN_BOTTOMLEFT`): a level's decoded picture is its `.dds` upside down (all 238 shipped
+    /// pairs), so a copy made from one is drawn with `v` turned round.
+    pub mirrored: bool,
+}
+
+impl GroundFile {
+    /// The file's own blocks; `None` when they are not a square power of two whose chain reaches
+    /// the last whole block (the caller decodes the file then).
+    fn blocks(name: String, blocks: sf_image::BlockImage) -> Option<GroundFile> {
+        let side = blocks.width;
+        let whole = crate::ground_bc7::block_level_count(side, blocks.height) as usize;
+        if blocks.height != side || !side.is_power_of_two() || blocks.levels.len() < whole {
+            return None;
+        }
+        let data = TextureData::from_blocks(name, blocks).ok()?;
+        Some(GroundFile {
+            data,
+            mirrored: false,
+        })
+    }
+
+    /// The picture decoded, its rows top first (`v` 0 is the first row): the form a CPU reader
+    /// takes (the editor's terrain).
+    pub fn upright(&self) -> Option<TextureData> {
+        let mut texels = self.data.texels().ok()?.into_owned();
+        if self.mirrored {
+            texels = flipped_rows(&texels, self.data.width as usize);
+        }
+        Some(TextureData {
+            name: self.data.name.clone(),
+            width: self.data.width,
+            height: self.data.height,
+            pixels: crate::scene::TexturePixels::Rgba8(texels),
+            verdicts: None,
+        })
+    }
+}
+
+/// An RGBA8 picture's rows in the reverse order.
+fn flipped_rows(rgba8: &[u8], width: usize) -> Vec<u8> {
+    rgba8
+        .chunks_exact((width * 4).max(1))
+        .rev()
+        .flatten()
+        .copied()
+        .collect()
+}
+
 impl Art {
     /// Open the install's base data (the paks, or a packed install's `base.ofpak`) and read the
     /// figure library tables.
@@ -1984,21 +2037,105 @@ impl Art {
         self.decoded_texture_at(path)
     }
 
-    /// A terrain ground level's own BC7 blocks from the tier's curated file (`hd` = the HD
-    /// upscale, else the converted ground cache), with the file's own plain mip chain
-    /// (`PERF-01-GPU-61`). The terrain array samples them natively instead of uploading the
-    /// decoded picture as `Rgba8UnormSrgb`; the decode is the same picture, so the ground looks
-    /// as it did. `None` when the tier has no curated file for the name - an install converted
-    /// before the ground cache existed, HD off with no converted copy, a ground whose curated
-    /// file is another size than the array - and the caller uploads the picture as RGBA8.
-    pub fn terrain_blocks_in_tier(&self, path: &str, hd: bool) -> Option<sf_image::BlockImage> {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let curated = self.curated.borrow();
+    /// The picture of the ground material named `name` (a block's base or second name,
+    /// `landscape_island_001_based`), as the engine's texture manager finds it (MAP-01-T2,
+    /// 0x008A34F0 -> 0x0079A370 -> 0x0079AC10): `texture/<name>.dds`, and only without one the
+    /// `texture/<name>_l<12..0>.tga` levels, at the file's own size with its own mip chain. The
+    /// `texture/terrain/<name>_l<N>.tga` levels are the far chart's thumbnails (0x008A18D0) and
+    /// stand in here only when the install has neither.
+    ///
+    /// Before the install's own file come the copies that replace it: a mod layer's
+    /// (`textures_hd/` while `hd`, then `textures/`), then a file another mount put over the
+    /// shipped one ([`Art::ground_replaced`]), then - while `hd` - the HD folder's copy of the
+    /// `.dds` (the HRT pack) and our own upscale of the ground's largest level.
+    pub fn ground_file(&self, name: &str, hd: bool) -> Option<GroundFile> {
+        let stem = name.to_ascii_lowercase();
+        let layers = sf_assets::Sources::layers_only();
+        let ktx2 = |file: String| {
+            let blocks = crate::curated::blocks_of(&layers.read(&file)?).ok()?;
+            GroundFile::blocks(file, blocks)
+        };
         if hd {
-            curated.load_hd(name).map(|(blocks, _)| blocks)
-        } else {
-            curated.load_converted(name)
+            if let Some(found) = ktx2(format!("textures_hd/{stem}.ktx2")) {
+                return Some(found);
+            }
         }
+        if let Some(found) = ktx2(format!("textures/{stem}.ktx2")) {
+            return Some(found);
+        }
+        let own = self.ground_own_path(&stem);
+        if let Some(path) = own.as_deref().filter(|p| self.ground_replaced(&stem, p)) {
+            if let Some(found) = self.ground_from(path) {
+                return Some(found);
+            }
+        }
+        if hd {
+            let curated = self.curated.borrow();
+            let levels = (1..=12).rev().map(|level| format!("{stem}_l{level}"));
+            for file in std::iter::once(stem.clone()).chain(levels) {
+                if let Some((blocks, _)) = curated.load_hd(&file) {
+                    let mut found = GroundFile::blocks(format!("textures_hd/{file}.ktx2"), blocks)?;
+                    found.mirrored = file != stem;
+                    return Some(found);
+                }
+            }
+        }
+        own.and_then(|path| self.ground_from(&path))
+    }
+
+    /// The install path that serves the ground `stem`: the engine's own order (0x0079AC10), then
+    /// the chart's largest level.
+    fn ground_own_path(&self, stem: &str) -> Option<String> {
+        // A mod may ship the compressed form the build prefers (`texture_probe_names`).
+        let dds = ["ktx2", "dds"].map(|ext| format!("texture/{stem}.{ext}"));
+        dds.into_iter()
+            .chain((0..=12).rev().map(|l| format!("texture/{stem}_l{l}.tga")))
+            .chain(Self::chart_levels(stem))
+            .find(|path| self.exists(path))
+    }
+
+    /// The far chart's thumbnails of a ground, the largest first.
+    fn chart_levels(stem: &str) -> impl Iterator<Item = String> + '_ {
+        (1..=12)
+            .rev()
+            .map(move |l| format!("texture/terrain/{stem}_l{l}.tga"))
+    }
+
+    /// Whether `path` was put over the shipped ground: it comes from another mount than the
+    /// ground's own chart levels, which no texture replacement ships (HRT has none). Two paks are
+    /// the shipped game's own split, not a replacement.
+    fn ground_replaced(&self, stem: &str, path: &str) -> bool {
+        use sf_io::vfs::MountSource::Pak;
+        let Some(chart) = Self::chart_levels(stem).find_map(|p| self.vfs.serving_mount(&p)) else {
+            return false;
+        };
+        self.vfs.serving_mount(path).is_some_and(|mount| {
+            mount.id != chart.id && !matches!((&mount.source, &chart.source), (Pak(_), Pak(_)))
+        })
+    }
+
+    /// The ground file at `path`: its own blocks with the file's own chain when they reach the
+    /// last whole block, else decoded.
+    fn ground_from(&self, path: &str) -> Option<GroundFile> {
+        let bytes = self.read(path)?;
+        let blocks = if sf_image::ktx2::Ktx2Image::is_ktx2(&bytes) {
+            crate::curated::blocks_of(&bytes).ok()
+        } else {
+            sf_image::BlockImage::parse(&bytes).ok()
+        };
+        if let Some(found) = blocks.and_then(|b| GroundFile::blocks(path.to_string(), b)) {
+            self.update_stats(|stats| {
+                stats.native += 1;
+                stats.block_bytes = stats.block_bytes.saturating_add(found.data.bytes() as u64);
+            });
+            return Some(found);
+        }
+        let mut data = self.decoded_texture_at(path)?;
+        data.name = path.to_string();
+        Some(GroundFile {
+            data,
+            mirrored: path.starts_with("texture/terrain/"),
+        })
     }
 
     /// A texture by stem that always decodes to RGBA8, for the consumers that read texels on

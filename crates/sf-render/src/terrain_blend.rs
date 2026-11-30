@@ -324,6 +324,9 @@ pub struct TerrainSurface {
     /// Per ground: its second stage repeats its base's texels (the ground ships no `...D` map),
     /// so the renderer binds the base's array to both (PERF-01-RAM).
     pub detail_is_base: Vec<bool>,
+    /// Per ground: its base map's and its second stage's rows run bottom first
+    /// ([`crate::art::GroundFile::mirrored`]). Shorter than the layers: the rest are not.
+    pub mirrored: Vec<[bool; 2]>,
     /// The first layer index that is a `Ground::LandscapeD` layer (round 47): layers from here
     /// on draw the `...D` picture alone, at the second stage's repeat — the engine's edge-tile
     /// look — instead of the base/second mix at two scales. Layers before it blend as before.

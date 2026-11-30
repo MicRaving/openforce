@@ -108,6 +108,7 @@ fn scene(keep: impl Fn(usize, usize) -> bool) -> Scene {
         layers: vec![red.clone(), blue.clone()].into(),
         detail_layers: vec![red, blue].into(),
         detail_is_base: vec![true, true],
+        mirrored: Vec::new(),
         d_variant_from: 2,
         cell_layers: vec![[0, 0, 0, 0]; side * side],
         cell_weights: vec![[255, 0, 0, 0]; side * side],

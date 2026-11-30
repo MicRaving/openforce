@@ -23,7 +23,7 @@ chains (no cube maps, no DX10 headers, no duplicates and no case collisions).
 | files (without the readme) | 4,198 | 4,196 |
 | bytes | 4,841,102,708 | 11,105,925,820 |
 | `texture/*.dds` | 4,165 files, 4,835,399,624 B | 4,163 files, 11,100,222,736 B |
-| `cursor/*.TGA` | 33 files, 5,703,084 B | 33 files, 5,703,084 B |
+| `cursor/*.TGA` | 33 files, 5,703,084 B | not KTX2 material: the cursor is read as `cursor/<name>.tga` (mods, loose files, paks) and shown as the window's own pointer at the file's size, with the hotspots of `ui_cursor_hotspots.des` in shipped pixels. The path would load these files, but they are 4x the shipped ones (128 px for 32, 256 for 64), so each would be shown four times as large with its hotspot in the wrong place; using them needs the hotspot and size scaled. |
 | `Optional/` | 461 files, 847,667,768 B (at inventory; see §6) | 461 files, 1,700,160,056 B |
 | formats | DXT1 2,187 / DXT5 1,978 (texture) | DXT1 2,216 / DXT5 1,947 (texture) |
 | dimensions (texture) | 1024² 2,293 · 512² 1,171 · 2048² 554 · 128² 79 · 256² 64 · 64² 2 · 4096² 2 | 2048² 2,427 · 1024² 1,452 · 512² 198 · 256² 83 · 128² 2 · 64² 1 |
@@ -157,8 +157,8 @@ The game's sources read `<gamedata>/patches/*.ofpak` **before** the folder packs
 is one copy into the game folder's `patches/` directory:
 
 ```powershell
-New-Item -ItemType Directory -Force "D:\spellforce_reconstruction\OpenForce\patches" | Out-Null
-Copy-Item target\hrt24\hrt-x2.ofpak "D:\spellforce_reconstruction\OpenForce\patches\hrt-x2.ofpak"
+New-Item -ItemType Directory -Force "<OpenForce>\patches" | Out-Null
+Copy-Item target\hrt24\hrt-x2.ofpak "<OpenForce>\patches\hrt-x2.ofpak"
 ```
 
 or `hrt-x4.ofpak` for the 4× set. The pack overrides 3,534 of the placed pack's 4,666 outputs and
@@ -249,9 +249,9 @@ the eye on a live scenario (the sets are the original mod's own resampling, not 
 |---|---|---|
 | `Optional/` — "HD Textures - Terrain (upscaled)" | 96 files, 509.3 MiB | a third-party **x2** terrain set from another mod ("HD Textures - Terrain" by Korahan), and 95 of its 96 stems duplicate the default set's landscape; the readme itself says the x2 set already ships the landscape at x4. Not additive: installing it would replace the default art with another mod's colour grading. (The folder was removed from the source tree at 18:41; the numbers are from the 18:33 inventory.) |
 | `Optional/` — "Vanilla upscaled textures" | 365 files, 299.1 MiB | upscales of the **vanilla** figure/equipment art, offered as an alternative to the default set's Goldfinch-derived art. All 365 stems are already in the default set; installing both would make the last one win by name, not by intent. |
-| `ui_*` | 387 files, 395,564,088 B | `sf-ui` draws UI art (backgrounds, buttons, item icons, HUD) through its own loader over `InstallArt`; it never asks `Art::texture`, so the HD tier is never consulted ("UI art, fonts and cursors never go through `Art::texture`"). The entries would be dead weight in the pack. |
-| `landscape_island_*` (flat base maps) | 242 files, 653,648,176 B | these are the flat `texture/landscape_island_<n>_<kind>.dds` maps, read **decoded** by the minimap's `ground_colours` and by `Art::decoded_texture_at`; the terrain's HD picture is the `<ground>_l<N>` level (largest level, `Art::terrain_texture_at`), which the placed HD pack already holds. Converting them would not reach the ground and would add 0.65 GB per pack. The 64 non-island landscape textures (bridges, overhangs, decals, ruins, water plants, props) **are** converted. |
-| `cursor/*.TGA` | 33 files, 5,703,084 B | the cursor is a hardware surface decoded by sf-ui's own path; the HD tier is never asked. The TGAs have no mips and are not KTX2 material. |
+| `ui_*` | 387 files, 395,564,088 B | not in these two packs (built before the HUD asked the HD tier). The HUD now draws HD sheets: the x2 files are their own overlay pack, `hrt-x2-ui.ofpak` (9). |
+| `landscape_island_*` (the ground) | 242 files, 653,648,176 B | **not in these two packs; a pack of its own (section 10).** The reason given here before ("converting them would not reach the ground") was wrong: they are the files the ground is drawn from. The 64 non-island landscape textures are converted here. |
+| `cursor/*.TGA` | 33 files, 5,703,084 B | not KTX2 material: the cursor is read as `cursor/<name>.tga` (mods, loose files, paks) and shown as the window's own pointer at the file's size, with the hotspots of `ui_cursor_hotspots.des` in shipped pixels. The path would load these files, but they are 4x the shipped ones (128 px for 32, 256 for 64), so each would be shown four times as large with its hotspot in the wrong place; using them needs the hotspot and size scaled. |
 | fonts | 0 in the sets | the mod carries no font sheets; the 75 in the placed HD pack (and the install's 78 `font_*` textures) stay with the placed pack. |
 | cube maps | 0 in the sets | nothing to skip; the install's one cube map (`cube`) keeps its original because the converter refuses a cube map. |
 | `figure_npc_darkelf_dorkhan_fire_id{1,2}` | 2 files, 8,388,904 B | no install texture with that stem (only the unpacked corpus has it): without the shipped reference the sheet cap and the cut-out mask cannot be applied, so the converter reports them unmatched instead of guessing. |
@@ -280,7 +280,7 @@ the eye on a live scenario (the sets are the original mod's own resampling, not 
 
 1. Snapshot the set (§1): copy it to a work folder; hash every file for the tree hash.
 2. Stage the conversion set: every `texture/*.dds` except `ui_*` and `landscape_island_*` (§6), as
-   a flat folder of hard links.
+   a flat folder of hard links (the ground is a pack of its own, section 10).
 3. Convert (§3): `assets.convert` with `pack_source` = the staged folder, `install_textures:false`,
    `hd:false`. Re-running without `force` resumes (the record's source hash and the tool string
    decide per output).
@@ -294,3 +294,78 @@ the eye on a live scenario (the sets are the original mod's own resampling, not 
 The commands use a local build; nothing in the game or the setup changed for these packs except
 the new `pack.folder` command (it is the folder-pack form of the existing `pack.build`, which
 deliberately leaves manifests out).
+
+## 9. The UI overlay: `hrt-x2-ui.ofpak` (2026-11-30)
+
+**Status: built and verified.** The HUD's skin quads ask the HD tier for `ui_` sheets,
+so the x2 set's 387 `texture/ui_*.dds` are converted into one overlay
+pack. All 387 are 2x or 4x the shipped `.dds` of their stem, in its row order.
+
+| | |
+|---|---|
+| source | 387 files, 395,564,088 B; tree SHA-256 over these files only (as in 1, paths `texture/<name>`) `5f34294e2b90f6484495eb8a3b568dc1300820899b84b10b0e7af884272e1de1` |
+| outputs | 387 BC7 KTX2, 0 failed, 0 unmatched; 189 s with 6 threads |
+| pack | 389 entries, 135,198,125 B, SHA-256 `941dd706aa9ec5fe2a44b60b708a46918a4663318860ebb34e4508aeaa6eee23` |
+| alpha against the HRT file | texels off by more than 16: 0.34 %, by more than 48: 0.010 % (the BC7 encode); mean per file at most 1.43 of 255 |
+| the HUD's alpha check | 382 pass; `ui_bgr45`, `ui_bgr47`, `ui_bgr83`, `ui_bgr85`, `ui_bgr87` differ from the shipped alpha in HRT's own files (81-89 % of texels) and draw as shipped |
+
+**The alpha rules.** A `ui_` stem takes none of the converter's cut-out rules:
+no cut-out mask, no black-sheet 1-bit mask, no edge bleed, no sheet
+cap. The UI blends its alpha. The black-sheet test matches 359 of the 387 files (soft black
+shadows round the frames), so the older converter would have cut them to 1 bit.
+
+**With the placed HD pack.** The overlay replaces 387 of its 650 `ui_` sheets, among them 164 of
+the 168 whose alpha that pack has wrong. Measured through the install's own archives with both
+mounted: 641 of the 650 sheets draw in HD; the 9 that draw as shipped are the five above and
+`ui_btn_alpha_actionspell`, `_l5`, `_l6` and `ui_oth1` (not in HRT; wrong in the placed pack).
+Five more sheets the HRT set lacks keep the placed pack's 1-bit edges and pass the check
+(`ui_bgr58`, `ui_bgr59`, `ui_bgr60`, `ui_bgr131`, `ui_mainmenu0_l8`).
+
+**What looks different.** The pictures are the set's own. Its stone resource icon, for one, is a
+white lattice with black outlines where the shipped icon is a solid crystal.
+
+**Installing.** One file beside `hrt-x2.ofpak`; it needs OpenForce 0.2.0 or newer and
+`[Graphic] TextureLevel = 2`:
+
+```powershell
+Copy-Item hrt-x2-ui.ofpak "<OpenForce>\patches\hrt-x2-ui.ofpak"
+```
+
+It shares no texture with `hrt-x2.ofpak`, so their order in `patches/` does not matter. Delete the
+file to uninstall. No setup stage has to run.
+
+**Reproducing** (8, with these differences): copy every `texture/ui_*.dds` of the x2 set into a flat
+folder; `assets.convert` with `pack_source` = that folder, `install_textures:false`, `hd:false`;
+set `upscale = "hrt"`, `upscale_settings = "hrt-x2"` and the note in the record and write
+`hrt-pack.json` (`set = "x2-ui"`); `pack.folder` with `as = "textures_hd"`. Use a converter of
+OpenForce 0.2.0 or newer.
+
+## 10. The ground pack
+
+`hrt-x2-ground.ofpak` holds the set's ground files alone and is dropped into `patches/` beside
+`hrt-x2.ofpak` (or `hrt-x4.ofpak`); the two share no entry. It is build output (game data), never
+committed.
+
+**Which landscape art.** HRT 1.1.1 ships 241 `texture/landscape_island_*.dds`: its own 4x upscales of
+the shipped art, 1024 px, DXT1 base maps and DXT5 `...d` maps (its readme: "upscaled landscape
+textures ... x4"). The `products/HRT x2` and `x4` folders of 2026-11-28 are **not** that: 95 of the
+`...d` maps are the optional "HD Textures - Terrain" set by Korahan (2048 px, other art; they were
+copied over the main folder, which is also why `Optional/` was gone) and one stray
+`landscape_island_035_lavarockn` is no install texture. Screenshots of the original with HRT show the
+1.1.1 art. Two packs were made:
+
+| pack | source | files | sides | archive bytes | SHA-256 |
+|---|---|---|---|---|---|
+| `hrt-x2-ground.ofpak` (default) | the 1.1.1 archive | 241 | base and `...d` 1024 | 262,820,047 | c089f15d9c50957dd712e82e808db90f8ba230a5de33ff49c266117d4f3e8fb8 |
+| `hrt-x2-ground-korahan.ofpak` | `products/HRT x2` as it is | 241 | base 1024, 95 `...d` 2048, the rest 1024 | 630,988,639 | 6b96ac63eedf3d6704d3a2979cc95749fb2e452a5f36c435cb719375cb44fcb4 |
+
+Not in either: `landscape_island_transparency` (the set has none).
+
+1. Stage every `texture/landscape_island_*.dds` as a flat folder.
+2. Convert it as in section 3 (`assets.convert`, `pack_source`). A ground stem
+   (`curated_textures::is_ground_stem`) keeps its size, its pixels and its alpha (the blend strip): no
+   cut-out mask, no edge bleed, no black-sheet rule, a plain mip chain to 4x4, BC7 sRGB, zstd 3.
+3. Stamp each entry `upscale = "hrt"`, `upscale_settings = "hrt-x2"`, then **rename the record** to
+   `textures_hd/hrt-ground-manifest.json` and add `hrt-ground-pack.json`: a `textures_hd/manifest.json`
+   in a patch pack would hide the base packs' own.
+4. `pack.folder` (`as` = `textures_hd`).

@@ -707,7 +707,16 @@ impl<'a> Driver<'a> {
                     step.line, on
                 ));
             }
+            Op::HourRun(hour) => {
+                // The game's own day reaches the renderer again, from `hour` on.
+                sf_render::live_window::follow_game_day(true);
+                crate::scenario::set_sun_run(Some(*hour));
+                self.notes
+                    .push(format!("line {}: hour {hour}, running", step.line));
+            }
             Op::Hour(hour) => {
+                sf_render::live_window::follow_game_day(false);
+                crate::scenario::set_sun_run(None);
                 sf_render::live_window::set_day_override(*hour);
                 self.notes.push(format!(
                     "line {}: hour {}",

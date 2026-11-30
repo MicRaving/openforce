@@ -37,6 +37,14 @@ pub fn day_fraction(tick: u64, fixed: Option<FixedTime>) -> u16 {
     ((raw / DAY_TICKS) & 0xFFFF) as u16
 }
 
+/// The day as a fraction `0..1` between two ticks, for the drawn picture alone (ours,
+/// RENDER-01-71): `alpha` is how far the frame stands into the next tick. The sim reads
+/// [`day_fraction`].
+pub fn day_fraction_between(tick: u64, alpha: f32) -> f32 {
+    let into = ((tick + DAY_OFFSET) % DAY_TICKS) as f64 + f64::from(alpha.clamp(0.0, 1.0));
+    ((into / DAY_TICKS as f64).fract()) as f32
+}
+
 /// Seconds since midnight, as `TimeOfDay` compares them.
 pub fn seconds_of_day(tick: u64, fixed: Option<FixedTime>) -> f32 {
     f32::from(day_fraction(tick, fixed)) * (1.0 / 65_536.0) * DAY_SECONDS
@@ -136,6 +144,19 @@ mod tests {
         assert!((h(7_200) - 19.0).abs() < 0.01);
         // midnight
         assert_eq!(day_fraction(DAY_TICKS - DAY_OFFSET, None), 0);
+    }
+
+    #[test]
+    fn the_drawn_day_runs_between_the_ticks() {
+        let tick = 1_000;
+        let at = |alpha| day_fraction_between(tick, alpha);
+        // The tick's own fraction at its start (the sim's, to its 16 bits), the next at its end.
+        let sim = f32::from(day_fraction(tick, None)) / 65_536.0;
+        assert!((at(0.0) - sim).abs() < 2.0 / 65_536.0, "{} {sim}", at(0.0));
+        assert!((at(1.0) - day_fraction_between(tick + 1, 0.0)).abs() < 1e-6);
+        assert!(at(0.0) < at(0.5) && at(0.5) < at(1.0));
+        // Midnight wraps to 0.
+        assert!(day_fraction_between(DAY_TICKS - DAY_OFFSET, 0.0) < 1e-6);
     }
 
     #[test]

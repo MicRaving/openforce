@@ -1,0 +1,70 @@
+# uifix26 item 2 (UI-01-301): every menu screen shows the game's cursor
+# (`ui_cursor_pointer_enabled`, what the engine's cursor manager sets, 0x0093B0F0). Before: no
+# menu frame carried one (the system arrow). A scenario run composes it into the frame (the
+# software path); `menu.cursor` says the screen has it, the captures show it at the pointer.
+set covers ui
+set window 1280 720
+set intro on
+set timeout 900
+
+wait_until phase == MainMenu within 90s
+move frac 0.30 0.40
+wait 10f
+expect menu.cursor == true
+capture 01_main_menu
+
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 35s
+move frac 0.55 0.50
+wait 10f
+expect menu.cursor == true
+capture 02_pre_game
+click button NewCharacter
+wait_until phase == CharCreate within 20s
+move frac 0.25 0.35
+wait 10f
+expect menu.cursor == true
+capture 03_creation
+click button Back
+wait_until phase == PreGame within 35s
+click button Back
+wait_until phase == MainMenu within 10s
+
+key f10
+wait_until phase == SaveLoad within 20s
+move frac 0.45 0.45
+wait 10f
+expect menu.cursor == true
+capture 04_load
+key escape
+wait_until phase == MainMenu within 10s
+
+click button Options
+wait_until phase == Options within 10s
+move frac 0.60 0.30
+wait 10f
+expect menu.cursor == true
+capture 05_options
+key escape
+wait_until phase == MainMenu within 10s
+
+click button Credits
+wait_until phase == Video within 20s
+wait_until video.shown >= 40 within 900s
+move frac 0.70 0.60
+wait 10f
+expect menu.cursor == true
+capture 06_credits
+key space
+wait_until phase == MainMenu within 20s
+
+click button FreeGame
+wait_until phase == PreGame within 30s
+wait_until saveload.count >= 1 within 60s
+click button PredefinedCharacter
+wait_until phase == FreeGame within 60s
+wait 1s
+move frac 0.55 0.45
+wait 10f
+expect menu.cursor == true
+capture 07_free_game

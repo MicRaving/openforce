@@ -220,8 +220,8 @@ fn below_reflection_plane(world: vec3<f32>) -> bool {
     return frame.reflection.y > 0.5 && world.y < frame.reflection.x - 0.02 - skirt;
 }
 
-@group(2) @binding(0) var shadow_map: texture_2d<f32>;
-@group(2) @binding(1) var shadow_sampler: sampler;
+@group(2) @binding(0) var shadow_map: texture_depth_2d;
+@group(2) @binding(1) var shadow_sampler: sampler_comparison;
 // The sky cube (RENDER-01-11/14): the dome, the cloud layer and the horizon fog seen from the
 // world's centre, linear colour, redrawn as the sky changes.
 @group(2) @binding(2) var sky_cube: texture_cube<f32>;
@@ -771,17 +771,14 @@ fn rain_ripples(xz: vec2<f32>, t: f32, rain: f32, layers: u32) -> vec2<f32> {
     return slope * 0.35;
 }
 
-// One shadow-map tap: is the surface at `z` nearer to the sun than the map's blurred depth there?
-// The engine's map is a colour map the four blur passes have already softened (RENDER-01-07); the
-// receiver compares its depth against that value, not a hardware comparison tap.
+// One shadow-map tap: the share of the four texels round `uv` that leave the surface at `z`
+// lit (the hardware's bilinear comparison; the original's colour map is read bilinearly).
 fn shadow_map_lit(uv: vec2<f32>, z: f32) -> f32 {
-    let depth = textureSampleLevel(shadow_map, shadow_sampler, uv, 0.0).r;
-    return select(0.0, 1.0, z - SHADOW_BIAS <= depth);
+    return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, z - SHADOW_BIAS);
 }
 
-// How much of the sun reaches a point: 1 outside the shadow map, else the map's own depth at the
-// point (the engine reads `saturate(shadowmap.ShadowFactor * light.a)`), weakened by the shadow
-// strength.
+// How much of the sun reaches a point: 1 outside the shadow map, else a 3x3 filtered compare,
+// weakened by the shadow strength.
 fn sun_visibility(light_pos: vec4<f32>) -> f32 {
     if (frame.sun_dir.w < 0.5) {
         return 1.0;
@@ -791,17 +788,23 @@ fn sun_visibility(light_pos: vec4<f32>) -> f32 {
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z >= 1.0) {
         return 1.0;
     }
-    let lit = shadow_map_lit(uv, ndc.z);
-    return 1.0 - clamp((1.0 - lit) * frame.terrain2.z * SHADOW_GAIN, 0.0, 1.0);
+    let texel = frame.terrain.w;
+    var lit = 0.0;
+    for (var dy = -1; dy <= 1; dy = dy + 1) {
+        for (var dx = -1; dx <= 1; dx = dx + 1) {
+            lit = lit + shadow_map_lit(uv + vec2<f32>(f32(dx), f32(dy)) * texel, ndc.z);
+        }
+    }
+    return 1.0 - clamp((1.0 - lit / 9.0) * frame.terrain2.z * SHADOW_GAIN, 0.0, 1.0);
 }
 
 // The ground's share of a cast shadow (RENDER-02-11, H2): how much of a ground point the casters
 // cover, 0 lit .. 1 covered, read with the engine's soft receiver. The original's colour shadow
 // map (ShadowType 2, the stock path) is a 1024 map over the box `focus distance + 7` either side
-// (0x007E6000), blurred once and read by the terrain with 16 taps about 2.4 of its texels wide
-// (`graphics_tweaks.cpp`, RENDER-07 item 4): a soft smudge, not a crisp edge. Ours reads our map
-// with 16 taps on two rings whose radius is that blur in world units, carried to the shadow
-// map's uv by the frame (`reflection.w`). No strength here: the terrain's own rule weighs it.
+// (0x007E6000); its receivers average 16 taps at fixed offsets round the point
+// (RENDER-01-70). Ours takes the same 16 offsets in the original map's texels, carried to our
+// map's uv by the frame (`reflection.w` = one such texel). No strength here: the terrain's own
+// rule weighs it.
 /*@GROUND_SHADOW@*/
 
 fn ground_shadow_cover(light_pos: vec4<f32>) -> f32 {
@@ -813,10 +816,10 @@ fn ground_shadow_cover(light_pos: vec4<f32>) -> f32 {
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || ndc.z >= 1.0) {
         return 0.0;
     }
-    let radius = max(frame.reflection.w, frame.terrain.w);
+    let texel = frame.reflection.w;
     var lit = 0.0;
     for (var k: u32 = 0u; k < taps; k = k + 1u) {
-        let o = GROUND_SHADOW_TAPS[k] * radius;
+        let o = GROUND_SHADOW_TAPS[k] * texel;
         lit = lit + shadow_map_lit(uv + o, ndc.z);
     }
     return 1.0 - lit / f32(taps);
@@ -1435,6 +1438,40 @@ const LIGHTMAP_SHADOW_SHARE: f32 = 0.65;
 // odd grid vertex) the first layer record and the layer count; the records, two texels each.
 @group(1) @binding(8) var overlay_index: texture_2d<u32>;
 @group(1) @binding(9) var overlay_records: texture_2d<u32>;
+// Where each ground layer is in the two arrays (`ground_array::table`, 16 a row): the base slice,
+// the second stage's slice, and the first array level that is the layer's own in each (bit 7: the
+// layer's rows run bottom first, so its `v` is turned round).
+@group(1) @binding(10) var ground_table: texture_2d<u32>;
+
+// One tap of a ground layer: `stage` 0 is the base array, 1 the second stage's. A layer smaller
+// than its array keeps its footprint at its first own level: the ellipse's axes are lengthened to
+// that level's texel (the 1.1 keeps the sampler's rounding off the level above).
+fn ground_tap(stage: u32, tap: texture_2d_array<f32>, tap_sampler: sampler, at_uv: vec2<f32>, layer: i32, at_gx: vec2<f32>, at_gy: vec2<f32>) -> vec4<f32> {
+    let at = textureLoad(ground_table, vec2<i32>(layer & 15, layer >> 4u), 0);
+    let slice = i32(at[stage]);
+    let first = at[stage + 2u] & 127u;
+    let way = vec2<f32>(1.0, select(1.0, -1.0, at[stage + 2u] > 127u));
+    let uv = at_uv * way;
+    let gx = at_gx * way;
+    let gy = at_gy * way;
+    if (first == 0u) {
+        return textureSampleGrad(tap, tap_sampler, uv, slice, gx, gy);
+    }
+    let least = 1.1 * f32(1u << first) / f32(textureDimensions(tap).x);
+    let a = gx.x * gx.x + gy.x * gy.x;
+    let b = gx.x * gx.y + gy.x * gy.y;
+    let c = gx.y * gx.y + gy.y * gy.y;
+    let mid = 0.5 * (a + c);
+    let off = sqrt(max(0.25 * (a - c) * (a - c) + b * b, 0.0));
+    var axis = vec2<f32>(1.0, 0.0);
+    if (off > 0.0) {
+        let turn = 0.5 * atan2(b, 0.5 * (a - c));
+        axis = vec2<f32>(cos(turn), sin(turn));
+    }
+    let long = max(sqrt(mid + off), least);
+    let short = max(sqrt(max(mid - off, 0.0)), least);
+    return textureSampleGrad(tap, tap_sampler, uv, slice, axis * long, vec2<f32>(-axis.y, axis.x) * short);
+}
 
 // The overlay fan's ring around a block's centre, in the engine's order (0x008A52A0).
 const OVERLAY_RING = array<vec2<f32>, 8>(
@@ -1482,12 +1519,12 @@ fn ground_picture(layer: i32, d_layer: bool, f: GroundFrame) -> vec3<f32> {
     let base_only = !d_layer && f.detail_share <= 0.0;
     var top: vec3<f32>;
     if (det_only) {
-        top = textureSampleGrad(ground_second, ground_sampler, f.tuv, layer, f.gx * f.bias, f.gy * f.bias).rgb;
+        top = ground_tap(1u, ground_second, ground_sampler, f.tuv, layer, f.gx * f.bias, f.gy * f.bias).rgb;
     } else if (base_only) {
-        top = textureSampleGrad(ground, ground_sampler, f.tuv * f.reps, layer, f.gx * f.reps * f.bias, f.gy * f.reps * f.bias).rgb;
+        top = ground_tap(0u, ground, ground_sampler, f.tuv * f.reps, layer, f.gx * f.reps * f.bias, f.gy * f.reps * f.bias).rgb;
     } else {
-        let top_base = textureSampleGrad(ground, ground_sampler, f.tuv * f.reps, layer, f.gx * f.reps * f.bias, f.gy * f.reps * f.bias).rgb;
-        let top_det = textureSampleGrad(ground_second, ground_sampler, f.tuv, layer, f.gx * f.bias, f.gy * f.bias).rgb;
+        let top_base = ground_tap(0u, ground, ground_sampler, f.tuv * f.reps, layer, f.gx * f.reps * f.bias, f.gy * f.reps * f.bias).rgb;
+        let top_det = ground_tap(1u, ground_second, ground_sampler, f.tuv, layer, f.gx * f.bias, f.gy * f.bias).rgb;
         top = mix(top_base, top_det, f.detail_share);
     }
     var here = f.w_top * top;
@@ -1501,12 +1538,12 @@ fn ground_picture(layer: i32, d_layer: bool, f: GroundFrame) -> vec3<f32> {
         if (f.side_wx > 0.0) {
             var s: vec3<f32>;
             if (det_only) {
-                s = textureSampleGrad(ground_second, ground_sampler, uv_x, layer, gxx, gyx).rgb;
+                s = ground_tap(1u, ground_second, ground_sampler, uv_x, layer, gxx, gyx).rgb;
             } else if (base_only) {
-                s = textureSampleGrad(ground, ground_sampler, uv_x * f.reps, layer, gxx * f.reps, gyx * f.reps).rgb;
+                s = ground_tap(0u, ground, ground_sampler, uv_x * f.reps, layer, gxx * f.reps, gyx * f.reps).rgb;
             } else {
-                let b = textureSampleGrad(ground, ground_sampler, uv_x * f.reps, layer, gxx * f.reps, gyx * f.reps).rgb;
-                let d = textureSampleGrad(ground_second, ground_sampler, uv_x, layer, gxx, gyx).rgb;
+                let b = ground_tap(0u, ground, ground_sampler, uv_x * f.reps, layer, gxx * f.reps, gyx * f.reps).rgb;
+                let d = ground_tap(1u, ground_second, ground_sampler, uv_x, layer, gxx, gyx).rgb;
                 s = mix(b, d, f.detail_share);
             }
             here = here + f.side_wx * s;
@@ -1514,12 +1551,12 @@ fn ground_picture(layer: i32, d_layer: bool, f: GroundFrame) -> vec3<f32> {
         if (f.side_wz > 0.0) {
             var s: vec3<f32>;
             if (det_only) {
-                s = textureSampleGrad(ground_second, ground_sampler, uv_z, layer, gxz, gyz).rgb;
+                s = ground_tap(1u, ground_second, ground_sampler, uv_z, layer, gxz, gyz).rgb;
             } else if (base_only) {
-                s = textureSampleGrad(ground, ground_sampler, uv_z * f.reps, layer, gxz * f.reps, gyz * f.reps).rgb;
+                s = ground_tap(0u, ground, ground_sampler, uv_z * f.reps, layer, gxz * f.reps, gyz * f.reps).rgb;
             } else {
-                let b = textureSampleGrad(ground, ground_sampler, uv_z * f.reps, layer, gxz * f.reps, gyz * f.reps).rgb;
-                let d = textureSampleGrad(ground_second, ground_sampler, uv_z, layer, gxz, gyz).rgb;
+                let b = ground_tap(0u, ground, ground_sampler, uv_z * f.reps, layer, gxz * f.reps, gyz * f.reps).rgb;
+                let d = ground_tap(1u, ground_second, ground_sampler, uv_z, layer, gxz, gyz).rgb;
                 s = mix(b, d, f.detail_share);
             }
             here = here + f.side_wz * s;
@@ -1592,7 +1629,7 @@ fn overlay_ground(cell: vec2<f32>, cgx: vec2<f32>, cgy: vec2<f32>, f: GroundFram
             let suv = uc * wc + ua * wa + ub * wb;
             let sgx = (ua - uc) * dwa_x + (ub - uc) * dwb_x;
             let sgy = (ua - uc) * dwa_y + (ub - uc) * dwb_y;
-            alpha = textureSampleGrad(ground_second, ground_sampler, suv, layer, sgx * f.bias, sgy * f.bias).a;
+            alpha = ground_tap(1u, ground_second, ground_sampler, suv, layer, sgx * f.bias, sgy * f.bias).a;
         } else {
             alpha = overlay_alpha(t0, 0u) * wc + overlay_alpha(t0, va) * wa + overlay_alpha(t0, vb) * wb;
         }
@@ -1842,10 +1879,10 @@ fn fs_terrain(in: VsOut) -> @location(0) vec4<f32> {
         let cells_y = length(gy) * frame.terrain.y;
         let sgx = vec2<f32>(STRIP_WIDTH * cells_x, gx.x + gx.y);
         let sgy = vec2<f32>(STRIP_WIDTH * cells_y, gy.x + gy.y);
-        let strip = textureSampleGrad(ground_second, ground_sampler, suv, i32(layers[over]), sgx, sgy).a;
+        let strip = ground_tap(1u, ground_second, ground_sampler, suv, i32(layers[over]), sgx, sgy).a;
         // A ground whose `...D` map carries no strip (alpha 1 at the strip's clear end) keeps
         // the cross-fade.
-        let clear_end = textureSampleGrad(ground_second, ground_sampler, vec2<f32>(STRIP_START + STRIP_WIDTH * 0.95, along), i32(layers[over]), sgx, sgy).a;
+        let clear_end = ground_tap(1u, ground_second, ground_sampler, vec2<f32>(STRIP_START + STRIP_WIDTH * 0.95, along), i32(layers[over]), sgx, sgy).a;
         let has_strip = 1.0 - smoothstep(0.3, 0.6, clear_end);
         // Inside a tile (border 0) the pair keeps the tile's own lerp `t`; across a border the
         // over ground's strip cuts it. (Round 46 replaced this with `mix(t, border * has_strip
@@ -1913,7 +1950,7 @@ fn fs_terrain(in: VsOut) -> @location(0) vec4<f32> {
         let u_d = select(STRIP_EDGE + (1.0 - STRIP_EDGE) * (1.0 - 2.0 * t_d), STRIP_EDGE * (2.0 - 2.0 * t_d), t_d >= 0.5);
         let duv = vec2<f32>(STRIP_START + STRIP_WIDTH * clamp(u_d, 0.0, 1.0), along);
         if (d_best > 0.0 && d_share > 0.0) {
-            let strip_a = textureSampleGrad(ground_second, ground_sampler, duv, i32(layers[d_idx]), sgx, sgy).a;
+            let strip_a = ground_tap(1u, ground_second, ground_sampler, duv, i32(layers[d_idx]), sgx, sgy).a;
             let cut = mix(1.0, strip_a, d_share);
             weights[d_idx] = weights[d_idx] * cut;
             layers[count] = under_layer;
@@ -2386,32 +2423,38 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// The engine's ground-shadow receiver taps, on two rings: the inner ring the first eight,
-/// the outer ring the rest (RENDER-07 item 4; the 16-tap list is the shipped look).
-const GROUND_TAPS_ALL: [[f32; 2]; 16] = [
-    [0.35, 0.0],
-    [0.0, 0.35],
-    [-0.35, 0.0],
-    [0.0, -0.35],
-    [0.25, 0.25],
-    [-0.25, 0.25],
-    [-0.25, -0.25],
-    [0.25, -0.25],
-    [0.92, 0.38],
-    [0.38, 0.92],
-    [-0.38, 0.92],
-    [-0.92, 0.38],
-    [-0.92, -0.38],
-    [-0.38, -0.92],
-    [0.38, -0.92],
-    [0.92, -0.38],
+/// The engine's ground-shadow receiver taps (RENDER-01-70), in texels of its 1024 shadow map:
+/// the 16 constant offsets `c10..c25` of the stock `ps_2_0` shadow receivers in
+/// `SpellForce.exe` (file offsets 0x7EADD8, 0x7EC608, 0x7ED7E0, 0x7F3FD8; the file values are uv
+/// offsets, here times 1024). Each tap weighs 1/16. Across a straight edge they go from 10 % to
+/// 90 % over about 3.4 texels.
+///
+/// Until shadow26 these were two rings of **radius** 3.4 texels - the edge's whole **width** used
+/// as the radius - which drew every edge 1.6 times too wide.
+pub const GROUND_TAPS_ALL: [[f32; 2]; 16] = [
+    [-0.709, -0.889],
+    [-2.403, 0.461],
+    [0.792, -2.091],
+    [-1.630, 1.925],
+    [-1.237, -1.227],
+    [-0.435, -0.937],
+    [-0.051, 0.108],
+    [-0.771, 1.760],
+    [-1.900, -0.004],
+    [1.167, -1.241],
+    [0.700, 0.280],
+    [0.181, 0.663],
+    [-1.483, 2.145],
+    [0.830, 0.431],
+    [0.555, 1.527],
+    [0.550, 2.424],
 ];
 
 /// The WGSL token [`terrain_source`] replaces with the ground-shadow receiver's taps.
 const GROUND_SHADOW_PLACEHOLDER: &str = "/*@GROUND_SHADOW@*/";
 
 /// How many ground-shadow taps the terrain reads: `OPENFORCE_GROUND_TAPS`, default 16 (the
-/// shipped look). 8 keeps only the inner ring — a small visual cost, a smaller terrain pass;
+/// shipped look). 8 keeps the first eight of them — a visual cost, a smaller terrain pass;
 /// the owner decides (perf2-r45's trade-off table).
 pub fn ground_taps() -> u32 {
     static TAPS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -2438,109 +2481,6 @@ fn ground_shadow_wgsl(taps: u32) -> String {
     )
 }
 
-/// The sun shadow map's blur (RENDER-01-65, 0x0088AFC0): four screen passes over the map with the
-/// texel offsets of the engine's world step and the weights 0.9375 (centre) / 0.0625 (side) — a
-/// separable blur. The step is not a fixed uv: it is the engine's world step over our sun box's
-/// width, a uniform the renderer writes each frame (`gpu::shadow_blur_step_uv`).
-///
-/// The blur pass's centre weight (RENDER-01-65, 0x0088AFC0).
-pub const SHADOW_BLUR_CENTRE: f32 = 0.9375;
-/// The blur pass's side weight (RENDER-01-65, 0x0088AFC0).
-pub const SHADOW_BLUR_SIDE: f32 = 0.0625;
-/// How many screen passes the blur runs: one per sign and axis (0x0088AFC0's four).
-pub const SHADOW_BLUR_PASSES: u32 = 4;
-
-/// The full-screen vertex stage the blur passes share: one triangle, its uv in the depth map's
-/// frame (`0..1`, y down).
-const SHADOW_BLUR_VERTEX: &str = r#"
-struct BlurOut {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-}
-
-@vertex
-fn vs_blur(@builtin(vertex_index) i: u32) -> BlurOut {
-    var corners = array<vec2<f32>, 3>(
-        vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-    let xy = corners[i];
-    var out: BlurOut;
-    out.clip = vec4<f32>(xy, 0.0, 1.0);
-    out.uv = vec2<f32>(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
-    return out;
-}
-"#;
-
-/// The first blur pass: the depth map itself, read texel by texel (a depth texture takes no
-/// filtering sampler), one step of the frame's uv step along x.
-pub fn shadow_blur_depth_source() -> String {
-    format!(
-        r#"{SHADOW_BLUR_VERTEX}
-const BLUR_CENTRE: f32 = {};
-const BLUR_SIDE: f32 = {};
-
-@group(0) @binding(0) var depth_source: texture_depth_2d;
-// x: the pass's uv step (the engine's world step over our box's width, `gpu::shadow_blur_step_uv`).
-@group(0) @binding(2) var<uniform> blur: vec4<f32>;
-
-fn read_depth(uv: vec2<f32>, dx: f32, dy: f32) -> f32 {{
-    let size = vec2<f32>(textureDimensions(depth_source));
-    let at = vec2<i32>(floor(uv * size + vec2<f32>(dx, dy) * size));
-    let last = vec2<i32>(size) - vec2<i32>(1);
-    return textureLoad(depth_source, clamp(at, vec2<i32>(0), last), 0);
-}}
-
-@fragment
-fn fs_depth_x(in: BlurOut) -> @location(0) vec4<f32> {{
-    let centre = read_depth(in.uv, 0.0, 0.0);
-    let side = read_depth(in.uv, blur.x, 0.0);
-    return vec4<f32>(BLUR_CENTRE * centre + BLUR_SIDE * side, 0.0, 0.0, 1.0);
-}}
-"#,
-        wgsl_f32(SHADOW_BLUR_CENTRE),
-        wgsl_f32(SHADOW_BLUR_SIDE),
-    )
-}
-
-/// The blur's remaining three passes: a float map read with a nearest sampler, at -x and ±y of the
-/// frame's step.
-pub fn shadow_blur_source() -> String {
-    format!(
-        r#"{SHADOW_BLUR_VERTEX}
-const BLUR_CENTRE: f32 = {};
-const BLUR_SIDE: f32 = {};
-
-@group(0) @binding(0) var blur_source: texture_2d<f32>;
-@group(0) @binding(1) var blur_sampler: sampler;
-// x: the pass's uv step (the engine's world step over our box's width, `gpu::shadow_blur_step_uv`).
-@group(0) @binding(2) var<uniform> blur: vec4<f32>;
-
-fn read_blur(uv: vec2<f32>, dx: f32, dy: f32) -> f32 {{
-    let centre = textureSampleLevel(blur_source, blur_sampler, uv, 0.0).r;
-    let side = textureSampleLevel(blur_source, blur_sampler, uv + vec2<f32>(dx, dy) * blur.x, 0.0).r;
-    return BLUR_CENTRE * centre + BLUR_SIDE * side;
-}}
-
-@fragment
-fn fs_x_neg(in: BlurOut) -> @location(0) vec4<f32> {{
-    return vec4<f32>(read_blur(in.uv, -1.0, 0.0), 0.0, 0.0, 1.0);
-}}
-
-@fragment
-fn fs_y_pos(in: BlurOut) -> @location(0) vec4<f32> {{
-    return vec4<f32>(read_blur(in.uv, 0.0, 1.0), 0.0, 0.0, 1.0);
-}}
-
-@fragment
-fn fs_y_neg(in: BlurOut) -> @location(0) vec4<f32> {{
-    return vec4<f32>(read_blur(in.uv, 0.0, -1.0), 0.0, 0.0, 1.0);
-}}
-"#,
-        wgsl_f32(SHADOW_BLUR_CENTRE),
-        wgsl_f32(SHADOW_BLUR_SIDE),
-    )
-}
-
-/// The object, figure and shadow-pass module.
 /// The map's wind field alone (RENDER-04, [`COMMON_WGSL`]'s `wind_gust_at` and its hash): the
 /// precipitation pass prepends it, so the rain's slant gusts with the same field the crowns,
 /// the grass and the water sway with (round 48). Empty if the section's markers moved (the
@@ -2554,6 +2494,7 @@ pub fn wind_field_wgsl() -> &'static str {
     }
 }
 
+/// The object, figure and shadow-pass module.
 pub fn object_source() -> String {
     object_source_with(
         sf_config::f32(sf_config::render::TONE_SATURATION),
@@ -2725,14 +2666,14 @@ mod tests {
             "the default is 16 taps"
         );
         assert!(
-            src.contains("vec2<f32>(0.92, 0.38)"),
+            src.contains("vec2<f32>(0.55, 2.424)"),
             "the outer ring is present at 16"
         );
         let eight = ground_shadow_wgsl(8);
         assert!(eight.contains("const taps: u32 = 8u;"));
         assert!(eight.contains("array<vec2<f32>, 8>"));
         assert!(
-            !eight.contains("vec2<f32>(0.92, 0.38)"),
+            !eight.contains("vec2<f32>(0.55, 2.424)"),
             "8 taps keep only the inner ring"
         );
         assert!(!eight.contains("array<vec2<f32>, 16>"));
@@ -2826,52 +2767,6 @@ mod tests {
             .lines()
             .any(|l| l.contains("suv,") && l.contains(".rgb")));
         assert!(src.contains("suv, layer, sgx * f.bias, sgy * f.bias).a"));
-    }
-
-    /// Round 25 (lane light25, RENDER-01-65; round 25b, owner 11-29): the sun's map is blurred by the
-    /// engine's four screen passes with the weights 0.9375 / 0.0625, and the receivers compare
-    /// against that map instead of running a 3x3 comparison tap list of their own. The pass offset is
-    /// the frame's world-size step (the engine's box width / 2048 over our box's width), a uniform —
-    /// not a fixed uv.
-    #[test]
-    fn the_shadow_map_is_blurred_like_the_engines_four_passes() {
-        assert_eq!(SHADOW_BLUR_PASSES, 4, "the engine runs four passes");
-        assert!((SHADOW_BLUR_CENTRE + SHADOW_BLUR_SIDE - 1.0).abs() < 1e-9);
-        assert_eq!(SHADOW_BLUR_CENTRE + SHADOW_BLUR_SIDE, 1.0);
-        let depth = shadow_blur_depth_source();
-        let float = shadow_blur_source();
-        // Held in variables so no comparison line carries a name literal.
-        let step_uniform = "@group(0) @binding(2) var<uniform> blur: vec4<f32>;";
-        let step_const = "const BLUR_STEP";
-        for src in [&depth, &float] {
-            assert!(
-                src.contains(step_uniform),
-                "the pass step is the frame's uniform: {src}"
-            );
-            assert!(
-                !src.contains(step_const),
-                "the step is no longer a WGSL constant: {src}"
-            );
-            assert!(src.contains("const BLUR_CENTRE: f32 = 0.9375;"), "{src}");
-            assert!(src.contains("const BLUR_SIDE: f32 = 0.0625;"), "{src}");
-            assert!(src.contains("fn vs_blur"), "the full-screen vertex stage");
-        }
-        assert!(depth.contains("fn fs_depth_x"), "first pass");
-        assert!(depth.contains("read_depth(in.uv, blur.x, 0.0)"), "the step");
-        assert!(depth.contains("textureLoad(depth_source"), "texel load");
-        assert!(float.contains("fn fs_x_neg"), "the second pass");
-        assert!(float.contains("fn fs_y_pos"), "the third pass");
-        assert!(float.contains("fn fs_y_neg"), "the fourth pass");
-        assert!(
-            float.contains("vec2<f32>(dx, dy) * blur.x"),
-            "the three float passes read the same step"
-        );
-        // The receivers read the blurred map, not a comparison tap.
-        let common = common_source();
-        assert!(common.contains("@group(2) @binding(0) var shadow_map: texture_2d<f32>;"));
-        assert!(common.contains("shadow_map_lit(uv, ndc.z)"), "objects");
-        assert!(common.contains("shadow_map_lit(uv + o, ndc.z)"), "ground");
-        assert!(!common.contains("textureSampleCompareLevel"), "3x3 retired");
     }
 
     /// Round 47 (lane tone-r47, RENDER-02): the tone pull and the shadow lift are in force on

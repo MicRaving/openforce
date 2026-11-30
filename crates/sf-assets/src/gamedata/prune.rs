@@ -28,10 +28,9 @@
 //!   without it, the bitmaps of every `mesh/*.msb`/`.msh` stay. `Art::decoded_texture` also
 //!   falls back to a stem's shipped mip levels (`<stem>_l<n>`), so a material named
 //!   `playerdecal` keeps `texture/playerdecal_l7.tga`.
-//! * `texture/terrain/*` - the ground tier probes a level's **name**, and two readers open the
-//!   bytes of the level that exists: the shipped tier (`Art::terrain_texture_in_tier` with
-//!   `hd == false`, `crates/sf-render/src/live.rs`, `terrain_image`) and the minimap's ground
-//!   colours (`decoded_texture_at`). Kept whole; there is no name-only entry.
+//! * `texture/terrain/*` - the ground tier probes a level's **name** (`Art::ground_file` also asks
+//!   which mount serves it), and the minimap's ground colours and a ground without a `.dds` open
+//!   the bytes of the level that exists. Kept whole; there is no name-only entry.
 //! * every `.wav` (the audio converter writes nothing for a WAV, `audio_convert.rs`) and every
 //!   `.mp3` without an `.opus` twin (stereo non-music tracks, `dummy`, `s0`/`s1`). A speech clip
 //!   with a twin goes like any other MP3: the face lip-sync reads the clip's `.opus` twin when the
@@ -86,7 +85,7 @@ pub const DIRECT_TEXTURE_CLASSES: [(&str, &str); 7] = [
     ),
     (
         "texture/landscape_",
-        "the minimap averages landscape_island_*.dds directly (ingame/minimap.rs)",
+        "the ground is drawn from landscape_island_*.dds (Art::ground_file) and the minimap averages it",
     ),
 ];
 

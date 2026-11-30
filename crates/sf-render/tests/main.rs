@@ -77,12 +77,16 @@ mod fonts_languages;
 mod glare_corpus;
 #[path = "gpu_skinning.rs"]
 mod gpu_skinning;
+#[path = "ground_files.rs"]
+mod ground_files;
 #[path = "lake_kinds_corpus.rs"]
 mod lake_kinds_corpus;
 #[path = "live_corpus.rs"]
 mod live_corpus;
 #[path = "metal_corpus.rs"]
 mod metal_corpus;
+#[path = "no_driver_validation.rs"]
+mod no_driver_validation;
 #[path = "ragdoll.rs"]
 mod ragdoll;
 #[path = "review.rs"]
@@ -93,6 +97,8 @@ mod scale_corpus;
 mod scene;
 #[path = "scene_effects.rs"]
 mod scene_effects;
+#[path = "shadow_edge.rs"]
+mod shadow_edge;
 #[path = "skinning.rs"]
 mod skinning;
 #[path = "spline_cadence.rs"]

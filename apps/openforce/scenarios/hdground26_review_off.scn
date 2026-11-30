@@ -1,0 +1,53 @@
+# hdground26_review_off (lane hdground26; MAP-01-22): the owner's live look at the ground
+# with the HD textures off (the shipped texture/landscape_island_*.dds), on the spot of ground_bugs2.png (Greyfell, the bindstone
+# plateau's west corner). Borderless, not paused, 25 s each: the owner's framing; the paved slope;
+# the repeats from above; the standard view; the third person. Then the window is yours.
+#   $env:OPENFORCE_GAMEDATA="<game folder with patches/hrt-x2-ground.ofpak>"; $env:OPENFORCE_LIGHTING="new"; <build> run --scenario apps/openforce/scenarios/hdground26_review_off.scn --realtime
+# No captures: this file is for watching, not for comparing pixels.
+set retired live review: needs an HD pack, which the fixtures do not carry
+set hdtextures off
+set covers render
+set map map/campaign/000_Greyfell.map
+set windowmode borderless
+set window 1280 720
+set wallclock on
+set autostart on
+set speed 1
+set timeout 1200s
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 8
+wait_until cutscene == false within 400s
+speed 1
+wait 3s
+setup peace
+weather clear
+hour 11
+wait 3s
+setup select_hero
+setup hero_at 386 236
+setup follow on
+wait 3s
+print render.ground.arrays
+
+# 1. The owner's framing.
+view 541.5,58,322,542.5,54,332
+wait 25s
+# 2. The paved slope.
+view 541,57,327,546,55,334
+wait 25s
+# 3. The repeats from above.
+view 541,78,326,541,54,333
+wait 25s
+# 4. The standard view, then the third person.
+view off
+pan_to hero
+wait 25s
+wheel 4
+wait 1s
+wheel 4
+wait 1s
+wheel 6
+wait 25s
+handover

@@ -238,9 +238,15 @@ struct FluidState {
     plan: Plan,
 }
 
-/// A cached water render bind group and the key it was built for: the scene colour's size and
-/// whether the planar reflection is bound (ours, RENDER-01-23).
-type RenderGroupKey = (u32, u32, bool);
+/// What the water's cached bind group was built from: the frame copy's size, the mirror
+/// target's own size (`None` without a mirror this frame). The mirror target is rebuilt when its
+/// size changes at an unchanged frame size (the `Graphic.Reflections` level in the options), so
+/// a key of the frame size alone kept the water sampling the old, frozen picture.
+type RenderGroupKey = ((u32, u32), Option<(u32, u32)>);
+
+fn render_group_key(frame: Option<(u32, u32)>, mirror: Option<(u32, u32)>) -> RenderGroupKey {
+    (frame.unwrap_or((0, 0)), mirror)
+}
 
 /// The depth-resolve pass: the multisampled opaque depth read back as one linear eye distance per
 /// pixel, for the water's soft shoreline (ours, RENDER-01-23).
@@ -1503,13 +1509,7 @@ impl FluidGpu {
         reflection_size: Option<(u32, u32)>,
         scene_depth: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
-        let colour_size = scene_colour.map_or((0, 0), |s| s.1);
-        let key_size = if colour_size != (0, 0) {
-            colour_size
-        } else {
-            reflection_size.unwrap_or((0, 0))
-        };
-        let key = (key_size.0, key_size.1, reflection.is_some());
+        let key = render_group_key(scene_colour.map(|s| s.1), reflection.and(reflection_size));
         let mut cached = self
             .render_group
             .lock()
@@ -1638,6 +1638,17 @@ mod tests {
         // The flat ray: reflect(-v, up) = (-v.x, v.y, -v.z).
         let f = [-v[0], v[1], -v[2]];
         ((r[0] - f[0]).powi(2) + (r[1] - f[1]).powi(2) + (r[2] - f[2]).powi(2)).sqrt()
+    }
+
+    /// The mirror target can change size at an unchanged frame size (the options' reflection
+    /// level), and the water's bind group must then be rebuilt, or it samples the old picture.
+    #[test]
+    fn the_water_rebinds_when_the_mirror_target_changes() {
+        let frame = Some((3840, 2160));
+        let full = render_group_key(frame, Some((4416, 2484)));
+        assert_ne!(full, render_group_key(frame, Some((2208, 1242))));
+        assert_ne!(full, render_group_key(frame, None));
+        assert_eq!(full, render_group_key(frame, Some((4416, 2484))));
     }
 
     /// PERF-01-WATER-16: the lookup's carry is at most `2 sin(atan(|s|))` for every eye direction

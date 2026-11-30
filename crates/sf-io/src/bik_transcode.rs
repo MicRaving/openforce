@@ -2136,7 +2136,11 @@ mod tests {
         std::fs::write(dir.join("stderr.txt"), &log).unwrap();
         std::fs::write(dir.join("progress.txt"), "out_time_us=6000000\n").unwrap();
 
+        #[cfg(windows)]
         let mut command = shell("type stderr.txt 1>&2 & type progress.txt");
+        // `sh`'s `type` names a command; it does not print a file.
+        #[cfg(not(windows))]
+        let mut command = shell("cat stderr.txt 1>&2; cat progress.txt");
         command.current_dir(&dir);
         let driver = Transcoder::with_program("fake-ffmpeg")
             .with_timeout(Duration::from_secs(120))

@@ -45,11 +45,21 @@ fn a_dual_stack_listener_takes_a_v4_and_a_v6_joiner_on_one_port() {
         eprintln!("skipped: this machine has no IPv6");
         return;
     }
-    assert!(
-        host.local_addrs().iter().any(SocketAddr::is_ipv4),
-        "an IPv4 listener shares the port: {:?}",
-        host.local_addrs()
-    );
+    if cfg!(target_os = "linux") {
+        // Linux's `[::]` socket takes IPv4 too (`bindv6only = 0`), so the second bind is
+        // refused (`UdpLink::listen`); the IPv4 join below proves that family.
+        assert!(
+            matches!(host.local_addrs(), [only] if only.is_ipv6()),
+            "one dual-stack socket serves both families: {:?}",
+            host.local_addrs()
+        );
+    } else {
+        assert!(
+            host.local_addrs().iter().any(SocketAddr::is_ipv4),
+            "an IPv4 listener shares the port: {:?}",
+            host.local_addrs()
+        );
+    }
     let mut state = two_open_seats();
     state.auto_start = false;
     let v4_target = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);

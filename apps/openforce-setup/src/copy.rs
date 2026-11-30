@@ -853,8 +853,9 @@ mod tests {
     #[test]
     fn only_the_setup_programmes_own_copy_is_a_warning() {
         let failed = |name: &str| Uncopied {
-            from: PathBuf::from(format!(r"C:\pkg\{name}")),
-            to: PathBuf::from(format!(r"D:\OpenForce\{name}")),
+            // Joined, not spelled with `\`: elsewhere that is part of the file name.
+            from: Path::new("pkg").join(name),
+            to: Path::new("OpenForce").join(name),
             error: "in use".into(),
         };
         assert!(is_setup_programme(&failed("openforce-setup.exe")));

@@ -629,6 +629,21 @@ const UNIT_EFFECTS: [(u16, u32); 3] = [(0x417, 2004), (0x580, 2015), (0x6E6, 201
 const WISP: u32 = 2011;
 const WISP_GREEN: u32 = 2014;
 
+/// The colour a `kDrwDimPlayer` track takes on a figure of `owner` (0x008AD8B0, UI-01-300):
+/// the engine tints from the script's table (`DrwSetPlayerColor`), and a player whose record's
+/// word +0x185 is not 1, 2 or 5 takes entry 0 - the campaign avatar's player (the new and the
+/// loaded game give it 3). The other owners keep our palette: what their word holds, and the
+/// twelve-entry list the other three values read, are unread.
+fn player_colour(lib: &EffectLibrary, world: &World, hero: u16, owner: u16) -> [f32; 3] {
+    let own = world.figure(hero).is_some_and(|h| h.owner == owner);
+    own.then(|| lib.player_colour(0))
+        .flatten()
+        .unwrap_or_else(|| {
+            let [r, g, b, _] = sf_render::live::owner_colour(owner);
+            [r, g, b]
+        })
+}
+
 /// The `Aura2` floor ring a figure takes: vt14's tail (0x008AAF50, EFFECT-02-14) pushes one
 /// test effect by the figure's job task byte, read at 0x006C4DD0, in this order:
 ///
@@ -2034,8 +2049,7 @@ impl EffectsView {
                 // track draws (lights21).
                 player: on
                     .and_then(|slot| input.world.figure(slot))
-                    .map(|f| sf_render::live::owner_colour(f.owner))
-                    .map(|c| [c[0], c[1], c[2]]),
+                    .map(|f| player_colour(&self.lib, input.world, input.hero, f.owner)),
             })
             .collect();
         let parallel =

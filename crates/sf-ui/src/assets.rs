@@ -13,9 +13,10 @@
 //! RVA `0x5D4D80`). [`texture_candidates`] is that order, and `.dds` twins of the `_l<n>` files
 //! are tried after the `.tga` of the same level.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use sf_assets::MsbDocument;
 use sf_io::vfs::Vfs;
@@ -26,6 +27,77 @@ use sf_render::{err, ErrorKind, R};
 pub trait AssetSource {
     /// The bytes of `path`, or `None` when this source does not hold it.
     fn read(&self, path: &str) -> Option<Vec<u8>>;
+
+    /// Whether `path` comes from a mod: a converted copy of the shipped file must not stand in
+    /// for it ([`AssetLoader::skin_texture`]).
+    fn overridden(&self, _path: &str) -> bool {
+        false
+    }
+}
+
+/// Where the upscaled UI sheets come from (ours, ASSETS-02-1): the HD folder's KTX2
+/// bytes for a texture stem, or `None` (the HD setting is off, or the folder has no copy).
+pub type HdSheets = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send>;
+
+/// How many UI sheets drew from the HD folder, and how many HD copies were refused, since the
+/// process started (the scenario probe `textures.ui`).
+static HD_SHEETS_SERVED: AtomicU64 = AtomicU64::new(0);
+static HD_SHEETS_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Say once a run which sheet's HD copy was refused: the art draws as shipped, and the log
+/// names the file to look at.
+fn note_refused(stem: &str) {
+    static SAID: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    if SAID
+        .lock()
+        .is_ok_and(|mut said| said.insert(stem.to_string()))
+    {
+        eprintln!(
+            "sf-ui: the HD copy of {stem} is not the shipped sheet upscaled with its alpha; \
+             drawing the shipped one"
+        );
+    }
+}
+
+/// `(served, refused)`: [`AssetLoader::skin_texture`]'s HD answers so far.
+pub fn hd_sheet_counts() -> (u64, u64) {
+    (
+        HD_SHEETS_SERVED.load(Ordering::Relaxed),
+        HD_SHEETS_REFUSED.load(Ordering::Relaxed),
+    )
+}
+
+/// An alpha difference past this is a wrong texel, not filtering ...
+const HD_ALPHA_STEP: u32 = 48;
+/// ... and an HD sheet with more than this share (per thousand) of wrong texels is refused.
+const HD_ALPHA_WRONG_PER_MILLE: u64 = 20;
+
+/// Whether `hd` is `original` upscaled by a whole factor with its coverage kept: the same
+/// factor on both axes, and each original texel's alpha the mean of its `k x k` block, up to
+/// [`HD_ALPHA_STEP`] on all but [`HD_ALPHA_WRONG_PER_MILLE`] of the texels. The UI's
+/// see-through panels live in the alpha: an upscale that cut it to a 1-bit mask would draw
+/// them solid or not at all.
+pub fn hd_sheet_matches(original: &Texture, hd: &Texture) -> bool {
+    let (w, h) = (original.width, original.height);
+    let k = hd.width / w.max(1);
+    if k < 2 || w.checked_mul(k) != Some(hd.width) || h.checked_mul(k) != Some(hd.height) {
+        return false;
+    }
+    let mut wrong = 0u64;
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = 0u32;
+            for dy in 0..k {
+                for dx in 0..k {
+                    sum += u32::from(hd.texel(x * k + dx, y * k + dy)[3]);
+                }
+            }
+            if (sum / (k * k)).abs_diff(u32::from(original.texel(x, y)[3])) > HD_ALPHA_STEP {
+                wrong += 1;
+            }
+        }
+    }
+    wrong * 1000 <= u64::from(w) * u64::from(h) * HD_ALPHA_WRONG_PER_MILLE
 }
 
 /// An unpacked tree on disk (`SPELLFORCE_CORPUS`, or a loose install directory).
@@ -84,6 +156,10 @@ impl<S: AssetSource> AssetSource for OverlaySource<S> {
             .iter()
             .find_map(|folder| DirSource::new(folder).read(path))
     }
+
+    fn overridden(&self, path: &str) -> bool {
+        self.primary.overridden(path)
+    }
 }
 
 /// The game's mounted archives: the virtual path is the same relative path.
@@ -99,6 +175,9 @@ pub struct Texture {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+    /// For an HD sheet ([`AssetLoader::skin_texture`]), its texels per shipped texel along
+    /// each axis (2 or more); 0 for the art as it ships.
+    upscale: u32,
 }
 
 impl Texture {
@@ -111,7 +190,26 @@ impl Texture {
             width,
             height,
             rgba,
+            upscale: 0,
         })
+    }
+
+    /// Whether the texels are an HD sheet's: a skin then filters even a 1:1 draw, which would
+    /// otherwise skip every other texel.
+    pub fn is_upscale(&self) -> bool {
+        self.upscale > 1
+    }
+
+    /// An HD sheet's texels per shipped texel along each axis; 1 for the art as it ships.
+    pub fn upscale_factor(&self) -> u32 {
+        self.upscale.max(1)
+    }
+
+    /// The same texture marked as (part of) an HD sheet.
+    #[must_use]
+    pub(crate) fn upscaled(mut self, factor: u32) -> Self {
+        self.upscale = factor;
+        self
     }
 
     pub fn width(&self) -> u32 {
@@ -344,6 +442,8 @@ pub fn texture_candidates(stem: &str) -> Vec<String> {
 pub struct AssetLoader {
     source: Box<dyn AssetSource>,
     textures: HashMap<String, Option<Arc<Texture>>>,
+    hd: Option<HdSheets>,
+    skins: HashMap<String, Option<Arc<Texture>>>,
 }
 
 impl AssetLoader {
@@ -351,7 +451,80 @@ impl AssetLoader {
         Self {
             source: Box::new(source),
             textures: HashMap::new(),
+            hd: None,
+            skins: HashMap::new(),
         }
+    }
+
+    /// The same loader with the upscaled UI sheets behind its skin quads.
+    #[must_use]
+    pub fn with_hd_sheets(mut self, hd: HdSheets) -> Self {
+        self.hd = Some(hd);
+        self.skins.clear();
+        self
+    }
+
+    /// The texture a **skin quad** draws (ours, ASSETS-02-1): the HD copy of a
+    /// `ui_` sheet when there is one that [`hd_sheet_matches`] the shipped file, else
+    /// [`AssetLoader::texture`]. A quad samples by uv, so a larger sheet draws in the same
+    /// place; everything that reads fixed texels (the masks, the fonts) stays on `texture`.
+    pub fn skin_texture(&mut self, stem: &str) -> Option<Arc<Texture>> {
+        if let Some(hit) = self.skins.get(stem) {
+            return hit.clone();
+        }
+        let original = self.texture(stem);
+        let found = original
+            .as_deref()
+            .and_then(|original| self.hd_sheet(stem, original))
+            .map(Arc::new)
+            .or(original);
+        self.skins.insert(stem.to_string(), found.clone());
+        found
+    }
+
+    fn hd_sheet(&self, stem: &str, original: &Texture) -> Option<Texture> {
+        let provider = self.hd.as_ref()?;
+        let stem = stem.to_ascii_lowercase();
+        if !stem.starts_with("ui_") {
+            return None;
+        }
+        let candidates = texture_candidates(&stem);
+        if candidates.iter().any(|p| self.source.overridden(p)) {
+            return None;
+        }
+        let bytes = provider(&stem)?;
+        // The HD copy keeps its source file's row order: a `.dds` is flipped like the shipped
+        // one ([`flip_rows`]), a `.tga` is not.
+        let dds = candidates
+            .iter()
+            .find(|p| self.source.read(p).is_some())
+            .is_some_and(|p| p.ends_with(".dds"));
+        let hd = sf_image::ktx2::Ktx2Image::parse_mip0(&bytes)
+            .ok()
+            .and_then(|k| k.into_block_image().decode_mip0().ok())
+            .and_then(|image| {
+                let pixels = if dds {
+                    flip_rows(&image.pixels, image.width, image.height)
+                } else {
+                    image.pixels
+                };
+                Texture::from_rgba(image.width, image.height, pixels)
+            })
+            .filter(|hd| hd_sheet_matches(original, hd))
+            .map(|hd| {
+                let factor = hd.width / original.width.max(1);
+                hd.upscaled(factor)
+            });
+        if hd.is_none() {
+            note_refused(&stem);
+        }
+        let count = if hd.is_some() {
+            &HD_SHEETS_SERVED
+        } else {
+            &HD_SHEETS_REFUSED
+        };
+        count.fetch_add(1, Ordering::Relaxed);
+        hd
     }
 
     /// The raw bytes of a relative path.
@@ -541,6 +714,120 @@ mod tests {
             px.to_vec(),
             "a size mismatch is left alone"
         );
+    }
+
+    /// An in-memory source: one shipped sheet, and the paths a mod holds.
+    struct Sheets {
+        files: Vec<(&'static str, Vec<u8>)>,
+        modded: Vec<&'static str>,
+    }
+
+    impl AssetSource for Sheets {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            self.files
+                .iter()
+                .find(|(p, _)| *p == path)
+                .map(|(_, bytes)| bytes.clone())
+        }
+
+        fn overridden(&self, path: &str) -> bool {
+            self.modded.contains(&path)
+        }
+    }
+
+    /// A bottom-up 32-bit TGA of one colour and alpha.
+    fn tga(side: u16, bgra: [u8; 4]) -> Vec<u8> {
+        let mut out = vec![0u8; 18];
+        out[2] = 2;
+        out[12..14].copy_from_slice(&side.to_le_bytes());
+        out[14..16].copy_from_slice(&side.to_le_bytes());
+        out[16] = 32;
+        out[17] = 8;
+        out.extend((0..usize::from(side) * usize::from(side)).flat_map(|_| bgra));
+        out
+    }
+
+    /// A BC7 mode-6 block of one colour: both endpoints alike, every index 0.
+    fn solid_block(alpha: u8) -> [u8; 16] {
+        let p = u128::from(alpha & 1);
+        let a = u128::from(alpha >> 1);
+        let mut bits = 1u128 << 6;
+        let mut at = 7;
+        for value in [5, 5, 10, 10, 15, 15, a, a] {
+            bits |= value << at;
+            at += 7;
+        }
+        bits |= p << at | p << (at + 1);
+        bits.to_le_bytes()
+    }
+
+    /// A KTX2 of `side` texels square with one alpha, with its whole chain.
+    fn ktx2(side: u32, alpha: u8) -> Vec<u8> {
+        use sf_image::ktx2::{full_level_count, level_side, AlphaClass, Ktx2Format, Ktx2Image};
+        let levels = (0..full_level_count(side, side))
+            .map(|i| {
+                let bytes = Ktx2Format::Bc7Srgb
+                    .level_bytes(level_side(side, i), level_side(side, i))
+                    .unwrap();
+                solid_block(alpha).repeat(bytes / 16)
+            })
+            .collect();
+        let image = Ktx2Image {
+            format: Ktx2Format::Bc7Srgb,
+            width: side,
+            height: side,
+            levels,
+            alpha: AlphaClass::Translucent,
+            verdicts: None,
+        };
+        image.write(1).unwrap()
+    }
+
+    fn loader(modded: Vec<&'static str>, hd: Vec<u8>) -> AssetLoader {
+        AssetLoader::new(Sheets {
+            files: vec![
+                ("texture/ui_panel.tga", tga(8, [1, 2, 3, 128])),
+                ("texture/figure_x.tga", tga(8, [1, 2, 3, 128])),
+            ],
+            modded,
+        })
+        .with_hd_sheets(Box::new(move |_| Some(hd.clone())))
+    }
+
+    #[test]
+    fn a_skin_quad_draws_the_hd_sheet_and_fixed_texel_readers_do_not() {
+        let mut l = loader(Vec::new(), ktx2(16, 130));
+        assert_eq!(l.skin_texture("ui_panel").unwrap().width(), 16);
+        assert_eq!(
+            l.texture("ui_panel").unwrap().width(),
+            8,
+            "the masks and fonts"
+        );
+        assert_eq!(
+            l.skin_texture("figure_x").unwrap().width(),
+            8,
+            "not a ui sheet"
+        );
+    }
+
+    #[test]
+    fn an_hd_sheet_that_lost_the_see_through_alpha_is_refused() {
+        // The shipped panel is half see-through; the HD copy drew it solid, or dropped it.
+        for alpha in [255, 0] {
+            let mut l = loader(Vec::new(), ktx2(16, alpha));
+            assert_eq!(l.skin_texture("ui_panel").unwrap().width(), 8, "{alpha}");
+        }
+        // Neither the original's own size nor a fraction of it is an upscale.
+        for side in [8, 12] {
+            let mut l = loader(Vec::new(), ktx2(side, 128));
+            assert_eq!(l.skin_texture("ui_panel").unwrap().width(), 8, "{side}");
+        }
+    }
+
+    #[test]
+    fn a_mods_sheet_wins_over_the_base_games_hd_copy() {
+        let mut l = loader(vec!["texture/ui_panel.tga"], ktx2(16, 128));
+        assert_eq!(l.skin_texture("ui_panel").unwrap().width(), 8);
     }
 
     #[test]

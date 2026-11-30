@@ -195,6 +195,8 @@ impl Shell {
             }
             None => Settings::defaults(),
         };
+        // The menus' art is built before anything applies the settings.
+        super::hdtextures::note(&self.settings);
         // The save folder is a setting too: a portable copy records the folder beside its exe, so
         // the file says where the copy keeps its saves (a moved copy corrects the stale value).
         if let Some(dir) = crate::saves::portable_save_dir() {
@@ -414,6 +416,7 @@ impl Shell {
     /// Carry the settings into the sound system and the running game.
     pub(super) fn apply_settings(&mut self) {
         let s = self.settings.clone();
+        super::hdtextures::note(&s);
         // The text and speech languages (ours, LANG-01) first: what rebuilds from the text table
         // must see the new language before the rest of the settings apply.
         self.apply_language();

@@ -1,0 +1,94 @@
+# uifix26 item 1 (UI-01-299/-2): a figure's selection ring is the engine's level torus
+# in the scene (0x00887F30), concentric with the avatar's / rune hero's `Aura2` floor glow, which
+# takes the engine's player colour (`DrwSetPlayerColor` entry 0, cyan). Before: a draped 2-D
+# line, open where a body's guessed silhouette dropped it, off centre from a dark blue disc (the
+# owner's `ground_bugs2`). Captures: the avatar selected, from behind and turned, on level ground
+# and on a slope; a unit selected and hovered; a rune hero.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+setup vip
+setup peace
+setup select_hero
+setup reveal all
+setup hero_at 190 297
+key space
+wait 2s
+let a = hero
+print figure.$a.fx
+expect figure.$a.fx.aura.row == 2017
+print figure_rings
+expect figure_rings.0.hover == false
+wheel -3
+wait 2s
+capture 01_avatar_selected
+
+# A walk: the two rings stay on the figure.
+rclick cell 186 303
+wait 1s
+capture 02_avatar_walking
+wait 6s
+key space
+wait 1s
+capture 03_avatar_stands
+
+# Slopes and rough ground round the monument hill.
+setup hero_at 196 312
+key space
+wait 2s
+capture 04_avatar_slope_a
+setup hero_at 178 290
+key space
+wait 2s
+capture 05_avatar_slope_b
+
+# A unit beside the avatar: hovered, then selected.
+setup hero_at 190 297
+key space
+wait 1s
+setup spawn 1402 193 297 1 1
+wait 3s
+let u = nearest ally
+pan_to figure $u
+wait 1s
+move figure $u
+wait 10f
+print figure_rings
+expect figure_rings.1.hover == true
+capture 06_unit_hover
+click figure $u
+wait 1s
+print figure_rings
+expect figure_rings.0.hover == false
+capture 07_unit_selected
+
+# The same unit as a rune hero (party place 0): the hero's ring and glow.
+setup party 0 figure $u 14
+setup select_hero
+wait 1s
+click heroslot 0
+wait 2s
+print figure.$u.fx
+capture 08_rune_hero_selected
+
+# Item 2 in the game: the game's menu keeps the game's own cursor; the save window opened from
+# it takes the menu screens' (before: the system arrow, S-027).
+key escape
+wait 10f
+move frac 0.62 0.45
+wait 10f
+print ui.cursor
+capture 09_ingame_menu
+click options menu 1
+wait_until phase == SaveLoad within 30s
+move frac 0.45 0.40
+wait 10f
+expect menu.cursor == true
+capture 10_ingame_save_window

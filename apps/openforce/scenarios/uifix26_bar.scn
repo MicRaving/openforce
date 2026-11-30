@@ -1,0 +1,70 @@
+# uifix26 item 3 (UI-01-302): the bottom bar holds only what every selected figure of
+# the player's has (0x009E2420 in its intersecting mode, 0x009DD1C0): a worker's plans alone,
+# the avatar's spells alone, nothing for a mix. Before: the owner's `bottombar_regression` (the
+# plans drawn over the avatar's spells, the last two spells showing past them).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait 1s
+expect rts.queue_cues >= 1
+wait_until rts.workers >= 1 within 240s
+expect ui.worker_slots.0.slot == 5
+expect ui.worker_slots.0.selected == 0
+wait 4s
+let w = nearest worker
+click group 5
+wait 1s
+expect selection.len == 1
+expect rts.row.plans.len >= 1
+expect bar.mode == friend
+let h = hero
+print figure.$h.owner
+capture 01_worker_plans
+
+# The avatar alone: its spells, no plans.
+setup select_hero
+wait 1s
+expect rts.row.plans == []
+expect bar.mode == own
+capture 02_avatar_spells
+
+# The avatar beside a worker (the owner's case): nothing.
+setup select_nearby 8
+wait 1s
+print selection
+expect selection.len >= 2
+expect rts.row.plans == []
+expect bar.mode == none
+capture 03_avatar_and_worker_nothing
+
+# A soldier of the player's beside the worker: nothing in common.
+setup select_hero
+wait 5f
+setup spawn 1402 193 297 1 1
+wait 2s
+setup select_own
+wait 1s
+print selection
+expect rts.row.plans == []
+expect bar.mode == none
+capture 04_worker_and_others_nothing

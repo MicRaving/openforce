@@ -1,0 +1,70 @@
+# uifix26 live review (owner 2026-11-30): borderless, each state held 20 s, then yours.
+# 1 the avatar selected on level ground (green ring, cyan glow inside, concentric);
+# 2 the avatar walking; 3 on a slope; 4 a unit hovered, then selected; 5 the same unit as a rune
+# hero; 6 the bottom bar for the avatar with a unit (empty); 7 the game menu (the game's
+# cursor). After the hand-over: Escape, "Main Menu" shows the menus' cursor.
+set covers render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+setup vip
+setup peace
+setup select_hero
+setup reveal all
+setup hero_at 190 297
+key space
+note 1 the avatar selected on level ground
+wait 20s
+
+note 2 the avatar walking
+rclick cell 186 303
+wait 4s
+rclick cell 190 297
+wait 16s
+
+note 3 the avatar on a slope
+setup hero_at 196 312
+key space
+wait 20s
+
+note 4 a unit hovered, then selected
+setup hero_at 190 297
+key space
+wait 1s
+setup spawn 1402 193 297 1 1
+wait 3s
+let u = nearest ally
+move figure $u
+wait 20s
+click figure $u
+wait 20s
+
+note 5 the same unit as a rune hero
+setup party 0 figure $u 14
+setup select_hero
+wait 1s
+click heroslot 0
+wait 20s
+
+note 6 the avatar with the figures round it selected: an empty bottom bar
+setup select_hero
+wait 1s
+setup select_nearby 8
+wait 20s
+
+note 7 the game menu
+setup select_hero
+wait 1s
+key escape
+wait 20s
+key escape
+wait 2s
+
+handover

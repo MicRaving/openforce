@@ -53,8 +53,10 @@ use crate::terrain::startbuildings::StartBuilding;
 
 /// Passes of the tile-0 fill (the live view's `FILL_PASSES`).
 const FILL_PASSES: usize = 6;
-/// The largest side a ground layer is kept at (the live view's `MAX_GROUND_SIDE`).
-const MAX_GROUND_SIDE: usize = 1024;
+/// The largest side a ground layer is kept at. The editor's layers are decoded texels, four times
+/// the game's blocks (the arrays grow with a painted ground), so an HD ground stays at the 512 px
+/// it had: 1024 would be 0.7 GB on Greyfell.
+const MAX_GROUND_SIDE: usize = 512;
 /// The key a water cell shades under in the flat (overlay) terrain.
 const WATER_KEY: usize = 256;
 
@@ -1309,6 +1311,7 @@ fn surface_terrain(
         layers: layers.into(),
         detail_layers: detail_layers.into(),
         detail_is_base,
+        mirrored: Vec::new(),
         d_variant_from,
         cell_layers,
         cell_weights,
@@ -1725,15 +1728,11 @@ impl GroundBook {
     }
 }
 
-/// The largest shipped level of a terrain texture (`texture/terrain/<name>_l<level>.tga`): the HD
-/// curated copy when HD is on, else the shipped file (`Art::terrain_texture_at`), as the live
-/// view's own ground loader reads it.
+/// A ground texture's picture, from the file the game draws it from (`Art::ground_file`,
+/// MAP-01-22), decoded with its rows top first.
 fn terrain_image(art: &Art, name: &str) -> Option<GroundImage> {
-    let lower = name.to_ascii_lowercase();
-    (1..=12).rev().find_map(|level| {
-        let t = art.terrain_texture_at(&format!("texture/terrain/{lower}_l{level}.tga"))?;
-        GroundImage::from_texture(&t)
-    })
+    let file = art.ground_file(name, art.has_hd_texture_setting())?;
+    GroundImage::from_texture(&file.upright()?)
 }
 
 /// The drawn height of a cell (the renderer's `terrain::drawn_height`): the map's void (raw 0)

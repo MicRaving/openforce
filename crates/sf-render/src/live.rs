@@ -1241,8 +1241,9 @@ pub fn ground_periods(base_tiling: f32, d_tiling: f32) -> (f32, f32) {
 }
 
 /// The ground rows of `mesh/landscape_island_textures.msb` (MAP-01-T2): block `n` is ground `n`;
-/// its texture is the base map and its second texture the `...D` map, each shipped as
-/// `texture/terrain/<name>_l<level>.tga` (the loader 0x008A13C0 takes the largest level).
+/// its texture is the base map and its second texture the `...D` map, each drawn from
+/// `texture/<name>.dds` ([`Art::ground_file`]; 0x008A34F0 loads every slot's two names through the
+/// texture manager, and the two overlay passes draw them).
 struct GroundRows {
     rows: BTreeMap<u8, (String, Option<String>)>,
     /// Cells one `...D` repeat covers ([`ground_periods`]).
@@ -1253,18 +1254,18 @@ struct GroundRows {
     /// engine keeps it at the row's +0xDC, copies it per slot through 0x008A34F0 / 0x008A3290
     /// and the edge pass 0x009414D0 mixes it in as the texture factor, MAP-01-T2).
     colours: BTreeMap<u8, [u8; 3]>,
-    /// The tier every ground level is read from (RENDER-01-T1, O5-33): the HD copies only when
-    /// the HD folder holds one for every ground texture the install ships levels of, else the
-    /// shipped levels for all of them.
+    /// The tier every ground is read from (RENDER-01-T1, O5-33): the HD copies only when the HD
+    /// folder holds one for every ground texture the install ships, else the shipped files for
+    /// all of them. A replaced file is drawn in both tiers.
     hd: bool,
     /// The shipped ground textures the HD folder has no copy of (empty when HD is off).
     hd_missing: Vec<String>,
 }
 
-/// Whether the terrain takes its ground levels from the HD folder (RENDER-01-T1, O5-33): only
-/// when every ground texture with shipped levels (`shipped(name)`) has an HD copy of one of its
-/// levels (`has_hd(level file)`). One gap puts the whole terrain on the shipped tier; the gaps
-/// are returned for the log. Names without shipped levels are not the terrain's and are ignored.
+/// Whether the terrain takes its grounds from the HD folder (RENDER-01-T1, O5-33): only when
+/// every shipped ground texture (`shipped(path)`: its `.dds` or one of its levels) has an HD copy
+/// of one of those files (`has_hd(file)`). One gap puts the whole terrain on the shipped tier; the
+/// gaps are returned for the log. Names the install does not ship are ignored.
 fn ground_tier<'n>(
     names: impl IntoIterator<Item = &'n str>,
     shipped: impl Fn(&str) -> bool,
@@ -1281,6 +1282,10 @@ fn ground_tier<'n>(
         let levels: Vec<String> = (1..=12)
             .map(|level| format!("{lower}_l{level}.tga"))
             .filter(|file| shipped(&format!("texture/terrain/{file}")))
+            .chain(
+                std::iter::once(format!("{lower}.dds"))
+                    .filter(|file| shipped(&format!("texture/{file}"))),
+            )
             .collect();
         if levels.is_empty() {
             continue;
@@ -1363,23 +1368,9 @@ impl GroundRows {
         self.rows.get(&n).map(|(name, _)| name.as_str())
     }
 
-    /// The largest shipped level of a terrain texture: `Art::terrain_texture_at`'s answer (the HD
-    /// curated copy when HD is on, else the shipped file decoded as it is), the same in both
-    /// load modes. A ground level is a CPU-decoded texture: it never streams, never takes the
-    /// cut-out bleed or the black-sheet mask, and its chain is plain (ASSETS-02, PERF-01-RAM).
-    ///
-    /// The picture also carries the tier file's own BC7 blocks when it has them
-    /// ([`GroundPicture`]), so the layer can be uploaded as `Bc7RgbaUnormSrgb` without the file
-    /// being read twice.
-    fn terrain_image(&self, art: &Art, name: &str) -> Option<GroundPicture> {
-        let lower = name.to_ascii_lowercase();
-        (1..=12).rev().find_map(|level| {
-            GroundPicture::in_tier(
-                art,
-                &format!("texture/terrain/{lower}_l{level}.tga"),
-                self.hd,
-            )
-        })
+    /// The picture of a ground texture by its material name.
+    fn picture(&self, art: &Art, name: &str) -> Option<GroundPicture> {
+        art.ground_file(name, self.hd).map(GroundPicture::of)
     }
 
     /// The log line of the tier choice: which tier, and the grounds without an HD copy.
@@ -1398,22 +1389,20 @@ impl GroundRows {
         }
     }
 
-    /// Ground `n`'s base map (falling back to the `texture/` `.dds`) and second stage.
+    /// Ground `n`'s base map (without a row: the `texture/` file of that number) and second
+    /// stage.
     fn images(&self, art: &Art, n: u8) -> [Option<GroundPicture>; 2] {
         let (base, second) = match self.rows.get(&n) {
             Some((base, second)) => (
-                self.terrain_image(art, base),
-                second.as_deref().and_then(|s| self.terrain_image(art, s)),
+                self.picture(art, base),
+                second.as_deref().and_then(|s| self.picture(art, s)),
             ),
             None => (None, None),
         };
         let base = base.or_else(|| {
             let path = art.landscape_texture(u16::from(n))?;
-            let t = art.texture_at(path)?;
-            Some(GroundPicture {
-                image: GroundImage::from_texture(&t)?,
-                blocks: None,
-            })
+            let stem = path.rsplit('/').next()?;
+            self.picture(art, stem.strip_suffix(".dds").unwrap_or(stem))
         });
         [base, second]
     }
@@ -1423,61 +1412,93 @@ impl GroundRows {
     /// single-scale `D` branch sees one texture at one repeat.
     fn d_image(&self, art: &Art, n: u8) -> Option<GroundPicture> {
         let (d, _) = self.rows.get(&n.checked_add(0x77)?)?;
-        self.terrain_image(art, d)
+        self.picture(art, d)
     }
 }
 
-/// One of a ground's two pictures: the decoded image the CPU blend reads (and the RGBA8 array
-/// uploads, the fallback) and, when the tier file has it at this size, that file's own BC7 blocks
-/// with its own plain chain (`PERF-01-GPU-61`).
-///
-/// The decoded image is the same as before - the tier file's decode - so a layer whose blocks are
-/// missing (an install converted before the ground cache, HD off with no converted copy) uploads
-/// exactly the picture the RGBA8 array always held.
+/// One of a ground's two pictures, at its own size: a file's own blocks with their chain, or
+/// decoded texels. The renderer's arrays take every size and block form ([`crate::ground_array`]).
 #[derive(Clone)]
 struct GroundPicture {
-    image: GroundImage,
-    blocks: Option<sf_image::BlockImage>,
+    data: TextureData,
+    /// [`crate::art::GroundFile::mirrored`].
+    mirrored: bool,
 }
 
 impl GroundPicture {
-    /// The tier's picture at `path`: the curated file's own blocks (one read, and its decode for
-    /// the CPU blend), else the decoded file as it always was.
-    fn in_tier(art: &Art, path: &str, hd: bool) -> Option<GroundPicture> {
-        if let Some(blocks) = art.terrain_blocks_in_tier(path, hd) {
-            let (width, height, pixels) = {
-                let first = blocks.levels.first()?;
-                let decoded = blocks.decode_mip0().ok()?;
-                (first.width as usize, first.height as usize, decoded.pixels)
-            };
-            return Some(GroundPicture {
-                image: GroundImage {
+    /// The picture as the arrays take it: a file whose sides are not one power of two (no shipped
+    /// or HRT ground) is resampled to the next one, and one past [`MAX_GROUND_SIDE`] to that.
+    fn of(file: crate::art::GroundFile) -> GroundPicture {
+        let crate::art::GroundFile { data, mirrored } = file;
+        let side = (data.width.max(data.height) as usize)
+            .next_power_of_two()
+            .clamp(4, MAX_GROUND_SIDE);
+        let at_own_size = data.width as usize == side && data.height as usize == side;
+        let image = if at_own_size {
+            None
+        } else {
+            data.texels().ok().and_then(|texels| {
+                let (width, height) = (data.width as usize, data.height as usize);
+                let rgba8 = texels.into_owned();
+                (rgba8.len() == width * height * 4).then_some(GroundImage {
                     width,
                     height,
-                    rgba8: pixels,
-                },
-                blocks: Some(blocks),
-            });
+                    rgba8,
+                })
+            })
+        };
+        let Some(image) = image else {
+            return GroundPicture { data, mirrored };
+        };
+        GroundPicture {
+            data: TextureData {
+                name: data.name,
+                width: side as u32,
+                height: side as u32,
+                pixels: crate::scene::TexturePixels::Rgba8(resample_square(&image, side)),
+                verdicts: None,
+            },
+            mirrored,
         }
-        let t = art.terrain_texture_in_tier(path, hd)?;
-        Some(GroundPicture {
-            image: GroundImage::from_texture(&t)?,
-            blocks: None,
-        })
     }
 
-    /// The file's blocks when a `side x side` layer is the file's own picture, texel for texel:
-    /// only then is the array's BC7 layer the picture the RGBA8 one would have held.
-    fn blocks_at(&self, side: usize) -> Option<sf_image::BlockImage> {
-        let blocks = self.blocks.as_ref()?;
-        (self.image.width == side && self.image.height == side).then(|| blocks.clone())
+    /// The same picture without its texels: a later layer of the same file, which the renderer
+    /// draws from the first one's array slice.
+    fn alias(&self) -> TextureData {
+        TextureData {
+            name: self.data.name.clone(),
+            width: self.data.width,
+            height: self.data.height,
+            pixels: crate::scene::TexturePixels::Rgba8(Vec::new()),
+            verdicts: None,
+        }
     }
 }
+
+/// What the last live terrain drew its grounds from, one line per layer.
+static GROUND_FILES: std::sync::Mutex<Vec<GroundFileNote>> = std::sync::Mutex::new(Vec::new());
+
+/// One layer of the live terrain: the ground and the files of its two stages (the probe
+/// `render.ground.files`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroundFileNote {
+    pub ground: String,
+    /// `file side format` of the base map and of the second stage.
+    pub base: String,
+    pub detail: String,
+}
+
+/// The last live terrain's ground files ([`GroundFileNote`]).
+pub fn ground_files() -> Vec<GroundFileNote> {
+    GROUND_FILES.lock().map(|f| f.clone()).unwrap_or_default()
+}
+
 /// Where a material block keeps its flat colour (a `D3DCOLOR`, B G R then 0; the bytes the
 /// `.msb` reader calls uninitialised are this field in `landscape_island_textures.msb`).
 const BLOCK_COLOUR_AT: usize = 0xA2;
-/// The largest side a ground layer is kept at (the shipped landscape maps are smaller).
-const MAX_GROUND_SIDE: usize = 1024;
+/// The largest side a ground layer is kept at: HRT's `...d` maps are 2048 (the shipped maps are
+/// 256). Greyfell's layers at the HRT sizes are named in PERF-01-82.
+const MAX_GROUND_SIDE: usize = 2048;
 
 /// The art a live scene can use.
 pub struct LiveArt<'a> {
@@ -1894,34 +1915,54 @@ fn surface_terrain(
         crate::tile_climate::cell_classes_of(&tiles, side, &mixes, |g| grounds_name(&g));
     let tile_climate = crate::tile_climate::TileClimate::from_cells(&cell_classes, side);
     let tile_note = tile_climate.note(&tile_climate.regions(&cell_classes, side));
-    let layer_side = grounds
-        .values()
-        .flatten()
-        .flatten()
-        .map(|picture| picture.image.width.max(picture.image.height))
-        .max()
-        .unwrap_or(4)
-        .clamp(4, MAX_GROUND_SIDE);
     let mut layer_of: BTreeMap<Ground, usize> = BTreeMap::new();
-    let mut layers = Vec::with_capacity(grounds.len());
-    let mut detail_layers = Vec::with_capacity(grounds.len());
+    let mut layers: Vec<TextureData> = Vec::with_capacity(grounds.len());
+    let mut detail_layers: Vec<TextureData> = Vec::with_capacity(grounds.len());
     // Which layers have no second stage of their own (their second layer repeats the base's
     // texels): the renderer binds one array to both (PERF-01-RAM).
     let mut shared: Vec<bool> = Vec::with_capacity(grounds.len());
     let mut d_variants = 0usize;
-    let resampled = ground_layers(&grounds, layer_side);
-    for ((g, [_, second]), (base, second_px)) in grounds.iter().zip(resampled) {
-        if matches!(g, Ground::LandscapeD(_)) {
+    // A file drawn by several layers (a ground's second stage and its edge variant are the same
+    // `...D` map) is held once: the later layers are its aliases.
+    let mut held: BTreeSet<String> = BTreeSet::new();
+    let mut notes: Vec<GroundFileNote> = Vec::with_capacity(grounds.len());
+    let mut mirrored: Vec<[bool; 2]> = Vec::with_capacity(grounds.len());
+    for (g, [base, second]) in grounds {
+        let d_variant = matches!(g, Ground::LandscapeD(_));
+        if d_variant {
             d_variants += 1;
         }
+        let base = base.unwrap_or_else(|| flat_picture(g));
         // A ground without a second stage mixes its base with itself.
-        let has_own_second = second.is_some();
-        let second = second_px.unwrap_or_else(|| base.clone());
-        shared.push(!has_own_second);
-        layer_of.insert(*g, layers.len());
-        for (list, picture, kind) in [(&mut layers, base, ""), (&mut detail_layers, second, " D")] {
-            list.push(picture.texture(format!("ground {g:?}{kind}")));
-        }
+        shared.push(second.is_none());
+        let second = second.unwrap_or_else(|| base.clone());
+        notes.push(GroundFileNote {
+            ground: format!("{g:?}"),
+            base: if d_variant {
+                String::new()
+            } else {
+                picture_note(&base.data)
+            },
+            detail: picture_note(&second.data),
+        });
+        mirrored.push([base.mirrored, second.mirrored]);
+        layer_of.insert(g, layers.len());
+        // An edge variant draws its second stage alone, so its base layer needs no texels (the
+        // first layer keeps them: an array has at least one).
+        let base_layer = if d_variant && !layers.is_empty() {
+            base.alias()
+        } else {
+            base.data
+        };
+        layers.push(base_layer);
+        detail_layers.push(if held.insert(second.data.name.clone()) {
+            second.data
+        } else {
+            second.alias()
+        });
+    }
+    if let Ok(mut files) = GROUND_FILES.lock() {
+        *files = notes;
     }
     let mut cell_layers = Vec::with_capacity(side * side);
     let mut cell_weights = Vec::with_capacity(side * side);
@@ -2004,6 +2045,7 @@ fn surface_terrain(
         layers: layers.into(),
         detail_layers: detail_layers.into(),
         detail_is_base: shared,
+        mirrored,
         d_variant_from,
         cell_layers,
         cell_weights,
@@ -2023,142 +2065,44 @@ fn surface_terrain(
         format!("{note}; {tile_note}; {}", rows.tier_note()),
     )
 }
+/// The side of a flat picture: the shipped grounds' own.
+const FLAT_SIDE: u32 = 256;
+
+/// The flat picture of a ground without a file (the tile colour of a water or unnamed ground).
+fn flat_picture(ground: Ground) -> GroundPicture {
+    let key = match ground {
+        Ground::Landscape(n) | Ground::Flat(n) => usize::from(n),
+        Ground::LandscapeD(n) => usize::from(n) + 0x100,
+        Ground::Water => WATER_KEY,
+    };
+    let colour: [u8; 4] = tile_colour(key).map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+    let side = FLAT_SIDE;
+    GroundPicture {
+        data: TextureData {
+            name: format!("flat {ground:?}"),
+            width: side,
+            height: side,
+            pixels: crate::scene::TexturePixels::Rgba8(colour.repeat((side * side) as usize)),
+            verdicts: None,
+        },
+        mirrored: false,
+    }
+}
+
+/// A ground picture in the probe's words: its file, side and form.
+fn picture_note(data: &TextureData) -> String {
+    let form = match &data.pixels {
+        crate::scene::TexturePixels::Blocks(b) => b.format.label(),
+        crate::scene::TexturePixels::Rgba8(_) => "RGBA8",
+    };
+    format!("{} {} {form}", data.name, data.width)
+}
+
 /// Passes of [`fill_empty_tiles`].
 const FILL_PASSES: usize = 6;
 
 /// `tiles` (`side x side`) with every tile-0 cell within [`FILL_PASSES`] cells of a textured one
 /// replaced by that neighbour's tile (4-neighbourhood, left, right, up, down order).
-/// Each ground's two layers at `layer_side` square, in the map's `Ground` order: the base image
-/// resampled (a ground without one is its flat tile colour) and its second stage when it has
-/// one. Every ground is a pure function of its own images, so the build's pool resamples them
-/// (perf-r68: 63 grounds one after another were 2.5 s of the terrain stage); the list comes back
-/// in the map's order, the same layers.
-///
-/// A textured ground whose tier file is its own picture at `layer_side` comes back as that file's
-/// BC7 blocks ([`LayerPicture::blocks`]): the array uploads them and the RGBA8 resample is not
-/// made at all (the map's whole ground chain is skipped, PERF-01-GPU-61).
-#[allow(clippy::type_complexity)]
-fn ground_layers(
-    grounds: &BTreeMap<Ground, [Option<GroundPicture>; 2]>,
-    layer_side: usize,
-) -> Vec<(LayerPicture, Option<LayerPicture>)> {
-    let entries: Vec<(&Ground, &[Option<GroundPicture>; 2])> = grounds.iter().collect();
-    let one = |g: &Ground, [base, second]: &[Option<GroundPicture>; 2]| {
-        let flat = || {
-            let key = match g {
-                Ground::Landscape(n) | Ground::Flat(n) => usize::from(*n),
-                Ground::LandscapeD(n) => usize::from(*n) + 0x100,
-                Ground::Water => WATER_KEY,
-            };
-            let c = tile_colour(key);
-            let px: [u8; 4] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            LayerPicture::flat(px, layer_side)
-        };
-        let base = base
-            .as_ref()
-            .map_or_else(flat, |picture| LayerPicture::of(picture, layer_side));
-        let second = second
-            .as_ref()
-            .map(|picture| LayerPicture::of(picture, layer_side));
-        (base, second)
-    };
-    let threads = scene_build_threads().min(entries.len());
-    if threads < 2 {
-        return entries.iter().map(|(g, images)| one(g, images)).collect();
-    }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let parts: Vec<Vec<(usize, (LayerPicture, Option<LayerPicture>))>> =
-        std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..threads)
-                .map(|_| {
-                    let (entries, next, one) = (&entries, &next, &one);
-                    scope.spawn(move || {
-                        let mut out = Vec::new();
-                        loop {
-                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some((g, images)) = entries.get(i) else {
-                                break;
-                            };
-                            out.push((i, one(g, images)));
-                        }
-                        out
-                    })
-                })
-                .collect();
-            workers
-                .into_iter()
-                .map(|w| w.join().unwrap_or_default())
-                .collect()
-        });
-    let mut slots: Vec<Option<(LayerPicture, Option<LayerPicture>)>> =
-        entries.iter().map(|_| None).collect();
-    for (i, layers) in parts.into_iter().flatten() {
-        if let Some(slot) = slots.get_mut(i) {
-            *slot = Some(layers);
-        }
-    }
-    // A worker that stopped (a panic) leaves its grounds to this thread, as the serial build.
-    entries
-        .iter()
-        .zip(slots)
-        .map(|((g, images), slot)| slot.unwrap_or_else(|| one(g, images)))
-        .collect()
-}
-
-/// One ground layer the terrain array uploads: the tier file's own BC7 blocks when the file is
-/// this layer's picture at its size (`PERF-01-GPU-61`), else the RGBA8 the array has always
-/// held. A flat layer's one colour is encoded once and every mip is that block, so a map whose
-/// grounds include a water or unnamed ground keeps one array format.
-#[derive(Clone)]
-struct LayerPicture {
-    /// The RGBA8 picture, `w * h * 4` at [`LayerPicture::side`]; empty when the blocks carry it.
-    texels: Vec<u8>,
-    /// The file's own blocks (Bc7, the plain chain cut at 4x4), when it has them.
-    blocks: Option<sf_image::BlockImage>,
-    side: usize,
-}
-
-impl LayerPicture {
-    fn of(picture: &GroundPicture, side: usize) -> LayerPicture {
-        match picture.blocks_at(side) {
-            Some(blocks) => LayerPicture {
-                texels: Vec::new(),
-                blocks: Some(blocks),
-                side,
-            },
-            None => LayerPicture {
-                texels: resample_square(&picture.image, side),
-                blocks: None,
-                side,
-            },
-        }
-    }
-
-    fn flat(colour: [u8; 4], side: usize) -> LayerPicture {
-        LayerPicture {
-            texels: colour.repeat(side * side),
-            blocks: crate::ground_bc7::flat(colour, side as u32),
-            side,
-        }
-    }
-
-    /// The layer as the scene holds it: the blocks, or the RGBA8 picture.
-    fn texture(self, name: String) -> TextureData {
-        let side = self.side as u32;
-        let pixels = match self.blocks {
-            Some(blocks) => crate::scene::TexturePixels::Blocks(blocks),
-            None => crate::scene::TexturePixels::Rgba8(self.texels),
-        };
-        TextureData {
-            name,
-            width: side,
-            height: side,
-            pixels,
-            verdicts: None,
-        }
-    }
-}
-
 fn fill_empty_tiles(tiles: &[u8], side: usize) -> Vec<u8> {
     let mut cur = tiles.to_vec();
     for _ in 0..FILL_PASSES {

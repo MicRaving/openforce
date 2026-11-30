@@ -1,0 +1,49 @@
+# hdtex26_review: the owner's live look at the HD ground and HUD icons (ASSETS-02-1).
+# Borderless fullscreen at the monitor's resolution, real time, each state held 25 s:
+#   1. the standard view over the pebbled path at (367, 239): the ground and the HUD icons;
+#   2. the character window: item and button sheets from the HD folder, the see-through panels as
+#      before;
+#   3. the third-person view along the same path: the ground at a grazing angle.
+# Then the window is yours. To compare the filtering, change Options > Anisotropic filtering, or
+# start with OPENFORCE_ANISO=16.
+#
+# Run it with the lane's copy of the build, against a game folder with an HD pack:
+#   $env:OPENFORCE_GAMEDATA="D:\spellforce_reconstruction\OpenForce"; D:\spellforce_reconstruction\Rust\.claude\worktrees\hdtex26\target\review\openforce-hdtex26.exe run --scenario D:\spellforce_reconstruction\Rust\.claude\worktrees\hdtex26\apps\openforce\scenarios\hdtex26_review.scn --realtime
+# No captures: this file is for watching, not for comparing pixels.
+set retired live review: needs an HD pack, which the fixtures do not carry
+set hdtextures on
+set covers render
+set map map/campaign/000_Greyfell.map
+set windowmode borderless
+set window 1280 720
+set wallclock on
+set autostart on
+set speed 1
+set timeout 1200s
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 8
+wait_until cutscene == false within 400s
+speed 1
+wait 3s
+setup peace
+weather clear
+wait 3s
+setup select_hero
+setup hero_at 367 239
+setup follow on
+wait 25s
+
+key i
+wait 25s
+key escape
+wait 1s
+
+wheel 4
+wait 1s
+wheel 4
+wait 1s
+wheel 6
+wait 25s
+handover

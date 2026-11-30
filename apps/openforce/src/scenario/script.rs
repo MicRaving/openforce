@@ -660,6 +660,8 @@ pub enum Op {
     /// Pin the day hour mid-run (`hour H`, 0..24): the light, fog and sky jump to it and
     /// hold; `hour off` gives the boot pin's or the game clock's hour back.
     Hour(Option<f32>),
+    /// `hour H run`: the sun starts at hour H and runs with the game (RENDER-01-71).
+    HourRun(f32),
     /// A spell gush at a map cell (RENDER-04: `gush X,Y [radius] [strength]`); the renderer
     /// stamps the birth from its own clock, so the push runs from the next draw on.
     Gush(f32, f32, f32, f32),
@@ -1353,7 +1355,11 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
             if !(-0.5..24.5).contains(&h) {
                 return Err("hour is 0..24 (or `hour off`)".into());
             }
-            Op::Hour(Some(h))
+            match rest.get(1).copied() {
+                None => Op::Hour(Some(h)),
+                Some("run") => Op::HourRun(h),
+                Some(_) => return Err("hour is `hour H [run]` or `hour off`".into()),
+            }
         }
         "wind" => {
             // `wind DEGREES SPEED [GUSTINESS]` (RENDER-04): the map's own wind, degrees from

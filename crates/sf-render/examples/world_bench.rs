@@ -460,6 +460,60 @@ fn main() {
                 s.reflection_draws,
                 s.reflection_triangles,
             );
+            // `OPENFORCE_GPU_PROFILE=1`: the shadow passes' mean GPU time and the frame's wall time,
+            // with the sun standing and running at the game's pace (shadow26).
+            if sf_render::perf::gpu_profile_requested() {
+                for redraw in [false, true] {
+                    let mut sums: std::collections::BTreeMap<&str, f64> = Default::default();
+                    let samples = 30;
+                    // The frame's wall time (CPU and GPU, waited for), without the readback.
+                    let mut wall = 0.0;
+                    for k in 0..samples {
+                        let began = Instant::now();
+                        if redraw {
+                            // One 90 fps frame of the game's own pace (a day is 1440 s): a new sun box
+                            // every frame; the light map is re-swept as seldom as in play.
+                            renderer
+                                .set_day_fraction(9.17 / 24.0 + (k + 1) as f32 / (90.0 * 1440.0));
+                        }
+                        renderer.set_node_transforms(&transforms);
+                        renderer.render_to(
+                            &context.device,
+                            &context.queue,
+                            &live.scene,
+                            &view,
+                            &depth_view,
+                            w,
+                            h,
+                        );
+                        let _ = context.device.poll(wgpu::PollType::Wait {
+                            submission_index: None,
+                            timeout: None,
+                        });
+                        wall += began.elapsed().as_secs_f64() * 1000.0 / f64::from(samples);
+                        for (name, ms) in renderer.read_gpu_timings(&context.device) {
+                            *sums.entry(name).or_default() += ms / f64::from(samples);
+                        }
+                    }
+                    let total: f64 = sums.values().sum();
+                    let shadow: Vec<String> = sums
+                        .iter()
+                        .filter(|(n, _)| n.starts_with("shadow"))
+                        .map(|(n, ms)| format!("{n} {ms:.3}"))
+                        .collect();
+                    println!(
+                        "gpu {w}x{h} {:<13} {}: {} | all passes {total:.2} ms | wall {wall:.2} ms",
+                        spot.name,
+                        if redraw {
+                            "sun running at 90 fps"
+                        } else {
+                            "sun standing         "
+                        },
+                        shadow.join(", ")
+                    );
+                }
+                renderer.set_day_fraction(9.17 / 24.0);
+            }
             // `AB=1`: the same spot and process, the mirror pass off, for its cost alone.
             if std::env::var_os("AB").is_some() {
                 renderer.set_reflection_enabled(false);

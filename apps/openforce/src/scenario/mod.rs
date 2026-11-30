@@ -251,6 +251,39 @@ pub fn day_fraction(tick: u64) -> u16 {
     }
 }
 
+/// The day the frame's light is drawn at, `0..1`: between two ticks the sun runs on with the
+/// frame's `alpha`, so it and its shadows glide at every game speed and stand while
+/// the game is held (RENDER-01-71, ours). A scenario's pinned hour and the developer menu's
+/// stay as [`day_fraction`] gives them.
+pub fn frame_day_fraction(tick: u64, alpha: f32) -> f32 {
+    if let Some(day) = sun_run_day(tick, alpha) {
+        return day;
+    }
+    if dev_hour().is_some() || is_pinned() {
+        return f32::from(day_fraction(tick)) / 65_536.0;
+    }
+    sf_game::daytime::day_fraction_between(tick, alpha)
+}
+
+/// A scenario's `hour H run`: the hour the sun started from and the tick it started at (set by
+/// the first frame drawn after the step).
+static SUN_RUN: std::sync::Mutex<Option<(f32, Option<u64>)>> = std::sync::Mutex::new(None);
+
+/// Let the sun run from `hour` on with the game's own pace (`None` stops it).
+pub fn set_sun_run(hour: Option<f32>) {
+    if let Ok(mut run) = SUN_RUN.lock() {
+        *run = hour.map(|h| (h, None));
+    }
+}
+
+fn sun_run_day(tick: u64, alpha: f32) -> Option<f32> {
+    let mut run = SUN_RUN.lock().ok()?;
+    let (hour, start) = run.as_mut()?;
+    let start = *start.get_or_insert(tick);
+    let ticks = tick.saturating_sub(start) as f32 + alpha;
+    Some((*hour / 24.0 + ticks / sf_game::daytime::DAY_TICKS as f32).rem_euclid(1.0))
+}
+
 /// The hour of day (0..24) the developer menu forces (ours, `docs/DEVMENU.md`); NaN bits = off.
 static DEV_HOUR: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 
@@ -958,6 +991,7 @@ pub fn run_with(
         .hour
         .unwrap_or_else(|| GOLDEN_HOUR.parse().unwrap_or(10));
     HOUR.store(hour, Ordering::Relaxed);
+    set_sun_run(None);
     if std::env::var_os("OPENFORCE_HOUR").is_none() {
         std::env::set_var("OPENFORCE_HOUR", hour.to_string());
     }

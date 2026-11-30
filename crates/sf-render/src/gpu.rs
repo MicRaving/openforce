@@ -529,43 +529,17 @@ pub const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm
 /// How far ahead of the eye the shadow box and the fog's focus are when the camera's target is
 /// only a direction (the standard camera's furthest zoom distance, CAM-01-02).
 pub const SHADOW_FOCUS_DISTANCE: f32 = 45.0;
-/// The step the sun box's centre (and its size) snaps to, in world units (ours): the kept map of
-/// the still casters is redrawn only when the view has moved this far.
+/// The step the sun box's centre (and its size) snaps to, in world units (ours): with a standing
+/// sun the kept map of the still casters is redrawn only when the view has moved this far.
 pub const SHADOW_SNAP: f32 = 8.0;
+/// The world grid the shadow map's texel grid hangs on, metres (ours, RENDER-01-71): a point of
+/// the map is at most `SHADOW_ANCHOR * 0.87` from its anchor.
+pub const SHADOW_ANCHOR: f32 = 64.0;
 /// The original's colour shadow map side (ShadowType 2, level 10 at 0x0088A0A0).
 pub const ORIGINAL_SHADOW_TEXELS: f32 = 1024.0;
 /// How far past the focus distance the original's shadow box reaches either side (the standard
 /// camera's `distance + 7`, 0x007E6000).
 pub const ORIGINAL_SHADOW_MARGIN: f32 = 7.0;
-/// The original's shadow edge in its own texels: the terrain's 16 receiver taps about 2.4
-/// texels wide plus the one blur pass's texel (`graphics_tweaks.cpp`, RENDER-07 items 1, 4).
-pub const ORIGINAL_SHADOW_BLUR_TEXELS: f32 = 3.4;
-/// How many texels one box width maps across in the engine's blur: the colour shadow map is 1024
-/// texels across (level 10, 0x0088A0A0), so its ±1/2048 uv offset is half a texel (RENDER-01-65).
-pub const ORIGINAL_SHADOW_TEXELS_PER_BOX: f32 = 2048.0;
-
-/// The engine's blur step as a world size (RENDER-01-65, 0x0088AFC0): its box spans
-/// `focus distance + 7` either side (0x007E6000), and its uv offset is ±1/2048 of that box, i.e.
-/// `box width / 2048`. At a 20 m focus distance the box is 54 m and the step 2.64 cm; the engine's
-/// standard camera zooms 15..45 m (CAM-01-03/-11), so its own box is 44..104 m and the step
-/// 2.15..5.08 cm.
-pub fn engine_shadow_step_world(focus_distance: f32) -> f32 {
-    2.0 * (focus_distance + ORIGINAL_SHADOW_MARGIN) / ORIGINAL_SHADOW_TEXELS_PER_BOX
-}
-
-/// The uv step our four blur passes use this frame (owner 2026-11-29): the engine's **world** step
-/// over our sun box's width, because our box is not fixed (`1.6 x focus`, 25..200 m, snapped to 8 m;
-/// RENDER-01-07). At the reference 54 m box the step is the engine's 1/2048; our 200 m box gives
-/// `54 / 200 / 2048`.
-///
-/// Bounded below at half a texel of the map in use: a nearest sample reaches the neighbouring texel
-/// only past half a texel, so a smaller step would read its own texel and the pass would be a silent
-/// no-op. At 4096 that binds from a 216 m box (a half-size above 108 m); the 200 m box keeps the
-/// engine's own 2.64 cm step (0.54 of our texels).
-pub fn shadow_blur_step_uv(focus_distance: f32, box_radius: f32, side: u32) -> f32 {
-    let uv = engine_shadow_step_world(focus_distance) / (2.0 * box_radius.max(1e-3));
-    uv.max(0.5 / side.max(1) as f32)
-}
 /// The strength of the original's colour shadow in the state a player sees most (RENDER-07
 /// item 1: the blur's fourth sample reads nothing whenever the terrain set texture stage 3 last,
 /// after a camera move or a building selection, so a shadow keeps three quarters of itself).
@@ -602,6 +576,39 @@ const WATER_CALIBRATION_HOUR: f32 = 9.0 + 10.0 / 60.0;
 pub const TERRAIN_CHUNK_CELLS: f32 = 32.0;
 /// The world units of one map cell (CAM-01).
 const CELL_UNITS: f32 = 1.4;
+/// How far the day runs before the light is taken anew: a hair under one sim tick of the
+/// 14,400-tick day (ours).
+const LIGHT_DAY_STEP: f32 = 0.999 / sf_game::daytime::DAY_TICKS as f32;
+
+/// The day the light is taken at for a frame's `day`: the one it was last taken at while `day`
+/// has run less than a tick past it, else `day` itself (a jump back included).
+fn held_light_day(held: Option<f32>, day: f32) -> f32 {
+    match held {
+        Some(held) if (day - held).rem_euclid(1.0) < LIGHT_DAY_STEP => held,
+        _ => day,
+    }
+}
+
+/// How far the sun turns before the shadow box follows it, degrees (ours,
+/// RENDER-01-71): about 21 new boxes a second at the game's pace, each moving the
+/// shadow of a point 10 m up by under 1.5 cm (under half a texel of the map), where a box in
+/// every frame would draw the still casters again in every frame.
+const SHADOW_SUN_STEP_DEGREES: f32 = 0.01;
+
+/// The sun the shadow box stands at for a frame whose day gives `sun`: the one it stood at while
+/// the two are less than [`SHADOW_SUN_STEP_DEGREES`] apart, else `sun`.
+pub(crate) fn held_shadow_sun(held: Option<[f32; 3]>, sun: Vec3) -> [f32; 3] {
+    match held {
+        // The chord between two unit vectors is their angle, as small as these are.
+        Some(held)
+            if (sun - Vec3::from_array(held)).length() < SHADOW_SUN_STEP_DEGREES.to_radians() =>
+        {
+            held
+        }
+        _ => sun.to_array(),
+    }
+}
+
 /// The sun's angle step at which the light map's sun plane is re-swept, degrees (ours; the engine
 /// sweeps a few rows per frame, continuously). A full 256x256 sweep costs about 1 ms on the
 /// machine's cores (measured by `lighting`'s `a_sweep_is_fast_and_its_step_moves_few_levels`), so
@@ -1052,7 +1059,14 @@ pub fn sun_view_projection(sun: Vec3, centre: Vec3, radius: f32) -> Mat4 {
 }
 
 /// [`sun_view_projection`] with the box's centre snapped to `step` world units across the light
-/// (at least one shadow texel): the box stays put while the view moves inside one step.
+/// (rounded down to whole shadow texels, at least one): the box stays put while the view moves
+/// inside one step.
+///
+/// The texel grid hangs on a world point **near the view** ([`SHADOW_ANCHOR`]), not on the world's
+/// origin (RENDER-01-71, ours): the sun's rotation turns the grid about that point, so a turn of
+/// `a` radians moves a texel under a point `d` metres from it by `d * a` - a fraction of a texel
+/// per frame. A grid hung on the origin moved by the map's own distance times the angle, several
+/// texels per frame hundreds of metres out, and every shadow edge crawled.
 pub fn sun_view_projection_snapped(sun: Vec3, centre: Vec3, radius: f32, step: f32) -> Mat4 {
     let up = if sun.y.abs() > 0.99 {
         Vec3::new(0.0, 0.0, 1.0)
@@ -1061,12 +1075,15 @@ pub fn sun_view_projection_snapped(sun: Vec3, centre: Vec3, radius: f32, step: f
     };
     let view = Mat4::look_at(sun, Vec3::ZERO, up);
     let c = view.transform_point(centre);
-    let texel = 2.0 * radius / shadow_map_size() as f32;
-    let step = step.max(texel).max(1e-6);
-    let snap = |v: f32| (v / step).round() * step;
-    let (cx, cy) = (snap(c.x), snap(c.y));
+    let texel = (2.0 * radius / shadow_map_size() as f32).max(1e-6);
+    // Whole texels, so a move of the box never moves the grid under the world.
+    let step = (step / texel).floor().max(1.0) * texel;
+    let cell = |v: f32| ((v / SHADOW_ANCHOR).floor() + 0.5) * SHADOW_ANCHOR;
+    let anchor = view.transform_point(Vec3::new(cell(centre.x), cell(centre.y), cell(centre.z)));
+    let snap = |v: f32, a: f32| a + ((v - a) / step).round() * step;
+    let (cx, cy) = (snap(c.x, anchor.x), snap(c.y, anchor.y));
     let depth = 600.0;
-    let (r, z0) = (radius.max(1e-3), snap(c.z) - depth);
+    let (r, z0) = (radius.max(1e-3), snap(c.z, anchor.z) - depth);
     let ortho = Mat4([
         [1.0 / r, 0.0, 0.0, 0.0],
         [0.0, 1.0 / r, 0.0, 0.0],
@@ -1259,6 +1276,9 @@ struct GpuTerrain {
     ground: wgpu::Texture,
     second: wgpu::Texture,
     shared_detail: bool,
+    /// Every layer is its own full-size slice: the arrays [`GpuRenderer::grow_ground_layers`] can
+    /// grow (the editor's).
+    plain_arrays: bool,
     layer_count: usize,
     _textures: Vec<wgpu::Texture>,
 }
@@ -1454,9 +1474,6 @@ pub struct GpuRenderer {
     frame_buffer: wgpu::Buffer,
     shadow_bind_group: wgpu::BindGroup,
     shadow: ShadowMaps,
-    /// The four blur passes over the sun's map (RENDER-01-61); its last pass's map is bound as
-    /// the receivers' shadow depth.
-    shadow_blur: ShadowBlur,
     /// The sun box the kept shadow map was drawn for.
     kept_shadow: Mutex<Option<[[f32; 4]; 4]>>,
     /// Set when a still caster moved since the kept shadow map was drawn.
@@ -1520,6 +1537,13 @@ pub struct GpuRenderer {
     /// The camera's distance to its focus, which shifts the fog curve (RENDER-01-10); `None`
     /// takes it from the camera's target.
     fog_shift: Option<f32>,
+    /// The day the light was last taken at ([`held_light_day`]) and the sun of the frame's own
+    /// day, which the shadow box follows; `None` after [`GpuRenderer::set_light`].
+    lit_day: Option<f32>,
+    shadow_sun_dir: Option<[f32; 3]>,
+    /// The original's shadow box half width for this frame's camera mode
+    /// ([`GpuRenderer::set_original_shadow_half`]).
+    original_shadow_half: Option<f32>,
     /// The sun angle the light map's sun plane was last swept for, and a sweep in flight.
     swept_angle: Mutex<Option<f32>>,
     sweep: Mutex<Option<Sweep>>,
@@ -1745,126 +1769,80 @@ fn reflection_target_size(width: u32, height: u32) -> (u32, u32) {
     )
 }
 
-/// Upload the ground layers as one mipmapped array texture.
-/// The mip levels `texprep::mip_chain_plain` makes for a `width x height` layer: it halves both
-/// sides while both stay even, down to 1x1, so the count is known before the chain is built.
-fn plain_mip_count(width: u32, height: u32) -> u32 {
-    let (mut w, mut h) = (width, height);
-    let mut levels = 1;
-    while w > 1 && h > 1 && w.is_multiple_of(2) && h.is_multiple_of(2) {
-        w /= 2;
-        h /= 2;
-        levels += 1;
-    }
-    levels
-}
-
-/// The ground layers' array texture, made but not filled: [`write_ground_layer`] fills one layer
+/// A stage's ground array texture, made but not filled: [`write_ground_layer`] fills one layer
 /// (PERF-01-SCENE-47, perf-r48: the fill of a map's ground is 1.0-1.5 s and runs in slices).
-///
-/// Every layer is the same format: BC7 when every layer carries the tier file's own Bc7 blocks
-/// at one mip count and the device samples BC natively (PERF-01-GPU-61: a quarter of the ground
-/// fetch bandwidth), `Rgba8UnormSrgb` otherwise (an install converted before the ground cache,
-/// HD off with no converted copy, a device without block textures, a layer of another size).
-fn ground_texture(device: &wgpu::Device, layers: &[crate::scene::TextureData]) -> R<wgpu::Texture> {
-    let first = layers
-        .first()
-        .ok_or_else(|| err(ErrorKind::Schema, "the terrain surface has no ground"))?;
-    let (w, h) = (first.width, first.height);
-    if layers
-        .iter()
-        .any(|l| l.width != w || l.height != h || w == 0 || h == 0)
-    {
-        return Err(err(
-            ErrorKind::Schema,
-            "terrain ground layers differ in size",
-        ));
-    }
-    let block_levels = ground_block_levels(device, layers);
-    // One line a run, so a log says which form the ground went up as, and what it costs: the
-    // fallback is otherwise silent, and the two forms differ by 4x in VRAM.
-    let mips = block_levels.unwrap_or_else(|| plain_mip_count(w, h));
-    let array_bytes: u64 = (0..mips)
-        .map(|level| {
-            let (lw, lh) = ((w >> level).max(1), (h >> level).max(1));
-            match block_levels {
-                Some(_) => u64::from(lw.div_ceil(4)) * u64::from(lh.div_ceil(4)) * 16,
-                None => u64::from(lw) * u64::from(lh) * 4,
-            }
-        })
-        .sum::<u64>()
-        * u64::from(layers.len() as u32);
+fn ground_texture(
+    device: &wgpu::Device,
+    stage: &'static str,
+    layers: &[crate::scene::TextureData],
+) -> R<(wgpu::Texture, crate::ground_array::Stage)> {
+    let blocks = device
+        .features()
+        .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+    let plan = crate::ground_array::Stage::plan(layers, blocks)?;
+    // One line a run, so a log says which form the ground went up as, and what it costs.
     eprintln!(
-        "render: the ground array: {} layers of {w}x{h}, {mips} mips, {}, {:.1} MiB",
+        "render: the ground array ({stage}): {} layers in {} slices of {side}x{side}, {} mips, {}, {:.1} MiB",
         layers.len(),
-        if block_levels.is_some() {
-            "Bc7RgbaUnormSrgb"
-        } else {
-            "Rgba8UnormSrgb (no BC7 ground file, or block textures off)"
-        },
-        array_bytes as f64 / 1_048_576.0
+        plan.count,
+        plan.levels,
+        plan.label(),
+        plan.bytes() as f64 / 1_048_576.0,
+        side = plan.side,
     );
-    Ok(ground_array(
+    if let Ok(mut arrays) = GROUND_ARRAYS.lock() {
+        arrays.retain(|a| a.stage != stage);
+        arrays.push(GroundArrayNote {
+            stage,
+            layers: layers.len(),
+            slices: plan.count,
+            side: plan.side,
+            mips: plan.levels,
+            form: plan.label(),
+            bytes: plan.bytes(),
+        });
+    }
+    let texture = ground_array(
         device,
-        w,
-        h,
-        layers.len() as u32,
-        block_levels,
-    ))
+        plan.format(),
+        plan.side,
+        plan.side,
+        plan.count,
+        plan.levels,
+    );
+    Ok((texture, plan))
 }
 
-/// Whether the ground array may upload BC7 (`OPENFORCE_GROUND_BC7=0` draws it as RGBA8: the A/B
-/// switch the measurements use, and the fallback's own path).
-fn ground_bc7_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("OPENFORCE_GROUND_BC7").map_or(true, |v| v != "0"))
+/// The shape of one of the terrain's two ground arrays (the probe `render.ground.arrays`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroundArrayNote {
+    pub stage: &'static str,
+    pub layers: usize,
+    pub slices: u32,
+    pub side: u32,
+    pub mips: u32,
+    pub form: &'static str,
+    pub bytes: u64,
 }
 
-/// The mip count of the BC7 array `layers` upload as, or `None` for the RGBA8 array.
-///
-/// The arrays are BC7 only when **every** layer carries the curated file's own blocks (the tier's
-/// ground cache): one layer without them would have to be decoded into the same array, which one
-/// format cannot hold. The mip count is the chain the files carry - the plain chain cut at the
-/// last whole block ([`crate::ground_bc7::block_level_count`]) - and the layers must agree on it.
-fn ground_block_levels(device: &wgpu::Device, layers: &[crate::scene::TextureData]) -> Option<u32> {
-    if !ground_bc7_on()
-        || !device
-            .features()
-            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
-    {
-        return None;
-    }
-    let mut count = None;
-    for layer in layers {
-        let crate::scene::TexturePixels::Blocks(blocks) = &layer.pixels else {
-            return None;
-        };
-        if blocks.format != sf_image::PixelFormat::Bc7 || blocks.levels.is_empty() {
-            return None;
-        }
-        let levels = blocks.levels.len() as u32;
-        if *count.get_or_insert(levels) != levels {
-            return None;
-        }
-    }
-    count
+static GROUND_ARRAYS: std::sync::Mutex<Vec<GroundArrayNote>> = std::sync::Mutex::new(Vec::new());
+
+/// The last terrain's ground arrays.
+pub fn ground_arrays() -> Vec<GroundArrayNote> {
+    GROUND_ARRAYS.lock().map(|a| a.clone()).unwrap_or_default()
 }
 
-/// An empty ground array of `count` layers of `w`×`h` texels at `block_levels` mip levels
-/// (`None`: the decoded chain, all levels down to 1x1). It can be a copy's source (`COPY_SRC`):
-/// [`GpuRenderer::grow_ground_layers`] makes a larger array and copies the layers the smaller one
-/// held.
+/// An empty ground array of `count` layers of `w`x`h` texels. It can be a copy's source
+/// (`COPY_SRC`): [`GpuRenderer::grow_ground_layers`] makes a larger array and copies the layers
+/// the smaller one held.
 fn ground_array(
     device: &wgpu::Device,
+    format: wgpu::TextureFormat,
     w: u32,
     h: u32,
     count: u32,
-    block_levels: Option<u32>,
+    levels: u32,
 ) -> wgpu::Texture {
-    let format = match block_levels {
-        Some(_) => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
-        None => wgpu::TextureFormat::Rgba8UnormSrgb,
-    };
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("sf-render ground layers"),
         size: wgpu::Extent3d {
@@ -1872,7 +1850,7 @@ fn ground_array(
             height: h,
             depth_or_array_layers: count,
         },
-        mip_level_count: block_levels.unwrap_or_else(|| plain_mip_count(w, h)),
+        mip_level_count: levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
@@ -1881,11 +1859,6 @@ fn ground_array(
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     })
-}
-
-/// The mip count an array copy from `old` keeps: its own.
-fn array_block_levels(old: &wgpu::Texture) -> Option<u32> {
-    (old.format() == wgpu::TextureFormat::Bc7RgbaUnormSrgb).then(|| old.mip_level_count())
 }
 
 /// A new ground array of `old`'s size plus `extra` layers: the layers before `insert_at` are
@@ -1900,7 +1873,14 @@ fn grown_ground_array(
 ) -> R<wgpu::Texture> {
     let (w, h, count) = (old.width(), old.height(), old.depth_or_array_layers());
     let extra = new_layers.len() as u32;
-    let grown = ground_array(device, w, h, count + extra, array_block_levels(old));
+    let grown = ground_array(
+        device,
+        old.format(),
+        w,
+        h,
+        count + extra,
+        old.mip_level_count(),
+    );
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("sf-render ground growth"),
     });
@@ -1967,6 +1947,8 @@ struct TerrainBindParts {
     contact: wgpu::TextureView,
     overlay_index: wgpu::TextureView,
     overlay_records: wgpu::TextureView,
+    /// Where each layer is in the two arrays ([`crate::ground_array::table`]).
+    table: wgpu::TextureView,
 }
 
 impl TerrainBindParts {
@@ -1999,132 +1981,44 @@ impl TerrainBindParts {
                 entry(7, TextureView(&self.contact)),
                 entry(8, TextureView(&self.overlay_index)),
                 entry(9, TextureView(&self.overlay_records)),
+                entry(10, TextureView(&self.table)),
             ],
         })
     }
 }
 
-/// Decode `layer` and write it, and its mips, into `texture`'s array slice `index`. The ground
-/// layers blend in the shader, so they upload decoded (and a caller that handed one in as blocks
-/// pays its decode here, once).
-///
-/// A BC7 array takes the layer's own blocks (`PERF-01-GPU-61`): the curated file's surfaces, one
-/// subresource per level, exactly as [`create_block_texture`] uploads a scene texture's. A layer
-/// without them (the editor's newly registered ground) is encoded once with the curated encoder,
-/// so the array keeps one format.
+/// Write `layer` into `texture`'s array slice `index` ([`crate::ground_array::write_layer`]).
 fn write_ground_layer(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     index: usize,
     layer: &crate::scene::TextureData,
 ) -> R<()> {
-    if texture.format() == wgpu::TextureFormat::Bc7RgbaUnormSrgb {
-        let own = match &layer.pixels {
-            crate::scene::TexturePixels::Blocks(blocks)
-                if blocks.format == sf_image::PixelFormat::Bc7 && !blocks.levels.is_empty() =>
-            {
-                Some(blocks.clone())
-            }
-            _ => None,
-        };
-        let blocks = match own {
-            Some(blocks) => blocks,
-            None => {
-                let texels = layer.texels().map_err(|e| {
-                    err(
-                        ErrorKind::Parse,
-                        format!("ground layer '{}': {e}", layer.name),
-                    )
-                })?;
-                crate::ground_bc7::encode(&texels, layer.width, layer.height).ok_or_else(|| {
-                    err(
-                        ErrorKind::Schema,
-                        format!(
-                            "ground layer '{}' ({}x{}) has no BC7 form",
-                            layer.name, layer.width, layer.height
-                        ),
-                    )
-                })?
-            }
-        };
-        for (level, surface) in blocks.levels.iter().enumerate() {
-            let level = u32::try_from(level)
-                .map_err(|_| err(ErrorKind::Schema, "a ground layer has more than 2^32 mips"))?;
-            if level >= texture.mip_level_count() {
-                break;
-            }
-            let bytes_per_row = surface.row_bytes(16);
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture,
-                    mip_level: level,
-                    origin: wgpu::Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: index as u32,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &surface.data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(
-                        u32::try_from(bytes_per_row)
-                            .map_err(|_| err(ErrorKind::Schema, "a ground layer row overflows"))?,
-                    ),
-                    rows_per_image: Some(surface.blocks_y()),
-                },
-                wgpu::Extent3d {
-                    width: surface.width,
-                    height: surface.height,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-        return Ok(());
-    }
-    let texels = layer.texels().map_err(|e| {
+    let index = u32::try_from(index).map_err(|_| {
         err(
-            ErrorKind::Parse,
-            format!("ground layer '{}': {e}", layer.name),
+            ErrorKind::Schema,
+            "a ground array has more than 2^32 layers",
         )
     })?;
-    let (w, h) = (layer.width, layer.height);
-    let write = |level: u32, lw: u32, lh: u32, data: &[u8]| {
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: level,
-                origin: wgpu::Origin3d {
-                    x: 0,
-                    y: 0,
-                    z: index as u32,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            data,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(lw * 4),
-                rows_per_image: Some(lh),
-            },
-            wgpu::Extent3d {
-                width: lw,
-                height: lh,
-                depth_or_array_layers: 1,
-            },
-        );
-    };
-    write(0, w, h, &texels);
-    // A ground's alpha is its blend strip, not coverage: a plain chain
-    // (`texprep::is_terrain_level`).
-    for (level, (lw, lh, data)) in crate::texprep::mip_chain_plain(&texels, w, h)
-        .iter()
-        .enumerate()
-    {
-        write(level as u32 + 1, *lw, *lh, data);
-    }
-    Ok(())
+    crate::ground_array::write_layer(queue, texture, index, layer)
+}
+
+/// The layer table's texture ([`crate::ground_array::table`]).
+fn ground_table(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    table: &[[u8; 4]],
+) -> wgpu::TextureView {
+    data_texture(
+        device,
+        queue,
+        "sf-render ground table",
+        crate::ground_array::TABLE_SIDE,
+        wgpu::TextureFormat::Rgba8Uint,
+        4,
+        bytemuck::cast_slice(table),
+    )
+    .create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 /// One ground array a rebuild left for [`GpuRenderer::fill_ground`] (perf-r48).
@@ -2135,8 +2029,14 @@ struct GroundFill {
     detail: bool,
     /// The next layer to write.
     at: usize,
-    /// How many layers the array holds.
+    /// How many layers the terrain has.
     layers: usize,
+    /// Each layer's slice in the array ([`crate::ground_array::Stage::place`]).
+    slices: Vec<u32>,
+}
+
+fn slices_of(stage: &crate::ground_array::Stage) -> Vec<u32> {
+    stage.place.iter().map(|(slice, _)| *slice).collect()
 }
 
 fn texture_entry(
@@ -2161,20 +2061,6 @@ fn sampler_entry(binding: u32, kind: wgpu::SamplerBindingType) -> wgpu::BindGrou
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Sampler(kind),
-        count: None,
-    }
-}
-
-/// The blur passes' step uniform (one `vec4`: the frame's uv step in `x`).
-fn step_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: NonZeroU64::new(16),
-        },
         count: None,
     }
 }
@@ -2224,293 +2110,6 @@ fn interleave(sun: &[u8], sky: &[u8]) -> Vec<u8> {
     sun.iter().zip(sky).flat_map(|(s, k)| [*s, *k]).collect()
 }
 
-/// The sun shadow map's blur (RENDER-01-65, 0x0088AFC0; RENDER-01-07): the engine runs four screen
-/// passes over the map with the weights 0.9375 / 0.0625 — a separable blur — before the receivers
-/// read it. Ours runs the same four passes here, ping-ponging two float maps; the last pass's map is
-/// what `sun_visibility` and `ground_shadow_cover` compare against (`shaders::SHADOW_BLUR_*`). The
-/// map is a depth map, so the first pass lifts it into a float map texel by texel; the other three
-/// read that with a nearest sampler.
-///
-/// The pass's offset is the engine's **world** step over our sun box's width — a per-frame uniform
-/// (`shadow_blur_step_uv`), not a fixed uv: the engine's box is its camera's `focus distance + 7`
-/// either side (0x007E6000) and its offset is that box's width / 2048, while our box is
-/// `1.6 x focus distance`, 25..200 m, snapped to 8 m (owner 2026-11-29).
-struct ShadowBlur {
-    /// The two ping-pong targets, kept alive beside their views; `b_view` holds the final pass's
-    /// result.
-    _a: wgpu::Texture,
-    _b: wgpu::Texture,
-    a_view: wgpu::TextureView,
-    b_view: wgpu::TextureView,
-    /// Depth → `a`, one frame step along +x.
-    depth_pipeline: wgpu::RenderPipeline,
-    /// `a` → `b`, one frame step along -x.
-    x_neg_pipeline: wgpu::RenderPipeline,
-    /// `b` → `a`, one frame step along +y.
-    y_pos_pipeline: wgpu::RenderPipeline,
-    /// `a` → `b`, one frame step along -y.
-    y_neg_pipeline: wgpu::RenderPipeline,
-    from_depth: wgpu::BindGroup,
-    from_a: wgpu::BindGroup,
-    from_b: wgpu::BindGroup,
-    /// The four passes' uniform: `x` is this frame's uv step (the other three floats unused).
-    step_buffer: wgpu::Buffer,
-    /// The receiver's sampler (nearest, clamp): the blurred depths read texel-exact.
-    sampler: wgpu::Sampler,
-}
-
-/// The format of the blur's ping-pong maps: float, so a strong-preserving depth stays exact enough
-/// for the compare (an `R16Float` at depth 1.0 resolves 5e-4 of the 1200-unit box — 0.6 m).
-const SHADOW_BLUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
-
-impl ShadowBlur {
-    fn new(device: &wgpu::Device, depth_view: &wgpu::TextureView, side: u32) -> Self {
-        let texture = |label: &str| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: side,
-                    height: side,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: SHADOW_BLUR_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            })
-        };
-        let a = texture("sf-render shadow blur a");
-        let b = texture("sf-render shadow blur b");
-        let a_view = a.create_view(&wgpu::TextureViewDescriptor::default());
-        let b_view = b.create_view(&wgpu::TextureViewDescriptor::default());
-        let nearest = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("sf-render shadow blur depth sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("sf-render shadow blur sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            // `R32Float` is not a filterable format without a device feature, and the passes' taps
-            // land exactly on texel centres (the offset is a whole number of texels at every
-            // map side), so nearest is exact; the receiver's one-texel step is invisible.
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-        let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("sf-render shadow blur depth layout"),
-            entries: &[
-                texture_entry(
-                    0,
-                    wgpu::TextureSampleType::Depth,
-                    wgpu::TextureViewDimension::D2,
-                ),
-                sampler_entry(1, wgpu::SamplerBindingType::NonFiltering),
-                step_entry(2),
-            ],
-        });
-        let float_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("sf-render shadow blur layout"),
-            entries: &[
-                texture_entry(
-                    0,
-                    // `R32Float` keeps the depth exact; it is not filterable in the core device.
-                    wgpu::TextureSampleType::Float { filterable: false },
-                    wgpu::TextureViewDimension::D2,
-                ),
-                sampler_entry(1, wgpu::SamplerBindingType::NonFiltering),
-                step_entry(2),
-            ],
-        });
-        let step_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sf-render shadow blur step"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let from_depth = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sf-render shadow blur from depth"),
-            layout: &depth_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(depth_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&nearest),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: step_buffer.as_entire_binding(),
-                },
-            ],
-        });
-        let float_group =
-            |layout: &wgpu::BindGroupLayout, view: &wgpu::TextureView, label: &str| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(label),
-                    layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: step_buffer.as_entire_binding(),
-                        },
-                    ],
-                })
-            };
-        let from_a = float_group(&float_layout, &a_view, "sf-render shadow blur from a");
-        let from_b = float_group(&float_layout, &b_view, "sf-render shadow blur from b");
-        let depth_source = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("sf-render shadow blur (depth source)"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::shadow_blur_depth_source().into()),
-        });
-        let float_source = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("sf-render shadow blur"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::shadow_blur_source().into()),
-        });
-        let pipeline = |module: &wgpu::ShaderModule,
-                        layout: &wgpu::BindGroupLayout,
-                        entry: &str,
-                        label: &str| {
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(layout)],
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some("vs_blur"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(entry),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: SHADOW_BLUR_FORMAT,
-                        // `R32Float` is not a blendable format: a pipeline with a blend state
-                        // for it is refused, so the pass writes its value whole.
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        Self {
-            a_view,
-            b_view,
-            depth_pipeline: pipeline(
-                &depth_source,
-                &depth_layout,
-                "fs_depth_x",
-                "sf-render shadow blur (depth pass)",
-            ),
-            x_neg_pipeline: pipeline(
-                &float_source,
-                &float_layout,
-                "fs_x_neg",
-                "sf-render shadow blur (x-)",
-            ),
-            y_pos_pipeline: pipeline(
-                &float_source,
-                &float_layout,
-                "fs_y_pos",
-                "sf-render shadow blur (y+)",
-            ),
-            y_neg_pipeline: pipeline(
-                &float_source,
-                &float_layout,
-                "fs_y_neg",
-                "sf-render shadow blur (y-)",
-            ),
-            from_depth,
-            from_a,
-            from_b,
-            step_buffer,
-            sampler,
-            _a: a,
-            _b: b,
-        }
-    }
-
-    /// This frame's uv step for the four passes (the renderer's `shadow_blur_step_uv`), written
-    /// before the passes are encoded.
-    fn set_step(&self, queue: &wgpu::Queue, step: f32) {
-        queue.write_buffer(
-            &self.step_buffer,
-            0,
-            bytemuck::cast_slice(&[step, 0.0, 0.0, 0.0]),
-        );
-    }
-
-    /// The four passes (RENDER-01-65): +x off the depth map, then -x, +y and -y off the float
-    /// maps. The last pass's target (`b`) is the map the receivers read.
-    fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        self.pass(
-            encoder,
-            &self.depth_pipeline,
-            &self.a_view,
-            &self.from_depth,
-        );
-        self.pass(encoder, &self.x_neg_pipeline, &self.b_view, &self.from_a);
-        self.pass(encoder, &self.y_pos_pipeline, &self.a_view, &self.from_b);
-        self.pass(encoder, &self.y_neg_pipeline, &self.b_view, &self.from_a);
-    }
-
-    fn pass(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::RenderPipeline,
-        target: &wgpu::TextureView,
-        source: &wgpu::BindGroup,
-    ) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("sf-render shadow blur pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            ..Default::default()
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, source, &[]);
-        pass.draw(0..3, 0..1);
-    }
-}
-
 /// The least vertical component of the direction the shadow map is cast along, on the unit
 /// vector (RENDER-02-20, src 0x0088A390 [decomp]): the engine's shadow-area function floors the
 /// light vector's vertical part at 0.2618 before it normalises it, so a sun nearer the horizon
@@ -2549,19 +2148,63 @@ pub fn last_shadow_elevations() -> (f32, f32) {
     )
 }
 
-/// A sun direction rounded to 1/512 per axis (about a tenth of a degree): the shadow box of the
-/// still casters follows the sun in steps rather than every frame.
-fn quantised_sun(sun: Vec3) -> Vec3 {
-    // The settings' Normal shadow level lets the still casters' map follow the sun in coarse
-    // steps (1/24 per axis, about 2.4 degrees): the environment's shadows are drawn once and
-    // kept, and creep from step to step instead of moving smoothly (r70).
-    let steps = if crate::quality::shadows() == crate::quality::Shadows::Normal {
-        24.0
-    } else {
-        512.0
-    };
-    let q = |v: f32| (v * steps).round() / steps;
+/// The sun direction the shadow box is built from (RENDER-01-71, ours). The High
+/// level follows the sun itself in the steps of [`held_shadow_sun`]: the kept map of the still
+/// casters is redrawn while the sun moves
+/// (0.04..0.33 ms at 4096, shadow26's `world_bench` run). The settings' Normal level keeps the
+/// environment's shadows drawn once and steps the sun coarsely (1/24 per axis, about 2.4
+/// degrees; r70).
+///
+/// Until shadow26 the High level was rounded to 1/512 per axis (about 0.11 degrees): at the
+/// game's own pace the sun covers that in about half a second, so every shadow stood still and
+/// then jumped (the owner's 2026-11-30 report).
+fn shadow_sun(sun: Vec3, level: crate::quality::Shadows) -> Vec3 {
+    if level != crate::quality::Shadows::Normal {
+        return sun.normalize_or(Vec3::Y);
+    }
+    let q = |v: f32| (v * 24.0).round() / 24.0;
     Vec3::new(q(sun.x), q(sun.y), q(sun.z)).normalize_or(Vec3::Y)
+}
+
+/// The sun box's view-projection for one frame: the sun at `level`, floored at the engine's
+/// least elevation, around `centre`.
+pub fn sun_box_matrix(
+    sun: Vec3,
+    level: crate::quality::Shadows,
+    centre: Vec3,
+    radius: f32,
+) -> Mat4 {
+    let cast = shadow_light_direction(shadow_sun(sun, level));
+    sun_view_projection_snapped(cast, centre, radius, SHADOW_SNAP)
+}
+
+/// The sun box's half width (ours) for a focus distance: what the view sees around its centre,
+/// in snap steps.
+pub fn sun_box_half_width(focus_distance: f32) -> f32 {
+    ((focus_distance * 1.6).clamp(25.0, 200.0) / SHADOW_SNAP).ceil() * SHADOW_SNAP + SHADOW_SNAP
+}
+
+/// The half width of the original's shadow box under its standard camera at its zoom distance
+/// (0x007E6000).
+pub fn standard_shadow_half(zoom_distance: f32) -> f32 {
+    zoom_distance + ORIGINAL_SHADOW_MARGIN
+}
+
+/// The half width of the original's shadow box under its third-person camera (0x007E6080).
+pub const THIRD_PERSON_SHADOW_HALF: f32 = 50.0;
+
+/// The original's shadow map's texel as a world size: 1024 texels (0x0088A0A0) across a box
+/// `half_width` either side.
+pub fn original_shadow_texel_world(half_width: f32) -> f32 {
+    2.0 * half_width / ORIGINAL_SHADOW_TEXELS
+}
+
+/// The last frame's original texel in metres (the bits of an `f32`; `render.shadow_motion`).
+static LAST_ORIGINAL_TEXEL: AtomicU32 = AtomicU32::new(0);
+
+/// The original's shadow texel the last frame's ground taps were laid out in, metres.
+pub fn last_original_shadow_texel() -> f32 {
+    f32::from_bits(LAST_ORIGINAL_TEXEL.load(Ordering::Relaxed))
 }
 
 /// Which of the sun's two maps a caster is drawn into: the frame's own (redrawn every frame, for
@@ -3258,15 +2901,12 @@ fn build_pipelines(
     let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("sf-render shadow layout"),
         entries: &[
-            // The sun's map after the four blur passes (RENDER-01-61, light25): the depth the
-            // receivers compare against. `R32Float` is not filterable in the core device, so the
-            // sampler is non-filtering and the receiver's step is one texel.
             texture_entry(
                 0,
-                wgpu::TextureSampleType::Float { filterable: false },
+                wgpu::TextureSampleType::Depth,
                 wgpu::TextureViewDimension::D2,
             ),
-            sampler_entry(1, wgpu::SamplerBindingType::NonFiltering),
+            sampler_entry(1, wgpu::SamplerBindingType::Comparison),
             texture_entry(
                 2,
                 wgpu::TextureSampleType::Float { filterable: true },
@@ -3341,6 +2981,12 @@ fn build_pipelines(
             ),
             texture_entry(
                 9,
+                wgpu::TextureSampleType::Uint,
+                wgpu::TextureViewDimension::D2,
+            ),
+            // Where each ground layer is in the two arrays (`ground_array`).
+            texture_entry(
+                10,
                 wgpu::TextureSampleType::Uint,
                 wgpu::TextureViewDimension::D2,
             ),
@@ -3990,7 +3636,16 @@ impl GpuRenderer {
             frame: frame_map,
             side: shadow_side,
         };
-        let shadow_blur = ShadowBlur::new(device, &shadow.frame_view, shadow_side);
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sf-render shadow sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
         let wet_maps = crate::wetness::WetMaps::new(
             device,
             scene
@@ -4015,11 +3670,11 @@ impl GpuRenderer {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&shadow_blur.b_view),
+                    resource: wgpu::BindingResource::TextureView(&shadow.frame_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&shadow_blur.sampler),
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -4178,29 +3833,36 @@ impl GpuRenderer {
                 }
                 // The arrays are made empty here and filled by `fill_ground` (perf-r48: the fill
                 // is 1.0-1.5 s of decoding and mip chains per map and runs in slices).
-                let ground = ground_texture(device, &surface.layers)?;
+                let (ground, base_stage) = ground_texture(device, "base", &surface.layers)?;
                 pending_ground.push(GroundFill {
                     slot: 0,
                     detail: false,
                     at: 0,
                     layers: surface.layers.len(),
+                    slices: slices_of(&base_stage),
                 });
                 // A ground without a second stage mixes its base with itself: the base's array
                 // serves both bindings, and no second array of the same texels is made (128 MiB
                 // of Greyfell's VRAM, PERF-01-RAM).
                 let same_detail = surface.detail_layers.len() != surface.layers.len()
                     || surface.detail_layers == surface.layers;
-                let second = if same_detail {
-                    ground.clone()
+                let (second, second_stage) = if same_detail {
+                    (ground.clone(), base_stage.clone())
                 } else {
+                    let (texture, stage) =
+                        ground_texture(device, "second", &surface.detail_layers)?;
                     pending_ground.push(GroundFill {
                         slot: 1,
                         detail: true,
                         at: 0,
                         layers: surface.detail_layers.len(),
+                        slices: slices_of(&stage),
                     });
-                    ground_texture(device, &surface.detail_layers)?
+                    (texture, stage)
                 };
+                let plain_arrays = base_stage.is_plain() && second_stage.is_plain();
+                let layer_table =
+                    crate::ground_array::table(&base_stage, &second_stage, &surface.mirrored);
                 let layer_count = surface.layers.len();
                 let cell_texels: Vec<u8> =
                     bytemuck::cast_slice::<_, u8>(&surface.cell_layers).to_vec();
@@ -4277,6 +3939,7 @@ impl GpuRenderer {
                     contact: view(&contact),
                     overlay_index: view(&overlay_index),
                     overlay_records: view(&overlay_records),
+                    table: ground_table(device, queue, &layer_table),
                 };
                 let bind_group = bind_parts.bind_group(device, &ground, &second);
                 let (chunked, chunks) = scene
@@ -4319,6 +3982,7 @@ impl GpuRenderer {
                     bind_parts,
                     cell_texels,
                     shared_detail: same_detail,
+                    plain_arrays,
                     layer_count,
                     ground: ground.clone(),
                     second: second.clone(),
@@ -4482,7 +4146,6 @@ impl GpuRenderer {
             frame_buffer,
             shadow_bind_group,
             shadow,
-            shadow_blur,
             kept_shadow: Mutex::new(None),
             still_moved: AtomicBool::new(true),
             instances: Mutex::new(instances),
@@ -4503,6 +4166,9 @@ impl GpuRenderer {
             light,
             world_light: scene.light.is_some(),
             fog_shift: None,
+            original_shadow_half: None,
+            lit_day: None,
+            shadow_sun_dir: None,
             swept_angle: Mutex::new(light.angle),
             sweep: Mutex::new(None),
             target_format,
@@ -4581,7 +4247,13 @@ impl GpuRenderer {
                 {
                     return false;
                 }
-                if let Err(e) = write_ground_layer(queue, texture, fill.at, layer) {
+                // An alias is drawn from the slice of the layer that holds the file.
+                if layer.pixels_released() {
+                    fill.at += 1;
+                    continue;
+                }
+                let slice = fill.slices.get(fill.at).map_or(fill.at, |s| *s as usize);
+                if let Err(e) = write_ground_layer(queue, texture, slice, layer) {
                     eprintln!("render: {e}; that ground layer stays empty");
                 }
                 // What the layer occupies on the GPU: the blocks it uploads, else its RGBA8 mip
@@ -5541,12 +5213,12 @@ impl GpuRenderer {
         drawn
     }
 
-    /// The sun box of this frame: the camera's focus, snapped to [`SHADOW_SNAP`], with the
-    /// sun rounded ([`quantised_sun`]).
+    /// The sun box of this frame: the camera's focus, snapped to [`SHADOW_SNAP`], lit by the
+    /// sun of the settings' shadow level ([`sun_box_matrix`]).
     fn sun_box(&self) -> Mat4 {
-        let true_sun = quantised_sun(Vec3::from_array(self.light.sun_dir));
-        let sun = shadow_light_direction(true_sun);
-        for (slot, v) in LAST_SHADOW_ELEVATIONS.iter().zip([true_sun, sun]) {
+        let sun = shadow_sun(self.frame_shadow_sun(), crate::quality::shadows());
+        let cast = shadow_light_direction(sun);
+        for (slot, v) in LAST_SHADOW_ELEVATIONS.iter().zip([sun, cast]) {
             slot.store(
                 v.y.clamp(-1.0, 1.0).asin().to_degrees().to_bits(),
                 Ordering::Relaxed,
@@ -5555,24 +5227,43 @@ impl GpuRenderer {
         let ahead = self.camera.target - self.camera.eye;
         let distance = self.focus_distance();
         let centre = self.camera.eye + ahead.normalize_or(Vec3::Y).scale(distance);
-        sun_view_projection_snapped(sun, centre, self.sun_box_radius(), SHADOW_SNAP)
+        sun_box_matrix(
+            self.frame_shadow_sun(),
+            crate::quality::shadows(),
+            centre,
+            self.sun_box_radius(),
+        )
     }
 
-    /// The sun box's half width (ours): what the view sees around its centre, in snap steps.
+    /// Put the drawn frame's shadow light and box on the record (`crate::shadow_motion`).
+    fn record_sun_box(&self, matrix: &Mat4) {
+        let cast = shadow_light_direction(shadow_sun(
+            self.frame_shadow_sun(),
+            crate::quality::shadows(),
+        ));
+        let ahead = self.camera.target - self.camera.eye;
+        let centre = self.camera.eye + ahead.normalize_or(Vec3::Y).scale(self.focus_distance());
+        crate::shadow_motion::record(cast, matrix, centre, self.sun_box_radius());
+    }
+
+    /// The sun box's half width ([`sun_box_half_width`]).
     fn sun_box_radius(&self) -> f32 {
-        let distance = self.focus_distance();
-        ((distance * 1.6).clamp(25.0, 200.0) / SHADOW_SNAP).ceil() * SHADOW_SNAP + SHADOW_SNAP
+        sun_box_half_width(self.focus_distance())
     }
 
-    /// The ground shadow's soft receiver (RENDER-02-11, H2): the original's blur width in our
-    /// shadow map's uv. The engine's colour shadow map is [`ORIGINAL_SHADOW_TEXELS`] across the
-    /// box `focus distance + 7` either side of the focus (the standard camera, 0x007E6000); its
-    /// one blur pass and the terrain's 16 taps (RENDER-07 items 1, 4) spread a shadow edge over
-    /// about [`ORIGINAL_SHADOW_BLUR_TEXELS`] of its texels.
-    fn ground_shadow_radius_uv(&self) -> f32 {
-        let original_half = self.focus_distance() + ORIGINAL_SHADOW_MARGIN;
-        let world = ORIGINAL_SHADOW_BLUR_TEXELS * 2.0 * original_half / ORIGINAL_SHADOW_TEXELS;
-        world / (2.0 * self.sun_box_radius())
+    /// The ground shadow's soft receiver (RENDER-02-11, H2): one texel of the original's shadow
+    /// map in our map's uv. The engine's 16 taps are offsets in those texels
+    /// (`shaders::GROUND_TAPS_ALL`).
+    fn ground_shadow_texel_uv(&self) -> f32 {
+        // The original's box is its camera mode's own, not ours: the game camera is built from a
+        // direction, so `focus_distance` is its fallback there and the app says which box.
+        let half = self
+            .original_shadow_half
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .unwrap_or_else(|| standard_shadow_half(self.focus_distance()));
+        let texel = original_shadow_texel_world(half);
+        LAST_ORIGINAL_TEXEL.store(texel.to_bits(), Ordering::Relaxed);
+        texel / (2.0 * self.sun_box_radius())
     }
 
     /// How bright the unlit water is against its calibration hour (ours): the objects' light
@@ -5871,7 +5562,8 @@ impl GpuRenderer {
             bounce,
             exposure: l.exposure(),
             shafts,
-            // z, w: the ground shadow's factor and its soft receiver's radius (RENDER-02-11).
+            // z, w: the ground shadow's factor and one texel of the original's map in our map's
+            // uv (RENDER-02-11).
             reflection: [
                 0.0,
                 0.0,
@@ -5879,7 +5571,7 @@ impl GpuRenderer {
                     * if l.night { NIGHT_SHADOW_FACTOR } else { 1.0 }
                     * crate::devtweak::shadow_scale())
                 .min(1.0),
-                self.ground_shadow_radius_uv(),
+                self.ground_shadow_texel_uv(),
             ],
             weather: [mix.rain, mix.snow, mix.water_dark, mix.ground_cover],
             classic: [
@@ -6275,6 +5967,7 @@ impl GpuRenderer {
         let (reflection_level, reflection_view_projection, reflection_eye) =
             self.mirror_view(&camera, aspect);
         let light_vp = self.sun_box();
+        self.record_sun_box(&light_vp);
         let sun = Vec3::from_array(self.light.sun_dir).normalize_or(Vec3::Y);
         let casts_shadows = self.light.shadows
             && sun.y > 0.02
@@ -6282,19 +5975,6 @@ impl GpuRenderer {
             && crate::quality::shadows() != crate::quality::Shadows::Simple;
         let frame = self.frame_uniform(&view_projection, &light_vp, casts_shadows, aspect);
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
-        // The blur's pass offset is the engine's world step over our box's width, so it follows
-        // the zoom (`shadow_blur_step_uv`); `casts_shadows` gates the passes, and nothing reads the
-        // map while it is false (`frame.sun_dir.w`).
-        if casts_shadows {
-            self.shadow_blur.set_step(
-                queue,
-                shadow_blur_step_uv(
-                    self.focus_distance(),
-                    self.sun_box_radius(),
-                    self.shadow.side,
-                ),
-            );
-        }
         if let (Some(shafts), true) = (&self.shafts, frame.shafts[3] > 0.5) {
             shafts.update(
                 queue,
@@ -6884,11 +6564,6 @@ impl GpuRenderer {
                 );
             }
             mark(&mut encoder, "shadow_moving");
-            // The engine's four blur passes over the map (RENDER-01-65): the receivers compare
-            // against the last pass's map rather than a 3x3 compare of the depth map. The step is
-            // the frame's world-size uniform written above.
-            self.shadow_blur.encode(&mut encoder);
-            mark(&mut encoder, "shadow_blur");
         }
 
         // The fog of war veil (FOG-01): while it draws, the scene resolves into the veil's own
@@ -7161,7 +6836,9 @@ impl GpuRenderer {
                 device,
                 scene_copy.filter(|_| split).map(|v| (v, (width, height))),
                 reflection_view.as_ref(),
-                reflection_view.as_ref().map(|_| (width, height)),
+                reflection_view
+                    .as_ref()
+                    .map(|_| reflection_target_size(width, height)),
                 scene_depth.filter(|_| split),
             )
         });
@@ -7840,6 +7517,13 @@ impl GpuRenderer {
     /// Replace the light the next render uses (the time of day moves the sun).
     pub fn set_light(&mut self, light: SceneLight) {
         self.light = light;
+        self.lit_day = None;
+        self.shadow_sun_dir = None;
+    }
+
+    /// Where the shadow box's sun stands: the sun of the frame's own day, else the light's.
+    fn frame_shadow_sun(&self) -> Vec3 {
+        Vec3::from_array(self.shadow_sun_dir.unwrap_or(self.light.sun_dir))
     }
 
     /// The light the next render uses.
@@ -7858,6 +7542,13 @@ impl GpuRenderer {
         if !self.world_light || !day.is_finite() {
             return;
         }
+        // The shadow's sun runs with the frame's day; the light, the sky and its cube move a
+        // tick of the day at a time, as often as they did when the day came in whole ticks
+        // (RENDER-01-71).
+        let sun = Vec3::from_array(SceneLight::at_day_fraction(day).0.sun_dir);
+        self.shadow_sun_dir = Some(held_shadow_sun(self.shadow_sun_dir, sun));
+        let day = held_light_day(self.lit_day, day);
+        self.lit_day = Some(day);
         self.weather.set_day(day);
         let (from, to, t) = self.weather.state().blend(self.sim);
         let climate = self.weather.state().climate();
@@ -8052,6 +7743,13 @@ impl GpuRenderer {
     /// `None` takes the distance to the camera's target.
     pub fn set_fog_shift(&mut self, shift: Option<f32>) {
         self.fog_shift = shift;
+    }
+
+    /// The half width of the original's shadow box for the camera mode drawn next
+    /// ([`standard_shadow_half`], [`THIRD_PERSON_SHADOW_HALF`]); `None` takes the camera's
+    /// target distance plus the standard margin.
+    pub fn set_original_shadow_half(&mut self, half_width: Option<f32>) {
+        self.original_shadow_half = half_width;
     }
 
     /// What the last render drew.
@@ -8296,6 +7994,15 @@ impl GpuRenderer {
         if terrain.shared_detail && growth.detail != growth.base {
             return Err(err(ErrorKind::Schema, "the second stage is the base here"));
         }
+        if !terrain.plain_arrays {
+            return Err(err(
+                ErrorKind::Schema,
+                "the ground arrays share slices or hold several sizes",
+            ));
+        }
+        // The grown arrays are plain too: layer `i` is slice `i` of both.
+        let table: Vec<[u8; 4]> = (0..=u8::MAX).map(|i| [i, i, 0, 0]).collect();
+        terrain.bind_parts.table = ground_table(device, queue, &table);
         let at = growth.insert_at as u32;
         let ground = grown_ground_array(device, queue, &terrain.ground, at, growth.base)?;
         let second = if terrain.shared_detail {
@@ -10157,40 +9864,26 @@ mod tests {
         assert!(cast.x < 0.0 && cast.y > 0.0);
     }
 
-    /// Round 25b (owner 2026-11-29): the blur's pass offset is the engine's **world** step over our
-    /// box's width, not a fixed uv. The engine box is its camera's `focus distance + 7` either side
-    /// (0x007E6000) and the offset is that box / 2048 (its map is 1024 across, 0x0088A0A0).
+    /// RENDER-01-71: with the day running between the ticks the light is still
+    /// taken anew only a tick at a time (the sky cube redraws when it changes); a held day, a
+    /// jump and midnight behave.
     #[test]
-    fn the_blur_step_is_the_engines_world_step_over_our_box() {
-        // The reference: a 20 m focus distance gives the engine's 54 m box and 2.64 cm per pass.
-        assert!((engine_shadow_step_world(20.0) - 54.0 / 2048.0).abs() < 1e-6);
-        assert!((engine_shadow_step_world(20.0) - 0.026_367_187).abs() < 1e-6);
-        // Our own box at the reference: 54 m across is 27 m of radius, exactly the engine's 1/2048.
-        assert!(
-            (shadow_blur_step_uv(20.0, 27.0, 2048) - 1.0 / 2048.0).abs() < 1e-9,
-            "the engine's own box gives its own step"
-        );
-        // Our standard 200 m box (100 m radius): the same world step over a wider box, 54/200/2048.
-        assert!(
-            (shadow_blur_step_uv(20.0, 100.0, 4096) - 54.0 / 200.0 / 2048.0).abs() < 1e-9,
-            "200 m box"
-        );
-        // The engine at its widest zoom (45 m focus): a 104 m box, still 1/2048 of itself.
-        assert!(
-            (shadow_blur_step_uv(45.0, 52.0, 4096) - 1.0 / 2048.0).abs() < 1e-9,
-            "the engine's own box at 45 m focus"
-        );
-        // The bound: never below half a texel (a nearest sample would stay in its own texel). At
-        // 4096 that binds from a 216 m box; 200 m is above it and keeps the engine's step.
-        assert_eq!(shadow_blur_step_uv(20.0, 400.0, 4096), 0.5 / 4096.0);
-        assert!(shadow_blur_step_uv(20.0, 100.0, 4096) > 0.5 / 4096.0);
-        // The step falls as the box grows while the bound does not bind.
-        let mut last = f32::MAX;
-        for radius in [27.0_f32, 34.0, 40.0, 50.0, 100.0] {
-            let step = shadow_blur_step_uv(20.0, radius, 4096);
-            assert!(step < last, "{radius}: {step} is not finer than {last}");
-            last = step;
+    fn the_light_moves_a_tick_at_a_time() {
+        let tick = 1.0 / sf_game::daytime::DAY_TICKS as f32;
+        let start = 0.5;
+        let mut held = None;
+        let mut taken = 0;
+        // Ten ticks drawn at nine frames each.
+        for frame in 0..90 {
+            let day = held_light_day(held, start + frame as f32 / 9.0 * tick);
+            taken += u32::from(held != Some(day));
+            held = Some(day);
         }
+        assert!((9..=11).contains(&taken), "{taken}");
+        // The same day again is the same light; a jump back and past midnight are taken.
+        assert_eq!(held_light_day(Some(0.5), 0.5), 0.5);
+        assert_eq!(held_light_day(Some(0.5), 0.25), 0.25);
+        assert_eq!(held_light_day(Some(0.999_99), 0.000_2), 0.000_2);
     }
 
     /// Round 39 I7: a swaying material's plant height is the top of the mesh that draws it, in

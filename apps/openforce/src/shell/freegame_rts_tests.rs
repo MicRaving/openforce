@@ -2871,12 +2871,15 @@ fn the_global_build_menu_puts_the_worker_rows_plan_away() {
     assert!(game.build_menu_open(), "the shift placement keeps the menu");
 }
 
-/// UI-01-139b: the plan row is the engine's page 2 (0x0099F550), shown only while a plain
-/// worker (kind 2, 0x00A27A20) is among the selected figures. A worker that took up a trade, or
-/// a summoned pet (in the sim's civilian set), alone shows no row (the owner's "builder bar
-/// showing for every unit").
+/// UI-01-302: the bottom row holds only what every selected own figure has
+/// (0x009E2420, intersecting). Plans show for plain workers alone: a worker with a trade or a
+/// pet has no build action, so neither alone nor beside a plain worker is there a row, and the
+/// avatar in a selection of several empties the plans and the spells (0x009F2780; the owner's
+/// 2026-11-30 `bottombar_regression`). The retired test asked for the row whenever one plain
+/// worker was among the selected: it took 0x0099F550, the building window's page switch, for
+/// the figures' row.
 #[test]
-fn only_a_plain_worker_brings_up_the_plan_row() {
+fn the_bottom_row_holds_only_what_every_selected_figure_has() {
     use sf_ui::rtspanel::RtsAction;
     let Some((mut shell, _, _, _)) = free_base("Coop_05_light") else {
         return;
@@ -2902,15 +2905,46 @@ fn only_a_plain_worker_brings_up_the_plan_row() {
             .job
             .task = kind;
     };
+    let avatar = game.hero();
     game.select_many(vec![first]);
     assert!(plans(game) > 0, "a plain worker has the row");
+    game.select_many(vec![first, second]);
+    assert!(plans(game) > 0, "two plain workers have it in common");
+    assert!(
+        game.row_caster().is_none() && game.selected_bar_mode().is_none(),
+        "and no spells"
+    );
+    game.select_many(vec![avatar]);
+    assert_eq!(plans(game), 0, "the avatar alone has no plans");
+    assert_eq!(game.row_caster(), Some(avatar), "it has its spells");
+    for mixed in [vec![avatar, first], vec![first, second, avatar]] {
+        game.select_many(mixed.clone());
+        assert_eq!(plans(game), 0, "{mixed:?}: no plans");
+        assert!(
+            game.row_caster().is_none() && game.selected_bar_mode().is_none(),
+            "{mixed:?}: no spells"
+        );
+    }
     for kind in [sf_game::rts::task::WOODCUTTER, sf_game::figure::KIND_PET] {
         become_kind(game, kind);
         game.select_many(vec![first]);
         assert_eq!(plans(game), 0, "kind {kind} alone has no row");
         game.select_many(vec![first, second]);
-        assert!(plans(game) > 0, "kind {kind} beside a plain worker");
+        assert_eq!(plans(game), 0, "kind {kind} beside a plain worker");
     }
+    // A plain worker of another race has another build action: nothing in common.
+    become_kind(game, sf_game::rts::task::WORKER);
+    let other = if game.world_for_script().figure(second).map(|f| f.race) == Some(1) {
+        4
+    } else {
+        1
+    };
+    game.world_for_script()
+        .figure_mut(first)
+        .expect("the worker")
+        .race = other;
+    game.select_many(vec![first, second]);
+    assert_eq!(plans(game), 0, "workers of two races share no plan");
 }
 
 /// RTS-01-103, the two paths the menu fix did not cover. (1) Cancelling a plan armed on the

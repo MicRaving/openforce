@@ -985,9 +985,21 @@ impl ChestMark {
     }
 }
 
+/// A figure's ring: drawn by the scene as the engine's torus ([`Marks::scene_rings`],
+/// UI-01-299), not into the overlay.
+#[derive(Clone, Copy, Debug)]
+pub struct FigureCircle {
+    pub circle: Circle,
+    /// The figure's own ground height: the torus is level at it, centred on [`Circle::at`].
+    pub ground: f32,
+}
+
 /// Everything to mark in one frame.
 #[derive(Clone, Debug, Default)]
 pub struct Marks {
+    /// The figures' rings (selected, hovered, in the dragged rectangle, a lootable corpse's).
+    pub figures: Vec<FigureCircle>,
+    /// The rings the overlay draws: buildings, map objects, chests, the DropPoint cells.
     pub circles: Vec<Circle>,
     /// The placement heat map's filled footprint cells (drawn under the rings).
     pub cells: Vec<CellMark>,
@@ -1108,6 +1120,19 @@ fn hidden_by(depth: f32, at: (f32, f32), occluders: &[ScreenOccluder]) -> bool {
 }
 
 impl Marks {
+    /// The figures' rings as the scene draws them, in the category's colour and alpha.
+    pub fn scene_rings(&self) -> Vec<crate::effects::GroundRing> {
+        self.figures
+            .iter()
+            .map(|f| crate::effects::GroundRing {
+                at: [f.circle.at[0], f.circle.at[1], f.ground],
+                radius: f.circle.radius,
+                rgba: sample_tint(f.circle.side.keys(), 0.0),
+            })
+            .collect()
+    }
+
+    /// Whether the overlay has nothing to draw (the figures' rings are the scene's).
     pub fn is_empty(&self) -> bool {
         self.circles.is_empty()
             && self.cells.is_empty()
@@ -1558,6 +1583,32 @@ mod tests {
             Side::Hostile.colour_at(0.0),
             "the categories differ"
         );
+    }
+
+    /// UI-01-299: a figure's ring is not drawn into the overlay (the draped 2-D line
+    /// that dropped its points behind an estimated body outline and parted from the floor ring under
+    /// it); the scene takes it as a level torus on the figure's own ground, in the category's
+    /// colour.
+    #[test]
+    fn a_figures_ring_is_the_scenes_not_the_overlays() {
+        let marks = Marks {
+            figures: vec![FigureCircle {
+                circle: Circle {
+                    at: [10.0, 20.0],
+                    radius: 0.5,
+                    side: Side::Own,
+                    hover: false,
+                },
+                ground: 3.0,
+            }],
+            ..Marks::default()
+        };
+        assert!(marks.is_empty(), "the overlay has nothing to draw");
+        let rings = marks.scene_rings();
+        assert_eq!(rings.len(), 1);
+        assert_eq!(rings[0].at, [10.0, 20.0, 3.0]);
+        assert_eq!(rings[0].radius, 0.5);
+        assert_eq!(rings[0].rgba, Side::Own.keys()[0].rgba);
     }
 
     #[test]

@@ -5278,7 +5278,21 @@ mod freegame_seat_tests {
                         .collect::<Vec<_>>()
                 ),
             ),
-            ("stocks".into(), format!("{:?}", world.rts.stocks)),
+            // A seat whose goods are all spent holds an all-zero entry; the loader keeps "no entry"
+            // for the same state (SAVE-01-T16), so the two are one picture.
+            (
+                "stocks".into(),
+                format!(
+                    "{:?}",
+                    world
+                        .rts
+                        .stocks
+                        .players
+                        .iter()
+                        .filter(|(_, s)| s.amounts.iter().flatten().any(|a| *a != 0))
+                        .collect::<Vec<_>>()
+                ),
+            ),
             ("power".into(), format!("{:?}", world.rts.power)),
             ("army".into(), format!("{:?}", world.rts.army_level)),
             ("banks".into(), format!("{:?}", world.rts.banks)),
