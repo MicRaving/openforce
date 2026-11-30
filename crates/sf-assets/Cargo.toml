@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+# Layer 0: the names of the two shard variables (`SPELLFORCE_INSTALL`, `SPELLFORCE_CORPUS`) the
+# curated folder's shard step reads, kept in the crate that owns where the install is.
+sf-install = { path = "../sf-install" }
+sf-io = { path = "../sf-io" }
+# The game folder's archive (`docs/spec/ASSETS-04-PACK.md`): the one layer-3 crate this
+# layer-2 crate may name, and only through the `gamedata::FileSource` trait — the archive
+# plugs in as a source, exactly like the loose folder does.
+sf-pack = { path = "../sf-pack" }
+# Derives so the MSB views serialise for tooling/dumps (sf-data and sf-map already carry it).
+serde = { version = "1", features = ["derive"] }
+# The HD mesh container's JSON chunk (`gltf.rs`); the binary chunk is raw bytes.
+serde_json = "1"
+# The curated BC7 colour and alpha encoder (`bc_encode.rs`, ASSETS-02-CURATED); the same crate
+# and version `apps/sfkit` uses, so the curated output is unchanged.
+intel_tex_2 = "0.5.0"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

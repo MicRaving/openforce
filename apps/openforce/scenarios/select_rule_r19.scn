@@ -1,0 +1,58 @@
+# select_rule_r19 (select19, owner 2026-11-24; pick19): one pick rule for the hover ring, the click,
+# the orders and the box (INPUT-01-34). The ray meets each entity's drawn body and the NEAREST hit
+# wins, whatever its side: a monster (unit 1002, a Forest Beetle) standing in front of the player's
+# own building takes the pointer and the click, and the building behind it is taken once the
+# monster is gone.
+set covers input
+set window 1920 1080
+set autostart on
+set daylight on
+set hour 12
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup peace
+setup reveal all
+setup hero_at 168 229
+setup building 2 173 229 complete
+setup spawn 1002 174 220 0 1
+wait 2s
+pan_to building
+wait 1s
+capture 01_scene
+let m = nearest hostile
+print figure.$m.cell
+print buildings
+# The monster on the free ground in front of the building (nearer the eye). The pointer and the
+# click take the monster - the player's own building behind it is no longer preferred by its side.
+move figure $m
+wait 1s
+print hovered
+expect hovered != null
+capture 02_hover_enemy_in_front
+click figure $m
+wait 1s
+expect figure.$m.selected == true
+expect rts.building == null
+capture 03_enemy_selected
+# The goblin gone (the script vanish): the pointer on the building's drawn body takes the
+# building (its anchor cell, 174,222, is behind the wall the click sees; the drawn body's
+# visible centre is what a player aims at - `building_body`, INPUT-01-35 (d)).
+setup clear figure $m
+wait 2s
+move building_body 2
+wait 1s
+print hovered
+expect hovered == null
+capture 04_building_hover
+click building_body 2
+wait 1s
+expect rts.building != null
+print rts.building
+capture 05_building_selected

@@ -1,0 +1,70 @@
+# hudreg19_spells: the command row's spell icons and the quick spell bar in the live HUD picture
+# (REGRESS hudreg19, owner 2026-11-24: "spell icons in the bottom bar are missing", "the quick
+# spell bar is missing completely").
+#
+# Two causes met here. (1) After its first frame the HUD read the icons of every re-listed bar
+# through a folder reader over the install, which holds no UI mesh outside its paks: in a shipped
+# install the command row and the quick bar came up empty. The scenario harness always runs with a
+# corpus, which the folder reader serves, so this part is proven by the app test
+# 	he_spell_icons_are_read_through_the_loader_the_shell_gave and by running the build on the
+# shipped install without SPELLFORCE_CORPUS (the lane's report). (2) The bars are listed with the
+# selection and repainted through the panel's pending boxes: the HUD's self-check
+# (set hud_verify on) compares every partial repaint of those flows with a full one.
+set covers sim,ui
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 600
+set hud_verify on
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup hero_at 190 297
+setup vip
+setup memorise 14 19 1 31
+setup spawn 1402 187 299 1 1
+setup spawn 1002 193 299 0 1
+key space
+wait 1s
+
+# Nothing selected: the bars are empty. The hero selected: the whole memory, four icons in the row
+# and four cells in the quick bar's avatar column.
+click px 80 450
+wait 1s
+expect bar.listed == 0
+click hero
+wait 1s
+expect bar.mode == own
+expect bar.listed == 4
+expect spell_bar.enabled.0 == true
+expect spell_bar.enabled.3 == true
+print hud.mismatches
+expect hud.mismatches == 0
+capture hero_spells
+
+# An enemy selected: the offensive spells only (the quick bar re-lists); the hero again: all four.
+let e = nearest hostile
+click figure $e
+wait 1s
+expect bar.mode == enemy
+print hud.mismatches
+expect hud.mismatches == 0
+click hero
+wait 1s
+expect bar.listed == 4
+expect spell_bar.enabled.0 == true
+print hud.mismatches
+expect hud.mismatches == 0
+
+# The inventory opens over the panel and closes: the row and the bar come back.
+key i
+wait 1s
+key i
+wait 1s
+expect bar.listed == 4
+print hud.mismatches
+expect hud.mismatches == 0
+capture hero_spells_again

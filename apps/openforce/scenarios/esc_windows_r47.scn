@@ -1,0 +1,52 @@
+# esc_windows_r47: one Escape closes every open window at once (owner 11-06): the inventory (with
+# its pages) and a corpse's loot window are both open here; one press closes both, and only the
+# next press, with nothing open, opens the game menu (INPUT-01-14). The fixture and the kill are
+# those of fight_loot (the monster keeps one point of life; the hero stands beside it).
+set covers sim,ui,smoke
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+expect monsters_alive > 0
+let m = nearest lootable
+setup hero_beside figure $m
+setup one_hit figure $m
+key space
+wait 1s
+rclick figure $m
+wait_until figure.$m.dead == true within 90s
+wait_until figure.$m.has_loot == true within 10s
+rclick figure $m
+wait_until ui.loot == true within 30s
+
+# Both windows open: the loot window of the corpse and the inventory (key I).
+key i
+wait 1s
+expect ui.inventory == true
+expect ui.loot == true
+capture both_open
+
+# One Escape closes both; the game menu stays shut.
+key escape
+wait 1s
+expect ui.inventory == false
+expect ui.loot == false
+expect options.open == false
+expect phase == InGame
+capture after_one_escape
+
+# With nothing open, Escape opens the game menu.
+key escape
+wait 1s
+expect options.open == true
+capture menu_open

@@ -1,0 +1,53 @@
+# save_r62_delete: Delete Character in the pre-game screen (save-r62, SAVE-01-D1/D2).
+# Needs a throwaway save folder (--save-dir); it never touches the real folders. A hero whose
+# saves lie only in the original's folder cannot be deleted: the box says so and asks nothing.
+# The dialog is the game menu's own art over a darkened screen (SAVE-01-D2): proof captures at
+# 1920x1080 and borderless 4K.
+set covers save,ui
+# The heroes come from a fixture (kb-r63c, item 1): `ZZDelete` (two copied retail saves, and the
+# character save when the install has one) in the run's own save root, plus one copied hero
+# `ZZReadonly` that sorts after it and stays read-only. Without it the screen lists whichever
+# heroes the machine's save folders hold.
+set save_fixture target/scenario-saves/delete
+set retired evidence only: the delete dialog's captures are proofs of look, not golden
+set window 1920 1080
+set intro off
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 20s
+wait 60f
+# The fixture hero comes first; its saves lie in the run's own folder, so the press asks with the
+# confirm dialog (SAVE-01-D2), whose OK sits left and Back right.
+expect pregame.hero == "ZZDelete"
+click button DeleteCharacter
+wait 2s
+expect pregame.confirm == true
+capture delete_confirm
+click canvas 580 425
+wait 2s
+expect pregame.confirm == false
+print pregame.list
+
+# OK deletes every file of it in the run's own folder.
+click button DeleteCharacter
+wait 2s
+expect pregame.confirm == true
+click canvas 442 425
+wait 3s
+expect pregame.confirm == false
+expect pregame.index == 0
+print pregame.list
+capture after_delete
+
+# The hero that is left has no save in the run's own folder: the screen says so with a notice
+# whose single Back button (centred) is the only answer (SAVE-01-D1).
+expect pregame.hero == "ZZReadonly"
+click button DeleteCharacter
+wait 2s
+expect pregame.confirm == true
+capture refused_notice
+click canvas 512 425
+wait 2s
+expect pregame.confirm == false

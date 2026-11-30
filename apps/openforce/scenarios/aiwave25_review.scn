@@ -1,0 +1,108 @@
+# aiwave25_review: a campaign clan's attack wave forms up and marches (round 25, B3/B4).
+#
+# The Eloni bridge camp clan 18 (`Ai.lua` Agressive, home (186,284), its six map figures in the
+# pool) is the campaign clan; the player is clan 28. The player claims monument slot 1118 (kind
+# 0x303, cell (317,153), in the player's own sector) which arms the camp (AI-01-33). The avatar
+# stands next to the camp until the pool leader is alarmed (AI-01-16), then returns to the map's
+# start so it stays alive. Three figures of the player spawn at (236,330), in an 8 x 8 block whose
+# corner (232,328) is in the camp's sector (133): with no player monument or building there the
+# wave's target is that block, the player's influence peak (0x0077AD60; AI-01-45), 46 cells
+# south-east of the camp, so the wave is on the road for about 45 s.
+#
+# The captures use a pinned capture camera (`view`, renderer space: cell * 1.4, y up) at the
+# standard RTS distance and pitch (40 units above the ground, 30 cells back, fov 55 degrees). The
+# camera moves with the wave at every state: its target cells are (194,278), (213,317) and then
+# (232,328) for the arrival. The probe `ai_wave_view` projects the attack group's members through
+# that same camera; the scenario checks `all_in_view == true` right before every capture, so a
+# capture proves the wave is inside it (the members' screens stay within ~100 px of the window's
+# centre). Each state is held 20 s at speed 1:
+#   1. the wave formed at the camp (an extra early capture at 3 s shows it leaving);
+#   2. the wave on the first stretch of road;
+#   3. the wave mid-way;
+#   4. the wave near the peak's block;
+#   5. the wave at the peak's corner.
+# Borderless full screen at the monitor's resolution, as a review slice must be.
+set covers rts,ai
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+set map map/campaign/002_eloni.map
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+wait 2s
+print map.stem
+print hero.cell
+print camera
+print rts.slots
+print ai_clans
+print wave_debug
+
+# Arm the camp and spawn the three figures the wave will target. The camp's AI entry appears only
+# after the map's first AI pass and its sight cannot alarm before the clan entry names its enemy,
+# so wait for the entry first.
+setup claim 1118 for 1
+setup spawn 777 236 330 1 3
+wait_until ai_alarm.18 == false within 30s
+# The avatar is the bait: stand it next to the camp until the pool leader is alarmed, then move
+# it back to the start and make the player's side peaceful (the alarm persists; a VIP target is
+# not seen, so the peace comes only after the alarm).
+setup hero_at 187 284
+wait_until ai_alarm.18 == true within 8s
+setup hero_at 127 322
+setup peace
+wait_until ai_wave_view.attacks >= 1 within 15s
+
+# The camp lies behind the gate in ground the player has not explored; reveal the map so the
+# pinned captures show it (a harness fixture, like the minimap scenarios).
+setup reveal 0
+
+# State 1: the wave leaves the camp (target cell (194,278)).
+view 271.6,60.0,347.2,271.6,20.0,389.2
+wait 3s
+print ai_clans
+print ai_wave_view
+expect ai_wave_view.all_in_view == true
+capture aiwave25_camp_form
+
+# State 2: the first stretch of road (around cell (213,317), the lead on the way).
+wait 20s
+view 298.2,60.0,401.8,298.2,20.0,443.8
+wait 1s
+expect ai_wave_view.all_in_view == true
+capture aiwave25_camp_hold
+print ai_clans
+print ai_wave_view
+
+# State 3: at the peak's block (the wave has arrived by now).
+wait 20s
+view 324.8,60.0,417.2,324.8,20.0,459.2
+wait 1s
+expect ai_wave_view.all_in_view == true
+capture aiwave25_camp_wave
+print ai_clans
+print ai_wave_view
+
+# State 4: at the peak's corner, held.
+wait 20s
+view 324.8,60.0,417.2,324.8,20.0,459.2
+wait 1s
+expect ai_wave_view.all_in_view == true
+capture aiwave25_camp_march
+print ai_clans
+print ai_wave_view
+
+# State 5: at the peak's corner, held another 20 s.
+wait 20s
+expect ai_wave_view.all_in_view == true
+capture aiwave25_camp_arrive
+print ai_clans
+print ai_wave_view
+print wave_debug
+
+# The scripted states are over: the game camera goes where the pinned camera looked, and the
+# window is yours (`handover`, docs/TESTING.md).
+view off
+pan_to cell 232 328
+handover

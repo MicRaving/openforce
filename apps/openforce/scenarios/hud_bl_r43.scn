@@ -1,0 +1,74 @@
+# hud_bl_r43: the bottom-left HUD (portrait, frames, status icons) in the states the owner found wrong
+# in round 43: a building's full-size portrait, a worker turned into a specialist (the portrait
+# follows the new unit), the status icons on the portrait's right edge, the level and experience bar
+# on the avatar only, and the portrait / minimap filling their frames. 1280x720.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+
+# The avatar: the only portrait with the level and the experience bar.
+setup select_hero
+wait 10f
+capture avatar
+
+# Status effects on the avatar: a buff and a debuff, aligned to the portrait's right edge.
+setup spell 24 hero
+setup spell 23 hero
+wait 1s
+expect ui.buffs >= 1
+expect ui.debuffs >= 1
+capture avatar_status
+
+# A worker (a plain unit: no level, no experience bar).
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+pan_to figure $w
+click figure $w
+wait 10f
+capture worker
+setup spell 23 figure $w
+wait 1s
+capture worker_status
+
+# The worker builds a woodcutter's hut and becomes its woodcutter when it walks in (RTS-01-07/-11):
+# the employed body (item 82) and the trade name come from the work place. The portrait follows the
+# new outfit while the worker stays selected.
+setup building 4 217 287
+wait 10f
+pan_to building 4
+wait 10f
+rclick building 4
+speed 20
+wait_until rts.complete.4 >= 1 within 500s
+wait_until figure.$w.body == 82 within 180s
+speed 6
+expect figure.$w.role == "Woodcutter"
+wait 1s
+capture specialist
+
+# The finished hut: its full-size portrait fills the detail view.
+pan_to building 4
+wait 10f
+click building 4
+wait 10f
+expect rts.building != null
+capture building

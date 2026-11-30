@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-face"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+# Head meshes (`.msb`), their bone palettes (`.bsi`) and skeletons (`.bor`) for the landmark finder.
+sf-assets = { path = "../sf-assets" }
+# MP3 decode of the speech clips; the device layer is not needed for offline analysis.
+sf-audio = { path = "../sf-audio", default-features = false }
+# The spoken text of a tag (chunk 2016) for captions and text alignment.
+sf-data = { path = "../sf-data" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# PNG output of the diagnostic plots (viseme timelines, landmark charts).
+png = "0.18"
+
+[dev-dependencies]
+sf-image = { path = "../sf-image" }
+sf-pack = { path = "../sf-pack" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

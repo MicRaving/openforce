@@ -1,0 +1,38 @@
+# shell_r65_thumbs: the save screenshot on the other save routes (r65 shell item 1): a quicksave (F7)
+# must carry the picture of the view the player was looking at, as the Escape + Save route does.
+# The quicksave is the list's only row: a run reads no folder of the machine's own (WP-11), so the
+# row is picked by its label, not by a row number of the machine's save folders.
+set covers ui,smoke
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 700
+
+# The lists read this run's own save root and the install's shipped saves, never a folder of the
+# machine's own (WP-11): `saves.machine` is null when the shell was given no read folders.
+print saves
+expect saves.machine == false
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+
+key f7
+wait 30f
+key escape
+wait_until options.open == true within 10s
+wait 1s
+click options menu 2
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+click saveload label QUICKSAVE
+wait 5f
+# The label click selected that row: the list holds this run's quicksave alone (`count 1`), so it
+# is row 0 - a click that missed would leave no row selected.
+print saveload
+expect saveload.selected == 0
+capture quick_info
+# The quicksave's own picture shows (a save without one reads frame == false).
+expect saveload.frame == true

@@ -1,0 +1,45 @@
+# mp_lobby_join: the join side of `mp_lobby` (the host run spawns this scenario as its hidden
+# child). Through the screen's controls: the network row to LAN, Refresh finds the host's game,
+# a click on it fills Join at, the password is typed, Join; on the stage the own team
+# drop-down takes team 1, a chat line is said and Ready pressed. The joiner hashed its own copy
+# of the announced map (the host checks it), and it asserts the seat table the host asserts.
+set covers ui
+set retired a child scenario: the run of mp_lobby starts it and it cannot play alone (it waits for the host's game)
+set window 1280 720
+set mp_controls on
+set mp_port 25417
+set timeout 420s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+wait 1s
+capture mp_lobby_join_search
+click button Join
+wait_until mp.me >= 2 within 60s
+expect mp.map_stem == "The_Pit"
+click button Box(Team(1))
+click button Pick(Team(1),1)
+click button Focus(Chat)
+text hello from the joiner
+key enter
+click button Ready
+wait_until mp.waiting == "" within 90s
+print mp.table
+print mp.players
+print mp.chat
+print mp.map_hash
+expect mp.refusal == ""
+expect mp.table == "0/1/6/1 0/2/5/1 1/0/1/2 1/0/2/2"
+expect mp.team_limit == 2
+expect errors.total == 0
+wait 2s
+capture mp_lobby_join

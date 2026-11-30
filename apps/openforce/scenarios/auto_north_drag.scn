@@ -1,0 +1,61 @@
+# auto_north_drag: auto-north yields to a camera drag and comes back on release (CAM-01-04).
+# The engine raises the camera's rotating flag only for a look drag (the middle button,
+# right+left, or the right button in the close-up, CAM-01-07) and auto-north turns the view only
+# while the flag is clear. Ours also holds it off for a right-button drag-scroll, which the
+# engine's scroll tool leaves clear (CAM-01-06): a pan along the view's own right and forward is
+# turned under the pointer while auto-north runs. `camera.yaw` is the view's yaw in radians;
+# `camera.rotating` the flag. A second of auto-north removes about 0.7 rad from a turned view
+# (2 rad/s at most), so a drag that keeps it is unmistakable.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup vip
+key space
+move frac 0.5 0.5
+wait 200ms
+print camera
+expect camera.third_person == false
+# Turn the view off north with the rotate key (CAM-01-07).
+hold q 1s
+print camera
+expect camera.yaw > 0.5
+# The wheel click (the middle button) is a look drag: auto-north must leave the yaw alone for
+# the whole press.
+down middle
+wait 2s
+print camera
+expect camera.rotating == true
+expect camera.yaw > 0.5
+capture auto_north_middle
+up middle
+wait 2s
+print camera
+expect camera.rotating == false
+expect camera.yaw < 0.1
+capture auto_north_north_again
+# The right button in the standard camera drag-scrolls: from the first pointer movement to the
+# release auto-north is off as well (ours).
+hold q 2s
+print camera
+expect camera.yaw > 1.0
+down right
+move frac 0.54 0.5
+wait 2s
+print camera
+expect camera.rotating == true
+expect camera.yaw > 0.4
+capture auto_north_right_drag
+up right
+wait 2s
+print camera
+expect camera.rotating == false
+expect camera.yaw < 0.1
+capture auto_north_after_right_drag

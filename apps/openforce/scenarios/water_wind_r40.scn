@@ -1,0 +1,54 @@
+# water_wind_r40: the wind-on-water fix's captures for the lead (J11, RENDER-08 §6). No golden
+# comparison: the suite records the PNGs and the lead looks at them. Each state holds 25 s.
+#
+# What to look for, state by state:
+#   CALM      - the mirror: byte-identical rules to the approved calm (the capillary amplitude
+#               is exactly 0 at 1.5 u/s and the swell cap does not bite) - the reference.
+#   MODERATE  - the shipped clear wind (6 u/s): small, fast ripples running down the wind; the
+#               swell modest. Compare against the round-39 look: the big slow heave is gone.
+#   STORM     - 12 u/s: the capillary chop carries the energy, the long swell stays bounded -
+#               the sea chops, it does not gelatine.
+#   OCEAN     - the same moderate wind over the open sea from the coast: the distant water
+#               keeps its swell while the near field chops.
+set covers render
+set windowmode borderless
+set daylight on
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+
+# The largest lake from its west bank, looking north along the wind (the crests run towards
+# the camera).
+view 448.0,32.0,364.0,483.0,27.6,362.0
+
+# CALM - a breath of air from the south: the mirror.
+wind 90 1.5 0.1
+wait 25s
+capture j11_calm
+
+# MODERATE - the shipped clear wind.
+wind 90 6 0.35
+wait 25s
+capture j11_moderate
+
+# STORM.
+wind 90 12 0.35
+wait 25s
+capture j11_storm
+
+# OCEAN - the same moderate wind over the open sea.
+view 820,12,500,650,0,500
+wind 90 6 0.35
+wait 25s
+capture j11_ocean_moderate

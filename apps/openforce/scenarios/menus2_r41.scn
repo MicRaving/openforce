@@ -1,0 +1,37 @@
+# menus2_r41: the campaign screen (round 41's layout, Screenshots/campaign.png) and the Ctrl+Insert
+# quickstart from the main menu (ours). The campaign click opens the pre-game screen; its capture
+# is the layout to compare with the original. Escape returns to the menu, and Ctrl+Insert there
+# starts the quickstart: a Black Mage of the Death specialisation with Intelligence and Wisdom
+# raised, straight to Greyfell (no campaign movie; `flow.rs` play_intro_then_load).
+set covers ui,campaign
+set window 1280 720
+set intro off
+set scripts off
+set timeout 600
+set speed 4
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 10s
+wait 2f
+capture campaign
+
+# Back to the menu: Escape is the pre-game screen's Back.
+key escape
+wait_until phase == MainMenu within 10s
+wait 2f
+
+# The quickstart chord on the menu.
+keydown ctrl
+key insert
+keyup ctrl
+wait_until phase == InGame within 300s
+expect map.stem == "000_Greyfell"
+expect hero.exists == true
+# The base is 25 (BASE_STAT) and the pool is 30: the quickstart spends 15 on each (25 -> 40).
+expect hero.intelligence == 40
+expect hero.wisdom == 40
+expect hero.charisma == 25
+print hero
+wait 2s
+capture quickstart_greyfell

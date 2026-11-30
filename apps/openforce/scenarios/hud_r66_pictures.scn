@@ -1,0 +1,76 @@
+# hud_r66_pictures: the multi-selection cells and the control-group buttons show the units' 2-D
+# UiTypes pictures (UI-01-110). A cell takes its group's first figure: a unit id looks up the
+# UiTypes table (0x00973D40 / 0x00975280) and shows `ui_btn_unit_<stem>.msb`, an id the table
+# lacks shows the model's own head crop (ours, the owner's 11-26 "error portraits": the engine's
+# red-cross `ui_oth_dummy.msb` placeholder is not drawn - `unit_picture_missing`), a hero shows its
+# quick-select face (0x00A48170). A control group's button shows the avatar's or a hero's face when
+# one is a member, else the picture of the unit id most members share (0x009E6A40); a head-crop
+# group reports `head_crop` in `ui.group_faces` and no 2-D mesh in `ui.group_pictures`.
+# Fixtures: an elf warder (454), an orc veteran (390) and three bowmen (1402, not in UiTypes).
+# Base (before r66): the probes cell_pictures / group_pictures do not exist (null), and every
+# cell rendered a 3-D bust.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup vip
+setup spawn 454 186 300 1 1
+setup spawn 390 187 301 1 1
+setup spawn 1402 188 300 1 3
+key space
+wait 1s
+setup select_own
+expect selection.len == 5
+wait 10f
+expect ui.portraits == 5
+# The cells in unit-id order: veteran, warder, three bowmen (not in UiTypes: their own model's
+# head crop).
+expect ui.cell_pictures.0 == ui_btn_unit_orc_veteran.msb
+expect ui.cell_pictures.1 == ui_btn_unit_elf_warder.msb
+expect ui.cell_pictures.2 == head_crop
+expect ui.cell_pictures.4 == head_crop
+print ui.cell_pictures
+capture cells_units
+
+# Ctrl + 1 stores them: the button shows the bowmen's head crop, the unit most members share (a
+# member can leave the selection on this map before the store, so the counts are lower bounds).
+keydown ctrl
+key 1
+keyup ctrl
+expect ctrl_groups.0.len >= 4
+wait 10f
+expect ui.group_faces.0 == head_crop
+print ui.group_pictures
+capture group_units
+
+# The avatar joins: its cell is its face, first; a group with the avatar shows the avatar's
+# face (no picture).
+click hero
+expect selection.len == 1
+keydown shift
+key 1
+keyup shift
+expect selection.len >= 4
+wait 10f
+expect ui.cell_pictures.0 == face
+expect ui.cell_pictures.1 == ui_btn_unit_orc_veteran.msb
+keydown ctrl
+key 2
+keyup ctrl
+expect ctrl_groups.1.len >= 4
+wait 10f
+expect ui.group_pictures.1 == null
+print ui.group_pictures
+capture cells_with_avatar

@@ -1,0 +1,3 @@
+# weather25_plants: the settings file of the AdornMode 0 run (0x00875330: mode 0 draws no
+# ground foliage). Everything else is the game's default.
+Graphic.AdornMode = 0

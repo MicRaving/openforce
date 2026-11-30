@@ -1,0 +1,70 @@
+# lights21_night (polish21 lights21): the owner's night with the moon and the ambient at 0
+# (`missing_lightemission.png`): only the light sources light the world. Greyfell at 23:00, the dev
+# menu's Moon intensity and Ambient light rows at 0. Shown: the figures' own effects the figure draw
+# 0x008AAF50 plays (the orc titan 1047's `Titan` fire - test effect 2004 -, the mighty orc titan
+# 2285's from the `DrwUnitAttachmentsAdd` map) and an effect `object_equipment_init.lua` hangs on a
+# worn weapon (`AttachEffect`: the hero holds the dark elf warlock's staff 3277, `WeaponStarBurst`
+# at its head), then the bindstone (187,293) and a human base (headquarters, house, tower).
+set covers render
+set window 1280 720
+set autostart on
+set hour 23
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+setup vip
+setup reveal all
+setup hero_at 190 297
+# The dev menu (ctrl+insert): Moon intensity 1.5 -> 0, Ambient light 1.0 -> 0.
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Moon
+expect devmenu.row contains Moon
+repeat 16 key left
+devmenu row Ambient
+expect devmenu.row contains Ambient
+repeat 11 key left
+key escape
+wait 1s
+setup spawn 1047 192 308 1 1
+setup spawn 2285 201 308 1 1
+setup hero_at 196 310
+setup equip 1 3277
+wait 2s
+pan_to cell 196 308
+wheel 3
+wait 2s
+clock 40
+wait 2f
+print render.effects.named
+print render.effects.light_summary
+expect render.effects.named contains "Titan"
+capture titans_wands
+wait 3s
+capture titans_wands_b
+pan_to cell 187 293
+wait 2s
+clock 40
+wait 2f
+print render.effects.light_summary
+capture bindstone
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 32 206 293 complete for 2
+wait 3s
+pan_to cell 202 290
+wait 2s
+clock 40
+wait 2f
+print render.effects.light_summary
+capture human_base

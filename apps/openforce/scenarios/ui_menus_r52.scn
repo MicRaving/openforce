@@ -1,0 +1,41 @@
+# ui_menus_r52: the campaign screen with a save in the list (the per-row map picture, UI-01-64) and
+# the save list's order. A throwaway hero "Zork" is made through the creation screen and saved with
+# F7 into this run's own save folder; the in-game menu's Main Menu leaves to the campaign screen.
+set covers ui,campaign,save
+set window 1280 720
+set intro off
+set scripts off
+set timeout 900
+set speed 4
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 24 key backspace
+text Zork
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button ToggleSkipPrologue
+click button Accept
+wait_until phase == InGame within 300s
+wait 3s
+expect hero.exists == true
+key f7
+wait 2s
+key escape
+wait 1s
+expect options.open == true
+click options menu 3
+wait 3f
+click options ok
+wait_until phase == MainMenu within 30s
+wait 2f
+
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+wait_until pregame.list contains Zork within 60s
+wait 3s
+print pregame
+capture campaign_map_shot

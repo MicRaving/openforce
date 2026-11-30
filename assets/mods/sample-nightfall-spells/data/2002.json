@@ -1,0 +1,184 @@
+{
+  "rows": [
+    {
+      "key": 9001,
+      "fields": {
+        "SpellID": 9001,
+        "SpellLine": 243,
+        "SkillReq": "000000000000000000000000",
+        "ManaUsage": 10,
+        "CastTime": 500,
+        "RecastTime": 2000,
+        "RangeMin": 0,
+        "RangeMax": 0,
+        "Faction": 2,
+        "TargetType": 1,
+        "Params": "30750000320000000000000000000000000000000000000000000000000000000000000000000000",
+        "EffectPower": 0,
+        "EffectRange": 0
+      }
+    },
+    {
+      "key": 9002,
+      "fields": {
+        "SpellID": 9002,
+        "SpellLine": 244,
+        "SkillReq": "000000000000000000000000",
+        "ManaUsage": 0,
+        "CastTime": 500,
+        "RecastTime": 4000,
+        "RangeMin": 0,
+        "RangeMax": 0,
+        "Faction": 2,
+        "TargetType": 1,
+        "Params": "140000002f2300000000000000000000000000000000000000000000000000000000000000000000",
+        "EffectPower": 0,
+        "EffectRange": 0
+      }
+    },
+    {
+      "key": 9003,
+      "fields": {
+        "SpellID": 9003,
+        "SpellLine": 245,
+        "SkillReq": "000000000000000000000000",
+        "ManaUsage": 60,
+        "CastTime": 2000,
+        "RecastTime": 30000,
+        "RangeMin": 0,
+        "RangeMax": 0,
+        "Faction": 2,
+        "TargetType": 1,
+        "Params": "14000000080000000000000000000000000000000000000000000000000000000000000000000000",
+        "EffectPower": 0,
+        "EffectRange": 0
+      }
+    },
+    {
+      "key": 9004,
+      "fields": {
+        "SpellID": 9004,
+        "SpellLine": 246,
+        "SkillReq": "000000000000000000000000",
+        "ManaUsage": 0,
+        "CastTime": 1000,
+        "RecastTime": 0,
+        "RangeMin": 0,
+        "RangeMax": 0,
+        "Faction": 2,
+        "TargetType": 1,
+        "Params": "fa000000e80300000300000000000000000000000000000000000000000000000000000000000000",
+        "EffectPower": 0,
+        "EffectRange": 0
+      }
+    },
+    {
+      "key": 9005,
+      "fields": {
+        "SpellID": 9005,
+        "SpellLine": 247,
+        "SkillReq": "000000000000000000000000",
+        "ManaUsage": 0,
+        "CastTime": 0,
+        "RecastTime": 0,
+        "RangeMin": 0,
+        "RangeMax": 100,
+        "Faction": 2,
+        "TargetType": 1,
+        "Params": "08000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "EffectPower": 0,
+        "EffectRange": 0
+      }
+    },
+    {
+      "key": 9006,
+      "fields": {
+        "SpellID": 9006,
+        "SpellLine": 248,
+        "SkillReq": "000000000000000000000000",
+        "ManaUsage": 0,
+        "CastTime": 0,
+        "RecastTime": 0,
+        "RangeMin": 0,
+        "RangeMax": 100,
+        "Faction": 2,
+        "TargetType": 1,
+        "Params": "06000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "EffectPower": 0,
+        "EffectRange": 0
+      }
+    },
+    {
+      "key": 9007,
+      "fields": {
+        "SpellID": 9007,
+        "SpellLine": 249,
+        "SkillReq": "000000000000000000000000",
+        "ManaUsage": 0,
+        "CastTime": 0,
+        "RecastTime": 0,
+        "RangeMin": 0,
+        "RangeMax": 100,
+        "Faction": 2,
+        "TargetType": 1,
+        "Params": "0c000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "EffectPower": 0,
+        "EffectRange": 0
+      }
+    },
+    {
+      "key": 9015,
+      "fields": {
+        "SpellID": 9015,
+        "SpellLine": 247,
+        "SkillReq": "000005000000000000000000",
+        "ManaUsage": 0,
+        "CastTime": 0,
+        "RecastTime": 0,
+        "RangeMin": 0,
+        "RangeMax": 100,
+        "Faction": 2,
+        "TargetType": 1,
+        "Params": "0a000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "EffectPower": 0,
+        "EffectRange": 0
+      }
+    },
+    {
+      "key": 9016,
+      "fields": {
+        "SpellID": 9016,
+        "SpellLine": 247,
+        "SkillReq": "00000a000000000000000000",
+        "ManaUsage": 0,
+        "CastTime": 0,
+        "RecastTime": 0,
+        "RangeMin": 0,
+        "RangeMax": 100,
+        "Faction": 2,
+        "TargetType": 1,
+        "Params": "0c000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "EffectPower": 0,
+        "EffectRange": 0
+      }
+    },
+    {
+      "key": 9017,
+      "fields": {
+        "SpellID": 9017,
+        "SpellLine": 248,
+        "SkillReq": "00000a000000000000000000",
+        "ManaUsage": 0,
+        "CastTime": 0,
+        "RecastTime": 0,
+        "RangeMin": 0,
+        "RangeMax": 100,
+        "Faction": 2,
+        "TargetType": 1,
+        "Params": "08000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "EffectPower": 0,
+        "EffectRange": 0
+      }
+    }
+  ]
+}

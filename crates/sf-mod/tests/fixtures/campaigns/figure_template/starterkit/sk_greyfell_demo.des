@@ -1,0 +1,25 @@
+// Starter kit of the Greyfell Demo fixture (MOD-02-23). Our own test kit: two Human building
+// plans and one worker rune, in the kit's own block layout (the plan ids are the Human
+// Woodcutter Hut and Quarry plans of the shipped kits).
+[Creo]
+{
+	[Runeboard]
+	{
+		[WorkerRace0]
+		{
+			Creo = 781
+		}
+	}
+}
+
+[Plans]
+{
+	[Building]
+	{
+		[Race0]
+		{
+			Data0 = 279
+			Data1 = 263
+		}
+	}
+}

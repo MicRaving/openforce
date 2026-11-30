@@ -1,0 +1,33 @@
+# anim_blend: a figure that changes job crossfades between its clips (the engine's blending
+# table, object_blending_init.lua) and turns smoothly: idle -> walk (run) -> idle.
+set covers render
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+setup hero_at 190 297
+key space
+wait 2s
+expect hero.clip == Idle
+expect hero.blending == false
+print hero
+
+# A right click on the ground sends the hero walking: idle -> run (a hero walks in the run mode) crossfades (0.25 s as a walk group).
+rclick cell 184 297
+wait_until hero.blending == true within 5s
+capture blend_idle_to_walk
+expect hero.clip == Run
+wait_until hero.blending == false within 5s
+capture walking
+
+# Arriving, the walk gives way to the idle clip (0.35 s).
+wait_until hero.clip == Idle within 30s
+expect hero.blending == true
+capture blend_walk_to_idle
+wait_until hero.blending == false within 5s
+capture standing

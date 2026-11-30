@@ -1,0 +1,23 @@
+# gate_trigger_r47: the tutorial's second stone gate 3277 opens from its own script trigger
+# (`script/P78/n3277.lua`: `OnPortalEvent{ Type = SteinTorGross, OpenConditions =
+# IsGlobalFlagTrue{OpenDoor3277} }`, which is a `OnOneTimeEvent` running `ChangeObject` to the open
+# type 2162). The gate's mesh/motion is gates-r47's; this proves the script side from the flag on.
+set covers campaign
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 6
+set timeout 300
+
+wait_until phase == InGame within 300s
+wait 3s
+expect map.platform == 78
+# The map places the gate closed (SteinTorGross.Closed = 2141).
+expect objects.193_424 == 2141
+
+# The tutorial chain sets the flag at its step 2.c; here it is written directly so only the gate's
+# own trigger is under test.
+setup flag OpenDoor3277 on
+wait 5s
+expect objects.193_424 == 2162
+capture gate2_open

@@ -1,0 +1,37 @@
+# tutorial_goblins_live (scriptcmd-final, O-F9): the owner's sighting "the tutorial's goblin wave
+# stayed idle (job 42)", through the real window loop. A fresh tutorial, the intro skipped with
+# Escape about 2 s in, then `setup tutorial_state 62` (the state in front of 12.a, whose text flow
+# opens door 3334 and whose next state orders the eight goblins, npcs 3659..3666, to
+# (204,208) with Range 15). They must leave their start (about (249,228)) and walk (job 38).
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 120s
+wait 2s
+key escape
+wait_until cutscene == false within 120s
+let g1 = nearest npc 3659
+let g2 = nearest npc 3662
+let g3 = nearest npc 3666
+setup tutorial_state 62
+setup hero_at 222 214
+wait 1s
+print figure.$g1
+capture 01_goblins_at_the_door
+wait_until figure.$g1.job == 38 within 120s
+print figure.$g1
+wait 20s
+print figure.$g1
+print figure.$g2
+print figure.$g3
+capture 02_goblins_marching
+wait 40s
+print figure.$g1
+print figure.$g2
+print figure.$g3
+capture 03_goblins_at_the_settlement

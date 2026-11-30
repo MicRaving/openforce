@@ -1,0 +1,59 @@
+# cursors: the context cursors of the shipped `cursor/` set (UI-01-35): the select tool's
+# pointer over ground, the click pointer while the button is down, the enabled pointer over a
+# HUD control, the attack cursor over a hostile, the cast tool's two pointers, and the worker's
+# axe over a tree. Each step asserts the cursor kind the game picked (`ui.cursor`).
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+# Over open ground: the select tool's pointer (0x00A3C350).
+move frac 0.5 0.35
+expect ui.cursor == ui_cursor_pointer_default
+expect ui.cursor_drawn == true
+capture cursor_pointer
+
+# Over a HUD control (the avatar button): the enabled pointer (0x00912C70). The pointer goes
+# back to the middle afterwards: the avatar sits in the border-scroll band.
+move hud Avatar
+expect ui.cursor == ui_cursor_pointer_enabled
+move frac 0.5 0.5
+
+# Over a hostile figure: the select tool's pointer still (v1.66 names no attack cursor; the
+# behaviour only sets the hint line, UI-01-67 D5).
+pan_to hero
+wait 1s
+setup spawn 1002 189 297 0
+wait 3s
+move cell 189 297
+expect ui.cursor == ui_cursor_pointer_default
+expect ui.cursor_drawn == true
+capture cursor_target
+
+# With the cast tool armed: the valid-target pointer over a figure the cast test takes, the
+# cast pointer elsewhere (0x00A377D0). QUICKSPELL-01-03: a figure under the pointer casts at
+# once, so the pointer leaves it before the slot click, else the slot would cast instead of
+# arming the tool.
+move frac 0.5 0.15
+click hud Command(0)
+expect armed_spell != null
+move cell 189 297
+expect ui.cursor == ui_cursor_pointer_castspell_valid
+capture cursor_cast_valid
+move frac 0.5 0.35
+expect ui.cursor == ui_cursor_pointer_castspell
+key escape
+expect armed_spell == null
+
+# The gather cursor (the axe over a tree with a worker selected) is staged in `resources_live`,
+# which has a worker economy.

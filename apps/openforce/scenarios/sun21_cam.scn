@@ -1,0 +1,47 @@
+# sun21_cam: the same hours through the game's own camera (RTS pitch, wheel zoom): the owner's washed-out
+# frame was taken from the standard camera, not a pinned view. Review scenario.
+set covers render
+set retired review probe for the sun21 lane (play it with --only; not part of the gate suite)
+set window 1280 720
+set config apps/openforce/scenarios/fixtures/settingsload20/owner.cfg.txt
+set autostart on
+set daylight off
+set hour 12
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 900s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+setup hero_at 178 300
+key space
+wait 2s
+pan_to cell 178 300
+wheel 6
+wait 4s
+capture a_zoom_in_noon
+wheel -12
+wait 4s
+capture b_zoom_out_noon
+wheel 6
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+key down
+keydown ctrl
+key right
+keyup ctrl
+key escape
+wait 1s
+print render.light_scales
+wheel 6
+wait 4s
+capture c_zoom_in_sun4
+wheel -12
+wait 4s
+capture d_zoom_out_sun4

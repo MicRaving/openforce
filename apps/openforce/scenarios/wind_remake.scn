@@ -1,0 +1,87 @@
+# wind_remake: the review captures of the remade wind (RENDER-04, draft). The one wind state
+# (direction, strength, gustiness) drives everything: the same camera the golden `wind_sway`
+# scenario films the fir grove from stands at the calm default, at a medium wind, at a storm and
+# takes one spell gush; the water waves read the same field; the fir's close-up shows the root
+# hinge (the crown and needles move, the trunk base keeps its place).
+#
+# States: calm = the shipped weather's 6 units/s at a quarter turn (untouched). Medium = 90
+# degrees at 15 units/s (load 1.7). Storm = 135 degrees at 30 units/s, gustiness 0.7 (load 2.0,
+# the cap). The gush: a blast at (218, 257) with radius 8, pushing the fir at (219, 257) east.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup reveal all
+setup peace
+# Let the load's quest notice fade before the captures.
+wait 6s
+
+# CALM: the shipped weather, untouched. The exact camera of the golden `wind_sway` captures, so
+# the before (the golden sway_a/sway_b) and the after sit side by side.
+view 303.8,26.5,382.0,306.6,32.0,359.8
+clock 30
+wait 2s
+capture calm
+
+# MEDIUM: the spring wind turned eastward and strengthened. The same camera, a later clock -
+# the plants swing about their own anchors.
+wind 90 15
+clock 36
+wait 1s
+capture medium
+
+# STORM: a south-easterly gale; the gusts come in strong. The same camera, another clock.
+wind 135 30 0.7
+clock 42
+wait 1s
+capture storm
+
+# CALM again for the close-up: the wind back to the shipped weather.
+wind 90 6
+
+# The fir at (219,257) standing far enough to show the trunk base and the crown at once.
+view 315.4,24.2,366.4,306.6,27.5,359.5
+clock 30
+wait 2s
+capture fir_closeup_a
+clock 31.2
+wait 1s
+capture fir_closeup_b
+
+# THE GUSH: a blast just west of the fir, pushing the whole plant east for a moment. The
+# pinned clock walks the swell: born at its first frame, peaking ~0.5 s in, all but gone at
+# 1.5 s of the same clock.
+gush 217,257 8 2.0
+clock 30.2
+wait 3f
+capture gush_rise
+clock 30.7
+wait 3f
+capture gush_peak
+clock 31.5
+wait 3f
+capture gush_tail
+
+# THE WATER: the lake under the storm, 100 s of the same clock apart: the sea's swell and drift
+# read the wind (each of them `ocean_spectrum` and `cloud_drift`'s one `wind()`).
+wind 135 30 0.7
+view 460.6,44.0,362.0,461.0,27.0,306.0
+clock 120
+wait 2s
+capture water_storm_a
+clock 220
+wait 1s
+capture water_storm_b
+
+# And the calm lake again for the pair's other side.
+wind 90 6
+clock 30
+wait 2s
+capture water_calm

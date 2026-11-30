@@ -1,0 +1,49 @@
+# inventory_sort: the item sort button in the character inventory (on each of its item pages; it
+# sorts the page the container shows, 0x0062A9C0). The
+# engine's button is `<>btSort` of CUiCInventory (init 0x009B4870), art
+# `ui_btn_inv_sort_{default,pressed,disabled}` at (285, 374) 40 x 35; its click sends command
+# 0x1FC7 (0x009C48E0). The comparator was not read, so the order here is ours (UI-01): the
+# shown page by ItemType1, ItemType2, name and item id, slots refilled from 0.
+# Fixtures: three equipment items appended out of category order (a spear, a helmet, a robe).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup give 4410 1
+setup give 625 1
+setup give 3782 1
+key i
+wait 1s
+expect ui.inventory == true
+expect ui.bag_sorted == false
+capture sort_before
+
+# The sort button at the container's foot sorts the page the container shows (here equipment).
+click charwin sort
+wait 20f
+expect ui.bag_sorted == true
+# Move off the button so the capture shows the ordinary face, not its tooltip.
+move canvas 700 300
+wait 5f
+capture sort_after
+
+# The button is on every item page, the rune board's included.
+click charwin page runeboard
+wait 20f
+capture runeboard_with_sort
+
+# The spell book page has the button too.
+click charwin page spellbook
+wait 20f
+capture spellbook_with_sort

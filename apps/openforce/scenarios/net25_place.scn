@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net25_place (NET-01): a socketed lobby placement over real sockets. Two processes, two windows:
+# the host makes the lobby (The_Pit, seats 3 and 4 closed so it is a 1v1, teams 1 and 2), the
+# joiner searches the LAN, joins, takes team 2 and readies, the host presses Start. Both windows
+# build the same world from the lobby, and each proves it: `mp.session.start` is the world hash at
+# the session's first tick and is compared between the peers like a 16-tick hash (a difference is
+# a desync at that tick), and the 16-tick hashes up to tick 400 must agree (`desync == 0`, the
+# digest printed on both sides). Then each window orders its own avatar with a right click - a
+# command that travels through the session - and the hashes still agree, so both worlds moved
+# alike.
+set covers ui,rts
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_joiner_scenario net25_place_join
+set mp_port 25434
+set mp_map The_Pit
+set speed 6
+set timeout 600s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+# A 1v1: seats 3 and 4 closed (the screen's boxes are 0-based: Seat(2) and Seat(3)), the host in
+# team 1; the joiner takes team 2 on its own seat.
+click button Box(Seat(2))
+click button Pick(Seat(2),2)
+click button Box(Seat(3))
+click button Pick(Seat(3),2)
+click button Box(Team(0))
+click button Pick(Team(0),1)
+wait_until mp.joined >= 2 within 180s
+wait_until mp.waiting == "" within 90s
+expect mp.table == "0/1/6/1 0/2/5/2 2/0/1/0 2/0/2/0"
+key enter
+wait_until mp.session.on == true within 240s
+expect mp.session.me == 1
+wait_until mp.session.start != "" within 60s
+print mp.session.start
+wait_until mp.session.tick >= 32 within 120s
+print mp.session.digest.32
+# The host's own command: its avatar walks (the cell is the one mp_play's host uses on this map).
+print hero.cell
+rclick cell 65 350
+wait_until mp.session.tick >= 400 within 600s
+print hero.cell
+print mp.session.tick
+print mp.session.hashed
+print mp.session.digest.400
+print mp.session.figures
+expect mp.session.desync == 0
+expect errors.total == 0
+capture net25_place_host
+wait_until mp.session.joiner_exit != -99 within 120s
+expect mp.session.joiner_exit == 0

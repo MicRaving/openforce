@@ -1,0 +1,33 @@
+# models_r46_off: the same three views as models_r46_on.scn with the HD-model switch off (the
+# shipped `.msb` meshes): the pair the owner judges the subdivision by.
+set covers render
+set hdtextures on
+set hdmodels off
+set window 1920 1080
+set hour 10
+set wallclock off
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+wait 1s
+setup reveal all
+
+capture town
+
+setup hero_at 470 340
+wait 4s
+view 466.0,30.0,336.0,470.0,28.4,340.0
+wait 8s
+capture hero
+
+view 524,76,316,549,63,340
+wait 8s
+capture trees

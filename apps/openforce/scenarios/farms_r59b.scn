@@ -1,0 +1,47 @@
+# farms_r59b: world2-r59's proof - the hero-centred standard camera at the swine farm (smoke), the
+# cattle farm (herd beside a figure cow; then burning).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup peace
+weather clear
+setup reveal all
+
+setup hero_at 190 280
+setup building 2 176 276 complete
+setup building 13 196 270 complete
+setup building 6 170 292 complete
+setup building 48 216 262 complete
+setup spawn 347 176 300 1 2
+wait 1s
+key space
+hour 10
+
+setup hero_at 216 270
+key space
+wait 20s
+capture swine_idle
+setup work 48
+wait 20s
+capture swine_working
+
+setup hero_at 172 302
+key space
+wait 20s
+capture cattle_farm
+setup building_damage 6 40
+setup spawn 161 172 288 2
+setup order_attack 2 building 6
+wait 20s
+capture farm_burning
+wait 20s
+capture farm_burning2
+hour off

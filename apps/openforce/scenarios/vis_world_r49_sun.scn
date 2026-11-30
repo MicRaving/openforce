@@ -1,0 +1,52 @@
+# vis_world_r49_sun: the sun's glare as the engine draws it (RENDER-02-12, lane vis-world-r49).
+# The halo is `sky_sunblend`, 0.5 across one unit along the sun (`Sky:SetBlend(0.5, 255)`),
+# additive, at the share of the sun the scene leaves visible; the four `LensflaresAdd` flares run
+# from the sun through the view axis. Only while the view axis is within 60 degrees of the sun.
+# Borderless at the monitor's resolution, each state held 25 s (run it with --realtime, as
+# preview-vis-world-r49.bat does). Greyfell at 06:00, the sun low along +x.
+#   1. facing the sun over open sky: the halo round the disc (the flares overlap it here);
+#   2. the sun behind the pines on the monument's hill: no halo, no flares;
+#   3. the sun at a dead tree's crown: the halo at the share the branches leave, over them;
+#   4. the sun 25 degrees left of the view axis: the halo there, the flares on the line from
+#      the sun through the screen centre, two of them past it;
+#   5. turned 90 degrees from the sun: nothing.
+set covers render
+set windowmode borderless
+set autostart on
+set hour 6
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup peace
+weather clear
+setup reveal all
+wait 1s
+
+# 1.
+view 96.6,60,373.8,189,84.8,373.8
+wait 25s
+capture sun_open
+
+# 2.
+view 75,28,373.8,167,52.8,373.8
+wait 25s
+capture sun_behind_pines
+
+# 3.
+view 60,32,380,152,56.8,380
+wait 25s
+capture sun_dead_tree
+
+# 4.
+view 96.6,60,373.8,180.3,72,412.8
+wait 25s
+capture sun_off_axis
+
+# 5.
+view 96.6,60,373.8,96.6,60,473.8
+wait 25s
+capture sun_away

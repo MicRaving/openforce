@@ -1,0 +1,44 @@
+# new_game: intro -> main menu -> character creation -> loading -> opening cutscene -> HUD.
+# Every input is a click or a key on the real window; nothing calls the game directly.
+set covers ui,smoke
+set window 1280 720
+set intro on
+set timeout 420
+set speed 4
+
+wait_until phase == MainMenu within 90s
+capture menu
+move button StartCampaign
+wait 5f
+click button StartCampaign
+wait_until phase == PreGame within 15s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+
+# Spend the 30 stat points the creation screen offers, tick "Skip Prologue", accept.
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button ToggleSkipPrologue
+capture creation
+click button Accept
+
+# The campaign intro movie plays between creation and loading; any key skips it.
+wait_until phase == Video within 20s
+wait 2s
+capture intro
+key space
+wait_until phase == Loading within 20s
+capture loading
+wait_until phase == InGame within 240s
+
+# The opening cutscene: the HUD stays hidden under the letterbox.
+wait_until cutscene == true within 60s
+wait 2s
+capture cutscene
+expect cutscene == true
+wait_until cutscene == false within 240s
+wait 2s
+capture hud
+expect hero.exists == true
+expect hero.life > 0
+expect ui.dialog == false

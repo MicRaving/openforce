@@ -1,0 +1,69 @@
+# reads_session19: the install-path SESSION (owner 2026-11-24: in the ofpak-only install the unit
+# responses, the effect sounds and the pre-rendered videos were silent). The in-game families a
+# session reads: the opening cutscene (faces, speech), a spell cast (the cast and hit cues), a scout
+# and a fighter (the lookout sample, the fight cues, the figure voices). The read audit
+# (OPENFORCE_READ_AUDIT, docs/TESTING.md 'The read audit') is on for this run: `reads.*` counts every
+# lookup of the shared resolvers and the layer that answered it. The menu, the movie and the loading
+# screen are reads_menu19. This is one of the `--packed` set: its `vfs:sound` check (40 hits) is met
+# there (49 on the 0.2.0 owner pack, round 26) and not in a loose suite run, which runs with
+# `--no-audio` and reads 19 (ASSETS-04-PACK-09).
+# env OPENFORCE_READ_AUDIT=../../../target/scenario-runs/reads_session19.audit.txt
+set covers audio,render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 3
+setup select_hero
+wait 1s
+
+# A spell cast on a monster: the arm, the cast cue, the hit cue.
+let m = nearest lootable
+setup hero_beside figure $m at 6
+key space
+wait 500ms
+click hud Command(0)
+setup vip
+click figure $m
+wait_until hero.mana < 40 within 30s
+wait 3s
+
+# A scout that sees the hero (the lookout sample) and a fighter that engages it.
+setup hero_at 190 297
+key space
+wait 1s
+# The view the fixture left does not show the ground the two spawns stand on: the fighter's body
+# was drawn where a click picked nothing (settle26: from this pan 60 of 60 body pixels pick it).
+pan_to cell 190 297
+setup spawn 1002 189 297 0
+let s = nearest hostile
+setup scout figure $s
+speed 1
+wait 3s
+setup spawn 783 191 297 0
+let f = nearest hostile
+setup hero_beside figure $f
+click hud Avatar
+wait 1s
+rclick figure $f
+wait 25s
+print sound
+print reads
+capture fight
+
+# The cues the session asked for were served (the install's variants the data lacks are not part
+# of this: `battle_hero03_m_att_01` is in no pak), and the families were read through the shared
+# resolvers at all.
+expect sound.played != []
+expect reads.on == true
+expect reads.areas.vfs:sound.hits >= 40
+expect reads.areas.vfs:texture.hits >= 500
+expect reads.areas.vfs:mesh.hits >= 100
+# The map's ambience comes out of SndEnvSounds.lua: compiled inside the paks / the base pack, so a
+# text scan finds no category and the world is silent (the ofpakreads19 defect).
+expect sound.ambience_category != null
+expect sound.ambience_weights.len >= 2

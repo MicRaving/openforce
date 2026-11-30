@@ -1,0 +1,44 @@
+# windows_r65_scrollloot (windows-r65 item 1): a corpse holding two spell-scroll placeholders
+# (items 2545 and 2548, chunk 2003 category 11) is looted with the right click; the take
+# replaces every placeholder by a real scroll of the taker (LOOT-01-11: 0x00627A70 runs
+# 0x006236C0 before the items reach the inventory), so the backpack holds no placeholder.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+let m = nearest lootable
+setup hero_beside figure $m
+setup one_hit figure $m
+key space
+rclick figure $m
+wait_until figure.$m.dead == true within 90s
+wait 2s
+setup corpse_loot figure $m 2545 2548
+expect figure.$m.has_loot == true
+print ui.bag_count
+expect ui.bag_placeholders == 0
+rclick figure $m
+wait_until ui.loot == true within 30s
+print ui.loot_names
+expect ui.loot_placeholders == 0
+capture loot_window
+move loot slot 0
+wait 1s
+capture loot_tooltip
+click loot all
+wait 1s
+print ui.bag_count
+expect ui.bag_placeholders == 0
+key i
+wait 1s
+capture inventory

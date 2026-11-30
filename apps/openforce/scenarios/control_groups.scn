@@ -1,0 +1,101 @@
+# control_groups: the keyboard's six control groups (INPUT-01-13, key-up handler 0x009A01B0 ->
+# 0x009A0A10). Ctrl + n stores the selection in slot n, n alone selects the slot's figures again,
+# n pressed again while the slot already is the selection centres the view on the group (on the
+# member nearest the mean cell). Shift + n adds or removes the group in the selection
+# (INPUT-02-KEYS, keys-r41); Alt + n does nothing; Ctrl + n with nothing
+# storable selected is refused. A group never holds a figure that died (dead figures leave the
+# selection when it is recalled).
+# Fixtures: six bowmen (unit 1402) created for the player on the lawn beside the monument.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup vip
+setup spawn 1402 186 300 1 6
+key space
+wait 1s
+setup select_own
+expect selection.len == 6
+# The bowmen stand under the lawn's tree crowns: the "Units behind objects" row, on by default
+# as the original's "Flat shades" (UI-01-SHADES, 0x007A66A0), draws them through the crowns
+# (r70 golden review: off, only their rings and bars showed). The base held 0.
+expect settings_game.show_units_behind == 1
+capture selected_six
+
+# Ctrl + 1 stores the six in slot 1.
+keydown ctrl
+key 1
+keyup ctrl
+expect ctrl_groups.0.len == 6
+expect ctrl_group_key == 1:Stored
+
+# Nothing selected: Ctrl + 3 has nothing to store.
+click px 80 450
+expect selection.len == 0
+keydown ctrl
+key 3
+keyup ctrl
+expect ctrl_group_key == 3:Refused
+expect ctrl_groups.2.len == 0
+
+# The hero alone goes into slot 2.
+click hero
+expect selection.len == 1
+keydown ctrl
+key 2
+keyup ctrl
+expect ctrl_groups.1.len == 1
+
+# Shift + 1 adds the group to the selection (INPUT-02-KEYS: "add/remove group from selection",
+# keys-r41; it was ignored before the binding table). The hero plus the six is seven; Shift + 1
+# again takes the six out. The key-up path of the plain/Ctrl keys still reports the chord as Ignored.
+keydown shift
+key 1
+keyup shift
+expect ctrl_group_key == 1:Ignored
+expect selection.len == 7
+keydown shift
+key 1
+keyup shift
+expect selection.len == 1
+
+# Plain 1 recalls the six, the HUD shows their portraits.
+key 1
+wait 10f
+expect ctrl_group_key == 1:Selected
+expect selection.len == 6
+expect ui.portraits == 6
+capture recalled
+
+# Plain 2 selects the hero again; an empty slot (4) clears the selection.
+key 2
+expect selection.len == 1
+key 4
+expect selection.len == 0
+
+# Scroll the view away, recall the group and press 1 again: the view goes to the group.
+key 1
+expect selection.len == 6
+hold d 1.5s
+expect camera.x > 195
+capture scrolled_away
+key 1
+wait 10f
+expect ctrl_group_key == 1:Centred
+expect camera.x >= 182
+expect camera.x <= 190
+expect camera.y >= 296
+expect camera.y <= 304
+capture centred

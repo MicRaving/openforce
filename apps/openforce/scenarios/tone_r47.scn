@@ -1,0 +1,58 @@
+# tone_r47: the round-47 tone/shadow review (lane tone-r47, RENDER-02). Standard window,
+# fixed states, one capture each - the lead compares them with the numbers in the report.
+#
+# States, in the order the original screenshots show them:
+#   start    - the Greyfell start valley at 09:00 (the standard camera on the hero), our
+#              counterpart of Screenshots/start_original.png: ground saturation, the cast
+#              shadows of the trees and the hero on the meadow;
+#   monument - the bindstone plaza at 09:00 (a building's and the trees' ground shadows);
+#   forest   - the meadow east of the start and its tree line, morning shadows on open grass
+#              (the shadow/sun ratio itself is measured on the start frame);
+#   lake     - the largest lake at RPG pitch (the water's tone).
+#
+# Both light modes draw these states: run with OPENFORCE_LIGHTING=new for the Modern light
+# (the default is Classic).
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 9
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+wait 2s
+
+# 1. The Greyfell start, the original's morning framing (the original screenshot's 09:10).
+key space
+wait 8s
+capture start
+
+# 2. The monument and the plaza.
+setup hero_at 190 297
+key space
+wait 2s
+pan_to cell 194 293
+wheel 3
+wait 8s
+capture monument
+
+# 3. A forest: the meadow east of the start, the tree line and its morning shadows.
+setup hero_at 69 267
+key space
+wait 2s
+pan_to cell 69 267
+wheel -3
+wait 8s
+capture forest
+
+# 4. The lake at RPG pitch.
+view 640,7,530,650,2,520
+wait 8s
+capture lake

@@ -1,0 +1,99 @@
+# attackall25_forced (INPUT-01-39): the player's attack-anything modifier.
+#
+# Command 0xFB8 carries two bytes past its target (`0x006A0140` -> `0x006FBD4C` ->
+# `0x006FAF7A`): its **third** byte is the validator's `0x006F85B2` third argument and skips the
+# relation test, its **fourth** is the figure target's hate (50000 instead of 5000). The engine's
+# `CUiMouseBehaviourFigureAttackAll` / `...BuildingAttackAll` cursors send the third byte set and
+# require the modifier mask 0x10 (0x00A381D0 / 0x00A37E30's field +0x30 through 0x00909CD0), the
+# left Alt key of INPUT-01-11's bit table. Ours binds that to Alt + right click.
+#
+# The run proves both halves on Greyfell with a friend (a spawned unit of the hero's own player)
+# and a building of the hero's own player:
+#   1. a plain right click on the friend is a walk (job 38), never job 125, and the friend's life
+#      does not change;
+#   2. Alt + right click on the same friend (from five cells away, so the walk and the blow both
+#      show) is job 125 (ManualWalkToTarget) and the friend loses life - the order the world used
+#      to refuse;
+#   3. a plain right click on the player's own finishing forge (kind 75) is no attack (job 141
+#      never starts);
+#   4. Alt + right click on that forge is job 141 with a kind-2 target of the player's own owner.
+set covers rts,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600s
+
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup select_hero
+# No `setup peace`: it makes every player figure a VIP (SetNoFightFlagTrue) and the validator
+# refuses a VIP target (0x00679D20, 0x1000000) - the very rule under test. The starting meadow
+# holds no attacker before the run ends.
+setup hero_at 190 297
+wait 10f
+
+# A friend of the hero's player, five cells north; `nearest ally` names it (the hero is no ally).
+setup spawn 1402 190 292 1 1
+wait 10f
+let a = nearest ally
+print near
+key space
+wait 1s
+
+# 1. The plain click: no order against the friend at all (the click is a walk to its cell,
+# which the occupied cell aborts - the point is that it is no attack).
+keep ally_life figure.$a.life
+rclick figure $a
+wait 1f
+expect hero.job_target.kind != 1
+expect hero.job != 125
+wait 2s
+expect hero.job != 125
+expect hero.job != 40
+expect figure.$a.life == %ally_life
+
+# Back to the starting cell: the plain click left the hero on the friend's own cell, which is
+# inside a melee weapon's minimum range (a blow needs a cell of distance).
+setup hero_at 190 297
+setup select_hero
+wait 1s
+
+# 2. Alt + right click: the attack-anything byte makes the friend the target (job 125), and the
+# blow lands (the life drops).
+keydown alt
+rclick figure $a
+keyup alt
+wait 1f
+expect hero.job == 125
+expect hero.job_target.kind == 1
+wait_until figure.$a.life < %ally_life within 30s
+print hero
+print figure.$a
+
+# 3. The player's own building: a plain click on it is no attack.
+setup building 75 190 288 complete for 1
+wait 10f
+print rts.buildings
+setup select_hero
+pan_to building 75
+wait 1s
+rclick building 75
+wait 1f
+expect hero.job != 141
+setup select_hero
+wait 1s
+
+# 4. Alt + right click: the attack order on the player's own forge (job 141, target kind 2, the
+# hero's own owner).
+keydown alt
+rclick building 75
+keyup alt
+wait 1f
+expect hero.job == 141
+expect hero.job_target.kind == 2
+expect rts.hero_attack_target.kind == 75
+expect rts.hero_attack_target.owner == 1

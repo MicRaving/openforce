@@ -1,0 +1,91 @@
+# sun21: the owner's washed-out shadows (washedout_shadows.png, dev menu "Sun intensity" 4) at fixed hours, top-down
+# over the Greyfell meadow, with the owner's settings (Lighting High, Shadows High). Review scenario: look at the
+# captures; the probe lines print the shadow light's elevation (RENDER-02-20: never lower than the engine's 15 degrees).
+set covers render
+set window 1280 720
+set config apps/openforce/scenarios/fixtures/settingsload20/owner.cfg.txt
+set autostart on
+set daylight off
+set hour 9
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 900s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+setup hero_at 190 297
+key space
+wait 2s
+expect settings_game.modern_light == true
+view 249,40,420.4,249,12,420
+hour 5
+wait 3s
+print render.shadow_light
+expect render.shadow_light.sun_elevation < 12
+expect render.shadow_light.shadow_elevation > 14.5
+capture s1_h05
+hour 7
+wait 3s
+print render.shadow_light
+capture s1_h07
+hour 9
+wait 3s
+print render.shadow_light
+capture s1_h09
+hour 12
+wait 3s
+capture s1_h12
+hour 15
+wait 3s
+capture s1_h15
+hour 19
+wait 3s
+print render.shadow_light
+expect render.shadow_light.shadow_elevation > 14.5
+capture s1_h19
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+key down
+keydown shift
+key right
+keyup shift
+key escape
+wait 1s
+print render.light_scales
+hour 9
+wait 3s
+capture s2_h09
+hour 12
+wait 3s
+capture s2_h12
+hour 15
+wait 3s
+capture s2_h15
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+key down
+keydown shift
+key right
+key right
+keyup shift
+key escape
+wait 1s
+print render.light_scales
+hour 9
+wait 3s
+capture s4_h09
+hour 12
+wait 3s
+capture s4_h12
+hour 15
+wait 3s
+capture s4_h15
+

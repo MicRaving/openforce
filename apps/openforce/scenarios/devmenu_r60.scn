@@ -1,0 +1,90 @@
+# devmenu_r60: the developer menu's ECONOMY rows (owner 11-11; docs/DEVMENU.md): give goods, give
+# gold, fast build and ignore requirements. Review scenario (no golden): look at the captures.
+# The panel is driven by the keyboard. Each row is reached by its label (`devmenu row ...` moves
+# Down until the panel's own row text carries the name), so a row inserted above another cannot
+# move the selection. The ECONOMY rows are the last ones.
+#
+# What to look for:
+#   devmenu60_before  - the HUD resource bar before: the claim has just happened, the stock is low.
+#   devmenu60_goods   - the panel on "> Give goods".
+#   devmenu60_after   - the resource bar after: every good of the bar raised by 1000.
+#   devmenu60_fast_on - the "Fast build and production" row showing "on".
+#   devmenu60_built   - a hut placed and finished at once (no builder walk needed to see it done).
+set covers ui,rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 2s
+capture devmenu60_before
+
+# Give goods: "Goods kind" starts on 0 (all goods), the amount on 1000.
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Goods kind
+expect devmenu.row contains Goods kind
+devmenu row Give goods
+expect devmenu.row contains Give goods
+capture devmenu60_goods
+key enter
+key escape
+wait 2s
+expect rts.stock.wood >= 1000
+capture devmenu60_after
+
+# Gold: the Copper row's neighbour, in gold units (100 gold by default).
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Give gold
+expect devmenu.row contains Give gold
+key enter
+key escape
+wait 1s
+
+# Fast build and ignore requirements switch on (and stay on in the world).
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Fast build
+expect devmenu.row contains Fast build
+key right
+devmenu row Ignore requirements
+expect devmenu.row contains Ignore requirements
+key right
+capture devmenu60_fast_on
+key escape
+wait 2s
+
+# A hut is built at once: the worker walks to the site and one stroke finishes it.
+wait 3s
+let w = nearest worker
+click group 5
+wait 1s
+click figure $w
+click rts Place(4)
+expect rts.placing == 4
+click site 4
+wait_until rts.complete.4 >= 1 within 60s
+capture devmenu60_built

@@ -1,0 +1,45 @@
+# saves_modwarn: the load list's mod-mismatch warning (UI-01-64 `<>lbHeaderModDesync` at
+# (51, 55, 320, 59) of the pre-game panel, `docs/MODS.md` 6.2). A save records the mods and the
+# rules hash it was played with; the list names both sides when the running game resolved another
+# set, and never refuses the load.
+#
+# The mismatch needs two runs over one save folder: a save written by a plain run is opened by a
+# run with OPENFORCE_MODS_ROOT set (or the other way round), and the older save's row is the
+# selected one. Each run is green on its own: the list opens, this run's quicksave is written and
+# not warned (its record is this run's), and the list is captured both times. The warning text of
+# the selected row is printed as `saveload.warning` (empty when the save matches).
+set covers save,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+setup select_hero
+wait 1s
+
+# The list over the save folder as it stands, a previous pass's save included.
+key f10
+wait 2s
+expect saveload.open == true
+print saveload.warning
+capture mod_list_before
+key escape
+wait 1s
+expect saveload.open == false
+
+# This pass's quicksave: its tuning record is this run's.
+key f7
+wait 0.5s
+expect ui.notice contains "Quicksaved"
+
+# The list beside the new save: the newest row is this run's and carries no warning.
+print tuning.mods
+key f10
+# The rows are parsed on the warm worker (J6); after a save the list waits for that reply.
+wait_until saveload.count >= 1 within 90s
+expect saveload.warning == ""
+capture mod_list_after

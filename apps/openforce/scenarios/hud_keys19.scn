@@ -1,0 +1,129 @@
+# hud_keys19: the kept HUD picture must equal a full repaint after every change the widget review
+# found unkeyed (target/widget-review/REPORT.md, A1..A9 and the latent list). Each stage changes
+# one thing a zone key or a damage box used to miss and asserts `hud.mismatches == 0`: with
+# `set hud_verify on` the HUD compares every partial repaint with a fresh full one and prints the
+# zone a wrong box lies in when they differ. `setup hud_sweep` runs the pointer sweep the smoke
+# runs under OPENFORCE_HUD_SWEEP (now with a monument window and the hovered quest book), gated
+# here through `hud.sweep`.
+set covers ui,rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+set hud_verify on
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+speed 6
+wait 1s
+expect hud.mismatches == 0
+
+# --- A1: a building under construction, selected. Its percent line and the bar above the band
+# are drawn at the foot of the detail window; the zones they were keyed to sat at its top.
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click group 5
+wait 1s
+expect selection.len == 1
+setup stock wood 400
+click rts Place(4)
+expect rts.placing == 4
+click site 4
+wait_until rts.placed.4 >= 1 within 60s
+pan_to building 4
+wait 10f
+click building 4
+wait 2s
+expect rts.building != null
+# The construction runs for a while: the percent line and its bar change several times.
+wait 30s
+expect hud.mismatches == 0
+capture building_band
+
+# --- A2: the monument's production bar. Its top two canvas rows sat outside the zone, so a
+# stepped top edge kept the old width; the queue's head shows the worker's bust.
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait 5s
+expect hud.mismatches == 0
+wait_until rts.workers >= 2 within 240s
+expect hud.mismatches == 0
+capture monument_bar
+
+# --- A3: the rune power beside the portrait is the player's, not the figure's: producing a
+# worker changes it while the avatar stays selected.
+click hud Avatar
+wait 1s
+expect hud.mismatches == 0
+click monument
+click rts QueueWorker
+click hud Avatar
+wait_until rts.workers >= 3 within 240s
+wait 2s
+expect hud.mismatches == 0
+capture rune_power
+
+# --- A4: the quest book opened from the running HUD (a partial windows repaint: no whole paint
+# of the window ever ran), then a step hovered and left; the hover's text had no box to repaint.
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page questbook
+wait 1s
+expect ui.quest_page == "Questbook"
+click charwin quest 1
+wait 1s
+move charwin step 0
+wait 1s
+expect hud.mismatches == 0
+move charwin step 1
+wait 1s
+expect hud.mismatches == 0
+move canvas 900 200
+wait 1s
+expect hud.mismatches == 0
+key escape
+wait 1s
+expect ui.inventory == false
+expect hud.mismatches == 0
+
+# --- A5: a command button pressed and the pointer dragged off it: the pressed face ends on the
+# move (the key hashed the press alone), and coming back shows it again.
+click monument
+wait 1s
+move rts QueueWorker
+wait 10f
+down left
+wait 10f
+expect hud.mismatches == 0
+move canvas 600 250
+wait 10f
+expect hud.mismatches == 0
+capture press_off
+move rts QueueWorker
+wait 10f
+expect hud.mismatches == 0
+up left
+wait 10f
+expect hud.mismatches == 0
+
+# --- The pointer sweep (the smoke's OPENFORCE_HUD_SWEEP), gated: the pointer over the whole
+# window through a notice, the open inventory, the hovered quest book, a monument window with
+# its queue and bar and a running dialog, every kept picture against a full repaint.
+setup hud_sweep
+expect hud.sweep.mismatches == 0
+expect hud.sweep.frames > 100
+expect hud.sweep.quest_hovers > 0

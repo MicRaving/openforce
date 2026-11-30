@@ -1,0 +1,65 @@
+# aiwalk_greyfell: the non-cheating campaign player (H15) on Greyfell, recorded sped up for
+# review. `setup aiwalk hard` runs the headless walker's planner and hero tactics (crate
+# `sf-walk`) inside the real window: the avatar follows the quest chain through the player's
+# commands - walking real paths, talking (the window's own dialog boxes, auto-answered),
+# fighting with its real stats and spells - while an `sf-ai` seat raises the map's economy, army
+# and rune heroes. `setup follow on` makes the standard camera track the moving avatar every
+# frame (the probe `camera.hero_cells` reads 0).
+#
+# `set frame_dir` writes every `capture` as a numbered PNG (`00001.png`, ...); each captured
+# frame advances the sim by the run's `speed` ticks, so at speed 8 and 30 fps output the video
+# runs at 24x real time. Encode it with:
+#   sfkit command call walk.encode --params '{"frames":"target/aiwalk-r40/frames","out":"target/aiwalk-r40/aiwalk_greyfell.mp4","fps":30}'
+# Run it from the repository root: `cargo run -p openforce -- run --scenario aiwalk_greyfell`
+# (or the preview-aiwalk-r40.bat in the main tree). Retired from the scenario suite: it is a
+# review recording, not a golden capture.
+set retired aiwalk review recording (H15), not a golden scenario
+set covers rts
+set window 960 540
+set autostart on
+set speed 1
+set timeout 3600s
+set frame_dir target/aiwalk-r40/frames
+
+wait_until phase == InGame within 120s
+setup aiwalk hard
+setup follow on
+wait 3s
+
+# 7 500 frames at 8 ticks each = 60 000 game ticks (100 game minutes), the honest walk's whole
+# tick budget, at 24x real time.
+print camera.hero_cells
+print hero.screen
+speed 8
+repeat 1000 capture f
+print camera.hero_cells
+print hero.screen
+print aiwalk.note
+repeat 1000 capture f
+print camera.hero_cells
+print hero.screen
+print aiwalk.note
+repeat 1000 capture f
+print camera.hero_cells
+print hero.screen
+print aiwalk.note
+repeat 1000 capture f
+print camera.hero_cells
+print hero.screen
+print aiwalk.note
+repeat 1000 capture f
+print camera.hero_cells
+print hero.screen
+print aiwalk.note
+repeat 1000 capture f
+print camera.hero_cells
+print hero.screen
+print aiwalk.note
+repeat 1000 capture f
+print camera.hero_cells
+print hero.screen
+print aiwalk.note
+repeat 500 capture f
+print camera.hero_cells
+print hero.screen
+print aiwalk.note

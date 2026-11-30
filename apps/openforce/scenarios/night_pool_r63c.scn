@@ -1,0 +1,36 @@
+# night_pool_r63c (world-r63c): the building lanterns' night ground pools at 4K - the owner's
+# `building_nightlight.png` flood. The pool's radius now reads its height once per light at the
+# light's own cell (RENDER-02-14, 0x008A8910), not per pixel; the buildings stand on a slope
+# beside the river so the old per-pixel pool would smear down it.
+set covers render
+set windowmode borderless
+set autostart on
+set hour 22
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 32 206 293 complete for 2
+wait 5s
+setup select_hero
+pan_to cell 202 290
+wheel 4
+wait 3s
+capture 01_pools
+wheel -3
+wait 2s
+capture 02_pools_far
+expect render.effects.instances > 0

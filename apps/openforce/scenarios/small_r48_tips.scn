@@ -1,0 +1,25 @@
+# small_r48_tips: the ExtendedTooltips option (UI-01-44, our consumer). Hovering the minimap shows
+# its tooltip with the extended body; Alt+F11 (the debug chord that flips the same setting) turns
+# the extended bodies off, and the same hover then shows the short hint only. Captures:
+# tips_extended_on and tips_extended_off.
+set covers input,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+move frac 0.914 0.889
+wait 2s
+capture tips_extended_on
+keydown alt
+key f11
+keyup alt
+wait 1s
+move frac 0.915 0.890
+wait 2s
+capture tips_extended_off

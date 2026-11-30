@@ -1,0 +1,92 @@
+# hudreg19_buildmenu: the live HUD picture of the global build menu and of a worker building's
+# detail window (REGRESS hudreg19, owner 2026-11-24: "the global build menu is not drawn, or only
+# small parts of it"; "often only one worker per worker building is shown").
+#
+# The captures of a scenario are made from a fresh whole repaint of the HUD, so they never saw a
+# kept picture that missed a zone. The HUD's self-check (`set hud_verify on`) compares every
+# partial repaint with a full one and counts the pixels that differ (`hud.mismatches`):
+#   - the build menu opens at the top right, over the world, and the zone key of the bottom
+#     panel was the only box it repainted: the menu came up as a few pieces of itself
+#     (3.6 M differing pixels at 1080p before the fix);
+#   - a worker taking a place in a selected building changed none of the RTS panel's keys, so the
+#     slots kept the count they were painted with.
+# Both end at 0 differing pixels.
+set covers rts,ui
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 900
+set hud_verify on
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+click rts QueueWorker
+wait_until rts.workers >= 2 within 240s
+click rts QueueWorker
+wait_until rts.workers >= 3 within 240s
+setup stock wood 500
+setup stock stone 500
+
+# The menu opens, a plan is chosen, the hover moves over the entries: every repaint equals a full one.
+click hud BuildMenu
+wait 1s
+expect rts.build_menu.open == true
+print hud.mismatches
+expect hud.mismatches == 0
+move buildmenu 13
+wait 10f
+move buildmenu 4
+wait 10f
+click buildmenu 4
+wait 10f
+expect rts.build_menu.selected == 4
+print hud.mismatches
+expect hud.mismatches == 0
+capture menu_open
+click site 4
+wait 1s
+expect rts.placed.4 >= 1
+print hud.mismatches
+expect hud.mismatches == 0
+
+# The finished hut, selected: its worker slots over the building's picture.
+speed 20
+wait_until rts.complete.4 >= 1 within 400s
+speed 6
+click building 4
+wait 2s
+print ui.worker_row
+expect ui.worker_row.1 >= 1
+capture hut_selected
+print hud.mismatches
+expect hud.mismatches == 0
+
+# A filled slot sends its worker out, an empty one a free worker in (0x00A47830): the filled count
+# changes under the kept picture, once each way.
+click canvas 83 719
+wait 4s
+print ui.worker_row
+expect ui.worker_row.1 == 2
+capture hut_worker_out
+print hud.mismatches
+expect hud.mismatches == 0
+click canvas 83 719
+wait 8s
+print ui.worker_row
+expect ui.worker_row.1 == 3
+capture hut_worker_in
+print hud.mismatches
+expect hud.mismatches == 0
+

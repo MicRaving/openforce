@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The computer player of a free game: a seat that sees only its own view and plays through the player's commands (AI-02)."
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# sf-game: the world it observes and the player commands it issues. Layer 3, so legal for this
+# layer-4 crate (`cargo xtask layers`).
+sf-game = { path = "../sf-game" }
+
+# A race's AI profile is a typed JSON section of a mod (AI-02-40, owner D3): the schema, its
+# bounds and its reader live in `profile.rs`, so the loader in the app/mod layer only names the
+# file and hands the parsed section on. serde/serde_json are already the workspace's JSON pair
+# (sf-data, sf-mod, the editor), not a new external crate.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Tests only (the layer gate checks `[dependencies]`): a real shipped map and its GameData, so a
+# free game's seat is exercised on the map the playtest used.
+[dev-dependencies]
+sf-assets = { path = "../sf-assets" }
+sf-data = { path = "../sf-data" }
+sf-io = { path = "../sf-io" }
+sf-map = { path = "../sf-map" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

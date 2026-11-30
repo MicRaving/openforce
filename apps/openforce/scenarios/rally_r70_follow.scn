@@ -1,0 +1,69 @@
+# rally_r70_follow (r70 rally-r70; owner-requested, beyond the original, docs/PARITY.md): the rally
+# flag on a unit (idea from the RallyFollow mod). The original's rally point is a cell and only a
+# monument has one (RTS-01-42). The rally click on one of
+# the player's own units puts the monument's flag on that unit: the exit cell follows it, and a
+# produced worker walks to wherever the unit stands. A click on the ground is a
+# plain rally point on the ground (the base rule).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 700
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+expect rts.exit.0 == 188
+expect rts.exit.1 == 287
+
+# The flag on a unit is always on (no setting).
+expect settings_game.drop_point == true
+
+# An own unit stands apart from the default exit.
+setup spawn 1377 199 297 1
+wait 5f
+let u = nearest ally
+print figure.$u.cell
+
+# With the monument selected, the right click on the unit puts the flag on it.
+click monument
+wait 3f
+rclick figure $u
+wait 2s
+print rts.exit
+expect rts.exit.0 >= 196
+expect rts.exit.0 <= 202
+expect rts.exit.1 >= 294
+expect rts.exit.1 <= 300
+capture flag_on_unit
+
+# The flag follows the unit when it walks on.
+click figure $u
+rclick cell 203 299
+wait 4s
+print rts.exit
+print figure.$u.cell
+expect rts.exit.0 >= 201
+capture unit_walked
+
+# A worker comes out and walks to the unit, not to the default exit (188, 287).
+click monument
+wait 3f
+click rts QueueWorker
+wait_until rts.workers >= 1 within 60s
+wait 5s
+let w = nearest worker
+print figure.$w.cell
+expect figure.$w.cell.0 >= 197
+expect figure.$w.cell.1 >= 291
+capture worker_at_unit

@@ -1,0 +1,39 @@
+# campaign_briefing: the pre-load screen between two maps (CAMPAIGN-01-06). `CUiMenuPreLoad` is the
+# pre-game screen (its `+0xFC` modes 1..4 pick the start flow); the install's text tables hold no
+# per-map briefing text, so the between-maps screen is the loading picture with the destination
+# map's name from table 2052's file and a progress bar (the bar's rectangle is ours).
+#
+# The screen is static and holds for a second, so this capture is byte-identical every run.
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 8
+
+# Greyfell's portal 1117 leads to Liannon (platform 1, table 2053).
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+# Move the pointer off the avatar: the frozen frame must not keep its hover tooltip.
+move px 100 400
+wait_until phase == Loading within 90s
+wait 1f
+expect loading.travel == true
+expect loading.map == "Liannon"
+capture briefing_liannon
+
+# The plain loading status line is gone: this is the briefing screen, then the world loads.
+wait_until phase == InGame within 600s
+wait 2s
+expect map.stem == "001_liannon"
+expect map.platform == 1
+expect hero.cell == [114, 23]
+capture liannon_arrival

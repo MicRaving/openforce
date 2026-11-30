@@ -1,0 +1,45 @@
+# vis_world_r49_sky: the original sky's cloud layers per weather (RENDER-03-20/21, lane
+# vis-world-r49). Run with OPENFORCE_CLASSIC=all (preview-vis-world-r49.bat sky does). Each
+# weather draws its own `WeatherCloudLayer` row: Clear the cirrus at uv scale 1.2, Overcast
+# `sky_layer3` and Storm `sky_layer2` at 0.5 (so their clouds are 2.4 times the cirrus's size),
+# each drifting at its row's speed x 0.01 uv a second along its turns (0.2 / 0.5 / 0.8 at
+# 0.25 / 0.3 / 0.2 turns): slow - a cirrus repeat crosses in about 8 minutes. Borderless at the
+# monitor's resolution, each weather held 25 s after its 30 s ramp (run with --realtime).
+#   1. Clear: the cirrus, fine streaks;
+#   2. Overcast: the broad `sky_layer3` banks;
+#   3. Storm: the dark `sky_layer2` layer.
+set covers render
+set windowmode borderless
+set autostart on
+set hour 11
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup peace
+setup reveal all
+view 96.6,40,373.8,180,110,420
+weather clear
+wait 35s
+
+# 1.
+capture clear_a
+wait 25s
+capture clear_b
+
+# 2.
+weather overcast
+wait 35s
+capture overcast_a
+wait 25s
+capture overcast_b
+
+# 3.
+weather storm
+wait 35s
+capture storm_a
+wait 25s
+capture storm_b

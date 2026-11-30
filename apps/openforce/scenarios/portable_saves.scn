@@ -1,0 +1,30 @@
+# portable_saves: a copy of the game with a `saves` folder beside its exe keeps its savegames and
+# its saved characters there, and writes its settings file beside the exe (portable-r50, SAVE-01
+# "where OpenForce writes"). Run it from a copied exe in its own folder:
+#
+#   <copy>\saves\                 the quicksave lands here (not Documents)
+#   <copy>\openforce.cfg          written at the first start, Game.SaveDir names the folder
+#
+# The save is written with F7 and listed in the save/load window (F12). No `capture` step: the
+# window's list names the machine's own save folders, so it is a proof run, not a golden; the
+# lane's captures are target\portable-r50\proof\run\portable_saves\ (this scenario played from
+# the copied exe there).
+set covers save,ui
+set window 960 640
+set autostart on
+set speed 12
+set timeout 600
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+key f7
+wait 0.5s
+expect ui.notice contains "Quicksaved"
+wait 1s
+key f12
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+expect saveload.open == true

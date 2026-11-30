@@ -1,0 +1,125 @@
+# cloth_r45_avatar: the avatar (hero) in several armour sets, idle, walking and fighting, cloth on, HD textures hd on (review captures, not a golden).
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 1800s
+set hdtextures on
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+weather clear
+setup hero_at 190 291
+key space
+wait 1s
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+cloth on
+speed 1
+wait 1s
+
+wait 2s
+capture start_idle
+keydown w
+wait 1500ms
+capture start_walk_a
+wait 600ms
+capture start_walk_b
+keyup w
+wait 2s
+setup spawn 161 189 288 0
+setup spawn 161 191 288 0
+wait 2500ms
+capture start_fight_a
+wait 700ms
+capture start_fight_b
+wait 1s
+# The fixtures' attackers are taken out after each fight: the review is the avatar's cloth, and
+# the round-47 blows (COMBAT-01-10) would otherwise fell the hero before the last set.
+setup clear hero
+setup hero_at 190 291
+pan_to cell 190 291
+wait 3s
+wait 1s
+setup wear 2 578
+wait 2s
+capture robe_idle
+keydown w
+wait 1500ms
+capture robe_walk_a
+wait 600ms
+capture robe_walk_b
+keyup w
+wait 2s
+setup spawn 161 189 288 0
+setup spawn 161 191 288 0
+wait 2500ms
+capture robe_fight_a
+wait 700ms
+capture robe_fight_b
+wait 1s
+setup clear hero
+setup hero_at 190 291
+pan_to cell 190 291
+wait 3s
+wait 1s
+setup wear 0 343
+setup wear 1 31
+setup wear 2 385
+setup wear 3 73
+setup wear 5 528
+wait 2s
+capture plate_idle
+keydown w
+wait 1500ms
+capture plate_walk_a
+wait 600ms
+capture plate_walk_b
+keyup w
+wait 2s
+setup spawn 161 189 288 0
+setup spawn 161 191 288 0
+wait 2500ms
+capture plate_fight_a
+wait 700ms
+capture plate_fight_b
+wait 1s
+setup clear hero
+setup hero_at 190 291
+pan_to cell 190 291
+wait 3s
+wait 1s
+setup wear 2 2644
+wait 2s
+capture coat_idle
+keydown w
+wait 1500ms
+capture coat_walk_a
+wait 600ms
+capture coat_walk_b
+keyup w
+wait 2s
+setup spawn 161 189 288 0
+setup spawn 161 191 288 0
+wait 2500ms
+capture coat_fight_a
+wait 700ms
+capture coat_fight_b
+wait 1s
+setup clear hero
+setup hero_at 190 291
+pan_to cell 190 291
+wait 3s
+
+
+
+
+
+

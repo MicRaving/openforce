@@ -1,0 +1,53 @@
+# windows2_r39: the live review of lane windows2-r39. Run realtime through preview-windows2-r39.bat:
+# borderless fullscreen, one state at a time, each held 20 s. No captures.
+#
+#   E2  1. the dialog window: the NPC text in the left column (font 8, shadowed), the answer in the
+#          right column, names and the "[Space] Continue" hint, both busts standing on the panel
+#   E5  (the bindstone names show in the bind-travel window: scenario campaign_bindtravel)
+#   I2  2. the spell bar: cast Pain; only that slot shows the recast sweep, cut to the rounded shape
+#   I3  3. the quick bar and the bottom row crop their icons to the rounded cell
+#   I4  4. select the hero: the group tabs at the top become the gold ones with the down arrow
+#          (nothing selected: grey); Ctrl+1 stores the group and its tab becomes the ungroup tab
+set covers ui
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup reveal all
+
+# 4 (first part): nothing selected, then the hero selected, no group set. The map start selects
+# the avatar (INPUT-01-22, owner finding 11-06), so the player clicks empty ground first.
+click px 80 450
+wait 20s
+setup select_hero
+key space
+wait 20s
+
+# 1. The dialog with Greyfell's captain.
+setup hero_at 68 154
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.answers.len == 1 within 60s
+wait 20s
+key 1
+wait 25s
+wait_until ui.dialog == false within 120s
+
+# 2/3. The spell bar: arm the first spell and cast it at the captain's neighbour.
+click hud quickspell0
+wait 20s
+key escape
+
+# 4 (second part): store the selection as group 1.
+keydown ctrl
+key 1
+keyup ctrl
+wait 20s

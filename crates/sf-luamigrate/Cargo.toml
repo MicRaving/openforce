@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-luamigrate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-lua = { path = "../sf-lua" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

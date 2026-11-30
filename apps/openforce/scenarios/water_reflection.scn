@@ -1,0 +1,111 @@
+# water_reflection: the moving lake surface and the real planar reflection (RENDER-01-23).
+#
+# The largest lake of Greyfell, seen low over its south shore towards its north bank: the trees,
+# the ruins and a house placed for the run are mirrored in the water, under the swells and the
+# ripples. The mirror itself is proven by the render test `crates/sf-render/tests/water_reflection.rs`
+# (a red box over a lake, its mirror sampled below it); these captures show the game's own scene.
+#
+# The camera is below the standard top-down view on purpose: the reflection reads best across the
+# surface, and the ripples move between the two clock values.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup reveal all
+
+# A finished house (kind 2) on the north bank of the lake (water level raw 2600 = 26.0).
+setup building 2 330 212 complete
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.2 >= 1
+wait 2s
+
+# Over the lake looking north: the far bank's trees, ruins and the house are mirrored, and the
+# fine ripple layers move between the two clock values.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+clock 40
+wait 2s
+capture lake_reflection
+clock 45
+wait 1s
+capture lake_reflection_moving
+
+# A second camera height, lower over the water.
+view 460.6,36.0,352.0,461.0,27.0,302.0
+clock 47
+wait 2s
+capture lake_low
+
+# The south bank close up: the water fades into the shore instead of ending in a hard seam.
+view 470.0,31.0,362.0,459.0,26.6,368.0
+clock 50
+wait 2s
+capture lake_shore
+
+# East along the lake from the south shore, the soft bank in the foreground: the surface's fine
+# detail (the sunset glitter is the `world_bench` sea capture at 17:30).
+view 448.0,32.0,364.0,483.0,27.6,362.0
+clock 53
+wait 2s
+capture lake_east
+
+# Stability proof (RENDER-01-26): the same camera at two frames 0.5 s apart. The mirror must keep
+# the same content (no flicker, no disappearing objects) while the ripples move.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+clock 60
+wait 2s
+capture stable_a_0
+clock 60.5
+wait 1s
+capture stable_a_1
+
+view 460.6,36.0,352.0,461.0,27.0,302.0
+clock 62
+wait 2s
+capture stable_b_0
+clock 62.5
+wait 1s
+capture stable_b_1
+
+# The mirror pan (RENDER-01-26/-29), the water2 brief: the same look panned in small steps over
+# the shore. The reflected content must move continuously across the run — no wall of the
+# terrain's underside, no swap into another body's picture as the camera moves a fraction (the
+# pre-water2 plane grid swung its rays into the sky and the far sea won this lake's view).
+view 460.6,44.0,362.0,461.0,27.0,306.0
+clock 70
+wait 2s
+capture pan_0
+view 460.6,44.0,362.0,452.0,27.0,310.0
+wait 3f
+capture pan_1
+view 460.6,44.0,362.0,443.0,27.0,314.0
+wait 3f
+capture pan_2
+view 460.6,44.0,362.0,434.0,27.0,318.0
+wait 3f
+capture pan_3
+view 460.6,44.0,362.0,425.0,27.0,322.0
+wait 3f
+capture pan_4
+
+# Four static captures 0.5 s apart at one camera: only the water's own surface may move between
+# them; the mirror's content (which objects it shows) may not.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+clock 80
+wait 2s
+capture steady_0
+clock 80.5
+wait 1s
+capture steady_1
+clock 81.0
+wait 1s
+capture steady_2
+clock 81.5
+wait 1s
+capture steady_3

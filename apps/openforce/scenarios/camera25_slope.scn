@@ -1,0 +1,47 @@
+# camera25_slope: the third-person pivot on a real slope (CAM-01-14, 0x007D9DF0, 0x007E5230).
+#
+# The close-up orbits the figure's **placement**, not its drawn point: the engine reads the figure
+# record's cell, the terrain raw height under it and the model's own basis, and puts the pivot at
+# `origin + 2.0 * up - 0.22 * forward` (0x007D9DF0; the fallback for a figure with no model is the
+# position plus 2.0 straight up, 0x007E5230). The eye then sits `distance` behind the pivot along
+# the view ray. This run stands the avatar on Greyfell's steepest cell near the campaign's start
+# (relief 1260 raw = 12.6 world units over two cells at (82, 277)), hands over to the close-up and
+# captures the view and the probe. Played by the build before and after the pivot rule, the pair
+# `third_person_slope` (renamed to `*_before`/`*_after` by the lane) has the same target and step,
+# so the eye's move is the rule's.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+# The steepest cell within 70 cells of the start (measured on the real height field).
+setup hero_at 82 277
+setup vip
+key space
+wait 2s
+print camera
+
+# Three zoom steps in; the fourth is refused at the closest step and hands over (CAM-01-11).
+wheel 1
+wait 400ms
+wheel 1
+wait 400ms
+wheel 1
+wait 400ms
+wheel 1
+wait 4s
+print camera
+expect camera.third_person == true
+capture third_person_slope
+
+# Two seconds on: the distance and pitch eases have settled (0x007E5230's k = 0.3 and 0.1), so the
+# probe's eye is the rule's own, not a frame of the ease.
+wait 2s
+print camera
+capture third_person_settled

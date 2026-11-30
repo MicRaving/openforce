@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# The VFS: add-on detection looks for the engine's `data\addon0N.sem` marker entries.
+sf-io = { path = "../sf-io" }
+sf-game = { path = "../sf-game" }
+# UI string ids -> TextID -> text (chunks 2058 and 2016 of GameData.cff).
+sf-data = { path = "../sf-data" }
+# `.msb` skin meshes.
+sf-assets = { path = "../sf-assets" }
+# Skin textures (`.tga` / `.dds`).
+sf-image = { path = "../sf-image" }
+# The CPU surface, the font atlas and the PNG capture path the screens are drawn through.
+sf-render = { path = "../sf-render" }
+# Mod UI layouts (ui/layout/*.json, M-E8); serde_json is already in the workspace.
+serde_json = "1"
+
+[dev-dependencies]
+# The HUD capture builds the minimap from the Greyfell map's lightmap chunk.
+sf-map = { path = "../sf-map" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

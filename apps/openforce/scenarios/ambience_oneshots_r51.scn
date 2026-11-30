@@ -1,0 +1,30 @@
+# ambience_oneshots_r51: the environment collection's one-shots over three minutes on Liannon
+# (SOUND-01-9, the engine's tick since round 25: SOUND-01-26). Every 0.1 s the node
+# picks one of the category's rows with the engine's LCG and rolls the row's probability against
+# the node's terrain share (`tile_share`); the log prints the category (Liannon is `desert`, 28
+# rows), how many rows that leaves (the two loops excluded), the node's share in percent and every
+# onset as `[world tick, cue]` - the cadence and the cue names are the evidence. Printed, not
+# asserted, except that the tick must produce onsets at all: a silent one would be the bug.
+set covers audio
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 300s
+wait 5s
+print sound.ambience_category
+print sound.ambience_rows
+print sound.ambience_sources
+print sound.ambience_share
+print sound.ambience_weights
+expect sound.ambience_sources > 0
+
+# Three game minutes (180 s = 1800 ticks) of standing still on open ground: the onsets are the
+# scheduler's own, not tied to a walk or a cutscene.
+wait 180s
+print sound.ambience_onsets.len
+expect sound.ambience_onsets.len > 0
+print sound.ambience_onsets
+capture ambience_oneshots

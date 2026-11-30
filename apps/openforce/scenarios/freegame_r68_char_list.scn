@@ -1,0 +1,24 @@
+# freegame_r68_char_list (freegame-r68 item 3, FREEGAME-01-03): the pre-load screen's per-hero list
+# follows the session's free-game flag (+0x230). The campaign lists the hero's savegames of its
+# folder (0x005875F0); the free game lists the hero's character saves of `save\char\`
+# (0x00587C10) - the original's MicRaving shows his "Coop_02_dark" ... rows there. Before r68 the
+# character saves sat in the campaign's list (the root list's walk reached SAVE\CHAR) and the free
+# game listed savegames of free-game maps.
+#
+# The lists read the machine's folders and the install's `save\` (read only); the install ships
+# character saves in `save\CHAR`, so every hero of the free game's list has one. Proof: the free
+# game's first row is a character save (`saveload.rows.0.1`); the base shows a savegame or nothing.
+set covers ui
+set window 1280 720
+set scripts off
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == PreGame within 30s
+wait 8s
+print pregame.hero
+print saveload.rows
+expect saveload.count >= 1
+expect saveload.rows.0.1 == true
+capture free_game_list

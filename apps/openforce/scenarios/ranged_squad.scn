@@ -1,0 +1,55 @@
+# ranged_squad: three archers of the player (unit 1402: a level 4 bowman with a bow of 4..6, range
+# 2..11, speed 105) are sent against a beetle eight cells away with one right click. Each one stops
+# inside its reach (COMBAT-01-10), aims, releases (COMBAT-01-09) and its arrow flies to the beetle; the
+# bows are the units' own (unit_equipment slot 3, item subcategory 12). The monster that is hit
+# runs at its attackers; an archer beside it fights with the blow.
+# Fixtures: the archers and the beetle created on open ground beside the monument, the hero left alone
+# by fights (VIP) and out of the selection.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup vip
+setup spawn 1402 184 296 1 3
+setup spawn 1002 176 295 0
+key space
+wait 1s
+let m = nearest hostile
+let a = nearest ally
+print figure.$a
+setup select_own
+expect selection.len == 3
+capture before_volley
+
+# One right click on the beetle: the three archers shoot.
+# The attackers' race is neutral to the target (RTS-01's relation test, 0x006FE7B9), so a plain click
+# is refused and walks, as in the original (INPUT-01, 0x00A3A880): Alt orders the attack.
+keydown alt
+rclick figure $m
+keyup alt
+wait_until fx.shots >= 1 within 30s
+capture aiming
+speed 0.1
+wait_until fx.arrows >= 1 within 60s
+capture arrow_a
+wait 1s
+capture arrow_b
+wait 1s
+capture arrow_c
+speed 3
+wait_until figure.$m.dead == true within 150s
+capture killed
+expect fx.shots >= 3

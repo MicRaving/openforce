@@ -1,0 +1,112 @@
+# ragdoll_rest: three enemies killed by blows from three sides come to rest in three different
+# poses (FIG-JOB-14). The hero is stood beside each enemy on a chosen side (the `hero_side`
+# fixture), the enemy is left one point of life (the `one_hit` fixture), and the fall bearing, the
+# settle and the captures are checked. `cargo xtask scenarios --twice` must repeat every tick.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 360
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+click hud Avatar
+pan_to hero
+wheel 3
+wait 1s
+expect hero.exists == true
+expect monsters_alive > 0
+
+# The opening cutscene now walks the avatar (the engine's script resolver maps npc 0 to it, 0x008F25D0),
+# so the hero starts the fight scenes where the cutscene leaves it, 45 cells from the spiders; the
+# nearest spider's west cell (113,227) is blocked terrain, so the fixture could not stand the hero
+# on the wanted side. Stand the hero by the three spiders (115,215) so each blow comes from its
+# asked side.
+setup hero_at 115 215
+click hud Avatar
+pan_to hero
+wait 1s
+
+# In each fight the order is given while the enemy stands at its full life, and the 1 life is set
+# after it: a 1-life enemy fell to the hero's own fight before the click, and a corpse with no
+# loot is no object to click (r47). `setup stop` ends the hero's running fight first, so the
+# teleport does not carry it onto the next enemy.
+# 1. The hero stands west of the enemy (direction 4): the blow pushes the body east (0).
+let a = nearest hostile
+setup hero_side figure $a 4
+click hud Avatar
+pan_to hero
+rclick figure $a
+setup one_hit figure $a
+wait_until figure.$a.dead == true within 90s
+# Slow the run so the settle can be judged live (the preview build runs this same scenario).
+speed 0.2
+wait_until figure.$a.resting == true within 30s
+speed 3
+print figure.$a
+expect figure.$a.rest_settle == 100
+# Step the hero away so it does not hide the body (it may have swapped cells during the fight),
+# and centre the view on it for the capture (Space now selects the strongest enemy in view, INPUT-02, so the hero is selected and centred by hand throughout).
+setup hero_beside figure $a at 3
+click hud Avatar
+pan_to hero
+wait 1s
+capture corpse_from_west
+
+# 2. The hero stands on the enemy's +y side (direction 6): the blow pushes it to -y. The cell
+# beside such a monster can be taken, so the fixture takes the nearest free cell on that side.
+let b = nearest hostile
+setup stop
+setup hero_side figure $b 6
+click hud Avatar
+pan_to hero
+rclick figure $b
+setup one_hit figure $b
+wait_until figure.$b.dead == true within 90s
+speed 0.2
+wait_until figure.$b.resting == true within 30s
+speed 3
+print figure.$b
+expect figure.$b.rest_settle == 100
+setup hero_beside figure $b at 3
+click hud Avatar
+pan_to hero
+wait 1s
+capture corpse_from_plus_y
+
+# 3. The hero stands on the enemy's -y side (direction 2): the blow pushes it to +y.
+let c = nearest hostile
+setup stop
+setup hero_side figure $c 2
+click hud Avatar
+pan_to hero
+rclick figure $c
+setup one_hit figure $c
+wait_until figure.$c.dead == true within 90s
+speed 0.2
+wait_until figure.$c.resting == true within 30s
+speed 3
+print figure.$c
+expect figure.$c.rest_settle == 100
+setup hero_beside figure $c at 3
+click hud Avatar
+pan_to hero
+wait 1s
+capture corpse_from_minus_y
+
+# The three bodies rest in three different directions, each turned away from its own blow, and
+# every settle finished. The absolute bearing is not asserted: `setup hero_side` takes the nearest
+# free cell when the asked side is blocked (probe.rs HeroSide), so which octant the blow comes from
+# follows the fixture's terrain; the rule "the body falls away from the blow" is proven by the
+# sf-game corpse tests (a_blow_from_the_west_lays_the_body_east,
+# three_blows_from_three_sides_give_three_rest_poses).
+expect figure.$b.rest_fall != @figure.$a.rest_fall
+expect figure.$c.rest_fall != @figure.$a.rest_fall
+expect figure.$c.rest_fall != @figure.$b.rest_fall
+expect figure.$a.rest_roll != @figure.$b.rest_roll
+expect figure.$b.rest_roll != @figure.$c.rest_roll
+expect figure.$a.cell != @figure.$b.cell

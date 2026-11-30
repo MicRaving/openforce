@@ -1,0 +1,51 @@
+# hud_r50_runes (hud-r50, item 2): the inventory's character buttons follow the rune board, not the
+# summons (`0x009BF5D0` shows button k while the board place k - 1 holds a hero rune; UI-01-79).
+# A hero rune laid on the board adds that hero's portrait to the equipment page's right bar, taken
+# back it removes it; the rune board page itself never shows the dressed avatar (the owner's 11-08
+# finding: a rune change drew the avatar's 3-D model over the board).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+expect heroes.open == 1
+click hud Inventory
+wait 10f
+click charwin page equipment
+wait 30f
+capture equipment_no_hero
+
+click charwin page runeboard
+wait 10f
+setup rune 776
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+wait 30f
+capture rune_placed
+
+# The hero waits on the board unsummoned: its portrait is in the bar.
+click charwin page equipment
+wait 60f
+capture equipment_with_hero
+click charwin page charinfo
+wait 60f
+capture charinfo_with_hero
+
+# Taken back: the portrait goes.
+click charwin page runeboard
+wait 10f
+click right charwin rune hero 0
+wait 10f
+expect heroes.board.0 == 0
+wait 30f
+capture rune_taken_back
+click charwin page equipment
+wait 60f
+capture equipment_hero_gone

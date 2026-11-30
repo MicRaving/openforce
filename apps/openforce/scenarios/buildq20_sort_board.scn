@@ -1,0 +1,42 @@
+# buildq20_sort_board: the inventory's sort button leaves the plan boards alone (buildq20, owner
+# "the plan order in the worker bar gets scrambled"). The original's sort (command 0x1FC7,
+# handler 0x0062A9C0) sorts the one page the item container shows - 0x01, 0x08, 0x10, 0x19 or
+# 0x26 - and never a race board 0x1A..0x25, whose slot order is the worker's plan row.
+# Ours sorted the whole bag: a new campaign's kit board turned into the alphabetical order of the
+# localized names, 262,276,167,272,264,270,280 - exactly the board the owner's Liannon save holds.
+set covers ui,rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+key space
+wait 1s
+
+# The new campaign's board, in the starter kit's order (RTS-01-17).
+expect rts.plan_rows == [[26,0,280],[26,1,264],[26,2,276],[26,3,272],[26,4,167],[26,5,262],[26,6,270],[32,0,1270],[32,1,1272]]
+
+key i
+wait 1s
+click charwin page plans
+wait 20f
+click charwin sort
+wait 20f
+print rts.plan_rows
+expect rts.plan_rows == [[26,0,280],[26,1,264],[26,2,276],[26,3,272],[26,4,167],[26,5,262],[26,6,270],[32,0,1270],[32,1,1272]]
+move canvas 700 300
+wait 5f
+capture plans_after_sort
+
+# The button on the other item pages does not touch the boards either.
+click charwin page equipment
+wait 10f
+click charwin sort
+wait 20f
+expect ui.bag_sorted == true
+expect rts.plan_rows == [[26,0,280],[26,1,264],[26,2,276],[26,3,272],[26,4,167],[26,5,262],[26,6,270],[32,0,1270],[32,1,1272]]

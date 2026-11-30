@@ -1,0 +1,60 @@
+# liannon_troops_r67: the real arrival path Greyfell -> Liannon must give Liannon its full machine
+# table (one per scripted figure, 71 on the map); the owner's playthrough saved only 36 and so
+# Celen's troops (npc 1406, 1608-1611) never appeared (r67 script-r67).
+set covers campaign
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+setup select_hero
+setup peace
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 1
+print script.machines
+expect script.machines >= 70
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 1
+print script.machines
+expect script.machines >= 70
+setup hero_at 112 22
+wait 1s
+key space
+pan_to cell 112 23
+rclick cell 112 23
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 63
+print cutscene
+expect cutscene == false
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 1
+print cutscene
+expect cutscene == false
+print script.machines
+expect script.machines >= 70
+key f7
+wait 2s

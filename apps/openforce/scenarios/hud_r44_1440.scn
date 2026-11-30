@@ -1,0 +1,68 @@
+# hud_r44: the bottom-left HUD after round 44: the command bar above the portrait frame (UI-01-70),
+# the animated bust (UI-01-89), the selection without a stall, and the army-level / upgrade
+# buttons only at the headquarters (UI-01-87). 2560x1440.
+set covers ui
+set window 2560 1440
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 205 285
+setup peace
+key space
+wait 1s
+
+# The avatar selected: the command bar sits above the portrait frame, the bust is posed.
+setup select_hero
+wait 30f
+capture hero_bar
+wait 1s
+capture hero_bar_later
+
+# A worker is claimed and selected: the selection costs no stall (the busts are cut off the frame).
+# The right click on a free stone out of reach is a walk order (UI-01-123, 571e15d43); the claim is an in-reach try, so the hero stands beside the stone.
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+pan_to figure $w
+wait 100f
+click figure $w
+wait 20f
+expect frame.recent_max_ms < 100
+capture worker_bar
+
+# The monument's command row has no army-level food icon.
+click monument
+wait 10f
+capture monument_row
+
+# The headquarters trio: small (2), medium (1), large (3); the large one offers the titan.
+setup building 2 217 287 complete
+setup building 1 226 285 complete
+setup building 3 205 266 complete
+wait 10f
+pan_to building 3
+wait 10f
+click building 3
+wait 10f
+expect rts.buttons >= 3
+capture hq_large
+pan_to building 2
+wait 10f
+click building 2
+wait 10f
+capture hq_small

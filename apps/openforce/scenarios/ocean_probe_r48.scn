@@ -1,0 +1,68 @@
+# ocean_probe_r48: the distant ocean's before/after probe (lane vis-ocean-r48, RENDER-01-36).
+# Borderless at the monitor's resolution (the frame cost is measured at 4K with
+# OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1), the water clock pinned so two builds draw the same
+# surface (OPENFORCE_WATER_DEBUG=21 draws the old far sea in the same build). Nine still views of the open sea off the south-east corner: the RPG eye height, a
+# medium height and two high ones, towards the morning sun (its glint path) and across it, plus
+# the waterside view whose near look must not change, and the low dawn sun's path. Each view is held 40 s of game time (400
+# frames) so the profile prints at least one line per view.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup peace
+weather clear
+setup reveal all
+key space
+wait 1s
+clock 9.2
+
+# 1. The RPG eye height across the sea (10:00, the sun high to the east).
+view 700,4.5,608,780,3.6,690
+wait 40s
+capture low_across
+
+# 2. A medium height across the sea.
+view 700,25,608,800,5,708
+wait 40s
+capture mid_across
+
+# 3. High over the sea, looking out at about 22 degrees.
+view 700,80,608,820,10,728
+wait 40s
+capture high_across
+
+# 4. Very high, a strategy camera's pitch (about 37 degrees).
+view 700,180,608,850,20,760
+wait 40s
+capture vhigh_across
+
+# 5. The waterside (the near look: must not change).
+view 696,6,560,672,3,530
+wait 40s
+capture near_waterside
+
+# 6-8. The low morning sun (07:00) ahead: the glint's path from the RPG eye, medium and high.
+hour 7
+view 700,4.5,608,800,3.6,608
+wait 40s
+capture low_sun
+
+view 700,25,608,840,5,608
+wait 40s
+capture mid_sun
+
+view 700,80,608,840,10,620
+wait 40s
+capture high_sun
+
+# 9. The sun low over the sea (06:00): the glint's path runs out to the horizon.
+hour 6
+view 700,12,608,840,6,608
+wait 40s
+capture dawn_path

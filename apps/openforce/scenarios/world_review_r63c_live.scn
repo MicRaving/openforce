@@ -1,0 +1,53 @@
+# world_review_r63c_live (world-r63c, live review): the round's animated states held long
+# enough to judge them - the night ground pools (RENDER-02-14: the pool's height once per
+# light), the summoning fountain's loop (EFFECT-01-17) and the fall dust's loop (DESTRUCT-01).
+# Borderless fullscreen; each state holds 20 s or more.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 900s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup reveal all
+setup hero_at 190 290
+key space
+wait 2s
+
+# The night pools: the headquarters' lanterns beside the river slope, held.
+hour 22
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 32 206 293 complete for 2
+wait 5s
+pan_to cell 202 290
+wheel 2
+wait 25s
+capture pools_night
+hour 12
+wait 25s
+capture pools_day
+
+# The summoning fountain's live review rides summonfx_r62 (the liannon monument; Greyfell's
+# start town has no reachable one for this walk) and world_summon_review_r63 (r63b's hold).
+
+# The fall dust: a squad drops the tower and the dust replays over the teardown.
+setup spawn 750 196 291 1 6
+setup building 13 196 300 complete
+wait 4s
+setup select_own
+setup building_damage 13 99
+setup order_attack 1 building 13
+wait_until rts.fallen_count >= 1 within 300s
+pan_to cell 197 301
+wheel 1
+wait 25s
+capture fall_dust

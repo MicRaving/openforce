@@ -1,0 +1,74 @@
+# hud_keys19_hero: A6 at Liannon's hero monument (0x309 at cell 131,124, HERO-01-05): the five
+# claim places carry their state in the alpha alone (1.0 while the claim test passes, 0.7 while
+# it is refused) and their rune/empty art; the key hashed the action picture's kind only, so
+# walking the avatar into and out of claim range kept the old alpha. Then the summon queues and
+# the queue head's hero face arrives after the panel was keyed (the picture had no key at all).
+set covers ui,rts
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 900
+set hud_verify on
+# Open. The *claimed* hero monument's window replaces the unclaimed view: the gold knot-work
+# between the detail window and the command row is part of the panel's zone, so the HUD's own
+# keystroke check has to repaint it (`expect hud.mismatches == 0` after the window opens). It
+# used to leave a 10x8 stale knot-work box at surface (219,703) at 1280x720 - outside every zone
+# the change damaged - and the self-check printed "no key repainted [panel, dialog text,
+# selection]"; the stale box is gone, so the self-check is the proof and no capture is needed.
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+# The rune onto the board: the hero monument's places show a hero's face only for a place that
+# holds a rune.
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+expect hud.mismatches == 0
+
+# The unclaimed hero monument selected: its five claim places (ClaimHeroRune), the avatar far
+# from it, so the claim test refuses them all (alpha 0.7).
+setup hero_at 120 131
+wait 1s
+pan_to cell 131 124
+wait 10f
+click cell 131 124
+wait 2s
+expect hud.mismatches == 0
+capture places_refused
+# Into claim range: every place's alpha goes to 1.0 with no other key change.
+setup hero_at 132 126
+wait 2s
+expect hud.mismatches == 0
+capture places_possible
+# Out again.
+setup hero_at 120 131
+wait 2s
+expect hud.mismatches == 0
+
+# The dummy claimed with a right click, then the summon queued: the head shows the summoned
+# hero's own face, which is rendered after the panel was keyed.
+setup hero_at 132 126
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+click cell 131 124
+wait 1s
+expect rts.hero_monument != null
+click rts SummonHero(0)
+wait 5f
+expect hud.mismatches == 0
+wait 30s
+expect hud.mismatches == 0
+capture queue_hero_face

@@ -1,0 +1,25 @@
+{
+  "id": 215,
+  "race": 1,
+  "health": 120,
+  "flags": 1,
+  "name_id": 0,
+  "description_id": 0,
+  "slot_count": 0,
+  "can_enter": false,
+  "building_required": 0,
+  "center_x": 0,
+  "center_y": 500,
+  "collisions": [
+    {
+      "shadow": true,
+      "points": [
+        { "x": -280, "y": -490 },
+        { "x": 280, "y": -490 },
+        { "x": 280, "y": 210 },
+        { "x": -280, "y": 210 }
+      ]
+    }
+  ],
+  "resources": { "list": [], "number": 0 }
+}

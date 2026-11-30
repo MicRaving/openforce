@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "openforce"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[features]
+# A counting allocator for the window thread (appcpu-r61 bench build; off in every shipped build).
+alloc-count = []
+
+[dependencies]
+# The renderer, its bounded windowed front and the review-sheet instrument (layer 4).
+sf-render = { path = "../../crates/sf-render" }
+# MP-01: the LAN session's protocol and transport (sf-net is layer 6; the app drives it).
+sf-net = { path = "../../crates/sf-net" }
+# The deterministic game world the front drives (layer 3): the windowed front runs the same world
+# the offscreen captures do (`docs/ARCHITECTURE.md` section 5).
+sf-game = { path = "../../crates/sf-game" }
+# The run report and the sheet summary are JSON; already in the workspace lock.
+serde_json = "1"
+# The play mode builds the world the way the engine does: the map (layer 2), the footprint
+# catalogue from `GameData.cff`, and the job table from the paks' `JobData.des`.
+sf-map = { path = "../../crates/sf-map" }
+sf-data = { path = "../../crates/sf-data" }
+sf-io = { path = "../../crates/sf-io" }
+sf-assets = { path = "../../crates/sf-assets" }
+# The `.ofpak` cutscene streams (`videos.ofpak`) are opened through the archive reader.
+sf-pack = { path = "../../crates/sf-pack" }
+# The HD mesh converter's shipped tool version, to name a stale `models_hd` folder at boot.
+sf-meshhd = { path = "../../crates/sf-meshhd" }
+# The game shell: the original main menu (layer 6), the sound system with the menu and map music
+# (layer 6), and the map's Lua scripts (layer 5).
+sf-ui = { path = "../../crates/sf-ui" }
+sf-sound = { path = "../../crates/sf-sound" }
+# The device layer is on: the intro plays its AAC through the default output.
+sf-audio = { path = "../../crates/sf-audio" }
+sf-face = { path = "../../crates/sf-face" }
+sf-scriptapi = { path = "../../crates/sf-scriptapi" }
+# Custom campaigns in the SFSF manifest format (MOD-02): discovery and the campaign's files.
+sf-mod = { path = "../../crates/sf-mod" }
+sf-config = { path = "../../crates/sf-config" }
+# Saving and loading worlds (layer 4): F5/F9 and `--load`.
+sf-gamesave = { path = "../../crates/sf-gamesave" }
+# The free game's computer players (H14, AI-02): seats played through the player's commands.
+sf-ai = { path = "../../crates/sf-ai" }
+# The campaign walker and its non-cheating player (H15): the app drives the same planner and
+# tactics the headless `campaign.walk` uses (`sf-walk`).
+sf-walk = { path = "../../crates/sf-walk" }
+sf-save = { path = "../../crates/sf-save" }
+# Round 48: where the player's installation and OpenForce's own curated game folder are - a
+# drop-in exe finds both with no argument and no environment variable (`docs/DECISIONS.md` D15).
+sf-install = { path = "../../crates/sf-install" }
+# A live playtest session (`--serve`) takes a machine GPU slot while it plays, like a scenario
+# window does (gpumem-r60, `sf_testkit::slots`).
+sf-testkit = { path = "../../crates/sf-testkit" }
+
+# The game log and crash handling (`gamelog.rs`, `crash.rs`): a release exe is a GUI-subsystem
+# program, so the console attach, the output tee and the fatal-error message box are platform calls.
+[dev-dependencies]
+# The overhaul and mod-asset tests write a KTX2 texture fixture (overhaul19, MOD-02-40).
+sf-image = { path = "../../crates/sf-image" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"
+
+[[test]]
+name = "save_smoke"
+path = "tests/save_smoke.rs"
+
+
+[[test]]
+name = "shell_smoke"
+path = "tests/shell_smoke.rs"
+
+[[test]]
+name = "overhaul_variant"
+path = "tests/overhaul_variant.rs"
+
+
+[[test]]
+name = "sample_nightfall"
+path = "tests/sample_nightfall.rs"

@@ -1,0 +1,26 @@
+# head_r60: the bottom-left portrait of the hero must stay an intact head after the hero puts on
+# a helmet or a chest piece (owner r59: the portrait became shredded geometry - the bust kept the
+# triangles of the old model while the live scene built a new one). HD textures on.
+set covers ui
+set hdtextures on
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 600s
+setup select_hero
+wait 3s
+capture portrait_before
+setup wear 0 625
+wait 3s
+capture portrait_helmet
+setup wear 1 626
+wait 3s
+capture portrait_chest
+setup wear 0 0
+wait 3s
+capture portrait_unhelmeted

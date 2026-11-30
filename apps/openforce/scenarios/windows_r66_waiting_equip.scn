@@ -1,0 +1,43 @@
+# windows_r66_waiting_equip (windows-r66, owner 11-15): a hero rune waits on the board; choosing
+# its character button shows the waiting hero, and an item put on it must show on the 3-D view
+# (the view kept the naked hero and did not update on equip changes).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+setup rune 776
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+setup give 625 1
+click charwin page equipment
+wait 2s
+click charwin char 1
+wait 3s
+expect ui.inventory_waiting == 0
+wait_until ui.inventory_picture_shown == true within 10s
+capture waiting_naked
+# The iron helm onto the helm slot of the waiting hero.
+# A given item takes the lowest free cell of its own page, as a looted or bought one does (the
+# engine's add 0x0064F1C0, UI-01-182): the first cell of the page, not slot 7 of the whole bag.
+click charwin bag 0
+wait 10f
+click charwin doll 0
+wait 10f
+wait_until ui.inventory_picture_shown == true within 10s
+wait 2s
+capture waiting_dressed
+# The helm is worn: without this the run passed with nothing put on (round 26).
+print ui.inventory_worn
+expect ui.inventory_worn.0 == 625

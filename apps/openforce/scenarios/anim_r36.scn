@@ -1,0 +1,58 @@
+# anim_r36: the live review of the round-36 animation findings. Run realtime through
+# preview-anim-r36.bat: borderless fullscreen at the monitor's resolution, one state at a time,
+# each held 20-30 s so the motion is judgeable. No captures (the golden runs keep their fixed
+# window size; this file is for watching, not for comparing pixels).
+#
+# The states:
+#   1. the opening cutscene - every figure the camera draws is posed and animates (the pose reach
+#      covers the fog's far cut, CUTSCENE-01-08, so a wide shot has no frozen figures and no
+#      T-poses);
+#   2. the war walk - the hero is ordered onto a goblin (unit 161) six cells away. Job 39 sets
+#      WAR, so the approach plays the war clip: `figure_hero_male`'s own library registers `run`
+#      for `kDrwAnimWar` (FIG-JOB-T4 rule 11), so the hero's looks like its run; a goblin or ghoul
+#      walking in job 39 shows its own `runwar` (cycle 2.0 / 1.9 against the run's 1.2 / 1.6,
+#      pinned by `the_war_walk_has_its_own_cycle`);
+#   3. the Liannon town gate opening - the object's own mesh clip
+#      (`building_human_wall_towngate_open.bob`, 4 s) plays from the tick the script changes the
+#      object, with the door-leaf effect (RENDER-01-31);
+#   4. the Farlorn gate opening from close up - the door leaf's own clip again, another gate.
+#
+# The standard camera looks towards +y, so a state's subject stands at a higher cell y than the
+# hero.
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+# 1. The opening cutscene: the camera flies to the monument and every figure there animates.
+wait_until cutscene == true within 120s
+wait 25s
+wait_until cutscene == false within 240s
+wait 3s
+
+# 2. The war walk: the hero is sent onto a goblin six cells north of its start (a right click on
+#    its cell attacks it), and the goblin answers.
+setup select_hero
+setup spawn 161 69 271 0
+wait 2s
+key space
+rclick cell 69 271
+wait 30s
+
+# 3. The Liannon town gate (object 2114 closed -> 2014 open at (461,320)): the open object's mesh
+#    plays its own clip and the door leaf slides. The hero stands 12 cells south of it.
+setup vip
+setup hero_at 461 308
+wait 3s
+setup flag GreyfellLiannonGateOpen on
+wait 25s
+
+# 4. The Farlorn gate (object 2114 at (457,232), flag GreyfellFarlornGateOpen): another opening
+#    door, close up.
+setup hero_at 457 220
+wait 3s
+setup flag GreyfellFarlornGateOpen on
+wait 20s

@@ -1,0 +1,30 @@
+# bust_change_r47: the equipment page's dressed hero keeps its textures when the outfit changes
+# (owner finding r47, item 7: the portrait's textures garbled after changing clothes while the
+# avatar on the map stayed right). Captures the portrait before and after wearing an item.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+key space
+wait 1s
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page equipment
+wait 3s
+capture bust_before
+# A different outfit: the helmet goes on, the portrait's model is dressed again.
+setup wear 0 625
+wait 3s
+capture bust_after_helmet
+setup wear 0 0
+setup wear 1 626
+wait 3s
+capture bust_after_chest

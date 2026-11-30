@@ -1,0 +1,84 @@
+# hud_r68_headshots: the portraits through the original's cameras (UI-01-117). The detail view's
+# camera is a cut-out of a screen-wide projection (0x00A31F30 sets the view camera's frustum from
+# the screen's aspect, 0x00B078F0 shifts it to the view's rectangle), so a per-model camera
+# (camera.des, 0x00A32A10) sees about 7 degrees across the 166 x 166 view, not 30: a worker or a
+# creature is framed close. A hero-class figure's fixed window (0x00A33120 -> 0x00B07A50) is a
+# perspective look that shows 0.9 of the window. The 2-D quick-select portraits (the avatar and
+# hero buttons, the group buttons, 0x007DF350) show 0.6 model units around the head.
+# Captures for the owner's crop sheet: the avatar's detail view with its top-bar button and group
+# button, a worker, a dwarf militia, a cave orc and the troll titan, each selected alone.
+# The framing is a look (no probe reads it); the rules are pinned by the sf-ui unit tests
+# (`bust::tests`, `modelcam::tests`).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+setup select_hero
+setup peace
+setup vip
+setup hero_at 190 297
+key space
+wait 1s
+expect ui.camera_rows > 500
+# The avatar in control group 1: the group button shows its quick-select face.
+keydown ctrl
+key 1
+keyup ctrl
+wait 1s
+capture avatar_detail
+
+# A worker of the monument.
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 2s
+let w = nearest worker
+click figure $w
+wait 1s
+expect selection.len == 1
+capture worker_detail
+
+# Open ground (round 26): at the old cell the standard camera sees this unit only behind a ridge -
+# the pick stops at the terrain (INPUT-01-36b; pickmap: reach 41 m / 64 m, the body at 78 m) and
+# nothing of it is drawn to click.
+setup hero_at 186 297
+setup spawn 1035 188 297 1 1
+let u = nearest ally
+pan_to cell 188 297
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+expect figure.$u.selected == true
+capture dwarf_detail
+
+setup hero_at 173 297
+setup spawn 1161 175 297 1 1
+let u = nearest ally
+pan_to cell 175 297
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+expect figure.$u.selected == true
+capture orc_detail
+
+setup hero_at 195 300
+setup spawn 1098 198 300 1 1
+let u = nearest ally
+pan_to cell 198 300
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+expect figure.$u.selected == true
+capture troll_detail

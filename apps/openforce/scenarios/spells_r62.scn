@@ -1,0 +1,78 @@
+# spells_r62 (game-r62, WP-r62 part 2, the owner's three spell rows) in the real window:
+# - the avatar's target spell takes its pick as before: the slot arms the tool, the click on the
+#   enemy casts (SPELL-01-28),
+# - a summoned hero's self spells - the aura and the war cry - cast on a click with no target
+#   pick and no cast tool, and the aura stays on (SPELL-01-29),
+# - the hero's summon spell raises a skeleton that follows its caster and cannot be selected or
+#   ordered (SPELL-01-27).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup vip
+setup hero_at 190 297
+setup mana 4000
+setup memorise 14
+
+# A summoned hero with the aura, the war cry and Summon Skeleton on its bar (setup party), and
+# an enemy of Greyfell for the avatar's Pain.
+setup spawn 1402 196 301 1 1
+let h = nearest ally
+setup party 0 figure $h 1076 1584 31
+setup spawn 1002 187 299 0 1
+let e = nearest hostile
+setup hero_beside figure $e at 6
+setup mana_for figure $h 4000
+pan_to hero
+wait 1s
+
+# The avatar's Pain: slot -> tool -> enemy -> cast.
+click hud Command(0)
+expect armed_spell == 14
+click figure $e
+wait_until hero.mana < 4000 within 30s
+capture avatar_pain
+
+# The hero's aura casts on the click itself: no tool takes the spell (SPELL-01-29).
+pan_to figure $h
+wait 1s
+click figure $h
+wait 1s
+click hud Command(0)
+expect armed_spell == null
+wait_until casters.1.lines.0 == 110 within 90s
+capture hero_aura
+
+# The war cry: the same click rule; the aura stays on beside it.
+click hud Command(1)
+expect armed_spell == null
+wait 5s
+capture hero_warcry
+
+# Summon Skeleton with the hero selected casts at the hero at once (r68: the bars' target is the
+# selected entry, 0x009E3550 / 0x009E6840), and the skeleton comes out as the hero's follower
+# (SPELL-01-27).
+click hud Command(2)
+expect armed_spell == null
+wait_until summons.len == 1 within 120s
+wait 2s
+# r68: the master link without the follow flag (0x006F65B0 -> 0x006B6D10(pet, caster, 0)).
+expect summons.0.follows == false
+expect summons.0.master == @casters.1.figure
+capture summon_follows
+
+# r68: a click on the summon selects it (the K key's kill acts on the selection, 0x009EF000);
+# it still takes no order - the sim refuses every order to a pet.
+let s = summon 0
+click figure $s
+wait 1s
+expect selection.len == 1
+capture summon_selected

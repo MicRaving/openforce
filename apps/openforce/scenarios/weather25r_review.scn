@@ -1,0 +1,42 @@
+# weather25r_review: the live review of the rain (round 25, lane weather25r; RENDER-09). The
+# owner judges the look: borderless at the monitor's resolution, the water, wind and rain on
+# the wall clock (`set wallclock on`; run it with --realtime so the sim keeps real time too),
+# each state held 24 s.
+#
+#   1. RAIN OVER THE LAKE - the drops fall, slanted by the wind, over the sky, the far bank and
+#      the water; each lands (a ring on the water, a crown on the ground) and none hangs under
+#      the surface.
+#   2. RAIN CLOSE UP - a low camera at the lake's shore: follow single streaks down to where
+#      they end on the bank and on the water.
+#
+# Run it with a copy of this branch's exe:
+#   openforce-weather25r.exe run --scenario weather25r_review --realtime --no-audio
+set covers render
+set windowmode borderless
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 1
+set wallclock on
+set timeout 900
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+speed 1
+wait 1s
+setup peace
+key space
+setup reveal all
+
+# 1. Rain over the lake and its far bank.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+weather rain
+wait 24s
+print render.rain
+print weather
+capture rain_lake
+
+# 2. Close up: low over the shore.
+view 461.0,34.0,334.0,461.0,27.0,306.0
+wait 24s
+capture rain_shore

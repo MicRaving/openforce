@@ -1,0 +1,61 @@
+# pregame_r40 (menus-r40, J5; the screen as round 41 rebuilt it, UI-01-90): the campaign's pre-game
+# screen (`CUiMenuPreLoad`, UI-01-21). The menu's campaign buttons open it (CAppMenu::ProcessState,
+# UI-01-14). Its left panel holds New Character (tag 0), Predefined Character (tag 2) and Delete
+# Character (tag 4); its right panel the saved-games list with Delete and Load Game; its nav Back
+# returns to the start menu. New Character opens the creation screen and its Back returns to this
+# screen. Load Game loads the list's selected save from this screen (ours: no separate window).
+set covers ui
+set window 1280 720
+set intro off
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+capture menu
+
+# The Order of Dawn's pre-game screen and its choices.
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+wait_until pregame.rows >= 1 within 30s
+wait 20f
+capture pregame_slot0
+
+# New Character opens the creation screen; Back returns to the pre-game screen (not the menu).
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+wait 20f
+capture pregame_create
+click button Back
+wait_until phase == PreGame within 15s
+wait 20f
+
+# Predefined Character opens the saved-character list (the import path, ours).
+click button PredefinedCharacter
+wait_until phase == CharCreate within 15s
+wait 20f
+capture pregame_predefined
+click button Back
+wait_until phase == PreGame within 15s
+wait 20f
+
+# The nav Back returns to the menu.
+click button Back
+wait_until phase == MainMenu within 15s
+capture menu_again
+
+# The Breath of Winter's pre-game screen (slot 1's title and background).
+click button StartCampaign(BreathOfWinter)
+wait_until phase == PreGame within 15s
+wait 20f
+capture pregame_slot1
+click button Back
+wait_until phase == MainMenu within 15s
+
+# Load Game: the Order of Dawn's pre-game list's selected save loads from this screen.
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+wait_until pregame.rows >= 1 within 30s
+capture pregame_load
+click button LoadGame
+wait_until phase == InGame within 300s
+wait 8f
+capture pregame_loaded

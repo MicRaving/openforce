@@ -1,0 +1,52 @@
+# carried_good: a woodcutter carries its log home in view. The engine shows the good the figure
+# carries (`figure.good`, record byte +421) as the race's equipment mesh (RegisterGood in
+# object/object_equipment_init.lua: `equipment_good_<race>_log`), hung on the body; the animation
+# picks the carry pose (`carryshoulder`). Before M-A L4 vis-l5 the worker walked home empty-handed
+# and the wood simply appeared in the stock.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+expect figure.$w.good == 0
+
+# Cut a tree; the stroke loads a log (`good` 3, kGdGoodLog) and the worker walks it home.
+pan_to resource tree
+rclick resource tree
+wait_until figure.$w.good == 3 within 600s
+speed 1
+pan_to figure $w
+wheel 8
+wait 1s
+capture carrying
+expect figure.$w.good == 3
+speed 10
+# Delivered: the log is gone and the stock has the wood.
+wait_until figure.$w.good == 0 within 240s
+speed 1
+pan_to figure $w
+wheel 8
+wait 1s
+capture empty
+print rts

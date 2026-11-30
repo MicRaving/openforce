@@ -1,0 +1,73 @@
+# cloth_r70_robe_hd: review captures (not a golden) of the avatar in robes 578, 575 and 2644 on the HD
+# meshes (the owner's default), cloth on, standing, running and stopping: the legs must not come
+# through the skirt (RENDER-10-K, the owner's 11-18 "Not fixed"). The proof is
+# tests/cloth_collision.rs::the_cloth_stays_outside_the_drawn_body; these are the crop pairs.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900s
+set hdmodels on
+set hdtextures on
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+setup select_hero
+speed 1
+setup vip
+setup peace
+weather clear
+setup hero_at 301 201
+setup wear 2 578
+key space
+wait 2s
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 500ms
+drag right frac 0.10 0.5 to frac 0.59 0.5
+wait 500ms
+move frac 0.85 0.15
+wait 500ms
+cloth on
+wait 3s
+capture idle
+keydown w
+wait 2s
+capture run_a
+wait 300ms
+capture run_b
+wait 300ms
+capture run_c
+keyup w
+wait 400ms
+capture stop_a
+wait 400ms
+capture stop_b
+setup wear 2 575
+wait 3s
+capture r575_idle
+keydown w
+wait 2s
+capture r575_run_a
+wait 300ms
+capture r575_run_b
+keyup w
+wait 500ms
+capture r575_stop
+setup wear 2 2644
+wait 3s
+capture r2644_idle
+keydown w
+wait 2s
+capture r2644_run_a
+wait 300ms
+capture r2644_run_b
+keyup w
+wait 500ms
+capture r2644_stop

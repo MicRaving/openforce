@@ -1,0 +1,30 @@
+{
+  "rows": [
+    {
+      "key": 9008,
+      "fields": {
+        "ItemID": 9008,
+        "DamageMin": 4,
+        "DamageMax": 8,
+        "RangeMin": 2,
+        "RangeMax": 20,
+        "Speed": 1000,
+        "WeaponType": 22,
+        "WeaponMaterial": 0
+      }
+    },
+    {
+      "key": 9009,
+      "fields": {
+        "ItemID": 9009,
+        "DamageMin": 3,
+        "DamageMax": 6,
+        "RangeMin": 2,
+        "RangeMax": 20,
+        "Speed": 1200,
+        "WeaponType": 22,
+        "WeaponMaterial": 0
+      }
+    }
+  ]
+}

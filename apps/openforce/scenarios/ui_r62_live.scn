@@ -1,0 +1,53 @@
+# ui_r62_live: the round-62 window work live, borderless fullscreen, each state held long
+# enough to judge it (the owner's review pass; the golden scenarios keep their fixed window).
+#   1. The dialog after round 62: one current line always left, the Space and Esc hints always,
+#      the veil behind the text area, the offer right; a skip moves on without a pause.
+#   2. The inventory: the equipment page's dressed hero, the character info page's hero frame
+#      (round 62: the page's own model), the hero summon button switched to and its equipment.
+# The monitor's resolution decides the picture; a 4K pass runs ui_r62_live_4k.scn.
+set covers ui
+set windowmode borderless
+set window 1920 1080
+set autostart on
+set speed 4
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 4
+wait 1s
+key space
+wait 2s
+setup reveal all
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 20s
+capture live_dialog_line
+key space
+wait 3s
+capture live_dialog_skipped
+wait_until ui.answers.len == 1 within 30s
+wait 20s
+capture live_dialog_offer
+key escape
+wait 1s
+expect ui.dialog == false
+# The inventory: the equipment page's hero, then the character info page's hero frame.
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page equipment
+wait 3s
+wait 20s
+capture live_equipment_hero
+click charwin page charinfo
+wait 3s
+wait 20s
+capture live_charinfo_hero
+key i
+wait 2f
+capture live_inventory_closed

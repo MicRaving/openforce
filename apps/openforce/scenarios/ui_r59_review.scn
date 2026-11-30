@@ -1,0 +1,18 @@
+# ui_r59_review: live review (owner): the quick-select avatar head moves with the hero (idle loop) while the
+# detail view moves too; borderless fullscreen, real time. Run with preview-ui-r59.bat.
+set covers ui
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+key space
+wait 30s
+# Several units selected: the avatar head keeps moving while the detail view shows the group.
+setup select_own
+wait 30s

@@ -1,0 +1,16 @@
+# ui_layout_menu_r60: a mod's layout on a menu screen (ui/layout/main-menu.json). The fixture mod
+# moves the first main-menu button (campaign) to canvas (560, 90) and the last one (exit) to
+# (560, 140); a click at the moved campaign button starts its action. Needs OPENFORCE_MODS_ROOT.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_r60_layout
+set covers ui
+set window 1280 720
+set intro on
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+wait 1s
+capture layout_main_menu
+# canvas (560 + 100, 90 + 18): the campaign button at its new place.
+click canvas 660 108
+wait_until phase == PreGame within 10s
+capture layout_menu_click_started_campaign

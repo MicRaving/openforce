@@ -1,0 +1,72 @@
+set covers rts,ui
+# crew_backlog_r44: a building placed from the global build menu takes as many workers as the
+# building allows (MaxWorkers); when too few are free because they still build an earlier site,
+# the new site is queued for them and they walk on to it when their site is done (RTS-01-37,
+# ours; the original sends only the selected workers, RTS-01-10).
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+# Two workers and goods for a hut and a tower.
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+click rts QueueWorker
+wait_until rts.workers >= 2 within 240s
+setup stock wood 500
+setup stock stone 500
+setup select_hero
+
+# The hut from the menu: the idle workers (up to its MaxWorkers) take it.
+click hud BuildMenu
+wait 10f
+click buildmenu 4
+wait 10f
+click site 4
+wait 1s
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 1
+expect rts.crews.4 >= 1
+expect rts.backlog == 0
+print rts.crews
+capture hut_crew
+
+# A tower while the workers still build the hut: nobody is free, so it is queued for the
+# builders and starts when they are done.
+click hud BuildMenu
+wait 10f
+click buildmenu 13
+wait 10f
+click site 13
+wait 1s
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.13 >= 1
+expect rts.backlog >= 1
+print rts.backlog
+print rts.backlog_workers
+capture tower_queued
+
+# The hut is done, the builders walk on to the tower and raise it.
+speed 20
+wait_until rts.complete.4 >= 1 within 400s
+speed 6
+wait 2s
+capture hut_done_builders_move_on
+speed 20
+wait_until rts.complete.13 >= 1 within 600s
+speed 6
+expect rts.backlog == 0
+capture tower_built

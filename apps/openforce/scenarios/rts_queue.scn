@@ -1,0 +1,93 @@
+# rts_queue: three workers queued at the human monument. The monument window (CUiMonument,
+# 0x00A4AEE0) shows the queue in the detail view: the production in progress with its progress
+# bar, the ones waiting behind it; a click on the queue takes the last one back (0x006BA090).
+# Each worker appears on the monument's cell and walks to the exit 6 cells out on the side the
+# monument faces away from (RTS-01-04/-05) [trace T-001: (194, 293) -> (188, 287)].
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The map's roaming monsters stay away: this scenario tests the monument's queue, not a fight
+# (`setup peace` is a fixture; the AI's rules are unchanged).
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+expect rts.monument_cell.0 == 194
+expect rts.exit.0 == 188
+expect rts.exit.1 == 287
+click monument
+expect rts.monument != null
+# The claim hangs the two claim-effect banners on the monument (RENDER-01-26); the Working
+# capture below also shows them waving. The idle state is asserted, not captured (the golden
+# budget is full).
+wait_until rts.monument_banners >= 2 within 10s
+expect rts.monument_clip == Idle
+
+# Three workers in a row: the queue holds them, the window lists them.
+speed 1
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+# A production in progress is the monument's Working state (the active beam effect).
+wait_until rts.monument_clip == Working within 5s
+capture monument_working
+wait 2f
+expect rts.queue == 3
+expect rts.queue_panel == 3
+wait 1s
+capture queue_three
+# The first comes out after its 30 ticks (2005 CastTime 3000 ms) and walks to the exit.
+wait_until rts.workers >= 1 within 30s
+expect rts.queue == 2
+wait 10f
+capture first_out
+# A click on the queue takes the last production back.
+click rts Queue(1)
+wait 2f
+expect rts.queue == 1
+capture one_cancelled
+wait_until rts.workers >= 2 within 30s
+expect rts.queue == 0
+wait 3s
+capture both_out
+
+# A warrior on the queue as well (the owner's round-28 finding): the queue rows show the race's
+# worker bust for a worker and the unit's own picture for an army unit (0x00A4E720,
+# 0x00A4FBB0), not a rendered figure or a plan scroll. A human recruit (543) costs iron, so a
+# forge with a worker produces it first (RTS-01-05/-20); the cost is a fixture.
+setup building 75 217 287 complete
+wait 10f
+let w = nearest worker
+click figure $w
+pan_to building 75
+wait 10f
+rclick building 75
+wait_until figure.$w.job == 119 within 60s
+setup stock iron 300
+setup stock wood 300
+setup stock stone 300
+pan_to cell 194 293
+wait 10f
+click monument
+wait 5f
+click rts QueueWorker
+wait 2f
+print rts.commands
+click rts QueueUnit(543)
+wait 2f
+expect rts.queue == 2
+expect rts.queue_cues >= 1
+expect rts.queue_icons >= 1
+capture warrior_queued

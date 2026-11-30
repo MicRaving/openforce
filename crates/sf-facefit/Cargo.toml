@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-facefit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+# The head meshes, the landark finder, the rigs and the CPU previewer this fitter builds on.
+sf-face = { path = "../sf-face" }
+# `.msb`/`.bsi`/`.bor` readers for the host heads.
+sf-assets = { path = "../sf-assets" }
+# DDS decode of the host face texture (the bake source).
+# PN-triangle refinement of the host head (the smooth surface the insert is fitted to).
+sf-meshhd = { path = "../sf-meshhd" }
+sf-image = { path = "../sf-image" }
+# MP3 decode + the spoken text of a talking head's line (the G0 talk videos).
+sf-audio = { path = "../sf-audio", default-features = false }
+sf-data = { path = "../sf-data" }
+serde_json = "1"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

@@ -1,0 +1,54 @@
+# dollslots23_full: the equipment doll's seven slots at the engine's rectangles (UI-01-39, the
+# equipment page Init 0x009B43D0) with a full set worn: 0 helm 625, 1 right weapon 31, 2 chest
+# 385, 3 left weapon (shield) 701, 4 ring 630 (the red ring), 5 legs 528, 6 ring 531 (the iron
+# one). Slot 4 is the RIGHT-hand ring and slot 6 the left-hand one, so the capture shows which
+# side each ring is drawn on.
+set covers ui
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+setup wear 0 625
+setup wear 1 31
+setup wear 2 385
+setup wear 3 701
+setup wear 4 630
+setup wear 5 528
+setup wear 6 531
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page equipment
+wait 2s
+expect ui.inventory_worn.0 == 625
+expect ui.inventory_worn.1 == 31
+expect ui.inventory_worn.2 == 385
+expect ui.inventory_worn.3 == 701
+expect ui.inventory_worn.4 == 630
+expect ui.inventory_worn.5 == 528
+expect ui.inventory_worn.6 == 531
+expect ui.equipment_placeholders.0 == false
+expect ui.equipment_placeholders.4 == false
+expect ui.equipment_placeholders.6 == false
+# The engine's slot rectangles in canvas pixels (0x009B43D0 plus the doll container at
+# (333, 44) and the window at (34, 91)): slot 4 sits to the RIGHT of slot 6.
+expect ui.doll_slots.0.0 == 480
+expect ui.doll_slots.0.1 == 161
+expect ui.doll_slots.0.2 == 68
+expect ui.doll_slots.0.3 == 63
+expect ui.doll_slots.4.0 == 565
+expect ui.doll_slots.4.1 == 343
+expect ui.doll_slots.4.2 == 45
+expect ui.doll_slots.4.3 == 47
+expect ui.doll_slots.6.0 == 419
+expect ui.doll_slots.6.1 == 343
+expect ui.doll_slots.6.2 == 45
+expect ui.doll_slots.6.3 == 47
+print ui.doll_slots
+capture dollslots23_full

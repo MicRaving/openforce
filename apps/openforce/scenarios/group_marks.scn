@@ -1,0 +1,71 @@
+# group_marks: the six control-group indicators of the top bar (INPUT-01-13, CUiMain 0x009DF550):
+# the 35 x 13 tabs at (397 + 43 i, 25) and, over an occupied slot, the 43 x 43 group button at
+# (394 + 43 i, 39) with the leader's bust and the group's size. The tabs show the slot number and
+# are disabled while empty (the original's start screenshot has the six empty bars under the
+# resource strip); a tab stores the selection (Ctrl + n), the button recalls it (n) and centres on
+# it on a second click (n again).
+# Fixtures: six bowmen (unit 1402) for the player on the lawn beside the monument.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup vip
+setup spawn 1402 186 300 1 6
+key space
+wait 1s
+setup select_own
+expect selection.len == 6
+# No group yet: the six tabs are there and disabled, the 43 x 43 buttons are hidden.
+expect ui.control_groups.0.size == 0
+expect ui.control_groups.0.active == false
+capture stored_none
+
+# A click on tab 1 stores the six (Ctrl + 1 by mouse).
+click hud GroupDefine0
+wait 10f
+expect ctrl_groups.0.len == 6
+expect ui.control_groups.0.size == 6
+expect ui.control_groups.0.active == true
+capture stored
+
+# Clear the selection; the group button recalls the six and shows the selected border.
+click px 80 450
+wait 10f
+expect selection.len == 0
+expect ui.control_groups.0.active == false
+click hud GroupSelect0
+wait 10f
+expect selection.len == 6
+expect ctrl_group_key == 1:Selected
+expect ui.control_groups.0.active == true
+capture recalled
+
+# The button again centres the view on the group (the digit pressed twice).
+hold d 1.5s
+expect camera.x > 195
+capture scrolled_away
+click hud GroupSelect0
+wait 10f
+expect ctrl_group_key == 1:Centred
+expect camera.x >= 182
+expect camera.x <= 190
+capture centred
+
+# A second click on the tab clears the slot (the manual's "clicking the group button again clears").
+click hud GroupDefine0
+wait 10f
+expect ctrl_groups.0.len == 0
+expect ui.control_groups.0.size == 0
+capture cleared

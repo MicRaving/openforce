@@ -1,0 +1,55 @@
+# world_r68_cull (lane world-r68): the draw priority of a building's own surfaces (the owner's
+# Screenshots/draw_priority.png: a human grain farm seen from the ground, a grey board over the thatch
+# under the eave and a hay panel over a wall in a gap).
+#
+# What it was: every world surface was drawn two-sided, so the back of a one-sided part covered what
+# lies behind it wherever it was nearer to the eye. The engine culls per material: 0x00AFA610 turns
+# the material's flag bit 2 into D3DCULL_CCW (sent as D3DRS_CULLMODE by 0x005D2B90 / 0x005D0CF0);
+# 6,208 shipped submeshes carry it, the building frames (flags 0x03) stay two-sided (RENDER-01-29 4d).
+#
+# A human grain farm (kind 12: the thatch, plaster and brick of the owner's picture) at 45 degrees,
+# seen from eye height at its walls and under its eaves.
+# The expect reads the `render.cull` probe: on the base the probe has no `cull` entry (null), so
+# the expect fails; with the rule the opaque building and figure draws go through the culling set.
+# A/B: OPENFORCE_CULL=off draws every material two-sided again (culled 0).
+set covers render
+set window 1280 720
+set hdmodels on
+set hdtextures on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+weather clear
+clock 30
+wait 20t
+setup reveal all
+
+setup scenery_building 12 193 280 45
+setup hero_at 200 300
+wait 30t
+print buildings
+# The plaster wall under the thatch, from the ground (the owner's view): culled, the eave's board
+# no longer covers the thatch from behind (capture 02_eave_board).
+view 285,24.5,392,273,25.8,392
+wait 15t
+capture 01_wall
+view 276,24.3,401,270,26.5,398
+wait 15t
+capture 02_eave_board
+view 273,24.3,403,268,26.8,398
+wait 15t
+capture 03_gable
+view 275,24.0,399.5,268,27.5,397
+wait 15t
+capture 04_eave_low
+view 273,24.5,380,273,25.8,392
+wait 15t
+capture 05_shed
+# The last frame drew the building's culled materials (null on the base: no `cull` entry).
+expect render.cull.culled > 0

@@ -1,0 +1,34 @@
+# walk_r51_review (walk-r51): Kathai's opening on the live window for the owner's look, borderless
+# at the monitor's resolution, 20 s per state. Step [50] of n32470_CutszeneStart.lua orders npc 8590
+# (figure 22 in this run) to Goto{119,454, Range=3} while the avatar walks to (121,454); sideways
+# they meet, the avatar re-plans out of the way and the NPC steps onto its own cell. Before round 51
+# the NPC's script walk gave up at the tenth wait and ended idle at (120,454). Watch: the NPC runs
+# in from the right, the avatar steps aside, the NPC stands at (119,454) and the lines play.
+set covers render,ui
+set windowmode borderless
+set autostart on
+set map map/campaign3/P209_Kathai.map
+set speed 1
+set timeout 900
+
+wait_until phase == InGame within 180s
+expect map.platform == 209
+wait_until cutscene == true within 120s
+# The opening flight starts; the step [10] and [50] walks run under it.
+wait 20s
+capture walk_r51_kathai_1
+print figure.22.job
+print figure.22.cell
+wait 20s
+capture walk_r51_kathai_2
+print figure.22.job
+print figure.22.cell
+wait 20s
+capture walk_r51_kathai_3
+print figure.22.job
+print figure.22.cell
+# The NPC ends on its scripted cell, idling there (the avatar detours through (120,453)).
+wait_until figure.22.cell == [119,454] within 120s
+capture walk_r51_kathai_4
+wait 20s
+expect figure.22.exists == true

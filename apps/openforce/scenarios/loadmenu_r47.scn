@@ -1,0 +1,30 @@
+# loadmenu_r47: the campaign load screen's right-hand save list (owner finding r47, item 3: the
+# selection row was empty and glitched). Captures the screen in its first frames (the rows parse
+# off the window thread), then with the list settled, and clicks through the rows.
+set covers ui
+set window 1280 720
+set timeout 300
+# The list's hero and its saves come from a fixture (kb-r63c, item 1): copies of one local hero's
+# two base-campaign saves in `target/scenario-saves/loadmenu/readonly`, the run's own save root
+# started empty. Without it the screen lists whatever the machine's save folders hold (this box's
+# first hero has one save, so the two-row assertion failed in a shared run).
+set save_fixture target/scenario-saves/loadmenu
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+wait 2f
+capture loadmenu_t2
+wait 10f
+capture loadmenu_t12
+wait_until pregame.rows >= 2 within 30s
+wait 20f
+capture loadmenu_settled
+click saveload row 1
+wait 5f
+capture loadmenu_row1
+expect saveload.selected == 1
+click saveload row 0
+wait 5f
+capture loadmenu_row0
+expect saveload.selected == 0

@@ -1,0 +1,51 @@
+# native_game (lane uifix11-final, UI-GOLDEN): the in-game HUD and windows at native 1920 x 1080
+# for `cargo xtask native`. Greyfell after the opening cutscene, the hero selected.
+set covers ui
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+setup select_hero
+setup peace
+wait 1s
+key space
+wait 1s
+capture hud
+
+click hud Inventory
+wait 10f
+capture charwin_equipment
+click charwin page charinfo
+wait 10f
+capture charwin_charinfo
+click charwin page spellbook
+wait 10f
+capture charwin_spellbook
+click charwin page questbook
+wait 10f
+capture charwin_questbook
+click charwin page plans
+wait 10f
+capture charwin_plans
+click charwin page runeboard
+wait 10f
+capture charwin_runeboard
+click hud Inventory
+wait 10f
+
+key escape
+wait 5f
+capture game_menu
+click options menu 0
+wait 5f
+capture game_settings
+click options accept
+wait 5f
+
+# (no dialog captures: the speakers' faces animate by wall time, so those frames differ between plays)
+

@@ -1,0 +1,63 @@
+# light_r36: the round-36 lighting review (RENDER-02-10). Borderless fullscreen at the monitor's
+# resolution, each state held 25 s so the owner can judge it live (preview-lighting-r36.bat). The
+# Modern light (OPENFORCE_LIGHTING=new) is the branch's light; the bat's `old` runs the same
+# states in the calibrated Classic light to compare against. The night states are
+# `light_r36_night.scn` (the hour is fixed per run, so the night is its own file).
+#
+# The states judge the round-36 findings: the sun's own light (raised gain), the *single* cast
+# shadow at noon (the object contact "blob" is gone), the cloud deck's volume, and the moon's own
+# light on the ground. The night sky's star field is `light_r36_night.scn`.
+set covers render
+set windowmode borderless
+set autostart on
+set hour 12
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup hero_level 8
+
+# A hillside north of the start valley with long ground shadows: the sun's light over the meadow
+# and the tree line's own cast shadow. The hero is moved there and the camera centred on him
+# (Space), then panned to the spot (pan_to only reaches a cell already on screen). This is the
+# noon two-shadow check: a figure and the tree line meet the ground on the cast shadow alone.
+setup hero_at 75 249
+key space
+wait 1s
+pan_to cell 78 236
+wheel 3
+wait 25s
+capture r36_noon_ground
+
+# The monument's plaza and stairs face the sun squarely: the strongest sun term, the ring wall's
+# cast shadow, and the cloud shade on the paved ground.
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+wheel 3
+wait 25s
+capture r36_noon_plaza
+
+# The cloud deck's volume: the camera looks up along +x, where the deck sits, so a cloud's lit top
+# and shaded base read (the deck is 90 units deep against 110 across now, and the sun's own
+# penetration shades it). The cirrus deck of the clear weather first.
+view 60,60,300,260,203,300
+wait 25s
+capture r36_clouds_clear
+
+# The overcast deck: the same view under weather 1 (`sky_layer3`, a fuller cover), the deck's
+# volume against the clouded light.
+weather overcast
+wait 25s
+capture r36_clouds_overcast
+
+# The storm deck (`sky_layer2`, the densest cover), the deck as a body under a low, grey light.
+weather storm
+wait 25s
+capture r36_clouds_storm

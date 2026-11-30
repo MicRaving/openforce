@@ -1,0 +1,41 @@
+# clouds_live_r46: the volumetric deck held live per weather kind (lane clouds-r46), borderless,
+# from a camera that frames the sky: low over the open sea looking at the horizon, so the top of
+# the frame is sky (the first review looked down at the ground). Each kind is held 22 s after
+# its ramp so the drift, the lit crowns and the shaded bases can be judged; launched by
+# preview-clouds-r46.bat. The numbers (opacity share per kind) come from clouds_r46_kinds.scn.
+set covers render
+set windowmode borderless
+set autostart on
+set hour 10
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+view 700,40,600,700,40,200
+
+weather clear
+wait 22s
+capture live_clear
+
+weather overcast
+wait 22s
+capture live_overcast
+
+weather rain
+wait 22s
+capture live_rain
+
+weather storm
+wait 22s
+capture live_storm
+
+weather clear
+wait 22s
+capture live_clear_again

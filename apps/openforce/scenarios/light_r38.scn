@@ -1,0 +1,82 @@
+# light_r38: the round-38 light review (RENDER-02-11; owner findings C2-C5, C11, H2, H5, B7).
+# Borderless fullscreen at the monitor's resolution, each state held 25 s so the owner can judge
+# it live (preview-light-r38.bat). The fog of war is revealed so the ground itself is judged.
+#
+# 1. The start valley at 09:10, the original's RTS start (RENDER-01-05): the ground's doubled
+#    light (C2), the ragged ground borders (C3) and the soft ground shadows of trees and the
+#    figure (H2) - compare with Screenshots/start_original.png.
+# 2. The hillside as the sun moves (the game clock runs fast between the holds): the sun's
+#    shading moves (C4), the cloud shade on the ground (C5).
+# 3. The bindstone by the plaza: its own purple step light (H5); light_r38_night.scn shows it at
+#    22:00.
+# 4. The hero behind a house with the shine-through row on (C11): a faint tint, not a ghost.
+set covers render
+set windowmode borderless
+set autostart on
+set daylight on
+set hour 9
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+setup hero_level 8
+
+# 1. The start valley where the game puts the hero, the original's framing (the monument, the
+#    path, the meadow).
+key space
+wait 25s
+capture r38_start
+
+# 2. The hillside north of the valley: sun shading through the day, the cloud shade.
+setup hero_at 75 249
+key space
+wait 1s
+pan_to cell 78 236
+wheel 3
+wait 25s
+capture r38_morning_hillside
+# Three game hours at speed 12 (an hour is 600 ticks), then hold at noon.
+speed 12
+wait 15s
+speed 1
+wait 25s
+capture r38_noon_hillside
+speed 12
+wait 25s
+speed 1
+wait 25s
+capture r38_afternoon_hillside
+
+# 3. The bindstone by the plaza (its purple step light, H5).
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 187 293
+wait 25s
+capture r38_bindstone
+
+# 4. Shine-through: the hero behind a house, the row on.
+setup hero_at 190 290
+setup building 75 190 292 complete
+wait 1s
+pan_to cell 190 290
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 1
+wait 3f
+click options row 8
+wait 3f
+click options entry 0
+wait 3f
+click options accept
+wait 5f
+wait 25s
+capture r38_shine_through

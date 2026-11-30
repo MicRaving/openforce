@@ -1,0 +1,46 @@
+# quick_reach_r64: the quick spell bar's cells carry how far the target lies outside the spell's
+# range (the engine's list builder 0x00965071 stores it, the painter 0x009F0DD0 shrinks the icon
+# by 1 - d/50, 0.33 at the least, and greys it from d = 51 on). Healing (a friend's spell) is the
+# first cell; a friend inside its range is painted full size, one far outside it shrinks/greys.
+# On the base the probe reads bar.reach == -1 for both (no distance is tracked).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+expect spells.len >= 1
+
+setup hero_at 190 297
+setup vip
+setup memorise 19 14 1
+setup spawn 1402 187 299 1 1
+setup spawn 1002 193 299 0 1
+key space
+wait 1s
+click px 80 450
+wait 1s
+
+# A friend a few cells away: inside Healing's range, the distance is 0 (painted full size).
+let near = nearest ally
+click figure $near
+wait 1s
+expect bar.mode == friend
+expect bar.reach == 0
+capture reach_inside
+
+# The hero leaves: the friend is far outside the range, the icon shrinks (past 50 it greys).
+setup hero_at 235 297
+wait 1s
+expect bar.mode == friend
+expect bar.reach > 0
+capture reach_outside
+setup hero_at 262 297
+wait 1s
+expect bar.reach > 50
+capture reach_grey

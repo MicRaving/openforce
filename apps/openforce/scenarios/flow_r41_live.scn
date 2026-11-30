@@ -1,0 +1,31 @@
+# flow_r41_live: the review run of lane flow-r41 (borderless, real time). The Greyfell opening
+# plays at speed 1 so the following camera's glide can be judged; then the captain's dialog with
+# its "ESC Exit" row (held 20 s, then Escape), then a death (held, then Escape).
+set covers ui,input,campaign,cutscene
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 600s
+setup select_hero
+setup reveal all
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.answers.len == 1 within 30s
+wait 20s
+key escape
+wait 3s
+setup xp 400
+print hero.xp
+setup kill
+wait_until post_mortem == true within 10s
+wait 20s
+key escape
+wait_until post_mortem == false within 10s
+print hero.xp
+wait 20s

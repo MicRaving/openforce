@@ -1,0 +1,82 @@
+# classic_r40: the classic-look switches' live review (RENDER-08, the owner's C8/C9/C10).
+# Each pair holds one view and one hour and draws it Modern (the reference) and then Original,
+# 25 s each so the water's motion can be judged and the eye can settle. The switches flip at
+# once (the `classic` step, this lane): no restart, the run keeps its clock.
+#
+# What to look for, state by state:
+#   LAKE       - the Modern water (the mirror, the train) against the original's bump-environment
+#                pass (the 64 wm_ frames, the small diagonal wave, the position-fixed sky
+#                reflection).
+#   OCEAN      - the Modern spectral sea against the original's flat plane shaded by the three
+#                waternormal samples and the squared ps_1_1 formula - the dark oily sea.
+#   SKY DAY    - our dome (the gradient, the volume clouds) against the original's 12x20 dome
+#                with `sky_detail` and the cloud layer.
+#   NIGHT LAKE - the stars and the moon's aura in the sky AND in the lake's reflection (C6: the
+#                cube now carries the stars), Modern sky against the original dome.
+#   NIGHT LIT  - the Modern light (the night dimmer, the cast shadows, the cloud shade) against
+#                the original's MODULATE2X objects: no shadow on objects, no dimmer - the
+#                original night reads much brighter and flatter (C10).
+set covers render
+set windowmode borderless
+set hour 10
+set wallclock on
+set autostart on
+set speed 3
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+
+# ---- The lake by day (10:00): the water switch ----
+view 448.0,32.0,364.0,483.0,27.6,362.0
+wait 25s
+capture r40_lake_modern
+classic water
+wait 25s
+capture r40_lake_original_water
+classic off
+
+# ---- The ocean by day (10:00): the water switch ----
+view 820,12,500,650,0,500
+wait 25s
+capture r40_ocean_modern
+classic water
+wait 25s
+capture r40_ocean_original_water
+classic off
+
+# ---- The sky by day: the sky switch ----
+view 60,60,300,260,203,300
+wait 25s
+capture r40_sky_day_modern
+classic sky
+wait 25s
+capture r40_sky_day_original
+classic off
+
+# ---- The lake at night (22:00): the sky switch, the stars' reflection (C6) ----
+hour 22
+view 448.0,32.0,364.0,483.0,27.6,362.0
+wait 25s
+capture r40_night_lake_modern
+classic sky
+wait 25s
+capture r40_night_lake_original_sky
+classic off
+
+# ---- Lit objects at night (22:00): the light switch ----
+view 524,76,316,549,63,340
+wait 25s
+capture r40_night_lit_modern
+classic light
+wait 25s
+capture r40_night_lit_original_light
+classic off

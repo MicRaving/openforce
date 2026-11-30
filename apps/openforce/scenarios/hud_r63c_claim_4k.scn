@@ -1,0 +1,25 @@
+# hud_r63c_claim: the unclaimed monument's claim button draws the bottom bar's own monument
+# art (`<>btToggleMonumentM`, `ui_btn_bottom_monument_*`, each quad 28 x 46, 0x00A4AEE0 /
+# 0x009CC110) at its authored size - the owner's check list item (the claim icon against
+# heromonumenticon.png). Capture only: the review pair for the report.
+set covers rts,ui
+set window 3840 2160
+set windowmode borderless
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+wait 1s
+click monument
+expect rts.monument != null
+wait 1s
+capture claim_button_unclaimed

@@ -1,0 +1,79 @@
+# rpg_avatar_block: the avatar is the engine's hard blocker in the close-up (RPG) camera.
+#
+# The rule (PATH-01-T5, 0x006D26FB, read): the cell's figure G is looked up (0x0074F010) and
+# 0x00679DA0 asks whether G's current job record has kind 10 - the avatar (FIG-STAT-T5: the engine
+# gives it at creation and keeps it across job switches). An enemy *or* the avatar is waited for ten
+# times (wish and plan cleared, answer 8) and then the plan and the route are dropped and the answer
+# is 0xFF (the walk gives up); it is never swapped. Every other friend is either swapped (the push
+# test 0x006D3117, which admits the idle-or-searching jobs of 0x006E3D30, or a walker whose wish
+# points back at the walker) or walked around; an idle figure swapped out of its cell steps aside
+# (0x006E3A90, jobs 1/42/106/140).
+#
+# What was wrong: only a **loaded** avatar got kind 10 (from its record,
+# `figrecord::apply_modelled`); a freshly created one was built with kind 0, so the step check took
+# the standing avatar for an idle friend of a pushable job (0x006E3D30: 1/19/23/.../140) and swapped
+# cells with it. Two figures of the player's own side are ordered straight across the standing
+# avatar here (`setup cross` mirrors each through the group's centre, which is the avatar's cell).
+#
+# `expect hero.kind == 10` is the rule's own mark and fails on the base (it reads 0). The walker
+# part guards the consequence: the avatar keeps its cell and its idle job and no walker stands on
+# it. On open ground the search charges a mobile figure's cell only 10..50 (PATH-01-02's occupant
+# cost, added in the step check's re-plan of 0x006D26FB) and so routes around it on both revisions;
+# the corridor case - where the walker has no detour and the swap is the only way through - is
+# pinned by `collision::tests::an_npc_never_pushes_the_avatar_off_its_cell`.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 4
+wait 1s
+# Two figures of the player's side, three cells either side of the middle of the open grass south
+# of the start village (their centre below is the avatar's cell).
+setup spawn 1402 183 300 1
+setup spawn 1402 189 300 1
+# The avatar stands on the cell their two routes share.
+setup hero_at 186 300
+setup stop
+setup select_hero
+let a = nearest ally
+print hero.cell
+print hero.job
+print hero.kind
+expect hero.cell == [186,300]
+# The mark the engine gives the avatar at creation - the hard-blocker test reads it.
+expect hero.kind == 10
+# The close-up camera (the owner's setting). The wheel zooms in (CAM-01-11): two notches reach the
+# closest standard step and the next refused one hands over to third person, but only while the
+# hero is within 8 world units of the view's target - so the view follows the hero first.
+setup follow on
+wait 2s
+print camera.hero_cells
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+wait_until camera.third_person == true within 30s
+capture rpg_block_before
+# Each walker's route crosses the avatar's cell; the search may route around it.
+setup cross
+wait 2s
+capture rpg_block_meeting
+# Ten waits of four ticks, then the walk gives up: 20 s of wall time at speed 4 is 80 ticks.
+wait 18s
+print hero.cell
+print hero.job
+print camera.third_person
+capture rpg_block_after
+# The avatar was not moved: it is the one figure the walkers may not push.
+expect hero.cell == [186,300]
+expect hero.job != 2
+# And no walker ends on the avatar's cell.
+print figure.$a.cell
+expect figure.$a.cell != [186,300]

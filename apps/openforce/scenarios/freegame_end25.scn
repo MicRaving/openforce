@@ -1,0 +1,73 @@
+# freegame_end25: a won free game's end (UIG-08; 0x00593E30 / 0x00593C40 / 0x005862B0).
+#
+# A free game starts, then every hostile figure and monument leaves the world (`setup win`, the
+# script vanish): the engine's win test (0x0096797A) finds no hostile player and no hostile
+# neutral left, so the end check (0x005862B0) posts 0x1B94 "You have won" once and latches. The
+# session keeps running - that is the original's behaviour (FREEGAME-01-07), not a bug.
+#
+# The score screen is the **session end**'s (0x00583660's free-game branch -> 0x00599B80,
+# UI-01-97; PLAY-01-12): it comes when the run leaves the game through the in-game menu's Main
+# Menu, exactly as in freegame_defeat / ui2_r59_stats. This scenario checks the win notice first
+# and then the end screen over the won game.
+#
+# Captures: the HUD notice line after the win, the in-game menu and its quit confirm, and the
+# statistics panel over the session that just ended.
+set covers rts,ui
+set window 1280 720
+set scripts off
+set timeout 900
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 275
+wait 1s
+click canvas 925 699
+wait 1s
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+# The map's own hostiles must have been seen alive once: the win test arms on them, so a map that
+# starts empty is not an instant win.
+wait 2s
+expect map.outcome == null
+print map.outcome
+
+# The win: no hostile player, no hostile neutral. The notice goes to the HUD's message line.
+setup win
+wait_until map.outcome == won within 60s
+wait 1s
+capture end_won_message
+expect phase == InGame
+
+# The session end: the in-game menu's Main Menu asks its "quit the current game?" confirm, then
+# the leave path builds the panel. The confirm hides the menu page's buttons while it is up
+# (the review's crossing frames), so the question stands alone over the dimmed game.
+key escape
+wait_until game_menu == true within 10s
+wait 1s
+capture end_menu
+click canvas 504 404
+wait 1s
+capture end_confirm
+click canvas 442 425
+wait_until phase == Statistics within 20s
+wait 1s
+capture end_screen_overview
+# The winner line names the human (0x00A1C960 + the engine's strings): the won game is his.
+# The mode buttons sit above the frame at canvas (297..933, 88..120).
+click canvas 615 104
+wait 1s
+capture end_screen_units
+click canvas 856 104
+wait 1s
+capture end_screen_resources
+key enter
+wait_until phase == MainMenu within 30s

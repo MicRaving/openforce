@@ -1,0 +1,73 @@
+# spell_cast: choose the hero's spell on the spell bar (the cast tool arms), then click a monster:
+# the hero casts and pays mana, and the monster is hurt.
+set covers sim,ui,smoke
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect spells.len >= 1
+
+# A fixture stands the hero six cells from a monster (the walk across the map is not what this
+# scenario checks).
+let m = nearest lootable
+setup hero_beside figure $m at 6
+key space
+wait 500ms
+capture before_cast
+expect hero.mana == 40
+print figure.$m
+
+# The first slot of the spell bar arms the cast tool; the cursor turns to a cross.
+click hud Command(0)
+expect armed_spell != null
+capture armed
+
+# The next left click on the monster casts. Pain (spell 14) can be resisted (SPELL-01-13: 6 of 30
+# casts in the traces), so the hero casts again once the spell has recharged (2 s) until the
+# monster is hurt; the monster leaves the hero alone (vip) so the casts are not cut short.
+setup vip
+click figure $m
+wait_until hero.mana < 40 within 20s
+# The cast begins with the line's school cue and resolves with the line's hit cue (SOUND-01-7).
+print sound.played
+capture casting
+# Pain's Recast Time is 2.0 s: the slot counts the seconds down in its top right corner and its
+# grey sweep leaves the icon from left to right (UI-01-44, SPELL-01-07).
+expect spell_bar.cooldown_ms.0 > 0
+capture cooldown
+wait 1s
+capture cooldown_late
+print figure.$m
+wait 3s
+click hud Command(0)
+click figure $m
+wait 3s
+# Pain costs 15 mana. The slot is unclickable when the hero's mana is short: it keeps its
+# disabled frame, and the tooltip marks the missing mana in red (UI-01-06, UI-01-44).
+wait 2s
+setup mana 10
+wait 5f
+print hero.mana
+print spell_bar
+expect spell_bar.enabled.0 == false
+move hud Command(0)
+wait 20f
+print spell_bar
+print tip
+expect tip.alerts.len >= 1
+capture no_mana
+setup mana 40
+wait 5f
+click hud Command(0)
+click figure $m
+wait 3s
+print figure.$m
+expect figure.$m.life < @figure.$m.life_max
+capture after_cast

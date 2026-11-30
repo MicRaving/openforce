@@ -1,0 +1,26 @@
+# weather_demo_overcast: the overcast held live for 22 s (RENDER-03), borderless: the launcher
+# preview-weather.bat overcast runs it. The kind's ramp blends in over 8 s, then sits. The
+# hold lasts the run and the capture lands once it sits.
+set retired one still of the overcast kind; weather_kinds captures overcast (mid-blend and settled) in the same walk
+set covers render
+set windowmode borderless
+set autostart on
+set speed 6
+set daylight on
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+pan_to cell 80 255
+wait 2s
+
+weather overcast
+wait 26s
+capture demo_overcast

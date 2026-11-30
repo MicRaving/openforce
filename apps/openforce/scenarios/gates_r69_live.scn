@@ -1,0 +1,42 @@
+# gates_r69_live: the live review of lane gates-r69 (preview-gates-r69.bat), borderless at the
+# monitor's resolution, real time. Liannon is saved and loaded first (the owner plays from saves:
+# before r69 a loaded Liannon drew its closed gates without a door and an opened gate stayed shut
+# for walking). Each state is held 22 s.
+#   A. The Torfeste gate (66,203, PortalKeep): shut after the load, then QuestGetToEloniSolved opens
+#      it - the two leaves slide apart into the masonry over 5 s (GateSmallOpen).
+#   B. The stone gate (160,156, SteinTorKlein): shut, then LiannonGateOpen - the slab sinks 4.5
+#      into the ground over 1.5 s (StoneGateSmallOpen).
+#   C. The northern Torfeste gate (227,61): shut (it opens on quest 90).
+set covers render,save
+set windowmode borderless
+set wallclock on
+set autostart on
+set map map/campaign/001_liannon.map
+set speed 1
+set timeout 1800s
+
+wait_until phase == InGame within 300s
+wait 3s
+setup reveal all
+setup peace
+quicksave
+load quick
+wait_until phase == InGame within 120s
+wait 2s
+setup peace
+
+# A. shut, then opening and open.
+view 82.4,24,294.2,92.4,18,284.2
+wait 22s
+setup player_flag QuestGetToEloniSolved on
+wait 22s
+
+# B. shut, then sinking and open.
+view 214,18,228.4,224,13,218.4
+wait 22s
+setup flag LiannonGateOpen on
+wait 22s
+
+# C. shut.
+view 317.8,26,99.4,317.8,21,85.4
+wait 22s

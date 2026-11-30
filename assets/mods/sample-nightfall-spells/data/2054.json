@@ -1,0 +1,102 @@
+{
+  "rows": [
+    {
+      "key": 243,
+      "fields": {
+        "SpellLineID": 243,
+        "StringID": 0,
+        "Flags": 0,
+        "MagicBase": 0,
+        "MinLevel": 0,
+        "MaxLevel": 20,
+        "Availability": 0,
+        "MeshName": "",
+        "UIExtTTId": 0
+      }
+    },
+    {
+      "key": 244,
+      "fields": {
+        "SpellLineID": 244,
+        "StringID": 0,
+        "Flags": 0,
+        "MagicBase": 0,
+        "MinLevel": 0,
+        "MaxLevel": 20,
+        "Availability": 0,
+        "MeshName": "",
+        "UIExtTTId": 0
+      }
+    },
+    {
+      "key": 245,
+      "fields": {
+        "SpellLineID": 245,
+        "StringID": 0,
+        "Flags": 0,
+        "MagicBase": 0,
+        "MinLevel": 0,
+        "MaxLevel": 20,
+        "Availability": 0,
+        "MeshName": "",
+        "UIExtTTId": 0
+      }
+    },
+    {
+      "key": 246,
+      "fields": {
+        "SpellLineID": 246,
+        "StringID": 0,
+        "Flags": 0,
+        "MagicBase": 0,
+        "MinLevel": 0,
+        "MaxLevel": 20,
+        "Availability": 0,
+        "MeshName": "",
+        "UIExtTTId": 0
+      }
+    },
+    {
+      "key": 247,
+      "fields": {
+        "SpellLineID": 247,
+        "StringID": 0,
+        "Flags": 0,
+        "MagicBase": 0,
+        "MinLevel": 0,
+        "MaxLevel": 20,
+        "Availability": 0,
+        "MeshName": "",
+        "UIExtTTId": 0
+      }
+    },
+    {
+      "key": 248,
+      "fields": {
+        "SpellLineID": 248,
+        "StringID": 0,
+        "Flags": 0,
+        "MagicBase": 0,
+        "MinLevel": 0,
+        "MaxLevel": 20,
+        "Availability": 0,
+        "MeshName": "",
+        "UIExtTTId": 0
+      }
+    },
+    {
+      "key": 249,
+      "fields": {
+        "SpellLineID": 249,
+        "StringID": 0,
+        "Flags": 0,
+        "MagicBase": 0,
+        "MinLevel": 0,
+        "MaxLevel": 20,
+        "Availability": 0,
+        "MeshName": "",
+        "UIExtTTId": 0
+      }
+    }
+  ]
+}

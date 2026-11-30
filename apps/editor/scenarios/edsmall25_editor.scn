@@ -1,0 +1,66 @@
+# apps/editor/scenarios/edsmall25_editor.scn - round 25's small editor fixes, in the window.
+#
+# Six captures that pin what this lane changed and can only be judged by eye:
+#   status_created  - the long "Created <path>" notice beside the project line: the status bar's
+#                     two columns must not overlap (EDT-11's status row; item 6/11).
+#   campaign_map    - the Campaign tab's Maps view at 1280: the right Map panel's fields end
+#                     inside the pane (none cut at the window's edge) and its button row wraps;
+#                     the flow cards stay inside the centre, a locked portal names what opens it
+#                     (item 7).
+#   campaign_quest  - a new quest's objective row: its Remove button is whole (item 10).
+#   campaign_saved  - the same layout with the long "Saved <path> (N staged file(s) written)"
+#                     notice in the status bar (item 6/11 again).
+#   spells_table    - the Spells level table: every column is reachable (its horizontal bar is
+#                     always visible) and the cue field fits the inspector (item 8).
+#   play_menu       - the Play menu as a popup at the arrow, not a window elsewhere (EDT-11).
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only edsmall25_editor --profile dev
+# Reference: golden/edsmall25_editor/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 300s
+
+newproject:Edsmall25 Layout,@work/project,blank
+wait 1s
+capture status_created
+expect project.open == yes
+expect project.saved == yes
+expect title contains edsmall25-layout
+probe status
+
+saveproject
+campaign:@install
+wait 5s
+quests:page=maps
+wait 3s
+capture campaign_map
+expect tab == Campaign
+expect project.open == yes
+probe status
+
+quests:page=quests
+wait 2s
+quests:new=Layout Check
+quests:objective=reach
+wait 1s
+capture campaign_quest
+expect quests.name == Layout Check
+expect quests.pending == yes
+expect title contains *
+
+saveproject
+wait 1s
+capture campaign_saved
+probe status
+
+tab:Spells
+wait 2s
+spells:line=18
+wait 1s
+capture spells_table
+expect spells.loaded == yes
+
+playmenu
+wait 1s
+capture play_menu
+probe status

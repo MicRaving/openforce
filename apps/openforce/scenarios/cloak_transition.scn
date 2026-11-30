@@ -1,0 +1,155 @@
+# cloak_transition: the cloaked map change, panned and morphed, on the real chain maps
+# (CAMPAIGN-01-20, review). Borderless fullscreen: a review/demo scenario, judged live at the
+# monitor's own resolution (docs/TESTING.md), its captures cut at that size too.
+#
+# Two legs, each with the same four moments:
+#   * **Pan** - the avatar steps onto the portal, the camera flies in to the arch (the flight
+#     is the engine's own motion-spline camera, `sf_render::cutscene_camera`) and settles
+#     exactly front-facing: the close-up sits on the portal's own facing normal, the arch
+#     centred and perpendicular in frame, dollies in along the axis over the last stretch.
+#   * **Freeze** - the close-up holds under a veil while the load builds the map behind it
+#     (the between-maps bar stays at its place, over the veil); the world stands still but the
+#     frame is drawn live, so the portal's own effect keeps playing. The freeze lasts as long
+#     as the load does; `freeze_veil` and `freeze_hold` are 2 s apart at the same pose.
+#   * **Morph** - on the new map the veil lifts from the arrival portal's front close-up - the
+#     same pose rule, the same framing the freeze held - over a live world.
+#   * **Play** - the standard camera takes over, seamlessly: the flight ends on the exact view
+#     the new game's camera starts at.
+# Greyfell portal 1117 (470,340) -> Liannon (114,23), then Liannon portal 1127 (56,213) -> Eloni
+# (360,48). `print load_phases` records Liannon's and Eloni's load breakdown in the log.
+set covers render
+set window 1280 720
+set windowmode borderless
+set autostart on
+set cloak on
+set speed 8
+set timeout 900
+
+# The opening cutscene plays once; the portal is used after it.
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 8
+
+expect map.platform == 63
+expect portals.0.id == 1117
+expect portals.0.cell == [470, 340]
+
+# Stand beside the portal, centre the view, look at it.
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+capture greyfell_portal
+
+# The avatar walks onto the portal; the cloak takes the arrival.
+rclick cell 470 340
+move px 100 400
+speed 1
+wait_until cloak == "pan" within 60s
+expect cloak == "pan"
+wait 4f
+capture pan_in
+wait 6f
+capture pan_mid
+# The pan is 15 frames at the fixed clock; the freeze takes over on its last frame.
+wait_until cloak == "freeze" within 60s
+expect phase == Loading
+expect loading.travel == true
+expect loading.map == "Liannon"
+# The freeze presents the game's own close-up, not the loading screen (round 63's probe);
+# the first freeze frame is still the hand-over's, so one frame is waited first.
+wait 2f
+expect cloak_game_frame == true
+capture freeze_veil
+print load_phases
+
+# The freeze holds the front close-up for as long as the load runs (a fresh Liannon: no dump).
+# `freeze_veil` and `freeze_hold` are 2 s apart at the same pose: the shimmer between them is
+# the portal's own effect playing under the veil. No capture later than this: the load is
+# wall-clock bound and a longer hold can run past the install.
+wait 2s
+capture freeze_hold
+print load_phases
+
+# The new map arrives: the veil lifts from the arrival portal's framing, live over a ticking
+# world. The pull back out plays while the load's scene still uploads - the frames it presents
+# are the game's (the plain loading screen must not flash between freeze and game, round 63),
+# whether the phase is still Loading (the upload waits) or the game has entered.
+wait_until cloak == "morph" within 600s
+expect cloak_game_frame == true
+# The hand-over from the freeze's clock (which ran with the load) to the sim tick happens while
+# the veil is deep: the step back is recorded, not judged (TST-07). Its size is the freeze's own
+# clock; what a player could see is the stretch after the veil, checked below.
+watch 10 render.effects.clock render.effects.clock_back_max
+print render.effects.clock_back_max
+wait_until phase == InGame within 600s
+expect map.platform == 1
+expect cloak == "morph"
+capture morph_lift
+wait 7f
+capture morph_mid
+print load_phases
+wait_until cloak == "" within 120s
+wait 2s
+# The veil is gone: every effect of the arrival map runs on the sim's clock, and a step back now
+# would rewind the world in plain sight (TST-07).
+setup clock_watch
+watch 20 render.effects.clock render.effects.clock_back_max
+expect render.effects.clock_back_max == 0
+capture liannon_back_to_play
+print cloak_cost
+# Not one frame of the plain loading screen between pan and game, counted by the shell on every
+# presented frame while a leg ran (a sampled expect misses a one-frame flash).
+print cloak_flash_frames
+expect cloak_flash_frames == 0
+expect map.platform == 1
+expect map.stem == "001_liannon"
+expect hero.cell == [114, 23]
+expect hero.dead == false
+
+# The second leg: Liannon -> Eloni, the same three legs on the next chain map.
+speed 8
+setup hero_at 56 212
+wait 1s
+key space
+pan_to cell 56 213
+capture leg2_liannon_portal
+rclick cell 56 213
+move px 100 400
+speed 1
+wait_until cloak == "pan" within 60s
+expect cloak == "pan"
+wait 6f
+capture leg2_pan_mid
+wait_until cloak == "freeze" within 60s
+expect loading.travel == true
+expect loading.map == "Eloni"
+wait 2f
+expect cloak_game_frame == true
+capture leg2_freeze
+print load_phases
+# The same pair on the second leg's freeze.
+wait 2s
+capture leg2_freeze_hold
+wait_until cloak == "morph" within 600s
+expect cloak_game_frame == true
+wait_until phase == InGame within 600s
+expect map.platform == 2
+expect cloak == "morph"
+expect hero.cell == [360, 48]
+capture leg2_morph
+wait 7f
+capture leg2_morph_mid
+print load_phases
+wait_until cloak == "" within 120s
+wait 2s
+capture eloni_back_to_play
+print cloak_cost
+print cloak_flash_frames
+expect cloak_flash_frames == 0
+expect map.platform == 2
+expect map.stem == "002_eloni"
+expect hero.cell == [360, 48]
+expect hero.dead == false

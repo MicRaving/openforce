@@ -1,0 +1,52 @@
+# liannon_hut_fall_r69 (liannonfx-r69 item 2, DESTRUCT-01 12): Liannon's orc camp hut (kind 115,
+# `worlditem_hut_small`, building 1 at 156,210) burns at its six `destroy` bones and falls. The
+# building draw (0x0089D5D0) plays the fall's `Destroy` at the centre of the drawn body's box, not
+# at the anchor cell. Captures every 10 frames through the fall (the owner's "smoke not moving
+# correctly, destruction missing completely").
+# Expect: render.effects.fall_smoke_offset > 0 (absent on the base 6fa4a697: the smoke stood at the
+# anchor cell and the probe does not exist, the expect reads null).
+set covers render
+set window 1920 1080
+set autostart on
+# The owner's settings file has HD models off: the shipped hut mesh (six parts).
+set hdmodels off
+set map map/campaign/001_liannon.map
+set hero 152,212
+set hour 12
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 180s
+wait 5s
+setup select_hero
+setup peace
+setup reveal all
+key space
+wait 2s
+pan_to cell 156 210
+wheel 2
+wait 2s
+capture 00_standing
+setup building_damage 115 60
+wait 3s
+capture 01_burning
+setup building_damage 115 99
+setup order_attack 1 building 115 at 156 210 figures hero
+wait_until rts.fallen_count >= 1 within 200s
+capture 02_fall
+wait 10f
+capture 03_fall
+wait 10f
+capture 04_fall
+print render.effects.fall_smoke_offset
+expect render.effects.fall_smoke_offset > 0
+wait 10f
+capture 05_fall
+wait 10f
+capture 06_fall
+wait 20f
+capture 07_fall
+wait 30f
+capture 08_fall
+wait 3s
+capture 09_after

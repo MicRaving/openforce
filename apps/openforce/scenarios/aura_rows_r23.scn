@@ -1,0 +1,77 @@
+# aura_rows_r23 (lane aura23, EFFECT-02-14's remaining Aura2 rows): the figure draw's tail
+# (vt14, 0x008AAF50) pushes ONE `Aura2` floor ring per figure, chosen by the figure's job task
+# byte (0x006C4DD0) in this order: task 9, a hero (0x008ABA56), -> test effect 2013 `Aura2`;
+# task 10, the avatar (0x008ABAC0), -> 2017, the register's second number for the same `Aura2`
+# object (`object_effect_register.lua` 532/536); else a unit of the titan family (0x008ABAF2
+# through 0x006B3590) -> 2016 `Aura2Titan`. The rows are one `fadein` ring on the ground in the
+# owner's colour at their object's `Scale{min}`: 0.45 for `Aura2`, 0.9 for `Aura2Titan`
+# (`object_effect_tests.lua` 1683-1702).
+#
+# Before this lane the avatar (task 10) and every titan drew no ring at all: only task 9 did.
+#
+# Probes: `figure.N.fx.aura.row` (2013/2016/2017) and `.scale` (the evaluated ring's x axis,
+# 0.45/0.9) name the row and the scale; `render.effects.figures` carries the same per figure.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup vip
+wait 1s
+
+# The avatar: the campaign's main character, job task 10 (`KIND_AVATAR`), owner 0 (grey). It
+# takes test effect 2017 and draws the hero's 0.45 `Aura2` ring.
+setup hero_at 190 297
+key space
+wait 1s
+let a = hero
+print hero.screen
+print figure.$a.fx
+expect figure.$a.fx.aura.row == 2017
+expect figure.$a.fx.aura.scale == 0.45
+wheel 2
+pan_to cell 190 297
+wait 1s
+capture aura_avatar
+
+# The orc titan 2285 (0x8ED), one of the twelve ids 0x006B3590 calls a titan, three cells from
+# the avatar and of owner 2 (red): its `Titan` (2004) fire burns and `Aura2Titan` (2016) rings
+# it at 0.9 - twice the avatar's.
+setup spawn 2285 193 297 2 1
+wait 5f
+let t = nearest hostile
+print figure.$t.unit
+print figure.$t.fx
+expect figure.$t.unit == 2285
+expect figure.$t.fx.aura.row == 2016
+expect figure.$t.fx.aura.scale == 0.9
+
+# Both rings in one frame: the avatar's 0.45 grey ring and the titan's 0.9 red one.
+pan_to cell 191 297
+wait 1s
+capture aura_pair
+print render.effects.figures
+
+# The titan alone in the standard view.
+pan_to figure $t
+wait 1s
+capture aura_titan
+
+# Close-ups: the standard camera advanced 28 units along its own line, so the point it centred
+# keeps the centre and the rings fill more of the frame (eye and forward read from the probe;
+# `view` is x, height, y - the renderer's y up order).
+view 266.0,27.33,410.63,266.0,20.91,418.29
+wait 1s
+print hero.screen
+capture aura_avatar_close
+view 266.0,24.30,414.20,266.0,18.00,421.97
+wait 1s
+capture aura_titan_close
+setup stop

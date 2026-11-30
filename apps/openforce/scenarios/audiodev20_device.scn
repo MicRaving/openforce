@@ -1,0 +1,42 @@
+# audiodev20_device: the output device watchdog, played by hand (audio20).
+#
+# The ordinary suite passes `--no-audio`, so this scenario keeps the real output device on purpose:
+# while it plays, switch the Windows default output device (Settings > System > Sound, or the classic
+# Sound control panel), switch a Bluetooth headset off, or unplug the device. The run's log must then
+# read, in order:
+#
+#   sound: the default output device changed to <new device> (was <old>); opening it
+#   sound: now playing on the new default output: <new device>, <rate> Hz, ...
+#   sound: audio playing on <new device> ... (frames mixed in 1.2 s)
+#
+# and after a removal (the stream dies with WASAPI's "no longer available"):
+#
+#   sound: audio lost: the device reported an error: ... (was <device>); opening the default ... every 2-5 s
+#   sound: opened the output again (attempt N, .. s silent): <device>
+#   sound: audio back on <device> after .. s silent (N frames mixed)
+#
+# Nothing here asserts, so the run passes when the game keeps playing; the lines above are what to
+# read in the log (target/scenario-runs/audiodev20/.../log or %LOCALAPPDATA%\OpenForce\logs).
+#
+#   openforce run --scenario audiodev20_device
+set covers audio
+set retired evidence only: plays the real output device and expects a human to switch it mid-run
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 20s
+print sound
+print music
+wait 30s
+print sound
+print music
+wait 30s
+print sound
+print music

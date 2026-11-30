@@ -1,0 +1,73 @@
+# rpg_pick_reach: a click reaches at most about 100 m into the world, and only what is actually
+# on screen (ours, the owner's round-33 finding; the pick is `figure_under` in
+# `apps/openforce/src/play/picking.rs`, INPUT-01-12's screen proximity with the new ray-distance
+# cap). In the close-up a bowman 80 cells (112 m) down the meadow stands under the cursor and is
+# not selected; a bowman beside the hero is. Before the cap the far click selected the far bowman
+# across the map.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+# The north end of the start valley; the close-up starts on the hero's facing (the yaw is pi,
+# the camera north along -y). The far bowman first, so it is the only ally to name: at the open
+# plaza area south-east, about 113 cells (158 m) away. The near bowman is spawned last, 2 cells
+# ahead-right of the hero.
+setup hero_at 75 249
+setup vip
+setup spawn 1402 180 290 1 1
+let far = nearest ally
+setup spawn 1402 77 251 1 1
+let near = nearest ally
+key space
+wait 1s
+# The standard zoom steps, then the refused closest one hands over to the close-up.
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+print camera
+expect camera.third_person == true
+# Turn the view onto the far bowman: dragging right lowers the yaw by 0.005 rad per pixel
+# (CAM-01-07), from pi to about -1.2, the plaza's bearing south-east.
+drag right frac 0.5 0.5 to frac 0.98 0.5
+drag right frac 0.5 0.5 to frac 0.7 0.5
+wait 500ms
+print camera
+# The pointer off the world, then the near bowman under the cursor: selected.
+move frac 0.85 0.15
+wait 200ms
+click figure $near
+wait 200ms
+print near
+expect figure.$near.selected == true
+capture pick_near
+# The far bowman's drawn body under the cursor: out of reach, the click takes the ground instead
+# (a left click on empty ground clears the selection). The pick names nobody there, which is the
+# point, so no figure target can aim at it (`body`: the drawn body's middle, the pick not
+# asked). The three expects after the print hold the premise: the body is in the window, clear of
+# the UI, and farther along the ray than the pick's reach of 100 m.
+print pickmap.$far
+expect pickmap.$far.ui == false
+expect pickmap.$far.distance > 100
+expect pickmap.$far.screen.0 > 0
+expect pickmap.$far.screen.0 < 1280
+expect pickmap.$far.screen.1 > 0
+expect pickmap.$far.screen.1 < 720
+click body figure $far
+wait 200ms
+print near
+expect figure.$far.selected == false
+expect selection.len == 0
+capture pick_far_clear

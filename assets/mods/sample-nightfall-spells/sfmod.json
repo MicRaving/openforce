@@ -1,0 +1,15 @@
+{
+  "id": "sample-nightfall-spells",
+  "name": "Nightfall spells (sample)",
+  "version": "0.1.0",
+  "author": "OpenForce project",
+  "licence": "GPL-3.0-or-later",
+  "description": "A worked sample mod: seven spell lines of its own (four with their own handlers, three that borrow a vanilla job), two orb enchant spells, their rows, and two buildings through the SFSF building JSON. See README.md.",
+  "kind": "mod",
+  "claims": {
+    "spell_lines": [243, 244, 245, 246, 247, 248, 249]
+  },
+  "scripts": [
+    { "script": "script/mod/nightfall.lua", "platform": "*" }
+  ]
+}

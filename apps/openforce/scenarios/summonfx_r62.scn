@@ -1,0 +1,65 @@
+# summonfx_r62 (world-r62): the hero monument's summoning effect. The sim's kGdEffectSummonHero
+# record (9) plays the data's `Summon` burst on the monument for the summoning time; captures
+# across the summon window close up, then the appearing hero with its materialize.
+set covers sim,render
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+
+# The avatar claims the hero monument and summons the hero from the board.
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+wait 5f
+expect rts.monument_clip == Summoning
+wheel 2
+wait 5f
+capture fx_00
+wait 0.4s
+capture fx_01
+wait 0.4s
+capture fx_02
+wait 0.4s
+capture fx_03
+wait 0.4s
+capture fx_04
+wait 0.4s
+capture fx_05
+# The fountain replays by the movie's own loop (EFFECT-01-17, r63c: no record re-fire):
+# the summon record rides the whole summoning and the burst is still drawing later in it.
+wait 2s
+expect rts.monument_clip == Summoning
+expect render.effects.vertices > 0
+capture fx_loop
+wait_until heroes.alive >= 1 within 60s
+wait 0.2s
+capture appear_00
+wait 0.4s
+capture appear_01
+speed 1
+wait 2s
+print rts

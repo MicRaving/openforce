@@ -1,0 +1,59 @@
+# fight_loot: walk to a monster, fight it, loot the corpse through the loot window.
+# Starts in Greyfell with the default hero (no menu clicks: new_game covers those).
+set covers sim,ui,smoke
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+# The opening cutscene runs at high speed (cutscene_skip checks that Escape skips it).
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+expect monsters_alive > 0
+let m = nearest lootable
+print figure.$m
+
+# The nearest monster is far away: a fixture stands the hero beside it (the walk across the map
+# is not what this scenario checks) and the monster keeps one point of life (a level-1 mage
+# needs minutes to kill it; the blow, the death, the drop and the loot window are what is checked), and the view centres on the hero with Space.
+setup hero_beside figure $m
+setup one_hit figure $m
+key space
+wait 1s
+capture before_fight
+
+# A right click on a monster sends the hero to attack it.
+rclick figure $m
+wait 1s
+capture walking
+wait_until figure.$m.dead == true within 90s
+capture killed
+expect hero.life > 0
+
+# The kill leaves a corpse with loot; the corpse is a mark the render lane circles and lights
+# (r63, item 13), and openable because the hero stands beside it (the figure-loot reach).
+wait_until figure.$m.has_loot == true within 10s
+expect corpse_count >= 1
+expect corpses.0.openable == true
+# A right click on a corpse walks to it and opens its loot window - the chest's rule (r63,
+# item 13); the hero already stands in reach, so the window opens without a walk.
+rclick figure $m
+wait_until ui.loot == true within 30s
+capture loot_window
+expect ui.loot_items > 0
+click loot slot 0
+wait 1s
+capture took_one
+# The corpse held one item: taking it empties the corpse and closes the window, so a further click
+# on the old slots would be a click on the ground, which clears the selection (INPUT-01-12). The hero
+# stays selected through the loot.
+expect ui.loot == false
+expect hero.selected == true
+capture after_loot

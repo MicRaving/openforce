@@ -1,0 +1,110 @@
+# buildq20_sixrace_roundtrip: the worker plan bar of all five races with workers on the owner's
+# six-race save (MicRaving~027_sharrowdale; boards of up to 22 plans), before and after a portal
+# round trip Sharrowdale -> Breathing Forest (portal at 53,130) -> Sharrowdale (portal at
+# 142,247; the map's dump restored). The same expects run twice: the bar the HUD draws
+# (rts.row) and the whole row (rts.plans) keep their order. The top bar's worker buttons are
+# clicked where they stand at 1280x720 (the dwarf one is hidden: no dwarf workers).
+set covers rts,ui,save
+set window 1280 720
+set speed 6
+set timeout 1800
+set save_fixture target/races12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+# dark elf worker button.
+click hud Avatar
+click canvas 773 52
+wait 10f
+expect rts.plans == [88,95,96,93,85,102,103,99,100,91,104,89,90,94,92,86,133,56,98,87]
+expect rts.row.plans == [88,95,96,93,85,102,103,99]
+expect rts.row.page == 0
+# orc worker button.
+click hud Avatar
+click canvas 816 52
+wait 10f
+expect rts.plans == [78,77,80,83,73,81,84,82,79,74,139,140,76]
+expect rts.row.plans == [78,77,80,83,73,81,84,82]
+expect rts.row.page == 0
+# troll worker button.
+click hud Avatar
+click canvas 859 52
+wait 10f
+expect rts.plans == [61,67,65,66,137,68,71,64,58,70,69,63,62,57,59,72,138,60]
+expect rts.row.plans == [61,67,65,66,137,68,71,64]
+expect rts.row.page == 0
+# elf worker button.
+click hud Avatar
+click canvas 945 52
+wait 10f
+expect rts.plans == [44,49,53,48,41,51,52,46,135,47,42,45,134,43]
+expect rts.row.plans == [44,49,53,48,41,51,52,46]
+expect rts.row.page == 0
+# human worker button.
+click hud Avatar
+click canvas 988 52
+wait 10f
+expect rts.plans == [4,7,75,14,9,13,11,6,2,8,136,16,17,15,5,12,32,1,18,19,3,10]
+expect rts.row.plans == [4,7,75,14,9,13,11,6]
+expect rts.row.page == 0
+capture bar_before
+setup hero_at 60 130
+wait 1s
+key space
+pan_to cell 53 130
+rclick cell 53 130
+wait_until phase == Loading within 200s
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+expect map.stem == 025_breathing_forest
+setup hero_at 142 238
+wait 1s
+key space
+pan_to cell 142 247
+rclick cell 142 247
+wait_until phase == Loading within 200s
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+expect map.stem == 027_sharrowdale
+key space
+# dark elf worker button.
+click hud Avatar
+click canvas 773 52
+wait 10f
+expect rts.plans == [88,95,96,93,85,102,103,99,100,91,104,89,90,94,92,86,133,56,98,87]
+expect rts.row.plans == [88,95,96,93,85,102,103,99]
+expect rts.row.page == 0
+# orc worker button.
+click hud Avatar
+click canvas 816 52
+wait 10f
+expect rts.plans == [78,77,80,83,73,81,84,82,79,74,139,140,76]
+expect rts.row.plans == [78,77,80,83,73,81,84,82]
+expect rts.row.page == 0
+# troll worker button.
+click hud Avatar
+click canvas 859 52
+wait 10f
+expect rts.plans == [61,67,65,66,137,68,71,64,58,70,69,63,62,57,59,72,138,60]
+expect rts.row.plans == [61,67,65,66,137,68,71,64]
+expect rts.row.page == 0
+# elf worker button.
+click hud Avatar
+click canvas 945 52
+wait 10f
+expect rts.plans == [44,49,53,48,41,51,52,46,135,47,42,45,134,43]
+expect rts.row.plans == [44,49,53,48,41,51,52,46]
+expect rts.row.page == 0
+# human worker button.
+click hud Avatar
+click canvas 988 52
+wait 10f
+expect rts.plans == [4,7,75,14,9,13,11,6,2,8,136,16,17,15,5,12,32,1,18,19,3,10]
+expect rts.row.plans == [4,7,75,14,9,13,11,6]
+expect rts.row.page == 0
+capture bar_after_round_trip

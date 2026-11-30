@@ -1,0 +1,87 @@
+# collapse_prev_human_r60.scn (owner review, borderless fullscreen, the fall is held 20 s) : the large headquarters of a race (with the two buildings it needs) is
+# driven to 1 life and falls to the squad; captures every 0.5 s of each fall (DESTRUCT-01).
+set covers rts,ui
+set windowmode borderless
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 3000
+
+# In the map first; the map's own intro (Rohen) begins a few seconds after InGame and owns
+# the camera until it is over: wait for it, fast-forward it, then drive.
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup select_hero
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+# ---- human large headquarters (kind 3; 2 and 1 are its requirements, felled first) ----
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 3 200 288 complete for 2
+wait 10f
+wait 4s
+setup select_own
+setup building_damage 2 99
+setup select_own
+pan_to building 2
+setup order_attack 1 building 2
+wait_until rts.fallen_count >= 1 within 300s
+wait 12s
+setup building_damage 1 99
+setup select_own
+pan_to building 1
+setup order_attack 1 building 1
+wait_until rts.fallen_count >= 2 within 300s
+wait 12s
+setup building_damage 3 99
+setup select_own
+pan_to building 3
+setup order_attack 1 building 3
+speed 1
+wait_until rts.fallen_count >= 3 within 300s
+view 292,64,412,292,23.5,394
+capture human_00
+wait 0.5s
+capture human_01
+wait 0.5s
+capture human_02
+wait 0.5s
+capture human_03
+wait 0.5s
+capture human_04
+wait 0.5s
+capture human_05
+wait 0.5s
+capture human_06
+wait 0.5s
+capture human_07
+wait 0.5s
+capture human_08
+wait 0.5s
+capture human_09
+wait 0.5s
+capture human_10
+wait 0.5s
+capture human_11
+wait 0.5s
+wait 14s
+capture human_rest
+wait 5s
+capture human_gone
+speed 6
+wait 6s
+setup select_own
+
+
+
+print rts

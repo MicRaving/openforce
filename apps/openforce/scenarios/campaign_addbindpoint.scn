@@ -1,0 +1,58 @@
+# campaign_addbindpoint: the script action `AddBindPoint{X,Y}` (CAMPAIGN-01-17) spawns a bindstone
+# (object 0x301) on the nearest free standing cell through the sim command 0xFFF; it writes no
+# player bind point until the avatar claims the stone (CAMPAIGN-01-15).
+#
+# No shipped campaign map calls the action. `setup bindpoint` runs the same handler the script
+# host's `CGdsAddBindPoint` output reaches (`crates/sf-scriptapi`'s pump test pins the action ->
+# `ScriptOut::BindPoint` step); the claim and the list entry are clicks here.
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+
+# Greyfell's own three bindstones (62,249), (187,293), (419,285); one bind point from the start.
+expect map.platform == 63
+expect bindstone.count == 3
+expect bind.count == 1
+setup peace
+setup clear cell 150 270
+
+# The action: a stone on the free standing cell nearest (150, 270). The fixture logs the cell the
+# world chose (the nearest free one; the requested cell may be a blocked object).
+setup hero_at 150 273
+wait 1s
+setup bindpoint 150 270
+expect bindstone.count == 4
+print bindstone.last
+capture bindstone_spawned
+# No DB entry yet: spawning is not claiming.
+expect bind.count == 1
+
+# The avatar claims the new stone; the entry is appended to the player's list.
+key space
+wait 1s
+pan_to lastbindstone
+rclick lastbindstone
+wait_until bind.count == 2 within 240s
+expect bind.last == @bindstone.last
+expect rts.claimed >= 1
+capture bindstone_claimed
+
+# The travel window lists the new point last (the active one).
+setup hero_at 152 272
+wait 1s
+click lastbindstone
+wait 10f
+click rts BindPoints
+wait 10f
+expect travel.count == 2
+expect travel.rows.1.active == true
+expect travel.rows.1.cell == @bindstone.last
+capture bind_window_with_new_point

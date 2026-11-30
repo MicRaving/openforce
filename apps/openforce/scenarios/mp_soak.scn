@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_soak (brief phase P9, MP-01-22): two windows play one long multiplayer free game - 6,608 ticks
+# (past the 6,400 of the first soak, mp_play's 3,008 doubled), four ticks per frame - with each
+# window ordering its avatar now and then. Equal hashes every 16th tick (the digests print and must be
+# equal), no desync, no error, the session never held for more than a moment (mp.session.waited).
+set covers ui
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_joiner_scenario mp_soak_join
+set mp_port 25431
+set mp_map The_Pit
+set speed 4
+set timeout 2400s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+click button Box(Seat(2))
+click button Pick(Seat(2),1)
+click button Box(Seat(3))
+click button Pick(Seat(3),1)
+click button Box(Team(0))
+click button Pick(Team(0),1)
+click button Box(Team(2))
+click button Pick(Team(2),2)
+click button Box(Team(3))
+click button Pick(Team(3),2)
+wait_until mp.joined >= 2 within 180s
+wait_until mp.waiting == "" within 90s
+key enter
+wait_until mp.session.on == true within 240s
+expect mp.session.epoch == 0
+wait_until mp.session.tick >= 64 within 600000s
+rclick cell 65 350
+wait_until mp.session.tick >= 1200 within 600000s
+rclick cell 70 355
+wait_until mp.session.tick >= 2400 within 600000s
+rclick cell 60 345
+wait_until mp.session.tick >= 3600 within 600000s
+rclick cell 68 352
+wait_until mp.session.tick >= 4800 within 600000s
+rclick cell 64 350
+wait_until mp.session.tick >= 6608 within 600000s
+print mp.session.tick
+print mp.session.hashed
+print mp.session.digest.6608
+print mp.session.figures
+print mp.session.waited
+print mp.session.stats
+expect mp.session.desync == 0
+expect errors.total == 0
+capture mp_soak_host
+wait_until mp.session.joiner_exit != -99 within 600000s
+expect mp.session.joiner_exit == 0

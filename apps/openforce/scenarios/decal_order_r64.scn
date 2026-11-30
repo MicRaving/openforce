@@ -1,0 +1,45 @@
+# decal_order_r64 (render2-r64 item 6): the ground decals' draw priority must not change with the
+# camera (the owner's `Screenshots/decal_priority.png`: overlapping building decals swapped which
+# one lay on top while the view moved). Two finished houses stand close enough for their ground
+# decals to overlap; the camera orbits them in four steps (renderer space, `view`).
+# `render.decals.order_flips` counts every time two decals drawn in consecutive frames swapped
+# their draw order: on the base (the decals sorted by their nodes' distance to the eye, also
+# `OPENFORCE_DECAL_ORDER=distance`) the orbit swaps them; the scene's own order never does.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 600s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup peace
+setup reveal all
+setup building 2 180 293 complete
+setup building 2 184 294 complete
+wait 2s
+view 254.0,45.0,375.0,254.0,20.0,405.0
+wait 1s
+clock 30
+wait 2f
+capture 01_south
+print render.decals
+expect render.decals.drawn > 1
+view 284.0,45.0,405.0,254.0,20.0,405.0
+wait 5f
+capture 02_east
+view 254.0,45.0,435.0,254.0,20.0,405.0
+wait 5f
+capture 03_north
+view 224.0,45.0,405.0,254.0,20.0,405.0
+wait 5f
+capture 04_west
+view 254.0,45.0,375.0,254.0,20.0,405.0
+wait 5f
+capture 05_south_again
+print render.decals
+expect render.decals.drawn > 1
+expect render.decals.order_flips == 0

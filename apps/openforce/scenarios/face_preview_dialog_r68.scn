@@ -1,0 +1,55 @@
+# face_preview_dialog_r68: the owner's live look at the modelled heads in a dialog (FACE-02-36,
+# FACE-02-HANDOVER 3.3), started by tools\preview-faces.bat dialog. Borderless at the monitor's
+# size, voice on, facial animation full (Graphic.FacialAnimation 2), each state held 20 s+:
+#   1. the wulfgar veteran (figure 44) up close before the dialog: the basic face;
+#   2. the dialog in the game's own dialog camera: he and the avatar swap onto their modelled
+#      heads (mouth at rest), lip motion, blinks, gaze and the busts while the lines play;
+#   3. the same dialog seen 0.9 m in front of his face;
+#   4. after the dialog: the basic face again.
+# The intro is sped through. Answer keys are pressed so the talk runs on by itself.
+set covers render,ui
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup facial full
+setup hero_at 68 154
+wait 2s
+key space
+wait 2s
+click hero
+
+# 1. Before: the basic face.
+setup face_view 44 0.9
+wait 20s
+setup face_view off
+
+# 2. The dialog in the game's camera.
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until settings_game.face.live.shown contains 44 within 20s
+wait 25s
+
+# 3. The same talk up close; the first answer keeps the lines coming.
+setup face_view 44 0.9
+wait 10s
+wait_until ui.answers.len == 1 within 60s
+key 1
+wait 20s
+
+# 4. After the dialog: the basic face.
+wait_until ui.dialog == false within 120s
+wait 20s
+setup face_view off
+wait 5s

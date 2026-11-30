@@ -1,0 +1,22 @@
+# addon_crypts: the Clockwork Crypts in the window (PP-4b's look at the load/frame budget).
+# The Crypts hub is the round's load-liability map - the biggest script set of the install
+# (the script/P210 folder carries the cutscene, room and teleport machines) and twelve interior
+# teleports. The review run's map change starts it as its own run; the opening cutscene plays,
+# the HUD comes up and the frame budget is the run's own frame log.
+set covers campaign
+set window 1280 720
+set autostart on
+set timeout 1200
+
+set map map/campaign3/P210_The_Clockwork_Crypts.map
+wait_until map.stem == P210_The_Clockwork_Crypts within 240s
+wait_until phase == InGame within 300s
+wait 3s
+capture crypts_arrival
+expect hero.exists == true
+
+# The Crypts hub has no opening scene (cutscene never starts): hold the hub at real speed.
+speed 1
+wait 60s
+capture crypts_held
+expect hero.dead == false

@@ -1,0 +1,65 @@
+# place_stutter (placestutter20): the owner's "placing a building causes a short stutter" rig.
+# A rig, not a test (no golden). The owner's own route: claim Greyfell's monument, make a worker,
+# select it (the worker's row shows the human plans), then
+# place the human board's plan kinds one at a time, then three of them again (a kind already
+# drawn must cost only its placement: the draped decal, the terrain patch, the coarse graph).
+# The kinds are the seven the campaign's human board holds on Greyfell (the log's
+# `profile: plan kind N warmed ahead` lines); a kind off the board has no button and no warm-up.
+# Run with OPENFORCE_PROFILE=1 (and OPENFORCE_GPU_PROFILE=1) and read the `slow frame` lines
+# (`dnb_library`, `dnb_add_building`, `walks_rts_tick`) and the `profile: plan kind` lines:
+#   openforce run --scenario tools/perf/place_stutter.scn --no-audio --run-dir target/placestutter20/run
+set window 1920 1080
+set autostart on
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup peace
+setup reveal all
+setup hero_at 190 297
+key space
+wait 1s
+
+# The monument, a worker, and the worker's own plan row.
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+# The board is prepared in the background from the first ticks in game (a kind every 2 ticks).
+wait 3s
+
+# Each first-of-kind placement is on its own tick, two seconds apart: a slow frame names only it.
+setup building 4 204 282 complete
+wait 2s
+setup building 7 218 280 complete
+wait 2s
+setup building 75 176 276 complete
+wait 2s
+setup building 14 196 270 complete
+wait 2s
+setup building 9 176 310 complete
+wait 2s
+setup building 13 186 292 complete
+wait 2s
+setup building 2 170 292 complete
+wait 2s
+
+# The same kinds again: a kind already drawn must cost only its placement.
+setup building 4 186 306 complete
+wait 2s
+setup building 7 206 300 complete
+wait 2s
+setup building 2 180 312 complete
+wait 2s
+capture place_stutter

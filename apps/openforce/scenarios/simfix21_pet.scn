@@ -1,0 +1,45 @@
+# simfix21_pet (owner 11-26, polish21 wave 2 (c), SPELL-01-42): a summon fights on its own.
+# The bar slot casts the avatar's Summon Skeleton (SPELL-01-27/30); the summon comes out beside the
+# avatar. A goblin is put down beside it: the summon - which no player order reaches - takes it on
+# by itself and strikes (job 40) instead of keeping by its master. The rule behind the wider case
+# (a fight of the master's that the summon walks to) is HEADLESS:
+# `crates/sf-game/tests/pet_chase_simfix21.rs::a_summon_joins_its_casters_fight` - it fails on
+# 421f5eb76 with the summon in its pet idle (106) for the whole run.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+setup hero_at 190 297
+setup clear hero
+setup mana 4000
+setup memorise 31
+pan_to hero
+wheel 1
+wait 1s
+
+click hud Command(0)
+expect armed_spell == null
+wait_until summons.len == 1 within 60s
+expect summons.0.master == @hero.slot
+pan_to hero
+wait 300ms
+capture summon_beside
+
+let s = summon 0
+setup spawn 783 192 297 0 1
+wait 300ms
+pan_to hero
+wait 300ms
+capture summon_attacked
+wait_until figure.$s.job == 40 within 90s
+print summons
+capture summon_fighting
+wait 2s
+capture summon_after

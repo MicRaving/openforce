@@ -1,0 +1,56 @@
+# gate_leafshade_visual3: Leafshade's one gate (kind 2141 SteinTorGross, script 3308, cell 450,242),
+# drawn closed or open? The owner (11-20): "the gate is drawn open but still locked".
+set covers render,script
+set window 1280 720
+set autostart on
+set map map/campaign/003_leafshade.map
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait 8s
+setup reveal all
+setup peace
+print script_fx
+expect object.450.242.kind == 2141
+pan_to cell 450 242
+wait 3s
+capture 01_fresh_gate
+wait 6s
+capture 02_fresh_gate_later
+
+# After a save and a load (the leaf is not saved; it is rebuilt).
+quicksave
+expect savefile.quick.exists == true
+load quick
+wait_until phase == InGame within 120s
+wait 4s
+setup peace
+print script_fx
+pan_to cell 450 242
+wait 3s
+capture 03_after_load_gate
+
+# The quest opens it (Q18EinarToPortalFinal): the leaf swings out and the doorway frees.
+print object.450.242
+setup flag Q18EinarToPortalFinal on
+wait 1s
+capture 04_opening_t1
+wait 4s
+capture 05_open
+print script_fx
+print object.450.242
+expect object.450.242.kind == 2162
+print blockedcount.440.232.460.252
+# Saved open and loaded: still open, not blocking.
+quicksave
+load quick
+wait_until phase == InGame within 120s
+wait 4s
+setup peace
+print script_fx
+expect object.450.242.kind == 2162
+pan_to cell 450 242
+wait 3s
+capture 06_open_after_load
+print blockedcount.440.232.460.252

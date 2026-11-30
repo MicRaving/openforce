@@ -1,0 +1,23 @@
+# menuconfirm_r47: the "back to the main menu?" confirm over the game menu (owner finding r47,
+# item 4: it lacked its transparency). Captures the open game menu, then the confirm box.
+set covers ui
+set window 1280 720
+set autostart on
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+key escape
+wait 5f
+expect options.open == true
+capture game_menu
+click options menu 3
+wait 5f
+capture confirm_box
+expect options.confirming == true
+click options cancel
+wait 5f
+expect options.confirming == false

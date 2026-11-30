@@ -1,0 +1,70 @@
+# talk_r47: the review run of lane talk-r47 (borderless, real time, 20 s per state).
+# The captain's conversation, talked twice:
+#   A. First talk (countershot camera, on by default now): the captain speaks - the camera holds
+#      the shot over the hero's shoulder, the hero is not drawn, the two bottom portraits play
+#      the speakers' clips, the captain's name and line sit left. The offer shows (name left,
+#      answers right); the hero's line then cuts the camera to the countershot, the avatar plays
+#      its talk clip standing its ground, the hero's line is in the right column under YOU with
+#      the captain's line kept left.
+#   B. Second talk: the captain's "Ihr seid zurueck?" has no answers - the window keeps the line
+#      and the ending row (round 47: no empty line, no hang); Space ends the conversation.
+set covers ui,input,camera
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup reveal all
+key space
+wait 2s
+
+# A. The first talk.
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.dialog_speaker == npc within 20s
+wait 20s
+print dialog_camera
+capture a_captain_speaks
+wait_until ui.answers.len == 1 within 30s
+wait 20s
+capture a_offer
+key 1
+wait_until ui.dialog_speaker == hero within 30s
+wait 15f
+capture a_hero_speaks
+wait 20s
+# The forced continuations run the conversation to its EndDialog.
+wait_until ui.dialog == false within 120s
+wait 20s
+
+# B. Seno the toothbreaker (npc 2863, cell 446 268, trace T-000 slot 12): his first dialog is
+# all forced continuations and ends in the scripts' terminal `Say{}` with no answers
+# (P63/n2863.lua OnAnswer{9} variant 4). The last spoken line is zahnbrecher008; the window
+# then closes BY ITSELF - no key, no click (DIALOG-01-23, the round-47 correction).
+setup hero_at 444 266
+# The camera pans in reach: a pan's target must project (inside the view's far plane), so the
+# way east goes in hops.
+pan_to cell 150 190
+pan_to cell 250 220
+pan_to cell 330 250
+pan_to cell 400 265
+pan_to cell 446 268
+wait 2s
+rclick cell 446 268
+wait_until ui.dialog == true within 60s
+wait_until ui.dialog_line contains favor within 240s
+print ui
+capture b_terminal_line
+# The hold is the proof: no input, and the conversation is over.
+wait 20s
+expect ui.dialog == false
+wait 20s

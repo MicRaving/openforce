@@ -1,0 +1,80 @@
+# spell_light_r65 (render-r65 item 1): the lights of a spell's later stages - the impact and the ongoing
+# effect. Each stage is its own effect record and draws the register's object for (kind, line); a stage's
+# light is that object's own `Radiosity`/`NewLight` atom (0x007B4FA0 -> 0x008A8430 is the only path into
+# the light map). Fire Burst (line 1): the burn (kGdEffectSpellDOTHitTarget, `BurnFromFeet`: a Radiosity,
+# LightMovie size 1.25, colour 0.8/0.5/0). Fire Ball (line 13): its hit `FireBall` has no light atom and its
+# burn runs as the sub-spell of line 147 (kGdSpellLineFireBallEffect: hit/dot `NoEffect`; 0x00739A20 fires
+# the records on that slot, 0x00729B30 tags them with the slot's spell) - no burn draw, no burn light.
+# Area Healing: the world hit (kGdEffectSpellHitWorld, `AreaHitWhite`: a NewLight reach 15 fading 1 -> 0).
+set covers render
+set window 1920 1080
+set autostart on
+set daylight on
+set hour 23
+set speed 6
+set timeout 900
+set hero_spells 1,6,45
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup select_hero
+setup vip
+setup hero_at 178 300
+key space
+wait 2s
+pan_to cell 180 300
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(0)
+expect armed_spell == 1
+click figure $m
+wait 20f
+print fx.records
+print render.effects.named
+print render.effects.lights
+capture a_fireburst_hit
+wait 1s
+print fx.records
+print render.effects.named
+print render.effects.lights
+expect render.effects.named contains BurnFromFeet
+capture a_fireburst_burn
+wait 2s
+setup mana 4000
+click hud Command(1)
+expect armed_spell == 6
+click figure $m
+wait 20f
+print fx.records
+print render.effects.lights
+wait 20f
+print fx.records
+print render.effects.lights
+capture c_fireball_burn
+wait 2s
+setup mana 4000
+move frac 0.5 0.15
+click hud Command(2)
+expect armed_spell == 45
+click hero
+wait 5f
+print render.effects.named
+print render.effects.lights
+capture b_heal_start
+wait 10f
+print render.effects.named
+print render.effects.lights
+capture b_heal_hit
+wait 1s
+print render.effects.named
+print render.effects.lights
+capture b_heal_end

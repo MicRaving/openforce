@@ -1,0 +1,48 @@
+# uifeat14_plans: the plans page (O5-16, G5-NEW-1; UI-01-181). A board plan is dragged to another
+# cell of its row (a drag drops it at the release; a click attaches it, the next click drops it),
+# an occupied cell swaps, and the workers' command row follows the new order. Hovering a board
+# plan shows the plan's own tooltip (name, life, workers, cost, requirement, description), not the
+# window's one generic line.
+# Fixture: the campaign start (the human board page 0x1A holds the starter's 7 buildings).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 2s
+click hud Inventory
+wait 1s
+click charwin page plans
+wait 1s
+capture plans_before
+print rts.plan_rows
+print rts.plans
+
+# The hover tip of the first board plan.
+move canvas 424 213
+wait 2s
+capture plans_tip
+
+# Drag the first plan onto the fourth cell: the two swap.
+drag canvas 424 213 to canvas 616 213
+wait 1s
+print rts.plan_rows
+print rts.plans
+capture plans_after_drag
+
+# A click picks the plan of the second cell up; the next click on the seventh cell drops it.
+click canvas 488 213
+wait 10f
+capture plans_carried
+click canvas 808 213
+wait 1s
+print rts.plan_rows
+print rts.plans
+capture plans_after_click

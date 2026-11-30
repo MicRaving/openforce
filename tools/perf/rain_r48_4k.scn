@@ -1,0 +1,32 @@
+# rain_r48_4k (lane vis-rain-r48): the rain's frame cost at the monitor's resolution (4K on the
+# owner's machine). A rig, run by path, not a test:
+#   OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1 OPENFORCE_NOVSYNC=1 OPENFORCE_FRAME_LOG=<file>
+#   OPENFORCE_RAIN=off|low|high openforce run --scenario tools/perf/rain_r48_4k.scn --no-audio
+# The measured window is the last 400 frames (one tick a frame): the storm over the lake and the
+# meadow from the RTS height, the puddles already standing.
+set covers render
+set windowmode borderless
+set daylight on
+set autostart on
+set map map/campaign/000_Greyfell.map
+set timeout 2400
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+setup reveal all
+view 440.0,90.0,330.0,470.0,27.0,280.0
+weather storm
+wind_schedule 1.0 1.0
+speed 4
+wait 40s
+speed 1
+wait 2s
+# The measuring window: 400 frames.
+wait 40s
+capture rain_cost

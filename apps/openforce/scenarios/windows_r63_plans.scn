@@ -1,0 +1,42 @@
+# windows_r63_plans: the plans page's board pager over more than one page of building board
+# items (the round-63 row: the multi-row arrow drew unclickable although a click pages on).
+# Fixture: the campaign start (the human board page 0x1A holds the starter's 7 buildings);
+# nine more human building board items join through the give fixture (the scripts' own
+# TransferItem path), so page 0x1A holds 16 rows and the board pages.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 2s
+setup give 169 1
+setup give 171 1
+setup give 248 1
+setup give 250 1
+setup give 252 1
+setup give 254 1
+setup give 256 1
+setup give 258 1
+setup give 260 1
+wait 2s
+click hud Inventory
+wait 1s
+click charwin page plans
+wait 1s
+capture plans_page0
+
+# The board's right arrow pages to the second page (the arrow draws enabled and the click
+# moves the board: the human board items 9+ are on page 1).
+expect ui.plan_page == 0
+click canvas 686 274
+wait 1s
+# The page index followed the arrow (the row was clickable; the draw said so too).
+expect ui.plan_page == 1
+capture plans_page1

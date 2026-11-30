@@ -1,0 +1,56 @@
+# uifeat14_destroy: the building window's destroy button (O5-15, RTS-01-98): the command row's
+# place 9 (`ui_btn_bottom_delete_building`, 0x00A49760) on a selected own building; its click asks
+# the confirm (text 8218), Cancel leaves the building, OK sends command 0xFAD and the building
+# falls (CrushBuilding 0x006D85E0: crew out, life 0, a 60-tick sink, then torn down).
+# Fixture: the campaign start; a woodcutter hut (kind 4) is placed by the fixture beside the hero.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+setup building 4 194 300 complete
+wait 2s
+expect rts.placed.4 >= 1
+pan_to building 4
+wait 10f
+setup select_building 4
+wait 10f
+expect rts.building != null
+print rts.commands
+expect rts.commands.9.action == "DestroyBuilding"
+expect rts.commands.9.enabled == true
+capture destroy_button
+move rts DestroyBuilding
+wait 2s
+capture destroy_hover
+
+# The click asks; nothing falls yet. Cancel keeps the building.
+click rts DestroyBuilding
+wait 10f
+expect rts.placed.4 >= 1
+capture destroy_confirm
+click rts Confirm(Cancel)
+wait 1s
+expect rts.placed.4 >= 1
+expect rts.commands.9.action == "DestroyBuilding"
+
+# OK sends the command: the building falls and is gone after the sink window.
+click rts DestroyBuilding
+wait 10f
+click rts Confirm(OK)
+wait 2s
+capture destroy_falling
+wait 10s
+# the fallen building is gone after the teardown: its command row is empty (no value)
+print rts.commands
+capture destroy_gone

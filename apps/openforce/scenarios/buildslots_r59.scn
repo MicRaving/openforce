@@ -1,0 +1,57 @@
+# buildslots_r59: the r59 world lane's proof in the real window - the farm herd (one animal per
+# bone), the human village's lanterns at night (every lantern lights its surroundings), the
+# working smoke and the burning farm. Greyfell's open ground by the first town; borderless.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 2400
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup peace
+weather clear
+setup reveal all
+
+setup hero_at 190 280
+# A human village: town hall, three towers, the cattle farm; a dwarf swine farm (chimney smoke).
+setup building 2 176 276 complete
+setup building 13 196 270 complete
+setup building 13 186 292 complete
+setup building 13 204 282 complete
+setup building 6 170 292 complete
+setup building 48 216 262 complete
+setup spawn 347 174 296 1 2
+wait 1s
+key space
+
+# The herd: one cow per animal bone, beside the figure cow.
+hour 10
+setup hero_at 172 300
+wait 1s
+key space
+wait 10s
+capture cattle_day
+view 232.0,25.5,408.2,242.7,23.6,408.2
+wait 10s
+capture cattle_side
+
+# The village by day and at night: every lantern lights the ground, walls and figures around it.
+hour 10
+view 252.0,34.0,360.0,272.0,24.0,390.0
+wait 10s
+capture village_day
+hour 22
+wait 10s
+capture village_night
+view 268.0,29.0,366.0,274.4,26.0,378.0
+wait 6s
+capture tower_night
+hour 10
+wait 6s
+capture tower_day
+
+hour off

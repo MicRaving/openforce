@@ -1,0 +1,18 @@
+# devmenu2_r39_720: the developer menu (Ctrl+Insert) over the HUD at 1280x720 (OWNER-FINDINGS I10).
+# The panel must sit fully inside the window, above the HUD, with every row reachable.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 600
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+capture devmenu2_closed_720
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+capture devmenu2_open_720

@@ -1,0 +1,192 @@
+# faction22_copy: a faction made with the editor's New-faction command plays like a shipped race
+# (FACTION-01). The fixture is the editor's own copy of the human race (race 7 "Copyfolk", fresh
+# building/unit/creature/item ids, monument kind 0x400, chunk 2027 EngineRace 1, chunk 2033 naming
+# the shipped building each copy plays, chunks 2034/2035 its units' and upgrades' engine rows) on a
+# free-game map whose human monument nearest the first start point is the copy's monument. A free
+# game on it: the hero claims the copy's monument, it makes the copy's workers (wearing the human
+# body: the engine's body table read through the faction), the build menu lists the copy's plans
+# (its own board on the human shelf), a worker raises the copied woodcutter's hut (97, playing 4),
+# a worker staffs the copied forge (228, playing 75), the monument trains the copied recruit
+# (unit 7, copy of 543) whose selection cell shows the human recruit picture, and the copied large
+# headquarters (54) sells the copied titan upgrade (55, playing 1), which summons the copy's own
+# titan (unit 11, copy of 1099). Review scenario (no golden).
+#
+# The fixture is GENERATED (nothing of the install is committed); run first:
+#   cargo test -p editor --bin editor generate_copied_faction_fixture -- --ignored
+# prepare cargo test -p editor --bin editor generate_copied_faction_fixture -- --ignored
+# env OPENFORCE_MODS_ROOT=../../../target/faction22/mods_faction22
+#
+# What to look for:
+#   copy_list        - the free-game list's mod row "faction22: ..." chosen.
+#   copy_ingame      - the started game.
+#   copy_claimed     - the hero beside the copy's monument after the claim (banners up).
+#   copy_monument    - the monument window: the worker button wears the human worker cue.
+#   copy_workers     - two produced workers of race 7 in the human worker body.
+#   copy_build_menu  - the build menu with one race tab (the human face) listing the copy's plans.
+#   copy_hut_placed  - the copied woodcutter's hut placed, the crew walking to it.
+#   copy_hut_built   - the hut standing complete.
+#   copy_unit_queued - the recruit in the monument's queue.
+#   copy_unit_made   - the recruit out of the monument.
+#   copy_recruit_cell- the recruit selected: its cell shows the human recruit picture, not the
+#                      red-cross dummy a unit id outside the UiTypes table gave before.
+#   copy_hq          - the copied large headquarters' window with the copied titan upgrade.
+#   copy_titan       - the copy's own titan summoned beside it (unit 11, engine 1099).
+set covers rts,ui
+set window 1280 720
+set scripts off
+set timeout 1200
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+# The mod's maps are their own group at the top of the list.
+click canvas 360 235
+wait 1s
+expect lobby.map == Mod_Faction22
+capture copy_list
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == Mod_Faction22
+expect hero.exists == true
+wait 2s
+capture copy_ingame
+
+# The copy's monument (kind 0x400) stands where the map's human monument stood (246, 422).
+setup select_hero
+setup peace
+setup hero_at 241 418
+key space
+wait 1s
+pan_to cell 246 422
+rclick cell 246 422
+wait_until rts.claimed >= 1 within 240s
+expect rts.monument_race == 7
+expect rts.monument_engine_race == 1
+wait 2s
+capture copy_claimed
+
+click monument
+expect rts.monument != null
+wait 10f
+print rts.commands
+capture copy_monument
+click rts QueueWorker
+click rts QueueWorker
+wait_until rts.workers >= 2 within 240s
+wait 4s
+# Race 7 workers in the human worker body (item 81; the engine's table at 0x006F83D0 by the
+# faction's engine race).
+print rts.worker_bodies
+expect rts.worker_bodies.0.0 == 7
+expect rts.worker_bodies.0.1 == 81
+capture copy_workers
+
+# The build menu: the copy's own plans (its board items on the human shelf, FACTION-01).
+setup stock wood 500 dark
+setup stock stone 500 dark
+setup stock iron 500 dark
+click hud BuildMenu
+wait 10f
+print rts.build_menu
+expect rts.build_menu.open == true
+expect rts.build_menu.tabs.0 == 7
+expect rts.build_menu.kinds contains 97
+capture copy_build_menu
+# The worker's own plan row places it (the original's flow; the menu's panel would cover
+# the free ground on the right of this view).
+click hud BuildMenu
+wait 10f
+let w0 = nearest worker
+click figure $w0
+wait 10f
+click rts Place(97)
+expect rts.placing == 97
+click site 97
+wait 1s
+expect rts.placed.97 >= 1
+# The crew walks to it (the copy's work place read through chunk 2033).
+expect rts.crews.97 >= 1
+capture copy_hut_placed
+speed 20
+wait_until rts.complete.97 >= 1 within 600s
+speed 6
+wait 2s
+capture copy_hut_built
+
+# A forge of the copy (228, playing the human forge 75) with a smith, then the copied recruit
+# (unit 7, copy of 543: 50 iron, made by the category-0 workers).
+setup building 228 236 418 complete
+wait 10f
+let w = nearest worker
+click figure $w
+pan_to building 228
+wait 10f
+rclick building 228
+wait_until figure.$w.job == 119 within 120s
+pan_to cell 246 422
+wait 10f
+click monument
+wait 5f
+print rts.commands
+click rts QueueUnit(7)
+wait 2f
+expect rts.queue >= 1
+capture copy_unit_queued
+speed 20
+wait_until rts.army_units contains 7 within 600s
+speed 6
+wait 2s
+capture copy_unit_made
+# The recruit's selection cell shows its engine unit's picture (`human_recruit`, the shipped
+# 543), not the red-cross dummy a unit id outside the UiTypes table drew before (FACTION-01,
+# chunk 2034).
+let a = nearest ally
+click figure $a
+wait 1s
+expect selection.len == 1
+capture copy_recruit_cell
+
+# The copy's titan: the copied large headquarters (54, playing the human 3) sells the copied
+# titan upgrade (55, playing the engine's 1) and its advancement (62, playing 43). Buying it
+# summons the copy's own titan unit (11, a copy of 1099): the family, the creature table and the
+# army count all read the engine ids through chunk 2035/2034.
+setup building 54 222 410 complete
+wait 10f
+setup stock iron 800 dark
+setup stock aria 500 dark
+setup stock food 500 dark
+pan_to building 54
+wait 10f
+click building 54
+wait 10f
+print rts.commands
+capture copy_hq
+click rts Upgrade(55)
+wait 2f
+expect rts.upgrading.len == 1
+speed 20
+wait_until rts.upgrading.len == 0 within 600s
+speed 6
+wait 5f
+# The faction's translations (chunk 2027/2034/2035): engine race 1, unit 11 -> 1099, upgrade
+# 55 -> 1, advancement 62 -> 43.
+print rts.faction
+expect rts.faction.titan_unit == 11
+expect rts.faction.upgrade_55 == 1
+wait_until rts.summon_units.len >= 1 within 60s
+wait 2s
+print rts.summon_units
+expect rts.summon_units.0.0 == 11
+expect rts.summon_units.0.1 == 1099
+capture copy_titan

@@ -1,0 +1,29 @@
+# framerate_rpg (framerate-r45): the owner's complaint scene - the RPG (third-person) camera up
+# close with many figures around on Greyfell. A rig, run by path, not a test:
+#   OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1 openforce run --scenario tools/perf/framerate_rpg.scn --no-audio
+# HD comes from the curated folder the game finds itself (%LOCALAPPDATA%\OpenForce\gamedata).
+set window 2560 1440
+set autostart on
+set speed 1
+set timeout 3600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+setup vip
+setup hero_at 190 293
+# The crowd: 24 friend casters and 24 hostile casters ring the hero (perf_256's units), the
+# hostiles fighting the friends so the scene has live AI, effects and projectiles.
+setup spawn 497 187 290 0 24
+setup spawn 638 193 296 0 24
+setup select_hero
+key space
+# Zoom in to the third-person (RPG) camera: 2 -> 1 -> 0, then the refused step hands over.
+wheel 1
+wheel 1
+wheel 1
+wait 5f
+# The measuring window: 600 frames at one tick per frame (60 s of sim time).
+wait 60s
+capture rpg_closeup

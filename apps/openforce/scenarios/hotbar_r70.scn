@@ -1,0 +1,75 @@
+# hotbar_r70 (lane hotbar-r70, idea from the HotbarKeys mod; base game, no switch): keys for the
+# spell bar's slots and the quick bar's avatar column, listed and rebindable on the Controls page.
+# Defaults: Alt + 1..9,0 = slots 1..10, Alt + Numpad 1..5 = the quick bar's avatar cells 1..5.
+# Base 756a4c06: the bindings do not exist - the Alt+1 press casts nothing, so the first
+# `wait_until hero.life == @hero.life_max` times out, and `options.keys.SpellSlot1` is not a row.
+set covers sim,ui,input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+# Healing in memory slot 0, Pain in slot 1.
+setup memorise 19 14
+setup mana 4000
+pan_to hero
+wait 1s
+
+# Alt+1 presses slot 1: the heal (a friendly spell) casts on the selected avatar at once.
+setup damage hero 8
+wait 10f
+expect hero.life < @hero.life_max
+keydown alt
+key 1
+keyup alt
+wait 3f
+expect armed_spell == null
+wait_until hero.life == @hero.life_max within 10s
+capture healed_by_key
+
+# Alt+2 presses slot 2: Pain is hostile, so it takes the cast tool and waits for its enemy.
+keydown alt
+key 2
+keyup alt
+wait 3f
+expect armed_spell == 14
+capture pain_armed_by_key
+key escape
+expect armed_spell == null
+
+# Alt+Numpad 1 presses the quick bar's first avatar cell (the heal is off cooldown after 2 s).
+wait 3s
+setup damage hero 8
+wait 10f
+expect hero.life < @hero.life_max
+keydown alt
+key numpad1
+keyup alt
+wait 3f
+expect armed_spell == null
+wait_until hero.life == @hero.life_max within 10s
+capture healed_by_target_key
+
+# The Controls page lists the actions with their defaults and rebinds them.
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 3
+wait 3f
+expect options.keys.SpellSlot1 == "Alt+1"
+expect options.keys.SpellSlot10 == "Alt+0"
+expect options.keys.TargetSpell1 == "Alt+Numpad 1"
+capture keys_page
+click options key SpellSlot1
+wait 3f
+key b
+wait 3f
+expect options.keys.SpellSlot1 == "B"
+capture keys_rebound

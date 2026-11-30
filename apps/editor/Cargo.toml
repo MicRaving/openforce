@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "editor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The window shell, the device and the present path (`sf-render::window`), and the terrain
+# editor's viewport: the game's own renderer, ground textures, water and objects.
+sf-render = { path = "../../crates/sf-render" }
+# The map reader and the writer the terrain editor saves through (`sf_map::MapWriter`).
+sf-map = { path = "../../crates/sf-map" }
+# The install's texture tree (`sf_assets::MsbDocument` for the landscape row table).
+sf-assets = { path = "../../crates/sf-assets" }
+# The map's own grid, as the engine loads it (`MapGrid::from_map`): the renderer's object
+# placement reads a `sf_game::World` for the cells and the footprints, so the editor hands it a
+# world built from the map. The editor never steps it.
+sf-game = { path = "../../crates/sf-game" }
+# `data/GameData.cff`: the database the install's art (`sf_render::Art`) is opened over.
+sf-data = { path = "../../crates/sf-data" }
+# The game's own UI art for the catalogue's icons (`catalog::icons`): the icon meshes of chunk
+# 2012 and the spell lines' `MeshName`, drawn with the same skin loader the game uses.
+sf-ui = { path = "../../crates/sf-ui" }
+# The install's archives, so an icon loads from the install's base mount (`base.ofpak` or `pak/`)
+# on a machine with no unpacked corpus.
+sf-io = { path = "../../crates/sf-io" }
+# Where the installation is and which folder the setup converted into (`crate::install`): the
+# game's own search and curated-folder rule, so the editor reads a 0.1.6 install
+# (`base.ofpak` and the folder packs, no `pak/`) exactly as the game does.
+sf-install = { path = "../../crates/sf-install" }
+# The editor's own widget toolkit (owner decision 8, `docs/EDITOR-PLAN.md` §7).
+# `default_fonts` is what draws text at all: without it egui's families are empty, every
+# cluster falls back to the synthetic tofu box, and the window is a grid of boxes.
+egui = { version = "0.37", features = ["default_fonts"] }
+# egui's wgpu renderer: it draws the panels into the same surface the scene is presented on.
+egui-wgpu = { version = "0.37", default-features = false }
+# The winit event translation (pointer, keys, text, wheel, focus, clipboard, IME). Only the
+# translation: the surface, the device and the present path stay the editor's own.
+egui-winit = { version = "0.37", default-features = false, features = ["clipboard"] }
+# The window and the event loop, the same version the renderer's windowed front uses.
+winit = "0.30"
+wgpu = "30"
+# Blocks on wgpu's async adapter/device request without pulling an async runtime.
+pollster = "1"
+# The project file (`.sfedit`) is JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The database editor (src/dbedit): the mod package the decoded rows are written back into.
+sf-mod = { path = "../../crates/sf-mod" }
+# The package archive's limits and name checks (`src/package`, `docs/MODS.md` 8): the same
+# reader and writer the game mounts an `.ofpak` with. Layer 1, below the editor.
+sf-pack = { path = "../../crates/sf-pack" }
+# CP1252 encodability of string fields (the same codec the overlay reader uses).
+encoding_rs = "0.8"
+# The save editor (`src/savegame`): the save container and its preserving chunk writer
+# (`sf_save::SaveFile::write_with_edits`), and the quest book's own chunk codec
+# (`sf_gamesave::scripts::QuestBook`, chunk 0x0812, QUEST-01-2).
+sf-save = { path = "../../crates/sf-save" }
+sf-gamesave = { path = "../../crates/sf-gamesave" }
+# The Lua parser for the script editor's syntax check (`check.rs`), and the engine's script API
+# register for its completion list (`api.rs`).
+sf-lua = { path = "../../crates/sf-lua" }
+sf-script = { path = "../../crates/sf-script" }
+# The event bus's dispatch table (`sf_scriptapi::events`), so the script editor marks an event id
+# live from what the game really dispatches (`script/events.rs`).
+sf-scriptapi = { path = "../../crates/sf-scriptapi" }
+# The import manager (`src/import`): the error type, the texture decoders and the KTX2 writer,
+# the audio decoders, the PNG reader and the BC7 encoder the curated pipeline (`sfkit
+# assets.convert`) uses, so an imported texture is the same kind of file as a curated one.
+sf-core = { path = "../../crates/sf-core" }
+sf-image = { path = "../../crates/sf-image" }
+sf-audio = { path = "../../crates/sf-audio", features = ["device"] }
+png = "0.18"
+# The native file and folder dialogs (src/ui/dialog.rs) wherever a path is typed. Defaults: the Win32/Cocoa
+# dialogs, and the XDG portal (pure Rust, no GTK) on Linux.
+rfd = "0.18"
+
+[dev-dependencies]
+# The full-campaign proof (src/campaign/proof.rs) walks the packed mod headless with the game's own walker.
+sf-walk = { path = "../../crates/sf-walk" }

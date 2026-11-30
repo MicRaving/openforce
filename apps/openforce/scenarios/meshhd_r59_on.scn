@@ -1,0 +1,50 @@
+# meshhd_r59_on: figure, conifer trunks, rock and stone well base (close) hdmodels on. Review scenario: needs OPENFORCE_GAMEDATA with models_hd; no golden references.
+set covers render
+set window 1280 720
+set hdmodels on
+set hour 10
+set wallclock off
+set autostart on
+set speed 3
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup reveal all
+
+setup hero_at 300 300
+key space
+wheel -40
+wait 2s
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wait 3s
+capture hero_conifer
+
+setup hero_at 190 291
+key space
+wheel -40
+wait 2s
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wait 3s
+capture rock_well
+
+

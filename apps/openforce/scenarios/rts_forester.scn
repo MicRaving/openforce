@@ -1,0 +1,80 @@
+# rts_forester: the elves' forester (RTS-01-29). An elf headquarters (type 20) is what the
+# forester's hut (0x17 = 23) requires (2029 DependentBuildingID), so it is placed first as a
+# fixture with its cost given; the worker builds it and then the hut, stays as its forester
+# (kind 27), searches the farmable cells around the hut (job 76), walks to one (77) and plants a
+# sapling in five runs of job 78 (7000 ms each): the tree appears with size 1 and the row flag
+# 0x40, and the forester walks home (79) to search again.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+expect rts.planted == 0
+
+# The monument makes humans; the engine refuses a worker at another race's building (RTS-01-35,
+# sim-r38 F3), so the fixture worker is an elf like the huts it will serve.
+setup race figure $w 3
+
+# The elf headquarters the forester's hut needs (fixture: cost given, the plan is not the point).
+setup building 20 206 280
+wait 10f
+pan_to building 20
+wait 10f
+rclick building 20
+wait_until figure.$w.job == 18 within 60s
+speed 20
+wait_until rts.complete.20 >= 1 within 500s
+speed 6
+wait 1s
+
+# The forester's hut; its builder stays as its forester (kind 27).
+setup building 23 200 285
+wait 10f
+pan_to figure $w
+wait 10f
+click figure $w
+expect figure.$w.selected == true
+pan_to building 23
+wait 10f
+rclick building 23
+wait_until figure.$w.job == 18 within 60s
+speed 20
+wait_until rts.complete.23 >= 1 within 500s
+
+# The search (76) -> the walk to the chosen cell (77) -> the plant (78, five runs). Look at the
+# forester while it plants, then at the sapling after it has walked home (79).
+wait_until figure.$w.job == 78 within 300s
+speed 1
+pan_to figure $w
+wait 1s
+capture forester_plants
+speed 20
+wait_until figure.$w.job == 79 within 300s
+speed 1
+expect rts.planted >= 1
+pan_to building 23
+wait 1s
+capture sapling
+speed 20
+print rts

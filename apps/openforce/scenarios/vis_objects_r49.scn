@@ -1,0 +1,59 @@
+# vis_objects_r49: the live review of lane vis-objects-r49 (preview-vis-objects-r49.bat), realtime
+# and borderless, 20 s or more per state:
+#   1. the rally flag (RTS-01-43): the claimed monument selected shows the waving rally flag at its
+#      exit cell (the engine's selection pass, 0x007A81D0);
+#   2. the rally point set one cell further: the flag stands there (and ui_place_flag plays);
+#   3. the building flags (RENDER-01-37): a crossbow tower flies the owner's flag and the white
+#      occupied pennant (a tower always does), a woodcutter's hut with no worker the flag only;
+#   4. a goblin walks up to the tower: the tower shoots (its garrison shooter stays unseen, as in
+#      the original), the flags wave on.
+set covers render,rts
+set windowmode borderless
+set wallclock on
+set hour 10
+set autostart on
+set speed 6
+set timeout 2400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup peace
+weather clear
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+# ---- 1. the monument selected: the rally flag at the default exit ----
+click monument
+wait 2s
+expect rts.rally_flag_count == 1
+pan_to cell 190 290
+wait 20s
+
+# ---- 2. a new rally point ----
+click rts SetRallyPoint
+wait 1s
+click cell 186 285
+wait 2s
+expect rts.rally_flags.0.0 == 186
+wait 20s
+
+# ---- 3. the building flags ----
+setup building 13 180 286 complete
+setup building 4 174 292 complete
+wait 2s
+expect rts.flags >= 2
+expect rts.pennants >= 1
+pan_to cell 178 289
+wait 22s
+
+# ---- 4. the tower shoots ----
+setup spawn 161 188 292 0
+wait 25s

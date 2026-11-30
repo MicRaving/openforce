@@ -1,0 +1,69 @@
+# world_r36: the round-36 world/look review (lane world-r36). Borderless fullscreen at the
+# monitor's size, every state held long enough to judge (a demo, not a golden).
+#
+# What to look at, state by state:
+#   ground_*        - finding 1: the ground's vibrancy against Screenshots/start_original.png (the
+#                     start meadow, then a wider look over the meadow and the scatter);
+#   deadbranch_*    - finding 2: the dead tree's branch cut-out has no black rim (the DXT3 branch
+#                     cards carry a black faint edge; drawn alpha-blended it is nearly invisible);
+#   monument_*      - finding 3: the monument sits on its ground and its decal lies on the terrain
+#                     (three angles, near and far);
+#   scatter_*       - finding 4: the scattered ground foliage (bushes, grass, ferns), its density
+#                     and its in-cell placement.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+
+# --- The ground's vibrancy (finding 1) -------------------------------------------------------
+pan_to cell 69 267
+wait 24s
+capture ground_start
+wheel -3
+wait 24s
+capture ground_meadow
+
+# --- The dead tree's branch cut-out (finding 2) ----------------------------------------------
+# A "Baum tot" (type 786, nature_tree_dead_old1) on the meadow east of the start.
+pan_to cell 344 221
+wait 24s
+capture deadbranch
+wheel 5
+wait 24s
+capture deadbranch_close
+view 490,34,300,482,29,310
+wait 24s
+capture deadbranch_side
+
+# --- The monument on its ground (finding 3) --------------------------------------------------
+pan_to cell 194 293
+wait 24s
+capture monument_a
+view 250,40,392,272,23,410
+wait 24s
+capture monument_b
+view 292,38,430,272,23,410
+wait 24s
+capture monument_c
+wheel 3
+wait 24s
+capture monument_close
+
+# --- The scatter's density and placement (finding 4) -----------------------------------------
+# A wide look over the meadow the scatter fills, then a closer one (explicit views: the scatter
+# meadow is off the monument's close camera, where `pan_to` has no screen position).
+view 210,90,290,196,30,350
+wait 24s
+capture scatter_wide
+view 196,44,320,196,30,350
+wait 24s
+capture scatter_close

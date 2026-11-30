@@ -1,0 +1,18 @@
+# qa_music_r48: the music director's state on the Greyfell start (a quick probe). Prints music.track
+# at the cutscene and after the map loads.
+set covers audio
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 300s
+
+wait_until cutscene == true within 120s
+wait 3s
+print music
+wait_until cutscene == false within 240s
+setup select_hero
+wait 8s
+print music
+print sound

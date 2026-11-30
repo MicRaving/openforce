@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# anim19 live review (ANIM-FPS, owner 11-24: "some animations run at a low framerate"). Borderless at
+# the monitor's resolution, each state held 24 s. Every animation must now move on EVERY presented
+# frame (it stepped at 30 poses a second, a visible step every 3-4 frames at 90-110 fps):
+#   1. the hero walks and runs to and fro (figure walk/run clips, drawn position)
+#   2. the hero stands (idle breathing, banners, flags, the monument's pennant)
+#   3. a grove in the wind (trees)   4. the lake (water)   5. a burning forge (effects)
+# Run REAL TIME: copy target\release\openforce.exe to a unique name and
+#   <copy> run --scenario anim19_review --realtime
+# OPENFORCE_ANIM_PROBE=<file.csv> additionally writes one line per frame (clock, positions, pose frame).
+set covers render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup peace
+weather clear
+setup reveal all
+setup hero_at 190 297
+key space
+pan_to cell 192 295
+note state 1: the hero walks to and fro
+rclick cell 196 291
+wait 12s
+rclick cell 190 297
+wait 12s
+note state 2: the hero stands
+wait 24s
+note state 3: the grove in the wind
+view 303.8,26.5,382.0,306.6,32.0,359.8
+wind 90 6
+wait 24s
+note state 4: the lake
+view 700,4.5,608,780,3.6,690
+wait 24s
+wind off
+note state 5: a burning forge
+setup hero_at 190 280
+setup building 75 196 296 complete
+wait 2s
+key space
+hour 10
+wait 4s
+setup work 75
+wait 4s
+setup building_damage 75 60
+wait 24s
+hour off

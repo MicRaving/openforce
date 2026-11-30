@@ -1,0 +1,33 @@
+# hud_r69_runeboard: a claimed hero monument's empty place opens the rune board (UI-01-114).
+# 0x00A4FBB0 gives an empty place `ui_btn_rune_slot_hero_empty`, alpha 1.0, button code nibble 1,
+# hint 0x11DA "Open Runeboard", and never disables it; 0x00A4EDD0 sends nibble 1 to the window's
+# owner callback. Base (6fa4a697): the place was a disabled SummonHero(0) - `click rts
+# OpenRuneboard` finds no button and ui.inventory stays false.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 400s
+setup select_hero
+wait 2s
+key space
+wait 1s
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+click cell 131 124
+wait 10f
+expect rts.commands.0.action == "OpenRuneboard"
+expect rts.commands.0.enabled == true
+expect ui.inventory == false
+click rts OpenRuneboard
+wait 10f
+expect ui.inventory == true
+expect ui.quest_page == "Runeboard"
+capture runeboard_opened

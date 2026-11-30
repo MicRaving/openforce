@@ -1,0 +1,30 @@
+# weather25_plants3: the plant density at AdornMode 3 (0x00875330), the install's own value; the
+# A/B of weather25_plants, which plays the same script and camera at AdornMode 0. Windowed at
+# 1280x720, the golden size; both runs start from a fixture with the one row, so nothing else in
+# the settings differs.
+set covers render
+set windowmode windowed
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 6
+set timeout 600
+set config apps/openforce/scenarios/fixtures/weather25/adorn3.cfg.txt
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+# The fixture's AdornMode 3 is in effect (RND-10).
+expect settings_game.adorn_mode == 3
+
+view 460.6,44.0,362.0,461.0,27.0,306.0
+clock 30
+wait 20s
+capture plants_on

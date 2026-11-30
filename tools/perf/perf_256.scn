@@ -1,0 +1,26 @@
+# perf_256 (perf3-r40, owner finding J16): the 256-caster fight in the real window, for the
+# long-run probe. A rig, run by path, not a test:
+#   OPENFORCE_PROFILE=1 openforce run --scenario tools/perf/perf_256.scn --no-audio
+# Both sides are unowned (owner 0) so both engage on sight - a scenario cannot order a figure's
+# attack on another figure, and the player's side would stand. The offscreen bench
+# (`--smoke --stress`) is the reference measurement: it owns the player's side and orders it
+# (INPUT-01-04), and it is the same render path without the window's present.
+set window 1920 1080
+set autostart on
+set speed 1
+set timeout 5400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+# The human monument of Greyfell stands at (194, 293); the casters ring it, 128 a side.
+setup spawn 497 188 293 0 128
+setup spawn 638 200 293 0 128
+# The camera on the fight: the hero stands beside the friends' side and the view centres on it,
+# zoomed out to the standard battle view.
+setup hero_at 188 293
+setup select_hero
+key space
+wheel -4
+wait 300s

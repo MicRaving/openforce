@@ -1,0 +1,71 @@
+# shell_r65_confirm: the in-game save popup asks in the standard confirm box (r65 shell item 2):
+# overwriting a save asks 0x195F, deleting one asks 0x1962 (the original's CUiMain confirm kinds
+# 0xC / 0xD, 0x009DE450); OK answers, Back cancels. The base asked in an inline line of the popup
+# (saveload.question did not exist: it reads null there).
+set covers ui,smoke
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+
+# First save under a fresh name: no question.
+key escape
+wait 5f
+click options menu 1
+wait_until phase == SaveLoad within 30s
+wait 5f
+text R65Conf
+wait 2f
+click saveload ok
+wait 5f
+expect phase == InGame
+
+# The same name again: the box asks before it overwrites.
+key escape
+wait_until options.open == true within 10s
+wait 5f
+click options menu 1
+wait_until phase == SaveLoad within 30s
+wait 5f
+text R65Conf
+wait 2f
+click saveload ok
+wait 5f
+expect saveload.question == "Do you really want to overwrite this savegame?"
+capture overwrite_box
+# Back cancels: the popup stays, nothing is written.
+click saveload confirm back
+wait 5f
+expect saveload.question == null
+expect phase == SaveLoad
+# OK on the box answers yes: the save is written and the game goes on.
+click saveload ok
+wait 5f
+expect saveload.question == "Do you really want to overwrite this savegame?"
+click saveload confirm ok
+wait 5f
+expect phase == InGame
+
+# Delete asks in the same box.
+key escape
+wait_until options.open == true within 10s
+wait 1s
+click options menu 2
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+click saveload label R65Conf
+wait 5f
+click saveload delete
+wait 5f
+expect saveload.question == "Really delete this savegame?"
+capture delete_box
+click saveload confirm back
+wait 5f
+expect saveload.question == null
+expect phase == SaveLoad

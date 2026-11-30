@@ -1,0 +1,26 @@
+# building_slope: a headquarters placed on the hillside north of the monument (a ~2.2 m spread
+# over its footprint). The engine flattens a building's footprint to the mean height when it
+# stamps it (0x006D6FB0, MAP-01-07), so the hut must stand flush on a plateau the ground follows,
+# not buried in the slope or floating over it. Before M-A L4 vis-l5 the terrain mesh kept its
+# load-time heights and the hut stood in a hole. The two captures are the same view before and
+# after the placement.
+set covers render,rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup hero_at 159 256
+key space
+wait 1s
+capture before
+setup building 2 159 251 complete
+wait 1s
+wait 2s
+capture slope
+print rts

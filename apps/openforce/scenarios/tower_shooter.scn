@@ -1,0 +1,60 @@
+# tower_shooter: a completed tower's garrison is the building's shooter, not a world figure.
+# The crossbow tower (kind 13) spawns its shooter on completion (0x006D8DE0: unit 833, kind 28,
+# job 142) - the shipped data names the row "Unit Human TowerCrossbow (DO NOT PLACE)". Before
+# the fix the shooter was a selectable, orderable world entity; it is the tower's own: the
+# TOWER flag keeps it off the pick list, out of every selection and box, and no order reaches
+# it. The sim keeps it (job 142 WarTowerIdle; it is what shoots the tower's arrows).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup peace
+# A flat field east of the coast mountain (Greyfell height 2300 over (170..190, 274..292)), the hero a few cells from
+# the site (the click below must not reach the hero's own body on screen). Until sim2-r39 the
+# scenario stood at (135, 295) / (141, 301): a mountainside by the coast (heights up to 6209 at
+# (139, 285), the hero's cell impassable), so the captures showed the mountain (owner F5).
+setup hero_at 174 280
+setup building 13 180 286 complete
+wait 1s
+key space
+wait 1s
+
+# The shooter exists in the sim - the hero's nearest neighbour is the garrison figure, on the
+# war-tower job. (`near` lists every live figure; the click rules below are what keep it out
+# of the player's hands.)
+print near
+expect near.0.unit == 833
+expect near.0.job == 142
+expect near.0.selected == false
+
+# The shooter is the building's, not a unit the player produced: the population the worker cap
+# counts is unchanged (0x006D9290 -> 0x0070002E skips 0x00727F20, the counter's own step).
+expect rts.worker_population == 0
+
+# The tower's body: no figure is picked there, so nothing is hovered and a click selects
+# nothing. Before the fix the click took the "Unit Human TowerCrossbow (DO NOT PLACE)".
+pan_to cell 180 286
+move cell 180 286
+expect hovered == null
+click cell 180 286
+expect selection.len == 0
+
+# And no box drags it in: a drag over the tower alone selects nothing (the shooter is not
+# markable), so the selection stays empty and no order can reach the shooter.
+drag cell 179 285 to cell 182 288
+expect selection.len == 0
+capture tower
+
+# The tower itself still works: the shooter stands on its job over the next seconds (it would
+# shoot at an enemy in sight; peace keeps the valley quiet for the captures).
+wait 3s
+expect near.0.unit == 833
+expect near.0.job == 142
+capture tower_late

@@ -1,0 +1,101 @@
+# hero_appears_ring (lane figfade23, RENDER/KB-IMPL-RENDER P2, EFFECT-02-14): a summoned hero
+# appears through `HeroAppears` (kind 10, `MaterializeInMonument`): the object's
+# `TargetColor{min=0, max=1, range=2, play=kDrwPlayClamped}` fades the figure from alpha 0 to 1
+# over two seconds. The hero's own floor ring - `Aura2`, test effect 2013, drawn by the figure
+# draw's attachment pass because its job task is 9 - must fade with the figure: the engine's
+# vt14 (0x008AAF50) draws a figure's attachments and worn effects with the state alpha it
+# recomputes from the figure's target colour (vt7, 0x008AC1A0), and draws none of them while the
+# fade hides the figure.
+#
+# Before this lane the ring is a separate instance with `alpha: 1.0`: it stands at full strength
+# over a figure that is still transparent. The capture pair `appear_0` (figure at alpha 0) and
+# `appear_2s` (alpha 1) shows it; the probes `figure.$h.fade` (the figure's effective alpha) and
+# `figure.$h.fx` (`own` = the figure's attached/worn/talk-mark instances, `drawn` = how many of
+# them put something in the world) name the state. With the probe but without the fix this run
+# fails at `expect figure.$h.fx.drawn == 0` (the ring drew on the hidden figure) and `appear_0`
+# shows it bright; with the fix nothing of it draws at alpha 0 and it dims with the figure.
+set covers render
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 600
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+
+# The rune onto the board (as hero_summon: rune 776, Warrior Cord, creature 130).
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+
+# The avatar claims the hero monument of Liannon (0x309 at 131,124) and summons the hero.
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+wait 1s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+expect heroes.queue == 1
+# One frame is one tick from here, so the two-second appearance is 20 frames of it.
+speed 1
+
+# The frame the hero appears: the appearance effect's first tick, its target colour at 0, so the
+# figure is hidden - and none of its own effects may be drawn without it.
+wait_until heroes.alive >= 1 within 120s
+let h = nearest runehero
+print figure.$h.kind
+print figure.$h.fade
+print figure.$h.fx
+print render.effects.figures
+expect figure.$h.kind == 9
+expect figure.$h.fade == 0
+expect figure.$h.fx.own > 0
+expect figure.$h.fx.drawn == 0
+capture appear_0
+
+# 0.5 s into the fade: the figure is a third opaque and its ring rides the same alpha.
+wait 500ms
+print figure.$h.fade
+print figure.$h.fx
+expect figure.$h.fade > 0
+expect figure.$h.fade < 1
+expect figure.$h.fx.drawn == @figure.$h.fx.own
+capture appear_500ms
+wait 550ms
+print figure.$h.fade
+print figure.$h.fx
+expect figure.$h.fade > 0.5
+expect figure.$h.fade < 1
+capture appear_1050ms
+
+# The appearance is over (2 s): the figure and its ring are opaque.
+wait 1s
+print figure.$h.fade
+print figure.$h.fx
+capture appear_2s
+expect figure.$h.fade == 1
+expect figure.$h.fx.own > 0
+expect figure.$h.fx.drawn == @figure.$h.fx.own
+
+# The hero walks out of the monument, ring under it, and stands in the idle (a second look at
+# the ground ring at alpha 1).
+wait 3s
+pan_to figure $h
+wait 1s
+capture hero_ring
+expect figure.$h.fx.drawn == @figure.$h.fx.own

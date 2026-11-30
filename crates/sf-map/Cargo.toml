@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-map"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+sf-io = { path = "../sf-io" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The writer builds a zlib stream for a chunk it adds (the container's own compressed path is
+# `pub` only through `ChunkFile::set_payload`, which needs the descriptor first).
+flate2 = "1"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

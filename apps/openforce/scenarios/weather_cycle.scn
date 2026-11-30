@@ -1,0 +1,38 @@
+# weather_cycle: the weather orchestrator's live cycle (RENDER-03, the live slice). The day
+# runs: the sim clock drives the water, clouds and particles, so the owner watches the
+# transitions blend live - the full cycle overcast, rain, storm, snow, fog and back to clear,
+# each change its 8 s ramp plus its hold (20 s + per the review rule). The launcher
+# preview-weather.bat runs it with --realtime so the ramps take their real seconds.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set daylight on
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 6
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+pan_to cell 80 255
+wait 22s
+
+weather overcast
+wait 26s
+weather rain
+wait 26s
+weather storm
+wait 26s
+weather snow
+wait 26s
+weather fog
+wait 26s
+weather clear
+wait 24s
+
+capture cycle

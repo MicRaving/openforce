@@ -1,0 +1,56 @@
+# hud_r67_hero_claim: an unclaimed hero monument shows one button per hero place of the rune board
+# (0x00A4FBB0, monument type 6): `ui_btn_rune_slot_hero_default` on a place holding a rune,
+# `ui_btn_rune_slot_hero_empty` on the others, alpha 0.7 while the claim test fails and 1.0 once it
+# passes; only a place with a rune may be pressed, and its click claims (0x00A4EDD0).
+# Regression of d139b2ea (audit r63): the button drew the bottom bar's tall 28 x 46 monument art.
+# Base (e39b0266): rts.buttons reads 1 and rts.claim_icon "ClaimMonument".
+set covers rts,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 400
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+
+# Far from the monument: the five places at alpha 0.7, none may be pressed.
+setup hero_at 131 145
+wait 1s
+pan_to cell 131 124
+click cell 131 124
+wait 10f
+print rts.claim_icon
+expect rts.buttons == 5
+expect rts.claim_icon contains ClaimHeroRune
+expect rts.claim_icon contains "possible: false"
+expect rts.claim_enabled == false
+capture hero_claim_far
+
+# Beside it: full alpha; the rune's place may be pressed and claims.
+setup hero_at 131 131
+wait 1s
+click cell 131 124
+wait 10f
+print rts.claim_icon
+expect rts.claim_icon contains "possible: true"
+expect rts.claim_enabled == true
+capture hero_claim_near
+click rts Claim
+wait_until rts.claimed >= 1 within 10s
+expect rts.hero_monument != null

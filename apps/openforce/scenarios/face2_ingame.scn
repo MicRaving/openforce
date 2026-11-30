@@ -1,0 +1,118 @@
+# face2_ingame: the face head asset in the game (FACE-02-20, lane face2-ingame-r55), to judge live
+# (preview-face2-r55.bat): borderless at the monitor's resolution, with the voice, every state held
+# 20 s. Rohen (unit 1377, `figure_boss_rohen`) is spawned beside the start monument, his modelled
+# head is requested (`setup face_head unit 1377`, FACE-02-36) and the capture camera stands 0.9 m
+# in front of his face:
+#   1. facial animation OFF: the shipped head;
+#   2. BASIC (FACE-01): the procedural jaw, lips and lids on the shipped head, idle blinks;
+#   3. FULL: the head asset (until the hand-modelled head lands, G0's fitted ICT insert exported by
+#      `sf-facefit/examples/export_head`, read from OPENFORCE_FACE_HEADS) idle: blinks, gaze;
+#   4. forced shapes on the head asset: jawOpen 1, then both lids shut, then a gaze to his left;
+#   5. Rohen speaks two of his lines with the voice (csa228rohen_007, csa228rohen_004), driven by
+#      sf_face::synth (speech curves, blinks, brows);
+#   6. a dialog: the hero's bust shows his head asset and moves at 25 fps while he speaks;
+#   7. the hero's bust with forced shapes (jaw open, smile).
+# Fixtures: the intro is sped through, peace, the map revealed, Rohen spawned.
+set covers render,ui
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup spawn 1377 72 268 1
+wait 3s
+setup face_view unit 1377 0.9
+# Since FACE-02-36 a head loads only for a dialog, a cutscene or a request: ask for Rohen's, as a
+# script's SFSF.Face.ModelledHead would (it shows once facial animation is full, step 3).
+setup face_head unit 1377
+
+# 1. Off: the shipped head.
+setup facial off
+wait 5s
+capture 01_off
+wait 15s
+
+# 2. Basic (FACE-01) on the shipped head.
+setup facial basic
+wait 5s
+capture 02_basic
+wait 15s
+
+# 3. Full: the head asset at rest (idle blinks and gaze).
+setup facial full
+wait_until settings_game.face.live.shown_count >= 1 within 20s
+wait 5s
+capture 03_full_neutral
+wait 15s
+
+# 4. Forced shapes on the head asset.
+setup face_force jawOpen 1
+wait 5s
+capture 04_jaw_open
+wait 15s
+setup face_force eyeBlink_L 1 eyeBlink_R 1
+wait 5s
+capture 05_blink
+wait 15s
+setup face_force eyeLookOut_L 0.8 eyeLookIn_R 0.8
+wait 5s
+capture 06_gaze_left
+wait 15s
+setup face_force mouthSmile_L 0.8 mouthSmile_R 0.8 browInnerUp_L 0.6 browInnerUp_R 0.6
+wait 5s
+capture 07_smile_brows
+wait 15s
+setup face_force off
+
+# 5. Rohen speaks two lines with the voice.
+setup face_say csa228rohen_007
+wait 3s
+capture 08_speaking_a
+wait 2s
+capture 09_speaking_b
+wait 9s
+setup face_say csa228rohen_004
+wait 4s
+capture 10_speaking_c
+wait 10s
+setup face_view off
+
+# 6. A dialog with the wulfgar veteran; the hero's bust (bottom left) shows his head asset
+#    (`figure_hero_male_head_simple_brown`, exported like Rohen's) and moves while he speaks.
+setup hero_at 68 154
+wait 2s
+key space
+wait 2s
+click hero
+setup face_view 44 0.9
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 2s
+capture 11_dialog_bust
+wait 18s
+setup face_view 165 0.9
+setup face_say cutmainchargrf001
+wait 0.4s
+capture 12_dialog_hero_speaks_a
+wait 0.4s
+capture 12_dialog_hero_speaks_b
+wait 0.4s
+capture 12_dialog_hero_speaks_c
+wait 20s
+# 7. The hero's bust follows forced shapes too (the head asset's bust, FACE-02-20).
+setup face_force jawOpen 0.8 mouthSmile_L 0.4 mouthSmile_R 0.4
+wait 3s
+capture 13_dialog_bust_jaw
+wait 17s
+setup face_force off
+setup face_view off

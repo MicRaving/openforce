@@ -1,0 +1,52 @@
+# apps/editor/scenarios/script_override.scn - type into a game script and take it back.
+#
+# UX-19's core promise: a game script opens read-only, the first change makes the mod's copy (the
+# override), every typed run is one project History step, and Ctrl+Z (the History's undo) takes
+# the buffer back. The History dock is open from the first capture, and `scripts:goto=end` brings
+# the typed line (the script's last line) into the code view: `script.reveals` proves the line the
+# scenario typed is on screen, not merely in the buffer.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only script_override --profile dev
+# Reference: golden/script_override/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 180s
+
+newproject:Editorproof Scripts,@work/project,blank
+scripts:open=@install/script/UiLoadSave.lua
+dock:history,220
+wait 1s
+capture script_open
+expect tab == Scripts
+expect script.file == UiLoadSave.lua
+expect script.readonly == yes
+expect script.dirty == no
+expect history.len == 0
+expect dock.tab == history
+
+probe script.lines
+scripts:type=-- editor scenario: the mod's copy of the shipped script
+scripts:goto=end
+wait 1s
+capture script_typed
+expect script.readonly == no
+expect script.dirty == yes
+expect history.len == 1
+expect history.cursor == 1
+expect history.lastowner == scripts
+probe script.lines
+probe script.cursor_line
+probe script.first_line
+probe script.last_line
+expect script.cursor_line == @script.lines
+expect script.reveals == yes
+expect dock.tab == history
+
+scripts:undo
+wait 1s
+capture script_undone
+expect script.dirty == no
+expect history.cursor == 0
+expect script.reveals == yes
+probe script.cursor_line
+probe status

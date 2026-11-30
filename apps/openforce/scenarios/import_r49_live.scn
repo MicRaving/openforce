@@ -1,0 +1,27 @@
+# import_r49_live (ui-r49, J5): the Shadow of the Phoenix pre-game screen's import panel, live
+# (borderless, the monitor's resolution; each state held 20 s or more to judge it). The engine's
+# own panel `<>m_pCntImportChar` (`CUiMenuPreLoad` Init 0x009FAE50): the border, the list of the
+# base campaign's saved avatars, the detail rows and the mod-check line.
+set covers ui
+set windowmode borderless
+set intro off
+set timeout 600
+
+wait_until phase == MainMenu within 90s
+
+# The SotP pre-game screen.
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 90s
+wait 25s
+
+# The import panel: hold it long enough to read the list and the details.
+click button ImportCharacter
+wait_until pregame.import == true within 10s
+wait 25s
+capture import_panel_live
+wait 20s
+
+# Back closes the panel; the pre-game screen is still up.
+click button Back
+wait 20s
+capture import_closed_live

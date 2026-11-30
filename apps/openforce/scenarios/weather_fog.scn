@@ -1,0 +1,22 @@
+# weather_demo_fog: the fog held live for 25 s (RENDER-03), borderless: the launcher
+# preview-weather.bat fog runs it. The fog loads The Rift - a lava map whose own climate is
+# Hot and whose shipped weather roulette (`0x2C`) is 100% Lavafog - so the fog draws the
+# shipped Weather3 "Lavafog" tables: the orange fog wall (`fogcolor 201,90,0`, the land's
+# reach at 250) the data gives lava maps. Greyfell (temperate) would draw our own grey wall.
+set covers render
+set windowmode borderless
+set autostart on
+set map map/campaign/019_the_rift.map
+set speed 6
+set daylight on
+set timeout 600
+
+wait_until phase == InGame within 120s
+wait 2s
+setup peace
+key space
+wait 1s
+
+weather fog
+wait 26s
+capture demo_fog

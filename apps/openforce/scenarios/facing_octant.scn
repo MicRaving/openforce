@@ -1,0 +1,74 @@
+# facing_octant: the facing pick from a delta is the engine's integer band table (FIG-JOB-12,
+# 0x006AC9D0), not the tan(22.5°) ratio the sim used before. The hero casts at a monster exactly
+# (7,3) cells away and then at one (-7,-3) cells away: both deltas are the +x / -x axes in the
+# engine's table (directions 0 and 4, drawn headings 0° and 180°), while the old ratio test turned
+# them toward the diagonals 7 and 3 (45° and 225°). `hero.heading` is the drawn facing; the two
+# captures show the body with the target in frame. The four quadrants and the exact band edges are
+# pinned by the sf-game vectors (`direction::tests::the_facing_octant_is_the_engines_band_table`).
+set covers sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+# The hero is left alone by fights, so the cast is not cut short (spell_cast's fixture).
+setup vip
+
+# The opening cutscene leaves the hero at (69,265) (deterministic; the T-001 start). The cells at
+# (76,268) and back are free on the start map (probed with `blocked`); the monsters are spawned on
+# them while the hero stands on the other. The clear takes every other hostile within 20 cells out,
+# so `nearest hostile` is the spawned one.
+expect hero.cell.0 == 69
+expect hero.cell.1 == 265
+setup clear cell 69 265
+setup spawn 1002 76 268 0 1
+let a = nearest hostile
+print figure.$a
+expect figure.$a.cell.0 == 76
+expect figure.$a.cell.1 == 268
+
+# Arm the first spell and cast at the monster: the pre-cast turns the hero toward it, (7,3).
+click hud Command(0)
+expect armed_spell != null
+pan_to figure $a
+wait 500ms
+click figure $a
+wait 4s
+# Centre the hero and widen the view so the body and the target are both in the capture.
+pan_to hero
+wheel -3
+wait 500ms
+print hero.heading
+print figure.$a
+expect hero.heading == 0
+capture facing_7_3
+
+# The opposite delta: the hero on the monster's cell, a fresh monster on the hero's old one.
+# (-7,-3) is the -x axis, direction 4.
+setup clear cell 76 268
+setup hero_at 76 268
+setup spawn 1002 69 265 0 1
+let b = nearest hostile
+print figure.$b
+expect figure.$b.cell.0 == 69
+expect figure.$b.cell.1 == 265
+expect hero.cell.0 == 76
+expect hero.cell.1 == 268
+click hud Command(0)
+pan_to figure $b
+wait 500ms
+click figure $b
+wait 4s
+pan_to hero
+wheel -3
+wait 500ms
+print hero.heading
+print figure.$b
+expect hero.heading == 180
+capture facing_minus_7_minus_3

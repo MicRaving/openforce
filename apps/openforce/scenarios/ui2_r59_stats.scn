@@ -1,0 +1,55 @@
+# ui2_r59_stats: the free game's end statistics panel (UI-01-91c). A free game runs a while, then
+# the human's side is wiped out (`setup defeat`): the run leaves the game through the in-game menu,
+# where a free game's session end shows the panel (0x00583660's free-game branch -> 0x00599B80,
+# UI-01-97; FREEGAME-01-07 - the defeat itself only posts its message and the world runs on, so the
+# dead avatar first comes back at its seat's start by the 0x1F94 heartbeat). The panel opens over
+# the finished game with the three modes (Overview, Units, Resources) and closes to the main menu.
+set covers ui,rts
+set window 1280 720
+set scripts off
+set timeout 900
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+# r60: the free game starts on the pre-load screen (free-game mode): New Character opens the creator.
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 275
+wait 1s
+click canvas 925 699
+wait 1s
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+wait 2s
+speed 12
+wait 120s
+setup defeat
+wait_until map.outcome == lost within 20s
+# The death screen takes the first click and the heartbeat closes it: wait for the avatar.
+wait_until post_mortem == false within 60s
+speed 6
+wait 1s
+expect hero.dead == false
+key escape
+wait_until game_menu == true within 10s
+wait 1s
+click canvas 504 404
+wait 1s
+# Main Menu asks its "quit the current game?" confirm.
+click canvas 442 425
+wait_until phase == Statistics within 20s
+wait 1s
+capture overview
+click canvas 300 195
+wait 1s
+capture units
+click canvas 520 195
+wait 1s
+capture resources

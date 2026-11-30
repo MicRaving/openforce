@@ -1,0 +1,131 @@
+# keys_r41: the keyboard's in-game shortcuts and the key-binding page (INPUT-02-KEYS).
+#
+# In the world: a few of the original's shortcuts (F1 selects the avatar, I the inventory, P the
+# pause, X a minimap signal, R/F the zoom the port did not have). Then the options dialog's
+# Controls page: the action list, a rebind by clicking a row and pressing a key, the reset, and
+# that an accepted rebind reaches both the settings file and the running game's key table.
+set covers input,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+expect hero.exists == true
+
+# F1 selects the avatar (the manual's "F1 - F6: Select Avatar / Hero").
+click px 640 640
+expect selection.len == 0
+key f1
+wait 3f
+expect selection.len == 1
+capture f1_avatar
+
+# I opens the inventory (KC 0x16, "toggle inventory").
+expect ui.inventory == false
+key i
+wait 3f
+expect ui.inventory == true
+capture key_inventory
+key i
+wait 3f
+expect ui.inventory == false
+
+# X rings a signal on the minimap (KC 0x2c, "minimap signal", binary only).
+expect ui.map_alerts == 0
+key x
+wait 3f
+expect ui.map_alerts >= 1
+
+# P pauses (KC 0x18, "toggle pause mode").
+expect settings_game.paused == false
+key p
+wait 3f
+expect settings_game.paused == true
+capture key_paused
+key p
+wait 3f
+expect settings_game.paused == false
+
+# R and F zoom (KC 0x12 / 0x20; the manual's R / F, which the port did not read before).
+expect camera.step == 2
+hold r 1s
+wait 3f
+expect camera.step < 2
+capture key_zoom_in
+hold f 2s
+wait 3f
+expect camera.step >= 2
+
+# The options dialog's Controls page (round 46's tab order puts it at mode 5 - settings-r46,
+# 8d699257).
+key escape
+wait 5f
+expect options.open == true
+expect options.page == 0
+click options menu 0
+wait 3f
+expect options.page == 1
+click options mode 3
+wait 3f
+capture keys_page
+expect options.mode == 3
+# The defaults: the manual's keys, and the binary-only ones.
+expect options.keys.ToggleInventory == "I"
+expect options.keys.CameraZoomIn == "R"
+expect options.keys.CameraZoomOut == "F"
+expect options.keys.Quicksave == "F7"
+expect options.keys.SelectHero1 == "F2"
+expect options.keys.MinimapSignal == "X"
+expect options.keys.GroupToggle1 == "Shift+1"
+expect options.keys.KillSelection == "K"
+expect options.rebinding == null
+
+# Click the inventory row and press Ctrl+I: the row waits for a key, then takes the binding.
+click options key ToggleInventory
+wait 3f
+expect options.rebinding != null
+capture keys_rebinding
+keydown ctrl
+key i
+keyup ctrl
+wait 3f
+expect options.rebinding == null
+expect options.keys.ToggleInventory == "Ctrl+I"
+capture keys_rebound
+
+# (The Controls page has no Reset button: the binding goes back by rebinding the row to its key.)
+click options key ToggleInventory
+wait 3f
+key i
+wait 3f
+expect options.keys.ToggleInventory == "I"
+capture keys_reset
+
+# A rebind that is accepted reaches the file and the running game's key table.
+click options key Quicksave
+wait 2f
+keydown alt
+key q
+keyup alt
+wait 3f
+expect options.keys.Quicksave == "Alt+Q"
+click options accept
+wait 5f
+expect options.open == false
+expect settings_file.Keys.Quicksave == "Alt+Q"
+expect settings_game.keys_default == false
+capture keys_accepted
+
+# Alt+Q now quicksaves (the HUD shows the result), and the original's F7 no longer does.
+keydown alt
+key q
+keyup alt
+wait 10f
+key f7
+wait 5f
+capture keys_quick_after_rebind

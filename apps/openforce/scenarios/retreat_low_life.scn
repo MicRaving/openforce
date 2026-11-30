@@ -1,0 +1,46 @@
+# retreat_low_life: a monster hurt below 25 % of its life falls back instead of fighting
+# (AI-01-20). A goblin (unit 635, race 100, RetreatFollow 20) is put at 14 of 62 life (22.6 %) and
+# given the retreat counter of a figure that has seen its friends fall back (200); the hero's blow
+# makes it the battle AI's turn, it rolls RetreatFollow once per count and runs (job 38) to the
+# place `own + 15 / d^2 * (own - hero cell)` picked from the engine's spiral. This is the visible
+# retreat; no fixture forces the job.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+# The open ground beside the monument (the same quiet spot as ranged_hero), the goblin close so
+# the blow lands at once and its way back is several cells.
+setup hero_at 190 297
+setup spawn 635 187 297 0
+key space
+wheel 3
+wait 1s
+let m = nearest hostile
+setup damage figure $m 48
+setup retreat_counter figure $m 200
+print figure.$m
+expect figure.$m.dead == false
+expect figure.$m.life > 10
+expect figure.$m.life < 16
+capture before_retreat
+
+# The hero's blow is the battle AI's next check; the figure below 25 % rolls its counter.
+rclick figure $m
+wait_until figure.$m.job == 38 within 60s
+capture retreating
+wait 2s
+capture retreating_far
+print figure.$m
+expect figure.$m.dead == false

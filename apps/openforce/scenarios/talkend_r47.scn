@@ -1,0 +1,64 @@
+# talkend_r47: the two ways a conversation can end (DIALOG-01-23), borderless, 20 s holds.
+#
+#   B. A step WITH an answer waits: the captain's offer keeps the NPC's last line and shows
+#      the answer plus the "ESC Exit" ending row; nothing happens for 20 s until the player
+#      acts (the ending row and Escape are the explicit leave).
+#   A. A step with NO answer is the last: Seno the toothbreaker's forced chain runs to
+#      `Say{Tag="", String=""}` with no Answer (P63/n2863.lua OnAnswer{9} variant 4). After
+#      his last spoken line (zahnbrecher008, "... You might be able to do me a favor ...")
+#      the window closes BY ITSELF - no key, no click. The capture before the end and the
+#      one after it are one 20 s hold each, so the end is visible live.
+set covers ui,input
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup reveal all
+key space
+wait 2s
+
+# B. The captain's offer: the window waits with the last line and the ending row.
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.answers.len == 1 within 30s
+expect ui.esc_ends == true
+print ui
+wait 20s
+capture b_waits_with_esc
+# No key was pressed: the window is still open with the line and the leave option. The
+# "ESC Exit" hint (round 62: bottom right of the panel, the whole conversation) ends it like
+# the window's close.
+expect ui.dialog == true
+click canvas 760 755
+wait_until ui.dialog == false within 10s
+wait 2s
+
+# A. Seno (npc 2863, cell 446 268): the chain ends by itself after zahnbrecher008.
+setup hero_at 444 266
+pan_to cell 150 190
+pan_to cell 250 220
+pan_to cell 330 250
+pan_to cell 400 265
+pan_to cell 446 268
+wait 2s
+rclick cell 446 268
+wait_until ui.dialog == true within 60s
+# The last spoken line of the chain; the empty terminal step follows it.
+wait_until ui.dialog_line contains favor within 240s
+print ui
+capture a_last_line
+# The proof: no input from here on, the window ends itself.
+wait_until ui.dialog == false within 120s
+wait 2s
+capture a_ended_by_itself
+expect ui.dialog == false

@@ -1,0 +1,124 @@
+# rts_farming: a grain farm (type 12) built by hand after its small headquarters (2029
+# DependentBuildingID 2); its builder stays as its farmer (kind 26), sows wheat fields (0x300) on
+# the farmable cells around it from the offset table's entry 0x18 on, the fields grow one size a
+# minute, and a ripe one (75..100) is harvested and its grain delivered at the farm as 10 food,
+# which the resource bar shows (RTS-01-23: wait 0x006E9070, sow 0x006E8ED0, harvest 0x006E8E00,
+# drop 0x006E8B40, growth 0x006BE810).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The map's roaming monsters stay away: this scenario tests sowing, growth and the harvest, not a
+# fight (`setup peace` is a fixture; the AI's rules are unchanged).
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+
+# The small headquarters the farm needs, placed with its cost given (a fixture: its plan and
+# goods are rts_build_by_hand's part); the worker builds it.
+setup building 2 217 287
+wait 10f
+pan_to building 2
+wait 10f
+rclick building 2
+wait_until figure.$w.job == 18 within 60s
+speed 20
+wait_until rts.complete.2 >= 1 within 300s
+speed 6
+wait 1s
+
+# The farm, placed the same way, built by the same worker, who stays as its farmer.
+setup building 12 206 280
+wait 10f
+pan_to figure $w
+wait 10f
+click figure $w
+expect figure.$w.selected == true
+pan_to building 12
+wait 10f
+rclick building 12
+wait_until figure.$w.job == 18 within 60s
+speed 20
+# A roaming monster walks to the new building and razes it while it rises (the engine's monsters attack
+# buildings, play2-final O2-10; the VIP flag of 'setup peace' covers figures, not sites), so the
+# hostile figures around the farm are taken out every few seconds while it is built.
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+wait_until rts.complete.12 >= 1 within 400s
+wait_until figure.$w.job == 85 within 120s
+speed 1
+pan_to figure $w
+wait 2s
+capture farmer_sows
+expect rts.stock.food == 0
+
+# The farmer sows on: two more fields (the walk back home after each, 86).
+speed 6
+wait_until figure.$w.job == 86 within 120s
+wait_until figure.$w.job == 85 within 120s
+wait_until figure.$w.job == 86 within 120s
+# The fields ripen 74 minutes of game time after the sowing; that wait is a fixture here (the
+# growth, one size every 60 steps, is the headless test's `farmers_sow_harvest_and_bring_in_food`).
+setup ripe_fields
+speed 1
+pan_to building 12
+wait 2s
+capture fields
+speed 6
+wait_until figure.$w.job == 90 within 120s
+speed 1
+pan_to figure $w
+wait 2s
+capture harvest
+speed 6
+wait_until rts.stock.food >= 10 within 120s
+speed 1
+pan_to building 12
+wait 1s
+capture food_delivered
+expect rts.stock.food >= 10

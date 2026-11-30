@@ -1,0 +1,87 @@
+# save_load_menu: the save/load window. Saves are made under typed names; the first is listed and
+# loaded back (F10 opens the window); then the earlier save is loaded in place through the game
+# menu's "Load Game" button (OpenForce's load window; the original reaches it pre-game).
+#
+# Both saves belong to this run: a scenario run reads no folder of the machine's own (WP-11), so
+# its save list holds exactly what the run wrote - `TestSave`, then `SecondSave` (a neutral label:
+# naming it `AUTOSAVE` could collide with an autosave the engine itself writes). Nothing here reads
+# the machine's `Documents\OpenForce` or `Documents\SpellForce`.
+set covers ui,smoke
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 700
+
+# The lists read this run's own save root and the install's shipped saves, never a folder of the
+# machine's own (WP-11): `saves.machine` is null when the shell was given no read folders.
+print saves
+expect saves.machine == false
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+
+# Save under a typed name. The game menu's buttons: Options (0), Save Game (1), Load Game (2),
+# Main Menu (3), Leave Game (4), Cancel (5).
+key escape
+wait 5f
+expect options.open == true
+expect options.page == 0
+capture game_menu
+click options menu 1
+wait 5f
+expect phase == SaveLoad
+text TestSave
+wait 2f
+click saveload ok
+wait 5f
+expect phase == InGame
+
+# List and reload the typed save (the only row so far). F10 opens the window once its saved-games
+# rows are parsed off the window thread (J6, the warmer's SaveRows): wait for the window and its rows.
+key f10
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+expect phase == SaveLoad
+expect saveload.count >= 1
+capture load_window_saved
+click saveload label TestSave
+wait 2f
+click saveload ok
+# (a tick-counted wait: the load stops the sim, so the bound is frames; a load takes many)
+wait_until phase == InGame within 3000s
+expect phase == InGame
+capture reloaded
+
+# A second save under a typed name, written after the first: the next step loads the earlier one
+# in place. (The game menu's Save Game is button 1.)
+key escape
+wait_until options.open == true within 10s
+click options menu 1
+wait_until phase == SaveLoad within 30s
+text SecondSave
+wait 2f
+click saveload ok
+wait 5f
+expect phase == InGame
+
+# Load an earlier save in place, through the game menu's "Load Game" button (F10 is only the
+# keyboard shortcut). Both rows are this run's own saves; the earlier one is picked by its label
+# (SAVE-01-L1: the in-game list holds only the avatar being played).
+key escape
+wait_until options.open == true within 10s
+click options menu 2
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 2 within 30s
+expect phase == SaveLoad
+expect saveload.count >= 2
+print saveload
+capture load_window
+click saveload label TestSave
+wait 2f
+click saveload ok
+wait_until phase == InGame within 3000s
+expect phase == InGame
+capture earlier_loaded

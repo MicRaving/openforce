@@ -1,0 +1,105 @@
+# objectr2_r48 (lane objectr2-r48): the animated objects, close up, with HD models ON (the owner's
+# default, `[Graphic] HDModels` 1). The owner's finding: "The meshes of animated objects still
+# distort upon animation in the scenarios."
+#
+# What it was: the engine skins the **shipped** `.msb` vertex list (each vertex's `+0x24` number
+# names its skin entry, VCA_Skin::SetMesh 0x00AD7EC0). With HD models on, an opened chest's pose (470
+# shipped vertices) was written over the refined chest (1442 vertices) and shattered it
+# (objhd_r48 capture 10_chest_lid_mid). Now a posed object is drawn on its own vertex list and a
+# chest kind draws its shipped mesh shut and open alike.
+#
+# Each object is pinned close at a non-zero angle and captured at four points of its loop (a
+# quarter apart): the moving part must move as a block, the rest must stand.
+#   A. the human foodstore (kind 8) at 45 degrees, its crane (10 s loop);
+#   B. the human sawmill (kind 5) at 30 degrees, its saw (10 s);
+#   C. the human smelting works (kind 15) at 60 degrees, its ramp (10 s);
+#   D. the poison plant (kind 172) at 20 degrees (6 s);
+#   E. the base-mesh chest at (132,260) opened: shut, opening, mid, open.
+set covers render
+set window 1280 720
+set hdmodels on
+set hdtextures on
+set autostart on
+set speed 1
+set timeout 1500s
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+setup follow on
+weather clear
+clock 30
+wait 20t
+setup reveal all
+
+setup scenery_building 8 193 280 45
+setup scenery_building 5 207 280 30
+setup scenery_building 15 193 294 60
+setup scenery_building 172 207 294 20
+setup hero_at 200 300
+wait 30t
+print buildings
+
+# ---- A. the foodstore's crane (centre about 270,29,392) ----
+view 278,37,400,270,29,392
+wait 20t
+capture a1_crane_q0
+wait 25t
+capture a2_crane_q1
+wait 25t
+capture a3_crane_q2
+wait 25t
+capture a4_crane_q3
+view 278,37,400,270,31,392
+wait 10t
+capture a5_crane_back
+
+# ---- B. the sawmill's saw (centre about 290,29,392) ----
+view 298,37,400,290,29,392
+wait 20t
+capture b1_saw_q0
+wait 25t
+capture b2_saw_q1
+wait 25t
+capture b3_saw_q2
+wait 25t
+capture b4_saw_q3
+
+# ---- C. the smelting works' ramp (centre about 270,29,412) ----
+view 262,37,403,270,31,411.6
+wait 20t
+capture c1_ramp_q0
+wait 25t
+capture c2_ramp_q1
+wait 25t
+capture c3_ramp_q2
+wait 25t
+capture c4_ramp_q3
+
+# ---- D. the poison plant (centre about 290,29,412) ----
+view 282,35,404,290,30,412
+wait 20t
+capture d1_plant_q0
+wait 15t
+capture d2_plant_q1
+wait 15t
+capture d3_plant_q2
+wait 15t
+capture d4_plant_q3
+
+# ---- E. the chest at (132,260) ----
+setup hero_at 130 262
+setup object 132 260 867
+view 182,35.5,359.5,185,32.8,364
+wait 30t
+capture e1_chest_shut
+setup empty_chest 132 260
+wait 4t
+capture e2_chest_opening
+wait 6t
+capture e3_chest_mid
+wait 25t
+capture e4_chest_open
+expect chests.0.lid == true

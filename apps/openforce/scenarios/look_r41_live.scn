@@ -1,0 +1,59 @@
+# look_r41_live: the live review of round 41's world-look findings (realtime, borderless, the
+# wall clock). Each state is held 20 s or more so it can be judged (preview-look-r41.bat).
+# 1. a bindstone at night: one steady purple glow, no "purple disco" (RENDER-02-LIGHTING 10.3).
+#    The camera is the default RTS view as in world3_r40_night (a `pan_to` keeps the eye's
+#    distance, so an absolute sea view before it would leave the stone tiny).
+# 2. the grove at the shipped breeze: the whole plant sways gently, no wobble back and forth
+#    (RENDER-04-WIND section 11).
+# 3. the same grove with the dev menu's wind at zero: the plants stand still - the idle floors
+#    that kept them moving at zero wind are gone.
+# 4. the open sea from low over the water: the distant surface carries no checkerboard (caro).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+weather clear
+wait 6s
+# The developer menu's fog switch off, so the plants stand revealed.
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+
+# 1. A bindstone at night: one steady purple glow.
+hour 22
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 187 293
+wheel 3
+wait 24s
+
+# 2. The shipped breeze over the grove (the weather's own 6 u/s, +z), in daylight.
+hour 12
+wind 90 6 0.35
+view 303.8,26.5,382.0,306.6,32.0,359.8
+wait 24s
+
+# 3. The wind set to zero: nothing moves.
+wind 0 0 0
+wait 24s
+wind 90 6 0.35
+wait 12s
+
+# 4. The open sea from low over the water (the distant-surface checker).
+view 820,12,500,650,0,500
+wait 24s

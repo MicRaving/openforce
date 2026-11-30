@@ -1,0 +1,38 @@
+# objtalk_r43: talking to a scripted map object (Greyfell's cave n4879 at (163,223), flag byte 8,
+# INPUT-01-07) must be a proper conversation like an NPC's (DIALOG-01-09/-19): the dialog camera
+# over the hero's shoulder at the object, the dialog window with the name and busts, the answers.
+# Fixtures: the hero is placed 7 cells east of the object after the opening, the map is revealed.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 4
+wait 1s
+key space
+wait 1s
+setup reveal all
+setup hero_at 170 224
+pan_to cell 163 223
+wait 10f
+capture 01_approach
+rclick cell 163 223
+wait 3s
+capture 02_walking
+wait_until ui.dialog == true within 60s
+wait 5f
+print ui
+capture 03_dialog_open
+# The cave's line has no answers: the window ends by itself after it (DIALOG-01-23).
+wait_until ui.dialog == false within 90s
+wait 1s
+capture 04_ended
+wait 1s
+capture 05_end
+
+

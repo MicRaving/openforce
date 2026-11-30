@@ -1,0 +1,172 @@
+# tutorial_r61_walk: the tutorial's middle stretch, walked in the window (UNIMPLEMENTED item 36):
+# the chain states 10..18 of n3358.lua — the goblin fight, the shield loot, the inventory's
+# equipment page, Lev's dialog and heal, and the reward talk that begins quest 475 and hands over
+# the fireball scroll (1984). The first nine states are the campaign_tutorial walk (kept here so
+# the run is self-contained; its asserts stand there, this run asserts the states it passes).
+#
+# The steps follow n3358.lua's own conditions:
+#   #10 FigureDead{3440}            the goblin behind the corner (the shield bearer)
+#   #11 PlayerHasHadGoblinShield    n0.lua sets it on PlayerHasItem{701} (the loot)
+#   #12 CGdsIsInventoryOpen(0)      the inventory's equipment page
+#   #13 AvatarHasItem{701}          the shield worn (the engine's wear fixture stands in for the
+#                                   drag; the drag itself is the UI lanes' work)
+#   #14 Negated(IsInventoryOpen(8)) the inventory closed again -> door 3281 opens
+#   #15 PlayerInRangeLev            n0.lua's FigureInRangeNpc{Avatar, 3326}
+#   #16 Q473LevBeggedForHeal        Lev's dialog answer 11 (n3326.lua)
+#   #17 Negated(FigureHasHealth{25, 3326})  the heal; n3358 solves quest 474
+#   #18 QuestState{475 active}      the reward talk: Lev's answer 8 begins 475, gives the scroll
+#                                   and 100 XP (n3326.lua answer 8)
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 6
+set timeout 1800
+
+wait_until phase == InGame within 300s
+wait 3s
+expect map.platform == 78
+
+# States 1..9, the campaign_tutorial walk.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 480s
+speed 6
+expect script.flags.gfTutorialIntroCutSceneIsOver == 1
+expect script.quest.473 == 3
+expect selection.len == 1
+wait_until script.states._NPC_3358 contains "Tutorial\u00232" within 60s
+
+pan_to cell 183 443
+rclick cell 176 436
+wait_until script.flags.gfPlayerInRangeBindstone == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u00233" within 60s
+
+key space
+wait 1s
+pan_to cell 183 443
+click cell 183 443
+wait_until script.states._NPC_3358 contains "Tutorial\u00234" within 60s
+
+rclick cell 183 443
+wait_until rts.claimed >= 1 within 120s
+wait_until script.states._NPC_3358 contains "Tutorial\u00235" within 60s
+
+key space
+wait 1s
+click hero
+pan_to cell 205 419
+rclick cell 205 419
+wait_until script.flags.gfPlayerInRange3rdPersonArea == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u00236" within 60s
+
+key space
+wait 1s
+wheel 1
+wheel 1
+wheel 1
+wait_until camera.third_person == true within 60s
+wait_until script.states._NPC_3358 contains "Tutorial\u00237" within 60s
+
+pan_to cell 270 423
+rclick cell 262 423
+wait_until script.flags.gfPlayerInRange3rdPersonEndArea == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u00238" within 60s
+
+wheel -1
+wait_until camera.third_person == false within 60s
+wait_until script.states._NPC_3358 contains "Tutorial\u00239" within 60s
+capture 01_iso_again
+
+# State 10: the goblin (npc 3440) dies to the avatar's blow. hero_beside stands the avatar next
+# to it (the walk there crossed the just-opened door 3280); one_hit makes the blow fatal.
+speed 12
+let g = nearest npc 3440
+print figure.$g.cell
+setup hero_beside figure $g at 4
+setup one_hit figure $g
+key space
+wait 1s
+rclick figure $g
+wait_until figure.$g.dead == true within 120s
+wait_until script.states._NPC_3358 contains "Tutorial\u002310" within 60s
+capture 02_goblin_dead
+
+# State 11: the shield looted from the corpse (n0.lua: PlayerHasItem{701}).
+wait_until figure.$g.has_loot == true within 30s
+rclick figure $g
+wait_until ui.loot == true within 30s
+expect ui.loot_items > 0
+click loot all
+wait 1s
+expect ui.loot == false
+wait_until script.states._NPC_3358 contains "Tutorial\u002311" within 60s
+capture 03_shield_looted
+
+# States 12..14: the inventory's equipment page, the shield worn, the inventory closed.
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page equipment
+wait 1s
+wait_until script.states._NPC_3358 contains "Tutorial\u002312" within 60s
+capture 04_inventory_open
+setup wear 1 701
+wait 1s
+wait_until script.states._NPC_3358 contains "Tutorial\u002313" within 60s
+key escape
+wait 1s
+expect ui.inventory == false
+wait_until script.states._NPC_3358 contains "Tutorial\u002314" within 60s
+capture 05_inventory_closed
+
+# States 15..16: to Lev (npc 3326, behind the opened door 3281), the talk, his plea. Lev stands
+# at (376, 395) (printed below); the pan goes to his cell because a figure that has never been on
+# screen has no screen position to pan to.
+let l = nearest npc 3326
+print figure.$l.cell
+# The pan re-resolves against the current view, so the way east goes in hops (the door 3281 at
+# (343,419), then Lev's cell).
+pan_to cell 300 415
+pan_to cell 343 410
+pan_to cell 376 395
+speed 6
+# Lev is 88 cells off in the fog: he is not drawn there, so the player's right click is the walk
+# order to the ground he stands on (the pick refuses an unseen figure).
+rclick cell 376 395
+wait_until script.flags.gfPlayerInRangeLev == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u002315" within 60s
+# The far right click only walked the avatar to Lev; the adjacent click starts the talk, once he
+# stands: he limps home first (job 6), and a walking-home figure is no talk target
+# (DIALOG-01-27). The
+# first talk's answers are all forced (lev008 -> 10 -> lev009 -> 11, the plea with
+# Q473LevBeggedForHeal -> lev010 -> 12 ends), so the harness plays them through.
+wait_until figure.$l.job == 42 within 120s
+wait 1s
+rclick figure $l
+speed 2
+wait_until ui.dialog == true within 60s
+wait_until ui.dialog == false within 120s
+expect script.flags.gfQ473LevBeggedForHeal == 1
+wait_until script.states._NPC_3358 contains "Tutorial\u002316" within 60s
+capture 06_lev_pleaded
+
+# State 17: the heal (the fixture casts the Healing spell 19 as the player's Click&Fight would);
+# n3358 solves quest 474.
+setup spell 19 figure $l
+wait 2s
+wait_until script.quest.474 == 4 within 60s
+wait_until script.states._NPC_3358 contains "Tutorial\u002317" within 60s
+capture 07_lev_healed
+
+# State 18: the reward talk: the forced answers 1..7 walk the lines, answer 8 begins quest 475,
+# gives the fireball scroll (1984) and 100 XP, and ends the dialog.
+speed 6
+rclick figure $l
+wait_until ui.dialog == true within 60s
+speed 2
+wait_until ui.dialog == false within 120s
+expect script.flags.gfQ473LevTalked == 1
+expect script.quest.475 == 3
+wait_until script.states._NPC_3358 contains "Tutorial\u002318" within 60s
+print hero.xp
+capture 08_reward_taken

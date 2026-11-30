@@ -1,0 +1,79 @@
+# gates_r47_live: the live review of lane gates-r47, real time (`--realtime`), borderless at the
+# monitor's resolution (preview-gates-r47.bat). Each state is held 22 s of real time.
+#   A0. A chest's lid (SCRIPT-02-13): the chest at (132,260) stays shut for 22 s, then its loot is
+#       taken and the install's `_open` clip plays once (2 s) and holds. The HUD's chest list is
+#       fixed at load (seven entries; `chest_r47_list` proves it over 60 s).
+#   A. Greyfell's three scripted city gates (P63 n3773/n3774/n3775), one after the other:
+#      closed for 22 s, then the guard's flag opens it - watch the door leaf slide away over the
+#      next 22 s, the leaf's 5 s movie inside it.
+#   A4. A building's own looped movie (RENDER-01-31): the human sawmill's saw and the foodstore's
+#      crane (the install's art, drawn beside the hero by the harness; Greyfell itself places no
+#      human sawmill).
+#   B. The tutorial's first stone gate (P78 n3276 at 157,426): closed 22 s, then `OpenDoor3276`
+#      and the two carved slabs sink into the ground. The remaining fifteen are proven by the
+#      capture run `gates_r47_tutorial`.
+set covers render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 1800s
+
+wait_until phase == InGame within 300s
+# Skip Greyfell's opening cutscene: a blind Escape would open the game menu when no cutscene runs.
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 300s
+wait 2s
+setup reveal all
+
+# A0. The chest at (132,260): shut 22 s, then emptied.
+setup hero_at 130 260
+view 185,35.5,359.5,185,32.8,364
+wait 22s
+setup empty_chest 132 260
+wait 22s
+
+# A1. The Liannon gate (461,320).
+setup hero_at 470 330
+view 600,90,390,645,55,448
+wait 22s
+setup flag GreyfellLiannonGateOpen on
+wait 22s
+
+# A2. The Farlorn gate (457,232).
+setup hero_at 457 212
+view 600,90,310,640,55,325
+wait 22s
+setup flag GreyfellFarlornGateOpen on
+wait 22s
+
+# A3. The north windwalls gate (419,158).
+setup hero_at 419 140
+view 548,90,240,587,55,221
+wait 22s
+setup flag GreyfellNWindwallsGateOpen on
+wait 22s
+
+# A4. A building's own looped movie (RENDER-01-31): the human sawmill's saw and the foodstore's
+# crane. Greyfell places no human sawmill, so the harness draws the install's own art beside the
+# hero; hold each long enough to judge the motion.
+setup scenery_building 5 184 287
+setup scenery_building 8 193 280
+setup hero_at 184 291
+wheel 4
+wait 22s
+setup hero_at 193 284
+wait 22s
+
+# B. The tutorial's first stone gate. The mid-run switch is `set map map PATH` (three words):
+# `set map map/...` would be read as the run's *start* map setting instead.
+set map map map/campaign/tutorial.map
+wait_until map.stem == "tutorial" within 300s
+wait 3s
+setup reveal all
+setup hero_at 157 440
+view 208,70,584,222,58,598
+wait 22s
+setup flag OpenDoor3276 on
+wait 22s

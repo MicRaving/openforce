@@ -1,0 +1,77 @@
+# buildslots_r52: the building effect slots in the real window (RENDER-01-38, lane world-r52).
+# Greyfell's open ground by the first town. Kinds that are always "occupied" by the lantern rule
+# (not in 0x006C7600's worker list): a human town hall (2), a human crossbow tower (13), an elf bow
+# tower (37), an orc fire-magic tower (71); and the farms the data gives animal bones (human cattle
+# 6 at 170,292; orc boar 66 at 218,280; dark-elf breeder 93 at 216,262). A figure cow (unit 347) and
+# a figure pig (unit 1045) stand by the farms for the side-by-side with the slot animals. Day (10 h)
+# then night (22 h); the camera visits each farm, then a pinned side view of the cattle farm.
+# Borderless, every state held 20 s.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 2400
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup peace
+weather clear
+setup reveal all
+
+setup hero_at 190 280
+setup building 2 176 276 complete
+setup building 13 196 270 complete
+setup building 37 204 282 complete
+setup building 71 186 292 complete
+setup building 6 170 292 complete
+setup building 66 218 280 complete
+setup building 93 216 262 complete
+setup spawn 347 174 296 1 2
+setup spawn 1045 214 276 1 2
+wait 1s
+key space
+hour 10
+wait 20s
+capture slots_day
+
+hour 22
+wait 20s
+capture slots_night
+
+# The cattle farm: its slot cows beside the figure cows, by day and by night.
+hour 10
+setup hero_at 172 300
+wait 1s
+key space
+wait 20s
+capture cattle_day
+hour 22
+wait 20s
+capture cattle_night
+
+# The boar breeding and the dark elves' breeder.
+hour 10
+setup hero_at 214 284
+wait 1s
+key space
+wait 20s
+capture boar_day
+setup hero_at 214 268
+wait 1s
+key space
+wait 20s
+capture darkelf_day
+hour 22
+wait 20s
+capture darkelf_night
+
+# A side view of the cattle farm from the west (renderer space; the farm is at x 242, z 408): the
+# slot cow next to the figure cow at the same zoom.
+hour 10
+view 232.0,25.5,408.2,242.7,23.6,408.2
+wait 20s
+capture cattle_side
+hour off

@@ -1,0 +1,60 @@
+# questbook_delete25: the quest book's trash button deletes the chosen quest (UIG-10, UIG-11).
+#
+# The inventory window's `<>btTrash` at window (29, 378), 32 x 33 (0x009B4870), deletes the chosen
+# quest on the quest page. The table holds 0x1155 "Delete Quest" / "Quest löschen", but no code
+# reference to it was found; the control's own hint is 0x1147 + the item body 0x0C. On the quest
+# page ours shows the 0x1155 word alone. The page hides the quest
+# and its steps on both tabs (ours: the world's quest is untouched). The two tab buttons carry the
+# extended tooltips 0x40 / 0x41 (0x009B87A0); the hint of the tab under the pointer is the text
+# the shell's tooltip draws.
+#
+# Captures: the quest page with a chosen quest, the tooltips over the Active and Solved tabs and
+# the trash, the page after the trash click (the row, its steps and the detail title gone).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 1s
+click hud Inventory
+wait 1s
+click charwin page questbook
+wait 1s
+click charwin quest 1
+wait 1s
+print ui.quest_chosen
+expect ui.quest_chosen != null
+expect ui.quest_deleted == false
+capture chosen
+
+# UIG-11: the tab buttons' hover hints are the engine's (0x40 over Active, 0x41 over Solved).
+move charwin tab active
+wait 1s
+print ui.tip_drawn
+capture tab_active_hint
+move charwin tab solved
+wait 1s
+print ui.tip_drawn
+capture tab_solved_hint
+
+# UIG-10: the trash's quest-page word is "Delete Quest" alone; the item pages' destroy body
+# (0x0C) is not shown under it.
+move charwin trash
+wait 1s
+print ui.tip_drawn
+capture trash_hint
+
+# UIG-10: the trash deletes the chosen quest and its steps; a second click on the same row (now
+# gone) says nothing.
+click charwin trash
+wait 1s
+print ui.quest_deleted
+expect ui.quest_deleted == true
+capture deleted

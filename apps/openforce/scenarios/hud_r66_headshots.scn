@@ -1,0 +1,86 @@
+# hud_r66_headshots: the single detail view frames a small, a medium and a tall unit by its
+# camera.des row (0x00A33050 -> 0x00A32A10), the eye pulled back 1.2 units from the target in a
+# view narrower than 167 px (UI-01-111). Each unit is spawned beside the avatar and selected alone.
+# Fixtures: a cave orc (1161, small), a dwarf militia (1035), an elf warder (454), the troll titan
+# (1098) and the human titan (1099).
+# The table is read from the install's paks also in a corpus run (the corpus has no copy; before
+# r66 every unit here was framed whole). Base (before r66): ui.camera_rows and ui.detail_eye_pull
+# do not exist (null).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key space
+wait 1s
+setup vip
+setup peace
+expect ui.camera_rows > 500
+
+# Open ground (round 26): at the old cell the standard camera sees this unit only behind a ridge -
+# the pick stops at the terrain (INPUT-01-36b; pickmap: reach 41 m / 64 m, the body at 78 m) and
+# nothing of it is drawn to click.
+setup hero_at 173 297
+setup spawn 1161 175 297 1 1
+let u = nearest ally
+pan_to cell 175 297
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+expect figure.$u.selected == true
+print ui.detail_eye_pull
+capture small_goblin
+
+setup hero_at 186 297
+setup spawn 1035 188 297 1 1
+let u = nearest ally
+pan_to cell 188 297
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+expect figure.$u.selected == true
+expect ui.detail_eye_pull == 1.2
+capture small_dwarf
+
+setup hero_at 180 297
+setup spawn 454 182 297 1 1
+let u = nearest ally
+pan_to cell 182 297
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+expect figure.$u.selected == true
+expect ui.detail_eye_pull == 1.2
+capture medium_elf
+
+setup hero_at 195 297
+setup spawn 1098 198 297 1 1
+let u = nearest ally
+pan_to cell 198 297
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+expect figure.$u.selected == true
+expect ui.detail_eye_pull == 1.2
+capture tall_troll_titan
+
+setup hero_at 210 297
+setup spawn 1099 213 297 1 1
+let u = nearest ally
+pan_to cell 213 297
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+expect figure.$u.selected == true
+capture tall_human_titan

@@ -1,0 +1,50 @@
+# weather_settings: the video page's "Weather effects" row (RENDER-03-11), proved in the real
+# window: storm rain on, the turn through the real dialog, the drops and the water's rain
+# work go off while the sky and the light keep their state, and it persists with the other
+# video options (the settings file itself). The dialog keeps the windowed surface.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 3
+wait 1s
+setup peace
+key space
+wait 1s
+
+# Rain over the meadow, with the drop pass on (the row's default).
+pan_to cell 80 255
+weather rain
+wait 26s
+capture effects_on
+
+# The dialog: the game menu's Options, the Graphics page (round 46's tab order: Interface,
+# Graphics, Game, Sound, Net, Controls, Enhancements - 8d699257), our row 8, to Off, accepted in
+# the game.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 1
+wait 3f
+click options row 11
+wait 3f
+wait 3f
+expect options.value.Graphic.WeatherEffects == 0
+capture effects_off_dialog
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.weather_effects == 0
+expect settings_file.Graphic.WeatherEffects == 0
+
+# The rain is still forced for the run, but the drops and the water's rain work are gone; the
+# grey sky, the closed deck and the darker light keep their state (the setting withholds only
+# the precipitation).
+wait 20s
+capture effects_off

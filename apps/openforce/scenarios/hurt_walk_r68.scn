@@ -1,0 +1,29 @@
+# hurt_walk_r68: a goblin below 26 % life walks its limp (the walk group's Retreat row, 0x007DB5F0 job 2) and a
+# goblin below 15 % that is fought rolls its RetreatOnDamage and falls back (job 38, AI-01-20).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup hero_at 140 300
+# An allied goblin (unit 635, 62 life) is put at 14 life (22.6 %) and ordered across open ground.
+setup spawn 635 188 294 1
+let g = nearest ally
+setup damage figure $g 48
+print figure.$g
+expect figure.$g.life < 16
+pan_to cell 188 290
+wait 1s
+click figure $g
+rclick cell 188 286
+wait_until figure.$g.clip == Retreat within 20s
+print figure.$g
+expect figure.$g.clip == Retreat
+capture goblin_limp

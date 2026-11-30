@@ -1,0 +1,152 @@
+# spellfx2_r39: the live review of G3 (spellfx2-r39): the spell effects, one spell after another on a
+# dummy goblin (the hero is a bystander: vip, mana refilled). Run realtime through
+# preview-spellfx2-r39.bat: borderless fullscreen, each spell held 20 s (cast, flight, impact, the
+# cue's end). No captures; this file is for watching. The spells are cast through the spell bar
+# the player's way; #8 (Wave of Fire 1340) is a friendly-figure row and casts at once on the
+# selected avatar with no target click (SPELL-01-30, r69). Covered effects: docs/spec/EFFECT-02.md.
+# The view is the RTS camera at its closest step, the hero at the centre.
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 1500s
+set hero_spells 14,1,6,7,76,45,29,1340,21,27
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup vip
+setup hero_at 178 300
+key space
+wait 2s
+pan_to cell 180 300
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+
+# 1. Pain (spell 14)
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(0)
+expect armed_spell == 14
+click figure $m
+move px 900 650
+wait 20s
+
+# 2. Fire Burst (spell 1)
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(1)
+expect armed_spell == 1
+click figure $m
+move px 900 650
+wait 20s
+
+# 3. Fire Ball (spell 6)
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(2)
+expect armed_spell == 6
+click figure $m
+move px 900 650
+wait 20s
+
+# 4. Freeze (spell 7)
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(3)
+expect armed_spell == 7
+click figure $m
+move px 900 650
+wait 20s
+
+# 5. Rain of Fire (spell 76)
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(4)
+expect armed_spell == 76
+click figure $m
+move px 900 650
+wait 20s
+
+# 6. Area Healing (spell 45)
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(5)
+expect armed_spell == 45
+click hero
+move px 900 650
+wait 20s
+
+# 7. Petrify (spell 29)
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(6)
+expect armed_spell == 29
+click figure $m
+move px 900 650
+wait 20s
+
+# 8. Wave of Fire (spell 1340): a CastType 2/1 row, so it casts at once at the one selected
+# figure (the avatar) with no cast tool (SPELL-01-30, r69: the base armed 1340 and waited for the
+# click on the avatar).
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(7)
+expect armed_spell == null
+move px 900 650
+wait 20s
+
+# 9. Hypnotize (spell 21)
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(8)
+expect armed_spell == 21
+click figure $m
+move px 900 650
+wait 20s
+
+# 10. Pestilence (spell 27)
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(9)
+expect armed_spell == 27
+click figure $m
+move px 900 650
+wait 20s

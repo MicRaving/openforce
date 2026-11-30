@@ -1,0 +1,93 @@
+# sound_families: the cues the player hears through a short sequence — a UI click, a fight, a
+# worker's gathering and a loot window. The log prints the last cues at each stage; the sound
+# family hooks are SOUND-01-5..-9.
+set covers audio,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+# The Sound rows that steer the mixer (SOUND-01-14): `Channels` sizes the 3-D voice pool (the
+# shell reads the High value, 24 voices, SOUND-01-34) and `SpeakerType = 1` is the headphones
+# layout. They apply only with a sound system, and are printed, not asserted, because the
+# harness's `--no-audio` runs leave the shell without one (both null).
+print sound.voice_cap
+print sound.speaker_type
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+# The world-ambience placement (SOUND-01-9): the terrain category the env one-shots would use,
+# read from the loaded map. OURS: the map's most common landscape category; the engine's zones
+# are per region. Printed, not asserted (a map may carry no mapped category).
+print sound.ambience_category
+print sound.ambience_rows
+print sound.ambience_weights
+
+# UI: the HUD's inventory button opens the character window, I closes it; both play a click and
+# the window's open/close sample.
+click hud Inventory
+wait 1s
+capture ui_open
+print sound.played
+key i
+wait 1s
+# Move the pointer off the HUD so the capture shows the world, not a button tooltip.
+move frac 0.5 0.35
+wait 500ms
+print sound.played
+
+# Fight: the nearest monster is stood beside the hero and left with one point of life. The
+# swing, the hit, the struck figure and the death each play their cue.
+let m = nearest lootable
+setup hero_beside figure $m
+setup one_hit figure $m
+key space
+wait 1s
+capture before_fight
+rclick figure $m
+wait_until figure.$m.dead == true within 90s
+capture killed
+print sound.played
+
+# Economy: claim the human monument, make a worker and send it to a tree; the strokes play the
+# woodcutter's cue and each delivery the wood notice.
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+rclick resource tree
+speed 20
+wait_until rts.stock.wood >= 10 within 240s
+speed 3
+capture gathered
+print sound.played
+
+# Loot: the corpse's window opens, takes everything, and closes.
+setup hero_beside figure $m
+key space
+wait 1s
+rclick figure $m
+wait_until ui.loot == true within 30s
+capture loot_window
+click loot all
+wait 1s
+click loot close
+wait 1s
+capture after_loot
+print sound.played
+print sound.missing

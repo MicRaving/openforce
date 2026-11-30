@@ -1,0 +1,41 @@
+# gate_leafshade_travel_visual3: Leafshade's gate (2141 at 450,242) after ARRIVING by the portal from Eloni
+# (the owner's route), then after a save and a load of that.
+set covers render,script,save
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900
+set map map/campaign/002_eloni.map
+
+wait_until phase == InGame within 180s
+wait 2s
+expect map.platform == 2
+setup flag Q16PortalGoblinsDead on
+setup stock wood 210
+wait 1s
+setup hero_at 442 426
+wait 1s
+key space
+pan_to cell 442 427
+rclick cell 442 427
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.stem == "003_leafshade"
+print script_fx
+expect object.450.242.kind == 2141
+wait 5s
+pan_to cell 450 242
+wait 4s
+capture 01_arrived_gate
+wait 12s
+capture 02_arrived_gate_later
+quicksave
+load quick
+wait_until phase == InGame within 120s
+wait 4s
+print script_fx
+pan_to cell 450 242
+wait 3s
+capture 03_arrived_after_load_gate

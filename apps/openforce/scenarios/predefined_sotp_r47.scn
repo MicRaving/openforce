@@ -1,0 +1,27 @@
+# predefined_sotp_r47: the predefined panel on the Shadow of the Phoenix (open question 4): the
+# campaign's Predefined Character opens the panel with the level-28 pdc3_* builds (the wizard =
+# 01, the fighter = 04, the hybrid = 08), and the side toggle's suffix (p/s) follows onto the
+# picked template: the Shadow Blade side starts P202_City_Of_Souls with the pdc3_04s sheet.
+set covers ui,smoke
+set window 1280 720
+set speed 6
+set timeout 1200
+
+wait_until phase == MainMenu within 120s
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 15s
+wait 2s
+click button PredefinedCharacter
+wait_until phase == CharCreate within 15s
+wait 1s
+capture sotp_predefined_panel
+# The Shadow Blade side, then the fighter build (pdc3_04 -> pdc3_04s).
+click button SideShadow
+wait 5f
+click button PickPredefined(1)
+wait 5f
+capture sotp_picked
+click button Accept
+wait_until phase == InGame within 600s
+wait 3s
+capture sotp_started

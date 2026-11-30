@@ -1,0 +1,28 @@
+# gpu_r59: the night village held still, for the GPU pass timings (OPENFORCE_GPU_PROFILE=1 OPENFORCE_PROFILE=1).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup peace
+weather clear
+setup reveal all
+setup hero_at 190 280
+setup building 2 176 276 complete
+setup building 13 196 270 complete
+setup building 13 186 292 complete
+setup building 13 204 282 complete
+setup building 6 170 292 complete
+wait 1s
+key space
+hour 22
+view 252.0,34.0,360.0,272.0,24.0,390.0
+wait 40s
+capture gpu_night
+hour off

@@ -1,0 +1,52 @@
+# world_r52_shiel: the Shiel's ground for the owner's B7 (RENDER-05-B7), the six places vis-world-r49 held.
+# The owner's evidence is the Icegate Marsh snow capture (weather_snow/final.png), not the Shiel: this walks
+# the Shiel anyway, borderless, every state held 20 s. The effect slots are buildslots_r52.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 2400
+set map map/campaign/004_the_shiel.map
+
+wait_until phase == InGame within 300s
+setup peace
+wait_until cutscene == true within 90s
+wait_until cutscene == false within 400s
+setup reveal all
+
+# The Shiel's ground: the six places of vis_world_r49_shiel.
+setup hero_at 153 418
+wait 1s
+key space
+wait 20s
+capture shiel_1_arrival
+
+setup hero_at 200 380
+wait 1s
+key space
+wait 20s
+capture shiel_2
+
+setup hero_at 250 300
+wait 1s
+key space
+wait 20s
+capture shiel_3
+
+setup hero_at 300 220
+wait 1s
+key space
+wait 20s
+capture shiel_4
+
+setup hero_at 120 300
+wait 1s
+key space
+wait 20s
+capture shiel_5
+
+setup hero_at 350 380
+wait 1s
+key space
+wait 20s
+capture shiel_6

@@ -1,0 +1,55 @@
+# friendspell_r69 (lane spells-r69, SPELL-01-30): a friendly spell on the selected avatar casts in
+# one click, from either bar.
+# - The original's bars take entry 0 of a single selection as the target of every cell
+#   (0x009E3550) and a cell click sends the cast at it with no cast tool (0x009E6840 ->
+#   0x0069FB90). Healing (spell 19, CastType 2/1) therefore heals the avatar at once - no target
+#   click, no cross cursor.
+# - Same from the quick bar's avatar column (btQSSub0:0, CUiMain_vt207 0x009EBA10).
+# - A hostile spell keeps the cast tool: Pain (14, CastType 1/1) still asks for its enemy.
+# Base 6fa4a697: the heal's cell arms the tool (armed_spell == 19) and the heal is cast only after
+# a target click, so the first expect fails. The life figures: the heal's power at the default
+# avatar's charisma 40 is (40 + 15) * 15 * 2 / 100 = 16, so 8 damage is restored whole (and the
+# 10 s window is shorter than the ~17 s natural regeneration would need for those 8).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+# Healing in memory slot 0, Pain in slot 1.
+setup memorise 19 14
+setup mana 4000
+pan_to hero
+wait 1s
+
+# The bottom spell row: one click on the heal casts on the selected avatar at once.
+setup damage hero 8
+wait 10f
+expect hero.life < @hero.life_max
+capture hurt
+click hud Command(0)
+expect armed_spell == null
+wait_until hero.life == @hero.life_max within 10s
+capture healed
+
+# The quick bar's avatar column casts the same way (the heal is off cooldown again after 2 s).
+wait 3s
+setup damage hero 8
+wait 10f
+expect hero.life < @hero.life_max
+click hud quickspell0
+expect armed_spell == null
+wait_until hero.life == @hero.life_max within 10s
+capture healed_quick
+
+# A hostile spell is not one of them: its cell still takes the cast tool and waits for the enemy.
+click hud Command(1)
+expect armed_spell == 14
+capture pain_armed
+key escape
+expect armed_spell == null

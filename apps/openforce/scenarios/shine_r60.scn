@@ -1,0 +1,112 @@
+# shine_r60 (lane shine-r60): with the "Units behind objects" row on, a figure's tint shows only
+# through non-living objects (a house, a tree), never through another figure or the landscape.
+# Deterministic set-up: `view eye,target` cameras (world units = cell * 1.39), a house placed at
+# cell 190,292, soldiers at exact cells behind it, a pair on the camera line, and a ground-level
+# look across the terrain.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 500s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 190 305
+setup building 75 190 292 complete
+# A dense grid of own soldiers around the house (every one on an exact cell: some stand behind the
+# house, some behind each other) and a second grid on the far slope.
+setup spawn 475 185 286 1
+setup spawn 475 185 288 1
+setup spawn 475 185 290 1
+setup spawn 475 185 294 1
+setup spawn 475 185 296 1
+setup spawn 475 185 298 1
+setup spawn 475 187 286 1
+setup spawn 475 187 288 1
+setup spawn 475 187 290 1
+setup spawn 475 187 294 1
+setup spawn 475 187 296 1
+setup spawn 475 187 298 1
+setup spawn 475 189 286 1
+setup spawn 475 189 288 1
+setup spawn 475 189 290 1
+setup spawn 475 189 294 1
+setup spawn 475 189 296 1
+setup spawn 475 189 298 1
+setup spawn 475 191 286 1
+setup spawn 475 191 288 1
+setup spawn 475 191 290 1
+setup spawn 475 191 294 1
+setup spawn 475 191 296 1
+setup spawn 475 191 298 1
+setup spawn 475 193 286 1
+setup spawn 475 193 288 1
+setup spawn 475 193 290 1
+setup spawn 475 193 294 1
+setup spawn 475 193 296 1
+setup spawn 475 193 298 1
+setup spawn 475 195 286 1
+setup spawn 475 195 288 1
+setup spawn 475 195 290 1
+setup spawn 475 195 294 1
+setup spawn 475 195 296 1
+setup spawn 475 195 298 1
+setup spawn 475 186 262 1
+setup spawn 475 186 265 1
+setup spawn 475 186 268 1
+setup spawn 475 186 271 1
+setup spawn 475 189 262 1
+setup spawn 475 189 265 1
+setup spawn 475 189 268 1
+setup spawn 475 189 271 1
+setup spawn 475 192 262 1
+setup spawn 475 192 265 1
+setup spawn 475 192 268 1
+setup spawn 475 192 271 1
+setup spawn 475 195 262 1
+setup spawn 475 195 265 1
+setup spawn 475 195 268 1
+setup spawn 475 195 271 1
+key space
+wait 2s
+# The row on (the Interface page, row 1), as shine_through does.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 5
+wait 3f
+click options entry 1
+wait 3f
+expect options.value.Graphic.ShowUnitsBehind == 1
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.show_units_behind == 1
+pan_to cell 190 292
+wait 1s
+wheel 2
+wheel 2
+wait 1s
+capture house_grid
+wheel 2
+wheel 2
+wait 1s
+capture house_grid_close
+wheel -2
+wheel -2
+wheel -2
+wheel -2
+pan_to cell 190 280
+wait 1s
+view 262.0,35.0,392.0,262.0,34.0,372.0
+wait 1s
+capture slope_grid
+

@@ -1,0 +1,52 @@
+# waypoints_r50: the selected figure's waypoint flags (RTS-01-43, lane vis-objects2-r50). The
+# engine's selection pass (0x007A81D0) draws the `Rally` flag at every cell of a selected figure's
+# walk-job waypoint vector (record +0x20B, vector +0x24): a Shift chain of marks shows a flag on
+# each mark, a reached mark keeps its flag while the chain runs, and the flags go when the walk
+# to the last mark starts (the vector is emptied by its last pop, FIG-JOB-16).
+set covers render,rts
+set window 1280 720
+set hour 10
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup hero_at 75 249
+setup peace
+weather clear
+key space
+pan_to cell 72 255
+speed 1
+wait 1s
+expect rts.rally_flag_count == 0
+
+# Three Shift right clicks: three marks, three flags.
+keydown shift
+rclick cell 70 254
+wait 100ms
+rclick cell 73 259
+wait 100ms
+rclick cell 78 258
+keyup shift
+wait 3f
+expect hero.queued == 2
+expect rts.rally_flag_count == 3
+move px 980 160
+capture three_marks
+
+# The first mark reached: its flag stays while the chain runs.
+wait_until hero.queued == 1 within 20s
+wait 3f
+expect rts.rally_flag_count == 3
+capture first_reached
+
+# The walk to the last mark: the list is empty, the flags go.
+wait_until hero.queued == 0 within 20s
+wait 3f
+expect rts.rally_flag_count == 0
+capture last_leg

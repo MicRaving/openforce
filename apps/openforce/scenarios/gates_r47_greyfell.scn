@@ -1,0 +1,84 @@
+# gates_r47_greyfell: every scripted city gate of Greyfell, closed -> opening -> open, with the
+# path across it blocked and unblocked. Greyfell's platform (63) runs `script/P63`: n3773 Liannon
+# (461,320), n3774 Farlorn (457,232), n3775 NW windwalls (419,158), all `StadtTor` (2114 closed ->
+# 2014 open, `GateLargeOpen`/`GateLargeClose`). The flag each `OnPortalEvent` reads is set from
+# outside, the script does the rest (SCRIPT-02-12). Captures: 1280x720, fixed clock.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+wait 2s
+setup reveal all
+
+# 1. The Liannon gate: 439 blocked cells in the 31x31 window -> 427; the doorway route opens.
+setup hero_at 470 330
+view 600,90,390,645,55,448
+wait 3s
+expect object.461.320.kind == 2114
+expect blockedcount.446.305.476.335 == 439
+expect route.456.315.463.321.open == false
+capture 01_liannon_closed
+setup flag GreyfellLiannonGateOpen on
+wait 1s
+capture 02_liannon_opening
+wait 6s
+expect object.461.320.kind == 2014
+expect blockedcount.446.305.476.335 == 427
+expect route.456.315.463.321.open == true
+capture 03_liannon_open
+
+# 2. The Farlorn gate: 73 -> 64 blocked cells, the diagonal doorway route 0 -> 13 steps.
+setup hero_at 457 212
+view 600,90,310,640,55,325
+wait 3s
+expect object.457.232.kind == 2114
+expect blockedcount.448.223.466.241 == 73
+expect route.452.227.462.237.open == false
+capture 04_farlorn_closed
+setup flag GreyfellFarlornGateOpen on
+wait 1s
+capture 05_farlorn_opening
+wait 6s
+expect object.457.232.kind == 2014
+expect blockedcount.448.223.466.241 == 64
+expect route.452.227.462.237.open == true
+capture 06_farlorn_open
+
+# 3. The north windwalls gate: 78 -> 69 blocked cells, the through route 0 -> 20 steps.
+setup hero_at 419 140
+view 548,90,240,587,55,221
+wait 3s
+expect object.419.158.kind == 2114
+expect blockedcount.410.149.428.167 == 78
+expect route.419.148.419.168.open == false
+capture 07_nwindwalls_closed
+setup flag GreyfellNWindwallsGateOpen on
+wait 1s
+capture 08_nwindwalls_opening
+wait 6s
+expect object.419.158.kind == 2014
+expect blockedcount.410.149.428.167 == 69
+expect route.419.148.419.168.open == true
+capture 09_nwindwalls_open
+
+# 4. The open type survives a quicksave/quickload; the leaf is rebuilt from the init event.
+# `quicksave` writes through the shell and fails the step when nothing is written (the F7 key
+# did not prove it); the age check fails on a stale 11-06 file, `load quick` reads that slot.
+# The first run of the verb showed the old step's F7 had been refused all along (a cutscene runs
+# here: "saving is not possible during a cutscene") and F9 had loaded a stale file.
+wait_until cutscene == false within 240s
+quicksave
+expect savefile.quick.exists == true
+expect savefile.quick.age_s <= 60
+load quick
+wait_until phase == InGame within 600s
+wait 3s
+expect object.461.320.kind == 2014
+expect route.456.315.463.321.open == true
+view 600,90,390,645,55,448
+wait 2s
+capture 10_liannon_after_load

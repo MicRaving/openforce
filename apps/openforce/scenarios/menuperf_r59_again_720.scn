@@ -1,0 +1,26 @@
+# menuperf_r59_again_720.scn (menuperf-r59): the second Campaign click on the same slot (1280 720).
+# The kept screen's picture is reused (its marks are compared, only what changed is repainted).
+# Run with OPENFORCE_PROFILE=1; the second phase entered PreGame line is the number.
+set covers ui
+set window 1280 720
+set intro off
+set timeout 400
+
+wait_until phase == MainMenu within 120s
+wait 8s
+wait 5f
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 30s
+wait 20f
+click button Back
+wait_until phase == MainMenu within 15s
+wait 3s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 30s
+wait 20f
+print menu.click_enter_ms
+print menu.click_visible_ms
+capture again_720
+click button Back
+wait_until phase == MainMenu within 15s
+wait 20f

@@ -1,0 +1,261 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Installing OpenForce (Windows)
+
+OpenForce needs your own **SpellForce: Platinum Edition v1.66** installation (Steam, GOG or
+retail). It is only ever read.
+
+## What you need
+
+* The release zip (`openforce-<tag>-windows-x86_64.zip`), unzipped anywhere.
+* About **20 GB** free on the drive you install to (the game's data plus the converted archives;
+  the finished install is about 9 GB and the upscaler's working images are removed at the end).
+* `ffmpeg` on PATH (or `SPELLFORCE_FFMPEG`) for the cutscene conversion. The game itself does not need it
+  once the cutscenes are converted.
+
+## Install
+
+1. Run `openforce-setup.exe`. The window shows the installation it found as **Original game**
+   (the folder icon opens a folder picker if it is another one).
+2. Set the **Install location** to an **empty folder** of your own (e.g. `D:\OpenForce`; the second
+   folder icon).
+3. Leave the **Assets** rows on **Convert** (textures with the x2 upscale, HD models, faces, videos,
+   audio) - or choose another source for a row, see *The setup window* below - and press
+   **Install**. Stop and continue at any time: each stage keeps what it finished.
+4. Start **`<install location>\openforce.exe`** (for example `D:\OpenForce\openforce.exe`). The
+   setup's last line says the same: `To play, start <install location>\openforce.exe`. The game
+   finds everything beside itself; no environment variable or path setting is needed.
+
+Without a window (scripted install):
+
+```
+openforce-setup.exe --run --original "<your SpellForce Platinum folder>" --location D:\OpenForce
+```
+
+Progress goes to the console that started it (stderr), the exit code is 0 only when nothing failed.
+A file the original ships broken (the two speech placeholders `sound\speech\s0.mp3` and `s1.mp3`,
+which nothing in the game opens) is logged as `warning:` and is not a failure.
+
+What the install folder holds: the original's **game files** (`map/`, `mod/`, `modding/`),
+the converted cutscenes in `videos.ofpak`, and one archive for everything the game read from the
+original's `pak\` folder (`base.ofpak` - the original's archives are never copied), beside the
+converted folders sealed as `textures.ofpak`, `textures_hd.ofpak`, `models_hd.ofpak`,
+`faces.ofpak`, `audio.ofpak` and `map.ofpak`. **`data/` and `script/` are not copied**: the setup
+records your original installation in `openforce-setup.json` and the game reads those two folders
+from there (they are the database and the official scripts, about 0.2 GB and ten thousand files;
+`data/` alone is the 100 MB `GameData.cff`). Keep the original installed - the game reads it; if
+that folder is gone it says which folder it needs and asks you to install the original again and
+re-run the setup. When the source cannot be read at install time, the setup copies those two
+folders instead, so the install still works. No
+`pak\`, no loose converted folder and no upscaler PNG stays in the install. The original's
+`Editor`, `Manual`, `modlauncher`, `miles` sound plug-ins, `sfsf` or a second `shard0` tree are
+not copied either: OpenForce reads none of them.
+Scratch files live in `.work` while the setup runs and are removed when it finishes; a step that
+stopped keeps its scratch so the next run resumes, and the log says so. A delivery's fix reaches
+an install through `patches\` (`.ofpak` files beside the setup programme); the setup verifies each
+and installs it under `<install location>\patches\`.
+
+The setup records the install in `<install location>\openforce.cfg`, the file the game reads. Your
+`Documents\OpenForce\openforce.cfg`, if you have one, is copied there once (your options carry
+over) and never changed.
+Add `--no-videos` to leave the cutscenes for later, `--no-upscale` for a much shorter run
+(the x2 texture upscale is the longest stage). Add `--dry-run` to any `--run` command to print
+what a run would do - which files would be copied, which textures, HD sources, models, faces and
+sounds are stale, which cutscenes would be encoded, which folders would be repacked - and write
+nothing. On an install that is already current every stage says it would write nothing, in
+seconds: that is the check before an update.
+
+## The setup window
+
+One window, top to bottom (it scrolls, and works from 800 x 600 up):
+
+* **Original game** and **Install location**, each with a folder icon; **Update v0.x** at the top
+  right asks GitHub for the newest OpenForce release (the game, the editor and this installer),
+  downloads it, checks its SHA-256, replaces the programs and restarts the setup. The button turns
+  green and says **Update to vX** when there is a newer one.
+* **Assets**: one row each for **Textures**, **HD models**, **Faces**, **Videos** and **Audio**, and
+  **one source per row**:
+
+  | source | what the install does with the row |
+  |---|---|
+  | **Download** | the asset pack published on Nexus Mods (mod 100: HD textures, HD models, faces). The button opens the files page; the file you download is picked up from your Downloads folder and read by what it holds. A row with no published pack shows *not published yet* |
+  | **7z** | a local archive you pick with the file dialog (a `.7z`, `.zip`, `.pak`, an `.ofpak` or a folder) |
+  | **Workshop** | the Steam Workshop item(s) found in your Steam libraries. The HD textures need both items, **Part 1** (2687895448) and **Part 2** (2686959980): the row lists which one is missing, with a button that opens it in Steam, and the install does not start until both are there. **Audio** uses the soundtrack item and replaces **only the soundtrack** (the sound effects are still converted) |
+  | **Convert** | made from the original game's files (the default). **Textures** reveal the upscale (*Don't upscale*, x2 preselected, x4, x8, x4 then halved, x8 then halved), **HD models** the *High-detail figures* box; **Videos** are converted to H.264 |
+  | **Copy** | the original game's files as they are, no conversion |
+
+  A source a row cannot have is greyed, and its tooltip says why. The choices are saved in
+  `openforce-setup.json` (the `choices` key of the setup manifest, in the install location) and
+  come back the next time; a command line with plan flags (`--no-textures`, `--upscale 4`, ...)
+  starts from those flags instead.
+* **Mods**: the installed mods in load order (badges, details, arrows, a **trash can** per mod that
+  deletes it after asking - only inside `mods\`), the Steam Workshop list, and one button bar:
+  **Import** (adds a mod to the queue), **Enable all**, **Disable all**, **Show conflicts**, and the
+  **reload** circle (looks through the Steam Workshop and the mods folder again and asks Steam for the
+  item titles again).
+* At the bottom, two blocks with their own bars, time left and **Stop**: **Install** runs the asset
+  stages and then the import queue; **Import mods** runs only the queue. A single import from the mod
+  list or the Workshop list no longer runs at once: it joins the **import queue** (shown in the Mods
+  section with each mod's state: waiting, converting, done, failed, stopped). **Stop** lets the mod
+  being converted end cleanly and starts no other; the next run continues with it.
+
+`openforce-setup --mods` and `--downloads` open the same window scrolled to the Mods and the
+Assets section.
+
+### The Nexus Mods packs (mod 100)
+
+The HD textures, the HD models and the faces are published as asset packs: each is one `.ofpak` in a
+`.7z` (or all three in one `.7z`). The setup recognises a downloaded file by **what it holds**, not
+by its name - a `.7z` or `.zip` with a member called `textures_hd.ofpak`, `models_hd.ofpak` or
+`faces.ofpak` (in any folder), a bare `.ofpak` whose entries sit under `textures_hd/`,
+`models_hd/` or `faces/`, or a folder with such files. Installing a pack **places the `.ofpak`
+into the install as it is** (no conversion, no re-pack), records the stage in
+`openforce-setup.json` and skips the local Real-ESRGAN upscale, the model conversion and the face fit
+for it. The Textures row still converts the game's own textures (a few minutes).
+
+A pack is accepted only when it matches the converters this setup ships. Its **stamp** is read from
+`pack-info.json` - inside the `.ofpak` (`<folder>/pack-info.json`), or beside it in the `.7z`
+or folder (`pack-info.json` or `<pack>.pack-info.json`; in a `.7z` put it **first**, so it is
+read without unpacking the pack):
+
+```json
+{ "format": 1, "pack": "models_hd", "tool": "sf-meshhd 10",
+  "settings": "building+nature+figure figure_segments 3", "setup_version": "0.1.5" }
+```
+
+`tool` is the stage's tag in the maker's `openforce-setup.json` (`texfmt-7 ...`, `sf-meshhd 10`,
+`faceinsert/21.3`). An older tag is refused (*this pack is older than this setup - convert instead
+or get the newer pack*), a newer one too (*update the setup*). **`openforce-setup --pack-info`**
+prints the three stamps of an install (read from its manifest) to save as the upload's
+`<pack>.pack-info.json`. Without a stamp the pack is judged by its files' own markers (KTX2 written
+by the OpenForce converter, `OFM1` version 1 and the `openforce.hdmesh.v1` schema, the face rig
+version, the lip-sync magic) and recorded as this setup's converter; the packs written so far carry no
+tool version in their files, so an unstamped pack cannot be told from an older one - **stamp new
+uploads**. A `.zip` member over 1 GiB is not unpacked (use `.7z` or the bare `.ofpak`).
+
+Command line: `--asset-pack FILE` (repeatable) takes the same files.
+
+## How long it takes
+
+The copy, models, faces, audio, pack and cutscene rows were measured (2026-11-23) on a
+mid-range PC **while eleven other build jobs shared it**, so a quiet machine
+should be faster. The HD texture rows come from a Real-ESRGAN run (an RX 7800 XT) with
+the texture upscaler the release ships: the first install upscales every source on the GPU, and
+that pass is the long stage.
+
+| stage | time |
+|---|---|
+| copy the game (8.4 GiB, 22,412 files) | 15 min |
+| HD textures: the upscale of 4,666 sources (Real-ESRGAN, GPU) | about 3-4 h on a mid/high-end GPU, shorter the fewer sources are stale (a second run only makes what changed) |
+| HD textures: encoding them for the game | about 1.5 h (runs after the upscale, on the CPU) |
+| HD models (5,070) | 14 min |
+| faces (10,964 speech tracks, 117 heads) | 1 h 37 min |
+| audio (12,264 files) | 1 h 20 min |
+| pack the data folders | 9 min |
+| cutscenes (7 videos, H.264) | 5 min |
+| **whole run (stages overlap)** | **about 5 h 45 min, the HD textures the long stage** |
+
+The bar and the time left follow the upscale itself: after its first few textures the rate is the
+one your GPU reaches (input megapixels per second), so the time left does not stand at a fixed
+number for hours. Without a Vulkan-capable GPU the upscale falls back to a CPU filter and is much
+shorter, because it costs a fraction of the model's work per texture.
+
+A second run only converts what changed (copy: 28 s).
+
+## Cutscenes
+
+The seven cutscenes are converted to H.264 + Opus: about five minutes for all seven (the AV1
+conversion of earlier versions took about an hour and left about 53 MB less). If a cutscene is not
+converted yet, the game converts it when it is first needed and you wait (a few seconds to a
+minute; without ffmpeg the movie is skipped). A conversion that was interrupted is redone on the
+next run: a cutscene only counts as converted when its `.crop` record, written last, is there. The
+setup's bar and time estimate follow ffmpeg's own progress inside a clip.
+
+A re-run keeps the cutscenes an install already has, including the AV1 pairs an earlier version
+wrote (the game still plays them). Remove them to convert again.
+
+## One thing outside the install folder
+
+The game keeps a cache of unpacked maps and its logs under `%LOCALAPPDATA%\OpenForce`
+(`OPENFORCE_MAP_CACHE`, `--log-dir` move them). Saves go to `Documents\OpenForce` unless a
+`saves` folder sits beside `openforce.exe`. `--keep-hd-sources` also puts the texture upscaler's
+PNG working images there (`hd-sources`), instead of deleting them after the encode: a later
+converter fix then needs no new upscale. The cache is about 6 GB on a full x2 run.
+
+## The launcher and updates
+
+`openforce-setup.exe` is also the launcher. It always opens on the setup window described above
+(there is no separate Play screen). With a finished install the bottom row has a **Play** button: it
+starts `openforce.exe` and waits for it (the status line says when it is running and when it has
+closed). **Update** at the top asks the release feed and installs what it finds on the same press,
+and **Open folder** beside it shows the install in Explorer. Each programme's Explorer details name
+it: `openforce.exe` and `openforce-setup.exe` are **OpenForce**, `editor.exe` is **OpenForce
+Editor**, all at the same version (the setup's window title and usage text call it OpenForce too).
+
+**Program updates install automatically** after OpenForce quits. The game starts a short,
+detached update check on its own (at most once per 12 hours per install - the record is
+`updates/checked.json` in the install folder, so an install whose converted data sits in the older
+`gamedata` subfolder still asks once); when a newer release exists it writes
+`updates/pending.json` into the game folder and the main menu (and the free-game panel) shows one
+line: `OpenForce <tag> is available - it installs when you quit`, with **Later** and **Details**.
+With automatic installation turned off the line says `OpenForce <tag> is available - open Details
+to install it` instead, because then nothing installs on quit. **Details** opens the setup window
+on the install folder, with the pending release, its stages and the setting in a box under the
+title. Nothing pops up, nothing
+interrupts play, no save is touched. A helper waits for the game and every other
+OpenForce/editor programme of this install to end, then checks the release's `SHA256SUMS` and the
+zip's size again and replaces only the programmes (the old files are kept as `<name>.exe.old`
+until the next start). Saves, settings, mods and converted data are never touched. A failed apply
+leaves the programmes as they were and keeps the marker with the reason.
+
+That box's checkbox **Install program updates automatically after OpenForce quits** controls
+this; it is stored in `openforce.cfg` as
+
+```
+Update.InstallAutomatically = "1"
+```
+
+(default on; `"0"` turns it off). With it off the box shows **Install now** and the detached
+helper leaves the marker alone.
+
+**Setup stages (data, HD packs) are never downloaded automatically.** A release may list the stages
+it changed with their sizes; the box lists them and fetches nothing until you press
+**Download** for a stage (it is saved into your Downloads folder; pick it in its row under Assets,
+then press Install) or use the rows yourself. The list is the release's own
+`stages.json` asset, written by `release.yml` from `packaging/windows/stages.json` (it names the
+changed stages and, when a pack is attached, the file whose download URL the launcher resolves).
+
+A folder the update cannot be written to (for example an install under `Program Files`) says so on
+the setup window and offers **Restart as administrator to install the update**. Only the launcher
+elevates, and only for the apply; the game never does.
+
+### Testing a release against a local feed (private phase)
+
+The repository is private until after the next release, so the GitHub latest-release feed cannot
+serve end users yet. The default feed stays
+`https://api.github.com/repos/MicRaving/openforce/releases/latest`; `--feed URL` and
+`OPENFORCE_UPDATE_FEED=URL` point one run at any release JSON without changing that default:
+
+```
+# a "new" release: the programmes zipped, its hash, and a release listing
+Compress-Archive -Path target\debug\openforce-setup.exe,target\debug\openforce.exe `
+                 -DestinationPath feed\openforce-v0.2.0-windows-x86_64.zip
+(Get-FileHash feed\openforce-v0.2.0-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower() `
+  + "  openforce-v0.2.0-windows-x86_64.zip" | Set-Content feed\SHA256SUMS
+# release.json: tag_name v0.2.0, the zip and SHA256SUMS as assets with their real sizes
+# (and, when a setup stage changed, a stages.json asset built like packaging/windows/stages.json)
+python -m http.server 8765 --bind 127.0.0.1 --directory feed
+```
+
+Then, for a test install made by an older build (say 0.1.9):
+
+```
+openforce-setup.exe --check-pending --feed http://127.0.0.1:8765/release.json --location D:\TestInstall
+openforce-setup.exe --apply-pending --location D:\TestInstall      # or start OpenForce and quit
+```
+
+The check writes `D:\TestInstall\updates\pending.json`; the apply verifies the sums and size,
+replaces the programmes, keeps the old ones as `.exe.old` and removes the marker. When the marker
+waits in another folder than the programmes (the older `D:\TestInstall\gamedata` layout), both
+commands take `--updates D:\TestInstall\gamedata` beside `--location D:\TestInstall`. The game's
+own hook does the same with `OPENFORCE_UPDATE_FEED` set and `OPENFORCE_UPDATE_DIR` pointed at the
+test install's folder; `OPENFORCE_SETUP` names the setup binary of a build tree.

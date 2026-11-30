@@ -1,0 +1,23 @@
+# monument_row_r60 (spellbar-r60): the monument's plan row keeps the original's order (the worker,
+# then the army units); our rally tool button sits in the row's last slot, not between them.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+wait 1s
+setup hero_at 190 297
+setup peace
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+wait 2s
+capture monument_row

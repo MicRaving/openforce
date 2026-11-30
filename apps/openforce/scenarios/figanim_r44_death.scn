@@ -1,0 +1,82 @@
+# figanim_r44_death: a goblin dies to the hero's blows with the ragdolls off (r44 item 2): the die
+# movie from its first tick, then its last frame held where it fell. A review capture.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup select_hero
+weather clear
+setup hero_at 190 291
+key space
+wait 2s
+wheel 1
+wait 200ms
+wheel 1
+wait 500ms
+setup spawn 161 190 289 0
+wait 1s
+let a = nearest hostile
+setup vip
+wait 500ms
+speed 1
+setup damage figure $a 70
+wait 200ms
+capture die_1
+wait 200ms
+capture die_2
+wait 200ms
+capture die_3
+wait 200ms
+capture die_4
+wait 200ms
+capture die_5
+wait 200ms
+capture die_6
+wait 200ms
+capture die_7
+wait 200ms
+capture die_8
+wait 200ms
+capture die_9
+wait 200ms
+capture die_10
+wait 200ms
+capture die_11
+wait 200ms
+capture die_12
+wait 200ms
+capture die_13
+wait 200ms
+capture die_14
+wait 200ms
+capture die_15
+wait 200ms
+capture die_16
+wait 200ms
+capture die_17
+wait 200ms
+capture die_18
+wait 200ms
+capture die_19
+wait 200ms
+capture die_20
+wait 200ms
+capture die_21
+wait 200ms
+capture die_22
+wait 200ms
+capture die_23
+wait 200ms
+capture die_24
+
+
+
+
+

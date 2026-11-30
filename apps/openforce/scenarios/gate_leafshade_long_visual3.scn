@@ -1,0 +1,22 @@
+# gate_leafshade_long_visual3: the owner's long session (O2-11 round 2). Leafshade from the start, the
+# camera never near the gate (it stands at the arrival cell), 40 000 ticks drawn frame by frame (20 ticks a
+# frame), the fog still closed; then the camera goes to the gate: is the leaf there?
+set covers render,script
+set window 1280 720
+set autostart on
+set map map/campaign/003_leafshade.map
+set speed 20
+set timeout 1800s
+
+wait_until phase == InGame within 300s
+wait 40000t
+print script_fx
+print tick
+speed 1
+wait 2s
+pan_to cell 450 242
+wait 5s
+capture 01_gate_fogged
+setup reveal all
+wait 3s
+capture 02_gate_revealed

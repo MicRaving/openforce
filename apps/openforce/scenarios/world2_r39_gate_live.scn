@@ -1,0 +1,16 @@
+# world2_r39_gate_live: (watch, borderless; world2_r39_gate is the 1280 capture run) the stone gate of the tutorial's opening cutscene (H1). The gate's door leaves
+# are an effect mesh; they were drawn from the 1024x1024 atlas squeezed to 128x128. Captures at
+# the cutscene's gate shot, to be compared with campaign_tutorial/02_prologue_intro before the fix.
+set covers render
+set windowmode borderless
+set wallclock on
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait 3s
+wait_until cutscene == true within 120s
+wait 30s

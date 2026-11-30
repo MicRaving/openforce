@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_internet (lane upnp19, MP-01-18): the internet lobby through the screen's own controls,
+# in a real window. The host switches the network row to Internet, presses Create game, and the
+# lobby runs the port ladder (UPnP, then PCP/NAT-PMP, then the manual forward) and STUN on the
+# session socket, then shows the router line and the join code. What the run proves is
+# machine-independent: the lobby reaches a router line and a join code, never a silent stop -
+# the exact failure the owner reported ("creating a connection always fails"). The capture is
+# what a player sees on this machine (its router's cause is in the line).
+set covers ui
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_port 25419
+set mp_map The_Pit
+set timeout 300s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,2)
+wait_until mp.net == "internet" within 5s
+click button Host
+wait_until mp.role == "host" within 60s
+# The internet step runs on a later pump (the screen draws first): the ladder and STUN take a
+# few seconds, then the notice carries the router line and the code.
+wait_until mp.notice contains "Join at" within 90s
+expect mp.notice contains "router:"
+expect mp.notice contains "join code:"
+capture mp_internet_lobby

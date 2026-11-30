@@ -1,0 +1,3 @@
+# weather25_plants3: the settings file of the AdornMode 3 run (0x00875330: mode 3, the install's
+# own value). The A/B of weather25_plants, which plays the same script with AdornMode 0.
+Graphic.AdornMode = 3

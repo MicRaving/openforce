@@ -1,0 +1,46 @@
+# hudfix13_stone_hover (O5-13, UI-01-171): a monument or bindstone under the pointer takes its
+# hover ring. The original's mouse-over list gives a picked monument (0x301, 0x303..0x309) its
+# owner's category - 1 own, 5 hostile, 9 other or none (0x009A1D80) - and the ring draw skips only
+# 0 and 12 (0x00887F30). Greyfell's first Human Monument (194,293) is unclaimed at the start: the
+# blue `Object` ring; once claimed it is the player's own. Before, `rts.hover_rings` was empty
+# over it. 1080p captures for the look.
+set covers ui,render
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 900s
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup vip
+setup peace
+setup reveal all
+setup hero_at 190 297
+wait 1s
+key space
+pan_to cell 194 293
+wait 1s
+move cell 194 293
+wait 10f
+print rts.hover_rings
+expect rts.hover_rings.0 == "Object"
+capture 01_unclaimed_stone_hover
+move cell 186 300
+wait 10f
+print rts.hover_rings
+capture 02_away
+speed 6
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+speed 1
+click cell 186 300
+wait 10f
+move cell 194 293
+wait 10f
+print rts.hover_rings
+expect rts.hover_rings.0 == "Own"
+capture 03_own_stone_hover

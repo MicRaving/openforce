@@ -1,0 +1,26 @@
+# windows_r66_pressed (windows-r66): the inventory's sort button shows its pressed face only while
+# held with the pointer on it (0x00A4AEE0 family, UI-01-115); hovering shows the default face.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 300
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+click hud Inventory
+wait 10f
+move charwin sort
+wait 10f
+expect ui.sort_pressed == false
+capture sort_hover
+down left
+wait 10f
+expect ui.sort_pressed == true
+capture sort_held
+up left
+wait 10f
+expect ui.sort_pressed == false
+

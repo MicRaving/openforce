@@ -1,0 +1,42 @@
+# chest_r47_cold: a chest whose loot table rolled nothing at load reads empty, but its lid must
+# stay shut (item 3): the lid answers the open event, not an already-empty store. A chest the
+# player empties through the loot window's transfer is the contrast: its lid opens. Chest 2 at
+# (154,161) is the cold one; chest 6 at (452,209) is the contrast.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 60s
+key escape
+wait_until cutscene == false within 120s
+setup follow on
+wait 2s
+setup reveal all
+setup hero_at 154 164
+wait_until cutscene == false within 120s
+wait 2s
+setup cold_empty_chest 154 161
+wait 3s
+expect chests.2.open == true
+expect chests.2.lid == false
+wait 2s
+view 216,27,221,216,24.3,225.4
+wait 2s
+capture 01_cold_empty_shut
+
+# Contrast: the chest at (452,209), emptied by the player, opens its lid (the chest at (166,224) is a look with no lid clip and stays shut, O5-29 / OBJECT-01-11).
+setup hero_at 452 212
+wait_until cutscene == false within 120s
+wait 2s
+setup empty_chest 452 209
+wait 2s
+expect chests.6.open == true
+expect chests.6.lid == true
+wait 2s
+# (the camera follows the avatar, setup follow on, 3 cells from the chest)
+wait 2s
+capture 02_emptied_open
+print chests

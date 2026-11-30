@@ -1,0 +1,51 @@
+# weather_r41: the short capture check of RENDER-09 (lane weather-r41): rain and snow falling
+# in world space, the splashes, the wet ground and the settled snow, on Icegate Marsh - a
+# temperate map with snowy grounds, so both rain and snow are allowed there (RENDER-03-09).
+# The live review is weather_r41_live.scn (preview-weather-r41.bat).
+set covers render
+set windowmode windowed
+set window 1280 720
+set daylight on
+set autostart on
+set map map/campaign/006_icegate_marsh.map
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 3s
+capture r41_clear
+
+# Rain: the ramp, then a held storm - streaks, splashes and the ground darkening.
+weather storm
+wait 15s
+capture r41_storm_falling
+speed 4
+wait 30s
+speed 1
+wait 2s
+capture r41_storm_wet
+
+# The rain stops: the ground dries over the following sim minutes.
+weather clear
+speed 6
+wait 40s
+speed 1
+wait 2s
+capture r41_drying
+
+# Snow: flakes drifting with the wind, the cover settling on the level ground.
+weather snow
+wait 12s
+capture r41_snow_falling
+speed 6
+wait 30s
+speed 1
+wait 2s
+capture r41_snow_settled

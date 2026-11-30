@@ -1,0 +1,69 @@
+# vis_objects2_r50: the live review of lane vis-objects2-r50 (preview-vis-objects2-r50.bat),
+# realtime and borderless, 20 s or more per state:
+#   1. the rally click's RallyFade (RTS-01-43): the ground wave ring at the clicked cell, then the
+#      monument deselected so the fading flag shows alone; repeated three times;
+#   2. a selected figure's waypoint flags: three Shift marks, a flag on each, the reached mark
+#      keeps its flag, the flags go on the last leg.
+set covers render,rts
+set windowmode borderless
+set wallclock on
+set hour 10
+set autostart on
+set speed 6
+set timeout 2400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup peace
+weather clear
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+pan_to cell 186 287
+wait 2s
+
+# ---- 1. RallyFade, three times ----
+click monument
+wait 2s
+click rts SetRallyPoint
+wait 1s
+click cell 184 284
+wait 0.3s
+setup select_hero
+wait 8s
+click monument
+wait 1s
+click rts SetRallyPoint
+wait 1s
+click cell 186 283
+wait 0.3s
+setup select_hero
+wait 8s
+click monument
+wait 1s
+click rts SetRallyPoint
+wait 1s
+click cell 183 287
+wait 0.3s
+setup select_hero
+wait 8s
+
+# ---- 2. waypoint flags ----
+setup hero_at 75 249
+pan_to cell 73 256
+wait 2s
+keydown shift
+rclick cell 70 254
+wait 100ms
+rclick cell 73 259
+wait 100ms
+rclick cell 78 258
+keyup shift
+wait 25s

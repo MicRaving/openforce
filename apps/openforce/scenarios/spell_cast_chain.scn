@@ -1,0 +1,65 @@
+# spell_cast_chain: one cast plays one animation from the wind-up through the release
+# (FIG-JOB-T4 rule 8, SPELL-01-05). The engine's draw job of job 7 is 138 (0x007DAB80), so the
+# resolve movie starts at job 7 and runs without a restart into job 138; the mana is paid (and
+# the spell hits) at the end of job 7, the movie's release point. The old bug: job 7 played the
+# idle clip and job 138 restarted the resolve clip.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect spells.len >= 1
+
+# A fixture puts a goblin four cells south-east of the avatar on the open path by the monument
+# (the walk is not what this checks); the peace fixture keeps other monsters off.
+setup peace
+setup hero_at 190 297
+key space
+setup spawn 783 190 303 0
+let m = nearest hostile
+expect figure.$m.exists == true
+expect hero.mana == 40
+# A close camera on the pair, so the poses read in the captures.
+pan_to figure $m
+wheel 1
+wait 500ms
+
+# The first slot of the spell bar arms the cast; a click on the goblin orders the cast.
+click hud Command(0)
+expect armed_spell != null
+speed 1
+click figure $m
+move px 400 300
+
+# The wind-up: job 43 plays `cast` stretched over its nine ticks; no idle in the chain.
+wait_until hero.clip == Cast within 3s
+expect hero.clip_time < 3.0
+capture cast_wind
+
+# Job 7 starts the resolve movie at its own clock (0.0 s) and the clip stays Resolve.
+wait_until hero.clip == Resolve within 3s
+expect hero.clip_time < 0.35
+wait 5t
+expect hero.clip == Resolve
+expect hero.clip_time > 0.35
+
+# The release: job 7's code pays the mana and the spell hits, at 1.0 s into the resolve movie.
+wait_until hero.mana < 40 within 3s
+expect hero.clip == Resolve
+expect hero.clip_time > 0.85
+capture cast_release
+
+# Job 138 follows without a second start: the clip time keeps running to its 1.6 s length.
+wait 3t
+expect hero.clip == Resolve
+expect hero.clip_time > 1.1
+capture cast_resolve_end
+# After 138 the figure falls idle, and only then does the idle clip begin.
+wait_until hero.clip == Idle within 3s

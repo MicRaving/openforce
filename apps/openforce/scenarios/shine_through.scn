@@ -1,0 +1,46 @@
+# shine_through: the owned units' faint silhouettes draw through an obscuring building (ours,
+# UI-01, the video row "Units behind objects"): the hero standing behind the house keeps a soft
+# body tint where the building hides him (the row is on by default, UI-01-SHADES); with the row off the picture is the plain one.
+# The two captures differ exactly where the hero is hidden; the row survives as the file's
+# setting.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+# A house two cells south of the hero: between him and the camera, which looks from the south.
+setup hero_at 190 290
+setup building 75 190 292 complete
+wait 1s
+pan_to cell 190 290
+wait 1s
+# On by default, as the original's "Flat shades" (UI-01-SHADES: `FlatShades` read with the
+# fallback 1, 0x007A66A0): the hidden part of the hero takes the tint.
+expect settings_game.show_units_behind == 1
+capture shine_on
+
+# The row turns it off; the game applies it at once: today's plain picture.
+key escape
+wait 5f
+expect options.open == true
+# The game menu's Options button, then the Game tab (mode 2), row 5.
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 5
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Graphic.ShowUnitsBehind == 0
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.show_units_behind == 0
+capture shine_off

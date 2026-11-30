@@ -1,0 +1,68 @@
+# menu_click_latency (menus-r40, J6): the main menu's own buttons are clicked in series and the
+# worst event and frame time of the menu screens are asserted under the budget. The screens are
+# built and rendered ahead on a worker thread while the menu is up, so a click does not block the
+# window thread. `menu.max_frame_ms` / `menu.max_event_ms` only count once the boot warm-up is
+# over (the shell's `WARM_DONE`), so the warm-up frames are excluded; the click that starts the
+# credits movie is the movie's, not the menu's, and is not clicked here.
+#
+# The deeper screens' own firsts (the pre-game screen's load list, which parses the saves) are
+# covered by `pregame_r40`; their residual cost is in `docs/spec/PERF-01.md`.
+set covers ui
+set window 1280 720
+set intro off
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+# Let the worker finish the boot warm-up (the menu is interactive meanwhile).
+wait 4s
+wait 5f
+
+# Campaign: the pre-game screen (round 41's layout, UI-01-90), and its Back nav button back.
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+wait 5f
+click button Back
+wait_until phase == MainMenu within 15s
+wait 5f
+
+# Free game: the creation screen (its hero step, UI-01-66), and Back.
+click button FreeGame
+# r60: the free game starts on the pre-load screen (free-game mode): New Character opens the creator.
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+wait 5f
+click button Back
+wait_until phase == PreGame within 15s
+wait 5f
+click button Back
+wait_until phase == MainMenu within 15s
+wait 5f
+
+# Options, and Escape back.
+click button Options
+wait_until phase == Options within 15s
+wait 5f
+key escape
+wait_until phase == MainMenu within 15s
+wait 5f
+
+# The fourth slot is Custom Campaigns (MOD-02-16, ours: the slot the engine gives Multiplayer; the
+# LAN lobby is the free-game screen's multiplayer mode). Its list opens over the menu and its Back
+# closes it.
+click button CustomCampaigns
+wait 5f
+click button Back
+wait 5f
+
+wait 5f
+# The structural check: no menu screen was built on the window thread (the warmer and the
+# deferred switch own that work).
+expect menu.window_builds == 0
+# And the wall-clock budget. The suite runs several scenarios at once, so the bound here is
+# generous; PERF-01 records the quiet-machine numbers (every menu event and frame under 10 ms).
+expect menu.max_frame_ms < 100
+expect menu.max_event_ms < 100
+# The measured worsts, in the run's log (`perf-r48`).
+print menu.max_frame_ms
+print menu.max_event_ms

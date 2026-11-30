@@ -1,0 +1,102 @@
+# portrait_r25_review: the owner's review of the two round-25 UI items of `portrait_r25` (the
+# golden scenario, which keeps its fixed 1280x720 window and its short checks): borderless at the
+# monitor's resolution, each state held 20 s or more, then the window is yours (`handover`).
+# Run it with `--realtime`, so the holds are seconds:
+#   openforce-review25.exe run --scenario portrait_r25_review --realtime --no-audio
+#
+# States:
+#   1. Alt+Numpad 0 armed the quick bar's tenth cell (UIG-20): the hostile spell holds the cast
+#      cursor.
+#   2. Ctrl+Alt+2 armed hero 1's second cell: that hero is the caster.
+#   3. Shift+Alt+Numpad 1 armed hero 5's first cell.
+#   4. The detail portrait of the idle hero (UIG-18).
+#   5. The hero fighting: the portrait plays the figure's own attack movie, the camera does not
+#      follow the pose. In slow motion (speed 0.25) so the weak monster lasts the hold.
+#   6. The fight over: the portrait is back in the idle.
+set covers ui,input
+set window 1280 720
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+setup select_hero
+speed 1
+wait 1s
+setup peace
+
+# State 1: the avatar column's tenth row.
+setup memorise 19 1 19 1 19 1 19 1 19 14
+setup mana 4000
+wait 10f
+keydown alt
+key numpad0
+keyup alt
+wait 3f
+expect armed_spell == 14
+capture hotkey_row10
+wait 20s
+key escape
+
+# States 2 and 3: the hero columns.
+setup hero_at 193 299
+setup spawn 1402 196 303 1 1
+let h5 = nearest ally
+setup party 4 figure $h5 14 19
+setup spawn 1402 190 300 1 1
+let h1 = nearest ally
+setup party 0 figure $h1 19 14
+setup select_hero
+wait 10f
+keydown ctrl
+keydown alt
+key 2
+keyup alt
+keyup ctrl
+wait 3f
+expect armed_spell == 14
+capture hotkey_hero1
+wait 20s
+key escape
+keydown shift
+keydown alt
+key numpad1
+keyup alt
+keyup shift
+wait 3f
+expect armed_spell == 14
+capture hotkey_hero5
+wait 20s
+key escape
+
+# State 4: the idle portrait.
+setup spawn 1202 200 300 0 1
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 20f
+expect ui.portrait.clip != Attack
+capture portrait_idle
+wait 20s
+
+# State 5: the fight, in slow motion.
+speed 0.25
+rclick figure $m
+wait_until ui.portrait.clip == Attack within 30s
+capture portrait_attack
+wait 20s
+print ui.portrait
+print figure.$m.life
+capture portrait_attack_late
+
+# State 6: back to the idle.
+speed 1
+setup one_hit figure $m
+wait_until figure.$m.dead == true within 90s
+wait_until ui.portrait.clip != Attack within 20s
+capture portrait_idle_after
+wait 20s
+handover

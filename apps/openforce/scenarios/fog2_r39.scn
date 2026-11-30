@@ -1,0 +1,108 @@
+# fog2_r39: the live review of the fog of war (I1, fog2-r39). Run realtime through
+# preview-fog2-r39.bat: borderless, each state held 20 s or more. `preview-fog2-r39.bat original`
+# shows the original's look (the picture multiplied by the lit level: black unexplored, a
+# quarter of the light where explored, the three-cell rim between).
+#
+#   1. The start, zoomed out: the hero's sight and its soft rim; beyond it a dark mist drifting
+#      in two sheets that slide against each other as the camera moves. An enemy hut 26 cells
+#      south and a goblin 22 cells east are cloaked, and so are the trees on unexplored ground.
+#   2. The camera pans south over the fog edge (slowly): the hut is not there.
+#   3. The hero walks south: the mist parts smoothly, the hut and the trees come into the light.
+#   4. The hero goes back north: the ground behind keeps its light (the original keeps a seen
+#      cell lit for 150 periods of 6 s, 0x00897B48), so the hut stays drawn; then 16 minutes of
+#      game time pass quickly and the light fades to the explored look (grey, darkened, a thin
+#      mist): the trees stay, the hut is cloaked again (0x00891E10).
+#   5. The third-person camera: the fog fades out and nothing is cloaked (the original switches
+#      the fog off in the third-person, cutscene and dialog cameras, 0x007A5B80).
+#   6. Back to the strategic camera: the fog fades back in.
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+setup hero_at 190 297
+setup building 4 190 271 complete for 2
+setup spawn 161 212 297 0
+key space
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+
+# 1. The start.
+wait 22s
+
+# 2. Over the edge to the south.
+pan_to cell 190 284
+wait 6s
+pan_to cell 190 276
+wait 20s
+
+# 3. Walk south: the hut comes into the light.
+pan_to cell 190 282
+wait 1s
+rclick cell 190 287
+wait 8s
+pan_to cell 190 280
+wait 20s
+
+# 4. Back north: the hut's ground is explored, the hut is cloaked again.
+setup hero_at 190 300
+wait 2s
+pan_to cell 190 282
+wait 12s
+speed 50
+wait_until fog.hidden_buildings >= 11 within 1300s
+speed 1
+wait 20s
+
+# 5. The third-person camera: no fog.
+key space
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 22s
+expect camera.third_person == true
+expect fog.drawn == false
+
+# 6. Back to the strategic camera: the fog fades in.
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 20s
+expect fog.drawn == true

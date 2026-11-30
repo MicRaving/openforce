@@ -1,0 +1,24 @@
+# portable_characters: the characters of a portable copy (portable-r50). A copy with a `saves`
+# folder beside its exe keeps its saved characters in `<exe>\saves\char`; the Shadow of the
+# Phoenix pre-game import panel lists them, so a copy carries its avatars with it.
+#
+# Run from a copied exe whose `saves\char` holds a character save (`Grargan~PORTABLECHAR.sav` in
+# the lane's proof copy): the panel's rows name it. Proof capture:
+# target\portable-r50\proof\run\portable_characters\01_portable_import_list.png. No `capture`
+# step: the import list is built from the machine's own save folders, so this is a proof run, not
+# a golden.
+set covers ui
+set window 1280 720
+set intro off
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 20s
+wait 20f
+click button ImportCharacter
+wait_until pregame.import == true within 10s
+wait 20f
+click button Back
+wait 20f
+expect pregame.import == false

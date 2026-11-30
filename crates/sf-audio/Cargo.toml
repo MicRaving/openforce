@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[features]
+# The playback front's device layer. On by default so the game and `sfkit` can actually
+# make a sound; `--no-default-features` gives a headless decode/capture-only build with no
+# platform audio library linked at all (`AGENTS.md`, rule "Layering": the device is a leaf).
+default = ["device"]
+device = ["dep:cpal"]
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+sf-io = { path = "../sf-io" }
+# WAV (RIFF/PCM) and MP3 decode for the corpus census and the playback front. `symphonia` is the
+# owner's pick (decision D7); the miniz/ogg etc. backends stay off until a corpus file needs them.
+# `aac` is D22's audio half: it enables the ADTS reader and the AAC-LC decoder, so the engine
+# plays the cutscene audio from the ADTS stream `video.extract` writes with no new crate.
+# `ogg` + `vorbis` (e-import2, M-E3): the Ogg Vorbis reader and decoder, so an `.ogg` in the
+# editor's import is checked by decoding it, and the playback front reads it. Opus has its own
+# decoder (`opus.rs`); symphonia's Ogg reader does not read Opus.
+symphonia = { version = "0.5", default-features = false, features = ["wav", "mp3", "pcm", "aac", "flac", "ogg", "vorbis", "adpcm"] }
+# Ogg Opus (audio-r48, MODERNISATION 3.2; the owner approved libopus): `opus` binds libopus
+# (built from source with cmake), `ogg` is the packet-level container reader/writer. Symphonia
+# has no Opus decoder, so both the converted-file decode and the encode live in `src/opus.rs`.
+opus = "0.3"
+ogg = "0.9"
+# The device layer, one crate, per D7 (`docs/DECISIONS.md`). `cpal` is the lowest-level of the
+# three candidates: it hands us the device's own output buffer and does no mixing, resampling or
+# gain of its own, which is what makes "the decoded samples reach the device" an assertable
+# statement. `rodio` and `kira` both build on it and add the mixing/effects layer D19 does not ask
+# for; picking either would put a mixer between the decode and the device. Optional (feature
+# `device`) so a headless build links no platform audio library.
+cpal = { version = "0.15", optional = true }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

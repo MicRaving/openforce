@@ -1,0 +1,70 @@
+# sea_border: the map's edge against the open sea (RENDER-01-13, M-A L8). The void ground (raw
+# height 0, the tile-0 ground around the island) is the sea's floor and is drawn deep under the
+# water (`terrain::VOID_DRAWN_DEPTH`): the coast drops away under the opaque sea, the water reads
+# deep right up to the map border, and no flat, stretched shelf ends in a line there. The camera is
+# pinned over the open water at the south-east border, looking in along the coast.
+#
+# The map's own cells are the whole terrain mesh (geo-r27: no ring of extra cells outside the
+# border - round 26's "apron" drew a raised wall of stretched ground around every void-edged map).
+# The border at cell 512 is only where the height field ends: the sea plane covers it, so the
+# water runs from inside the map out to the horizon with no line or step at the edge, and the
+# only edge in the frame is the coast's own cliff.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup peace
+key space
+wait 1s
+# From the open sea toward the south-east coast (cell 470, 375).
+view 688,25,608,658,6,525
+clock 12
+wait 1s
+capture coast_from_sea
+# Along the border: the map's edge at cell 512 on the right, the island to the left.
+view 700,18,700,600,2,600
+wait 1s
+capture border_along
+
+# The map/sea seam (RENDER-01-26): the border at cell 512 from both sides. The water's depth fade
+# and the sea's reach must leave no cliff line, colour step or stretched texture at the edge.
+view 760,22,500,600,4,500
+clock 12
+wait 2s
+capture seam_from_outside
+# From the map's own water inside the border (cell 505, 385) along the coast: the water laps the
+# cliff's foot directly and runs flat into the open sea, with no ring or shelf of raised ground.
+view 707,16,540,690,0,470
+clock 12
+wait 2s
+capture seam_from_inside
+view 716,60,500,716,0,500
+clock 12
+wait 2s
+capture seam_top_down
+# Low over the border itself (cell 512 runs across the middle): the map's edge must not read as a
+# wall of its own - the sea is one surface from the coast to the horizon.
+view 700,20,470,716,0,540
+clock 12
+wait 2s
+capture seam_at_the_border
+# The waterline, right down at the cliff's foot (geo-r27's reproduction, the harsh one): the water
+# must end under the bank - no band of surface above the waterline, and the shore must not read as
+# a chain of triangles.
+view 705,8,470,700,0,510
+clock 12
+wait 2s
+capture shoreline_harsh
+# The same coast from far out: from here the waterline is a line, so any white band at the foot of
+# the cliff shows as a bright hem along the whole coast.
+view 800,35,700,660,4,560
+clock 12
+wait 2s
+capture coast_from_afar

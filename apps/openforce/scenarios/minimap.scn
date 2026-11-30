@@ -1,0 +1,54 @@
+# minimap: the explored ground is drawn as the terrain, the camera's view is a trapezoid that turns
+# with it and follows a pan, figures and buildings are dots in the colour of their side (UI-01-33,
+# UI-01-47, FOG-01). Compare 01_start with the owner's screenshot of the original
+# (Screenshots/start_original.png, bottom-right box).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+key space
+wait 1s
+print minimap
+# The start: only what the hero sees is lit; the avatar is a dot, the view mark a trapezoid
+# wide at the top (north) over it.
+expect minimap.dots.avatar == 1
+expect minimap.mark.size >= 0.05
+capture start
+
+# A scripted reveal: cells explored but not in sight are dim, the terrain colours show.
+setup reveal 70
+wait 1s
+print minimap
+expect minimap.explored > 1000
+# The owner's round-35 finding: an explored cell keeps its dots (before, an indicator vanished as
+# soon as its cell fell from seen-now to explored). The reveal lights the ground around the
+# monument, where the script's figures stand.
+expect minimap.dots.units >= 1
+capture explored
+
+# The whole map: the terrain as the overview shows it. Every figure is on an explored cell now,
+# so every dot shows (UI-01-47).
+setup reveal all
+wait 1s
+print minimap
+expect minimap.dots.units >= 50
+capture all_explored
+
+# The camera turns: the mark turns with it (north stays up on the map).
+hold e 1.2s
+wait 500ms
+print minimap
+capture turned
+
+# A pan moves the mark.
+hold left 0.8s
+wait 500ms
+print minimap
+capture panned

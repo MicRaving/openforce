@@ -1,0 +1,100 @@
+# rts_basic: walk to the human monument, claim it, make a worker, select it, choose a building
+# plan, place the building and wait for it to be built. Every step is a click or a key.
+set covers rts,ui,smoke
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# A fixture stands the hero beside the monument (the long walk across Greyfell is checked by
+# rts_claim_walk).
+setup hero_at 190 297
+key space
+wait 1s
+
+# Scroll to Greyfell's human monument (194, 293) and send the hero there with a right click:
+# a right click on a free monument claims it.
+pan_to cell 194 293
+capture monument_in_view
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+capture claimed
+
+# A left click on the monument selects it and opens its panel; the worker button queues a worker.
+click monument
+expect rts.monument != null
+capture monument_panel
+click rts QueueWorker
+wait 1s
+# The queue's worker row shows the race's worker bust, not a rendered figure (0x00A4E720).
+expect rts.queue_cues >= 1
+capture queue_worker_bust
+wait_until rts.workers >= 1 within 240s
+capture worker_made
+# The human worker's quick-access button is slot 5 (the row fills from the right): one live
+# worker, none selected yet (UI-01-52's two counters). It still walks out of the monument on
+# the `rts.workers >= 1` frame, and the available label counts only the idle job (0x00966B7E),
+# so `available` is checked once it stands (after the settle below).
+expect ui.worker_slots.0.slot == 5
+expect ui.worker_slots.0.selected == 0
+capture worker_idle
+
+# Select the worker by clicking it; the panel then offers the building plans.
+wait 4s
+expect ui.worker_slots.0.available == 1
+let w = nearest worker
+# The race quick-access button under the top bar selects the next available worker (owner's
+# seventh playtest; human workers sit in the rightmost slot, group_slot(5)). The button now
+# shows the selected count as well.
+click group 5
+wait 1s
+expect selection.len == 1
+expect figure.$w.selected == true
+expect ui.worker_slots.0.available == 1
+expect ui.worker_slots.0.selected == 1
+capture worker_quickselect
+click figure $w
+expect figure.$w.selected == true
+expect selection.len == 1
+capture worker_selected
+print rts
+
+# The plans need goods (the hut costs 40 wood) and some need a building first: a plan whose
+# condition is not met is unclickable, and its tooltip marks the missing resource in red
+# (UI-01-06, the owner's rule).
+move rts Place(4)
+wait 20f
+expect rts.commands.0.enabled == false
+expect tip.alerts.len >= 1
+capture plan_disabled
+
+# The worker cuts trees first. A right click on a tree sends the selected worker to gather.
+rclick resource tree
+# The pointer is over a tree with the worker still selected: v1.66 names no gather cursor, so
+# the select tool's pointer stays (INPUT-01-24; the click pointer while the button is down).
+expect ui.cursor == ui_cursor_pointer_default
+speed 20
+wait_until rts.stock.wood >= 40 within 400s
+speed 6
+capture wood
+click rts Place(4)
+expect rts.placing == 4
+capture plan_chosen
+
+# Click a free spot: the building is placed and the worker builds it.
+click site 4
+wait 1s
+capture placed
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 1
+wait_until rts.complete.4 >= 1 within 400s
+capture built
+
+# A building is drawn once: a doubled draw depth-fights itself and flickers.
+expect scene.duplicate_buildings == 0

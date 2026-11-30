@@ -1,0 +1,24 @@
+# windows_r65_spellicons (windows-r65 item 3): spell pictures in the spell book are drawn whole.
+# A spell item (chunk 2003 ItemType1 5) has one layer, a ui_spell_* square in display mode 0,
+# which the slot filler 0x00979560 gives no mask and no colour key; the fire spells' dark borders
+# (FireBurst, Illuminate, MeltResistance, FireShield) were cut out by our edge key
+# (owner's Screenshots/spellicon_cutouts.png). Proof: the spellbook capture, crop pair.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 300
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup give 42
+setup give 106
+setup give 236
+setup give 1444
+click hud Inventory
+wait 10f
+click charwin page spellbook
+wait 1s
+capture spellbook

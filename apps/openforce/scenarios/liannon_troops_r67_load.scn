@@ -1,0 +1,28 @@
+# liannon_troops_r67_load: the owner's chain - a Greyfell save is LOADED, then the player travels to
+# Liannon. Liannon's init must register all its scripted machines (71), not part of them: with
+# the troops' machines missing Celen's five troops never spawn (r67 script-r67).
+set covers campaign,save
+set window 1280 720
+set speed 6
+set timeout 900
+set save_fixture target/script-r67/owner_greyfell
+
+wait_until phase == MainMenu within 90s
+load Aaargh~000_Greyfell
+wait_until phase == InGame within 600s
+wait 3s
+print map.platform
+print script.machines
+expect map.platform == 63
+setup peace
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 1
+print script.machines
+expect script.machines >= 70

@@ -1,0 +1,57 @@
+set covers render
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup peace
+weather clear
+setup reveal all
+
+setup hero_at 190 280
+setup building 75 196 296 complete
+wait 2s
+key space
+hour 10
+wait 3s
+view 262.0,32.0,386.0,260.0,27.0,401.0
+wait 3s
+capture idle
+setup work 75
+wait 8s
+capture working
+setup building_damage 75 50
+wait 8s
+capture b0
+wait 0.1s
+capture b1
+wait 0.1s
+capture b2
+wait 0.1s
+capture b3
+wait 0.1s
+capture b4
+wait 0.1s
+capture b5
+wait 0.1s
+capture b6
+wait 0.1s
+capture b7
+wait 0.1s
+capture b8
+wait 0.1s
+capture b9
+wait 0.1s
+capture b10
+wait 0.1s
+capture b11
+hour 22
+wait 3s
+pan_to cell 189 286
+wait 4s
+capture night_camp

@@ -1,0 +1,50 @@
+# water_live_r45: the live review of the round-45 water (RENDER-01-23): the distant ocean must be calm
+# at a still camera, the reflection must hold at the frame's edges. Borderless fullscreen, the
+# water's clock running in real time, each view held 25 s. RPG-like = eye height over the water
+# looking at the horizon / along the shore; RTS = the surveillance height.
+set covers render
+set windowmode borderless
+set daylight on
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup reveal all
+key space
+wait 1s
+
+# 1. RPG eye height, the open sea to the horizon (the owner's distant-ocean finding).
+view 700,4.5,608,780,3.6,690
+wait 25s
+capture live_rpg_far_ocean
+
+# 2. RTS height, the open sea.
+view 700,45,608,780,3,700
+wait 25s
+capture live_rts_far_ocean
+
+# 3. RPG eye height along the shore: the cliff and its reflection reach the frame's edges.
+view 700,4.5,608,640,6,545
+wait 25s
+capture live_rpg_shore_left
+view 700,4.5,608,690,5,540
+wait 25s
+capture live_rpg_shore_right
+
+# 4. RTS height over the same shore.
+view 700,45,608,658,6,525
+wait 25s
+capture live_rts_shore
+
+# 5. The largest lake, RPG eye height: a lake keeps the mirror at every distance.
+view 460.6,28.6,352.0,461.0,27.0,306.0
+wait 25s
+capture live_rpg_lake
+wait 5s

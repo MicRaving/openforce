@@ -1,0 +1,79 @@
+# world3_r40: the round-40 world findings, pinned stills (fixed window, fixed clock).
+# J1  the wind moves the whole tree: the golden grove pair and a trunk-height pair, a breeze
+#     from the south-west, 1.7 s of the plant clock apart (RENDER-04 section 10). The dev menu's
+#     fog switch is off, so the trees stand revealed in full daylight.
+# J8  the ground under the trees: the lake bank's firs and the dead tree on open ground, once
+#     wide and once low and close (RENDER-05-B4: the engine's own soft point-shadow blob).
+# J12 the fogged south coast from above, the fog of war back on: unexplored land fogged, the
+#     sea clear everywhere, no edge along the shore or the map border (FOG-01).
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+wait 6s
+weather clear
+print bindstone
+
+# The developer menu's fog switch off (J2): everything drawn, no veil, the day's own light.
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+
+# J1 — the grove pair (the whole tree) and the trunk pair (the lower half).
+wind 45 8 0.4
+wait 14s
+view 303.8,26.5,382.0,306.6,32.0,359.8
+clock 30
+wait 2f
+capture j1_grove_a
+clock 31.7
+wait 2f
+capture j1_grove_b
+view 304.6,27.6,376.0,306.6,28.4,360.0
+clock 30
+wait 2f
+capture j1_trunk_a
+clock 31.7
+wait 2f
+capture j1_trunk_b
+
+# J8 — the ground under the trees on the lake bank.
+view 448.0,32.0,364.0,483.0,27.6,362.0
+clock 60
+wait 2f
+capture j8_bank
+view 452.0,28.0,368.0,470.0,26.5,362.0
+clock 60
+wait 2f
+capture j8_dead_ground
+
+# J12 — the fog switch back on (the hero's own sight the only reveal), then the south coast
+# from high above: the land fogged, the sea clear.
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 4s
+view 266.0,120.0,540.0,266.0,4.0,700.0
+clock 60
+wait 2f
+capture j12_coast
+wait 2s

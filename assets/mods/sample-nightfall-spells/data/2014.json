@@ -1,0 +1,20 @@
+{
+  "row_sets": [
+    {
+      "key": 9008,
+      "rows": [
+        { "fields": { "Count": 1, "SpellID": 9005 } },
+        { "fields": { "Count": 2, "SpellID": 0 } },
+        { "fields": { "Count": 3, "SpellID": 0 } }
+      ]
+    },
+    {
+      "key": 9009,
+      "rows": [
+        { "fields": { "Count": 1, "SpellID": 9006 } },
+        { "fields": { "Count": 2, "SpellID": 0 } },
+        { "fields": { "Count": 3, "SpellID": 0 } }
+      ]
+    }
+  ]
+}

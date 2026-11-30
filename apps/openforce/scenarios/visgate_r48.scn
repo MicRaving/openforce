@@ -1,0 +1,53 @@
+# visgate_r48 (lane vis-gate-r48): Greyfell's Liannon town gate (461,320, angle 135) close up -
+# the door leaves of the portal effect (GateLargeClose at load, GateLargeOpen on the flag) seen
+# from the town side, the field side and the wall's side: shut, opening, open.
+set covers render
+set window 1280 720
+set hdmodels on
+set hdtextures on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+setup follow on
+weather clear
+clock 30
+wait 20t
+setup reveal all
+setup hero_at 455 330
+
+# The owner's framing (gatebroken.png), then close: town side, field side, along the wall.
+view 614,100,404,645,55,448
+wait 60t
+capture s1_shut_owner
+view 624,66,427,645,52,448
+wait 10t
+capture s2_shut_town
+view 667,66,469,645,52,448
+wait 10t
+capture s3_shut_field
+view 624,64,469,645,52,448
+wait 10t
+capture s4_shut_side
+print script_fx
+view 624,66,427,645,52,448
+wait 5t
+setup flag GreyfellLiannonGateOpen on
+wait 12t
+capture s5_opening_town
+wait 18t
+capture s6_opening2_town
+wait 40t
+capture s7_open_town
+view 667,66,469,645,52,448
+wait 10t
+capture s8_open_field
+view 614,100,404,645,55,448
+wait 10t
+capture s9_open_owner
+print script_fx

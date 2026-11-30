@@ -1,0 +1,20 @@
+# gate_top_r61: the tutorial's stone gate (SteinTorGross 2141 at 157,426) from above - the
+# top faces the owner reports untextured (item 35, world-r61).
+set covers render
+set window 1280 720
+set tutorial on
+set autostart on
+set speed 6
+set timeout 1200s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+wait 2s
+setup reveal all
+setup hero_at 157 440
+view 219.8,130,596.4,219.8,58,596.4
+wait 2s
+capture 01_gate1_topdown_closed
+setup flag OpenDoor3276 on
+wait 6s
+capture 02_gate1_topdown_open

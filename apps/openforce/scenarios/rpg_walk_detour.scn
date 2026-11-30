@@ -1,0 +1,51 @@
+# rpg_walk_detour: the close-up walk slides round a block wider than the slight steer clears
+# (r68 camera-r68, CAM-01-14 "Round 68"). A seven-cell row of blocked ground (`setup block`, the way
+# a fence run or a building footprint blocks) stands across the walk's line. On the base the walk
+# stands at it (hero.cell.1 stays 197): the hero never passes y 195;
+# now it slides to the edge and goes on. The step check stays the authority (on_blocked false).
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+# The long open road north of Greyfell (rpg_walk_steady's spot), facing north (-y).
+setup hero_at 297 202
+setup vip
+setup block 298 196 304 196
+key space
+wait 1s
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+expect camera.third_person == true
+speed 1
+keydown w
+# The walk meets the block and slides along it.
+wait_until hero.cell.1 <= 197 within 60s
+print hero
+expect hero.on_blocked == false
+# It gets past the block's row while W is held.
+wait_until hero.cell.1 <= 194 within 90s
+print hero
+expect hero.on_blocked == false
+expect hero.cell.1 <= 194
+capture detour_past
+keyup w
+wait 1s
+expect hero.on_blocked == false
+
+
+
+
+

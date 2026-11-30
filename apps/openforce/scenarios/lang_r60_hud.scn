@@ -1,0 +1,76 @@
+set covers ui
+# lang_r60_hud (lang-r60 part 2, LANG-01): the HUD captions, the spell tips and the in-game
+# options window's own labels follow the text language at once. English first (the HUD's Menu
+# caption, a spell tip, the in-game menu page), then German through the real options dialog, then
+# the same three again - without a map load in between.
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 700
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect spells.len >= 1
+
+move hud Command(0)
+wait 20f
+capture 01_english_spell_tip
+move hud Monument
+wait 20f
+capture 02_english_monument_hint
+key escape
+wait 5f
+expect options.open == true
+capture 03_english_menu_page
+
+# German: Game page, Text language row, German.
+click options menu 0
+wait 3f
+click options mode 0
+wait 3f
+capture 04_english_game_page
+click options row 0
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Language.Text == 0
+click options accept
+wait 5f
+expect options.open == false
+expect settings_file.Language.Text == 0
+
+move hud Command(0)
+wait 20f
+capture 05_german_spell_tip
+move hud Monument
+wait 20f
+capture 06_german_monument_hint
+key escape
+wait 5f
+expect options.open == true
+capture 07_german_menu_page
+click options menu 0
+wait 3f
+click options mode 0
+wait 3f
+capture 08_german_game_page
+
+# Russian in the same run: the HUD and the spell tip draw with the Russian font sheets.
+click options row 0
+wait 3f
+click options entry 5
+wait 3f
+expect options.value.Language.Text == 5
+click options accept
+wait 5f
+expect options.open == false
+move hud Command(0)
+wait 20f
+capture 09_russian_spell_tip
+key escape
+wait 5f
+capture 10_russian_menu_page

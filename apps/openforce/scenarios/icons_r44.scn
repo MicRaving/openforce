@@ -1,0 +1,91 @@
+# icons_r44: the owner's icon findings of round 44, shown at 1920x1080 for close inspection: the bottom
+# spell bar's icons, the worker and control-group buttons' cutout, the spell icons on the spellbook's
+# scrolls and the merchant window (icons, sell filter, no left bar). UI-01-90.
+set covers ui
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+setup select_hero
+wait 10f
+capture bar_start
+
+# The spellbook: two scrolls in the bag, one learned (the book's cells and the bag's scrolls).
+setup scroll 191
+setup scroll 3983
+click hud Inventory
+wait 10f
+click charwin page spellbook
+wait 10f
+capture book_scrolls
+drag charwin bag 0 to charwin book 1
+wait 10f
+drag charwin bag 0 to charwin book 2
+wait 10f
+capture book_learned
+key i
+wait 10f
+
+# The spell bar with a second spell on it.
+drag charwin book 2 to charwin memory 5
+wait 10f
+capture bar_spells
+
+# A worker, and the control group the hero and the worker form.
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+pan_to figure $w
+click figure $w
+wait 10f
+keydown ctrl
+key 1
+keyup ctrl
+wait 10f
+capture worker_group
+setup select_hero
+wait 10f
+keydown ctrl
+key 2
+keyup ctrl
+wait 10f
+capture groups_two
+
+# The merchant: money, a quest item and learned spells in the bag.
+let m = nearest merchant
+setup hero_beside figure $m at 5
+setup copper 2000000
+setup give 4410 1
+setup give 625 1
+setup give 2545 1
+key space
+wait 1s
+rclick figure $m
+wait_until trade.open == true within 20s
+wait 10f
+capture merchant_equipment
+click trade tab sell 1
+wait 10f
+capture merchant_sell_magic
+click trade tab buy 1
+wait 10f
+capture merchant_buy_magic
+click trade tab sell 4
+wait 10f
+capture merchant_sell_quest

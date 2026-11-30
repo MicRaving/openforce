@@ -1,0 +1,24 @@
+# framerate_rts (framerate-r45): the same crowd as framerate_rpg under the RTS camera (zoom step
+# 3, near top-down), so the two cameras of the owner's finding are the same scene. A rig:
+#   OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1 openforce run --scenario tools/perf/framerate_rts.scn --no-audio
+set window 1920 1080
+set autostart on
+set speed 1
+set timeout 3600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+setup vip
+setup hero_at 190 293
+setup spawn 497 187 290 0 24
+setup spawn 638 193 296 0 24
+setup select_hero
+key space
+# Zoom out to the steepest standard step (2 -> 3).
+wheel -2
+wait 5f
+# The measuring window: 600 frames at one tick per frame (60 s of sim time).
+wait 60s
+capture rts_view

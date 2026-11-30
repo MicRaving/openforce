@@ -1,0 +1,21 @@
+# perf_256_measure (simcore-r46, PERF-02): perf_256's 256-caster fight at a fixed number of
+# one-tick frames (see framerate_rpg_measure.scn). A rig, run by path.
+set window 1920 1080
+set autostart on
+set speed 1
+set timeout 5400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+# The human monument of Greyfell stands at (194, 293); the casters ring it, 128 a side.
+setup spawn 497 188 293 0 128
+setup spawn 638 200 293 0 128
+setup hero_at 188 293
+setup select_hero
+key space
+wheel -4
+# The measuring window: 900 one-tick frames.
+wait 900f
+capture battle

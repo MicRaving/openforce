@@ -1,0 +1,58 @@
+# loot_empty_r47: a corpse with no loot left is no object in the window: it is not picked, not
+# hovered (no hover ring, no hover name) and a right click on it runs or does nothing. Round 47,
+# owner finding (small-r47 item 3). The kill is that of fight_loot, on the open lawn by the
+# monument: a Cutpurse (unit 1082, fight_loot's usual quarry) is spawned there, because the map's
+# own stands behind a rise, where no frame showed the body the pointer was on.
+set covers sim,ui,smoke
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+expect monsters_alive > 0
+setup hero_at 186 303
+setup spawn 1082 184 303 0 1
+let m = nearest hostile
+setup hero_beside figure $m
+setup one_hit figure $m
+key space
+wait 1s
+rclick figure $m
+wait_until figure.$m.dead == true within 90s
+wait_until figure.$m.has_loot == true within 10s
+# The control for the empty case below: with its loot still on it, the pointer on the middle of
+# the corpse's drawn body (the hero stepped back) hovers it.
+setup hero_beside figure $m at 6
+wait 10f
+move body figure $m
+wait 10f
+expect hovered == @pickmap.$m.slot
+print pickmap.$m
+rclick figure $m
+wait_until ui.loot == true within 30s
+click loot all
+wait 1s
+click loot close
+wait 1s
+expect ui.loot == false
+expect figure.$m.has_loot == false
+
+# The looted-out corpse: the pointer over it shows no hover. The avatar that took the loot stands beside the corpse and overlaps it on the screen; it steps back first, so the pointer is over the corpse alone.
+setup hero_beside figure $m at 6
+wait 10f
+# The same spot of the same body: the emptied corpse is no object, so no figure target can aim
+# at it (`body`: the drawn body's middle, the pick not asked).
+move body figure $m
+wait 10f
+print pickmap.$m
+expect hovered == null
+capture empty_corpse_hover

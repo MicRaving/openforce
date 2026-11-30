@@ -1,0 +1,62 @@
+# hud_r67_race_pictures: a worker's race art follows the figure race numbering (RACE-01: 1 human,
+# 2 dwarf, 3 elf, 4 troll, 5 orc, 6 dark elf). The engine names the art from its table human,
+# dwarf, elf, orc, troll, dark elf (0x00D83908) through the race table 0x00C06A88 (0x009E6A40,
+# 0x009E5380), so a dwarf worker shows `ui_btn_unit_dwarf_worker` and an orc `..._orc_worker`;
+# the top bar's race buttons sit right to left in that table's order (orc in slot 2, troll in 1).
+# Base e39b0266: group 1 reads ui_btn_unit_elf_worker.msb (race 2), group 2
+# ui_btn_unit_troll_worker.msb (race 5), and the orc's top-bar slot is 1.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 700
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+click rts QueueWorker
+wait_until rts.workers >= 2 within 240s
+wait 4s
+
+# A dwarf worker (figure race 2) stored as control group 1: the group button shows its worker
+# picture (0x009E6A40).
+let a = nearest worker
+setup race figure $a 2
+wait 10f
+pan_to figure $a
+wait 10f
+click figure $a
+expect selection.len == 1
+keydown ctrl
+key 1
+keyup ctrl
+wait 10f
+print ui.group_pictures
+expect ui.group_pictures.0 == ui_btn_unit_dwarf_worker.msb
+capture race_dwarf
+
+# The same worker as an orc (race 5), stored as group 2; the top bar's orc button is slot 2.
+setup race figure $a 5
+wait 10f
+click figure $a
+keydown ctrl
+key 2
+keyup ctrl
+wait 10f
+print ui.group_pictures
+print ui.worker_slots
+expect ui.group_pictures.1 == ui_btn_unit_orc_worker.msb
+expect ui.worker_slots.0.race == 5
+expect ui.worker_slots.0.slot == 2
+capture race_orc

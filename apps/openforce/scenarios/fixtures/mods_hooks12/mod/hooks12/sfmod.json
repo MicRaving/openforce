@@ -1,0 +1,12 @@
+{
+  "id": "hooks12",
+  "name": "Mod hooks (sample)",
+  "version": "0.1.0",
+  "author": "OpenForce sample",
+  "licence": "GPL-3.0-or-later",
+  "description": "A sample mod script: the manifest's scripts run at the platform load.",
+  "kind": "mod",
+  "scripts": [
+    { "script": "script/mod/hooks12.lua", "platform": "*" }
+  ]
+}

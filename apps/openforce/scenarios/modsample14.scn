@@ -1,0 +1,143 @@
+# modsample14: the sample mod (assets/mods/sample-nightfall-spells) in the real game.
+# - the mod set holds it, so its sfmod.json "scripts" entry ran at the platform load and its
+#   data rows and SFSF building JSON were folded into the world's GameData.cff;
+# - Sweeping Strikes (line 243, spell 9001): cast on the hero, then a melee blow on one of three
+#   goblins standing in one block cleaves the other two (the nine-cell scan of the blow's target);
+# - Mass Recall (line 245, spell 9003): Greyfell's human monument is claimed, three of the
+#   player's warriors stand beside it, the hero moves away and casts the spell on itself - the
+#   warriors are put on free cells by the hero (Monuments.Owned + IsWarrior + Teleport).
+# The headless assertions live in apps/openforce/tests/sample_nightfall.rs; here the lead judges
+# the pictures (the goblins before and right after the blow; the warriors at the monument, then
+# beside the hero).
+# env OPENFORCE_MODS_ROOT=fixtures/mods_sample14
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect tuning.mods.0 == "sample-nightfall-spells"
+capture loaded
+
+# Sweeping Strikes first, on the open lawn by the monument and before the wolves are summoned: the
+# hero is levelled and given a one-handed blade of 10-14 damage (item 321), so the blow is about
+# 22-31 at level 20 and the cleave takes a visible fifth off the neighbours without killing them.
+# The target is left with 1 life so it cannot fight back. The three goblins are spawned on three
+# chosen cells of the block (190,298), (191,297) and (191,298) - every pair of them inside the
+# nine cells of the others - and the order follows within the same second.
+setup hero_level 20
+setup wear 1 321
+setup spell 9001 hero
+setup hero_at 190 297
+setup stop
+wait 1s
+setup select_hero
+# The pin on the hero's own cell, set before the order: the default campaign view is the closest
+# standard one, so the hero and the three goblins are the subject without a zoom step.
+pan_to hero
+wait 1s
+pan_to cell 190 297
+wait 1s
+move px 640 700
+wait 300ms
+setup spawn 161 190 298 0 1
+setup spawn 161 191 297 0 1
+setup spawn 161 191 298 0 1
+wait 200ms
+capture goblins_before
+print near
+let m = nearest hostile
+# The order first, while the target stands: the teleport beside it takes a few ticks, in which the
+# goblins' fight with the hero killed a 1-life target before the click, and the cleave was then
+# never ordered (a corpse with no loot is no object, r47). The 1 life is set once the order is on
+# its way.
+setup hero_beside figure $m at 1
+rclick figure $m
+setup one_hit figure $m
+wait 1s
+print selection
+wait_until figure.$m.life == 0 within 30s
+# The cleave itself: the blows on the ordered goblin took life off the two others of the block (the
+# spawns' slots 14 and 15), which nobody ordered an attack on. Read at once: one of them heals
+# itself about a second and a half later.
+print figure.14.life
+print figure.15.life
+expect figure.14.life < @figure.14.life_max
+expect figure.15.life < @figure.15.life_max
+# The pin on the block's cell again, after the order: the hero, the struck goblin's corpse and the
+# two struck neighbours are one block in the middle of the frame.
+pan_to cell 190 297
+wait 500ms
+move px 640 700
+wait 300ms
+capture sweeping_strike
+print figure.$m
+print near
+
+# Claim the human monument (rts_basic's fixture), then put three of the player's warriors beside
+# it: wolves (unit 1201), army figures (kind 11, what Figure.IsWarrior asks for) whose race is of
+# the avatar's own faction, so the engine's relation does not read them as enemies.
+setup peace
+# The two goblins the blow did not kill may stand by the monument and guard the claim: clear the
+# hostiles around it first.
+setup clear cell 194 293
+setup hero_at 190 297
+# Back to the default view for the claim's cell click.
+wheel -2
+wait 500ms
+pan_to hero
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+move px 640 700
+wait 500ms
+capture monument_claimed
+setup spawn 1201 190 290 1 3
+expect companions.len >= 3
+wait 1s
+pan_to cell 190 290
+wait 1s
+move px 640 700
+wait 500ms
+capture warriors_at_monument
+print companions
+
+# The hero moves a few cells south; the warriors stay behind at the monument.
+setup hero_at 190 300
+setup stop
+wait 1s
+pan_to cell 192 296
+wait 1s
+move px 640 700
+wait 500ms
+capture warriors_far
+print hero
+print companions
+
+# Mass Recall: the warriors are near an owned race monument, so they answer and are put on free
+# cells by the caster. The camera is pinned after the cast: the closest standard zoom, then Space
+# with no enemy in view centres on the avatar, so the hero and the three wolves beside it are the
+# subject. The companions' distance to the hero in the log is the jump itself.
+setup spell 9003 hero
+wait 2s
+setup select_hero
+# The closest standard view (far setting 2 -> nearest 0).
+wheel 2
+wait 500ms
+# Space takes the strongest enemy the view shows, or centres on the avatar when nothing is in
+# view; at this zoom the goblins by the monument are out of view.
+key space
+wait 1s
+move px 640 700
+wait 500ms
+capture recalled
+print hero
+print companions
+

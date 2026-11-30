@@ -1,0 +1,19 @@
+# mirror_skip (water16, PERF-01-WATER-16): the camera looking up at the sky over Greyfell - no
+# water in the view's frustum at all, so the mirror pass has nothing to draw and is skipped. The
+# A/B rig of the pass skip: a build without the skip draws the whole mirrored scene into a target
+# no water pixel reads.
+#   OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1 OPENFORCE_NOVSYNC=1 openforce run --scenario <this> --no-audio
+set window 1920 1080
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+setup vip
+view 266.0,30.0,410.0,150.0,300.0,700.0
+wait 5f
+wait 600f
+capture sky

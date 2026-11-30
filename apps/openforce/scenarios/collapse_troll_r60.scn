@@ -1,0 +1,92 @@
+# collapse_troll_r60.scn : the large headquarters of a race (with the two buildings it needs) is
+# driven to 1 life and falls to the squad; captures every 0.5 s of each fall (DESTRUCT-01).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 2400
+
+# In the map first; the map's own intro (Rohen) begins a few seconds after InGame and owns
+# the camera until it is over: wait for it, fast-forward it, then drive.
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup select_hero
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+# ---- the squad ----
+setup spawn 750 196 291 1 6
+setup select_own
+pan_to cell 200 288
+let w = nearest ally
+
+
+
+# ---- troll large headquarters (kind 60; 58 and 59 are its requirements, felled first) ----
+setup building 58 200 288 complete for 2
+wait 10f
+setup building 59 191 279 complete for 2
+wait 10f
+setup building 60 209 276 complete for 2
+wait 10f
+wait 4s
+setup select_own
+setup building_damage 58 99
+setup select_own
+pan_to building 58
+setup order_attack 1 building 58
+wait_until rts.fallen_count >= 1 within 300s
+wait 12s
+setup building_damage 59 99
+setup select_own
+pan_to building 59
+setup order_attack 1 building 59
+wait_until rts.fallen_count >= 2 within 300s
+wait 12s
+setup building_damage 60 99
+setup select_own
+pan_to building 60
+setup order_attack 1 building 60
+speed 1
+wait_until rts.fallen_count >= 3 within 300s
+view 292,64,412,292,23.5,394
+capture troll_00
+wait 0.5s
+capture troll_01
+wait 0.5s
+capture troll_02
+wait 0.5s
+capture troll_03
+wait 0.5s
+capture troll_04
+wait 0.5s
+capture troll_05
+wait 0.5s
+capture troll_06
+wait 0.5s
+capture troll_07
+wait 0.5s
+capture troll_08
+wait 0.5s
+capture troll_09
+wait 0.5s
+capture troll_10
+wait 0.5s
+capture troll_11
+wait 0.5s
+wait 2s
+capture troll_rest
+wait 5s
+capture troll_gone
+speed 6
+wait 6s
+setup select_own
+
+print rts

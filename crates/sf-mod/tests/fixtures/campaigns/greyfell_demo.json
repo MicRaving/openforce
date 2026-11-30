@@ -1,0 +1,10 @@
+{
+    "name": "Greyfell Demo",
+    "author": "OpenForce",
+    "description": "A one-map demonstration campaign in the SFSF manifest format: it starts on the shipped Greyfell map, which the discovery resolves through the install's map tree (docs/spec/MOD-02-CUSTOM-CAMPAIGNS.md).",
+    "campaign_folder": "campaign",
+    "start_map": "000_Greyfell",
+    "avatar_type": 10,
+    "starterkit": "sk_greyfell_demo.des",
+    "intro_video": "videos\\intro"
+}

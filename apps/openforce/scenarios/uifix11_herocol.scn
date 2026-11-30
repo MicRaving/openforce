@@ -1,0 +1,77 @@
+# uifix11_herocol (lane uifix11-final, UI-INGAME-005 round 2): heroui_r39's set-up up to the quick bar with the summoned hero's column, one capture to look at the strip's hero column against the portrait frames and their ornament.
+# hero_summon's (rune 776 on the board, the hero monument of Liannon, the summon). Then: the hero's tooltip
+# names it by its record (not "Figure N"), the quick bar's hero column shows its memory and a click on
+# a cell arms the hero as caster, and the inventory window shows and dresses the SELECTED character,
+# its worn set staying equal to the figure (World::equip_character).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+# (no fixture: the avatar may be fought)
+setup rune 776
+key space
+wait 1s
+
+# The rune onto the board.
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+capture runeboard_with_hero
+click hud Inventory
+wait 10f
+
+# The avatar claims the hero monument.
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+wait 1s
+click cell 131 124
+wait 10f
+capture hero_monument_panel
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+expect heroes.summoned.0 != 0
+# The hero monument's Summoning state: the claim banners plus the materialize effect.
+expect rts.monument_banners >= 2
+expect rts.monument_clip == Summoning
+capture summoning
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+pan_to cell 131 124
+capture hero_out
+
+
+# --- Item 1: the hero's tooltip and detail view carry its record's name.
+let h = nearest runehero
+pan_to figure $h
+move figure $h
+wait 20f
+move figure $h
+wait 20f
+capture hero_tooltip
+print ui.world_tip
+expect ui.world_tip != null
+click figure $h
+wait 10f
+capture hero_selected
+
+# --- Item 3: the quick bar's hero column. The bar shows the avatar's list while the avatar is
+# selected, and the summoned hero's memory in its own column.
+setup select_hero
+wait 10f
+print heroes.quick
+capture quick_bar_hero_column

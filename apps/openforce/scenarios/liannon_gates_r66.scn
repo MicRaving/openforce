@@ -1,0 +1,48 @@
+# liannon_gates_r66: Liannon's three scripted gates start CLOSED (OnPortalEvent init:
+# ChangeObject to the type's Closed id; n3132 (66,203) PortalKeep 2013, n3164 (160,156)
+# SteinTorKlein 2142, n3766 (227,61) PortalKeep 2013) and open only on their conditions
+# (QuestGetToEloniSolved / LiannonGateOpen / quest 90 not unknown). The owner saw them all open;
+# he travels to Liannon, so this scenario also saves in Liannon and loads the save again.
+set covers render
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set speed 6
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait 3s
+setup reveal all
+wait 5s
+
+expect object.66.203.kind == 2013
+expect object.160.156.kind == 2142
+expect object.227.61.kind == 2013
+expect drawn.66.203.visible == [2013]
+expect drawn.160.156.visible == [2142]
+expect drawn.227.61.visible == [2013]
+
+setup hero_at 66 196
+pan_to cell 66 203
+wait 2s
+capture 01_gate_66_203
+setup hero_at 160 146
+pan_to cell 160 156
+wait 2s
+capture 02_gate_160_156
+
+# A save made in Liannon and loaded again keeps the gates closed.
+quicksave
+expect savefile.quick.exists == true
+expect savefile.quick.age_s <= 60
+load quick
+wait_until phase == InGame within 120s
+wait 5s
+expect object.66.203.kind == 2013
+expect object.160.156.kind == 2142
+expect drawn.66.203.visible == [2013]
+expect drawn.160.156.visible == [2142]
+setup hero_at 160 146
+pan_to cell 160 156
+wait 2s
+capture 03_after_load_gate_160_156

@@ -1,0 +1,39 @@
+# portrait_anim_r47: only the single selected unit's detail portrait animates; with several
+# selected, the multi-selection panel's small portraits stay still (owner finding r47, item 1).
+# The captures are compared in pairs over the detail zone: single_a vs single_b differ (the idle
+# loop runs), multi_a vs multi_b are equal there (the cells hold their pose). The multi part
+# spawns two fixed squads (the roaming wildlife would rebuild the groups under the captures).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+expect ui.portraits == 0
+
+# The single detail view: the hero's portrait breathes.
+setup select_hero
+wait 1s
+capture single_a
+wait 3s
+capture single_b
+
+# A multi-selection over two idle squads: several portraits, none of them animates.
+setup hero_at 190 297
+setup spawn 1402 186 300 1 8
+setup spawn 1403 186 304 1 8
+wait 1s
+setup select_own
+# The cells' first pictures decode their models' textures on the bust worker (up to a few
+# seconds); wait them out so both captures show the arrived pictures.
+wait 8s
+expect ui.portraits > 0
+capture multi_a
+wait 3s
+capture multi_b
+expect ui.portraits > 0

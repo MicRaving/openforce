@@ -1,0 +1,50 @@
+# hud_r44_live: the animated bottom-left portrait, to watch (borderless, 20 s a state, no captures).
+# Run through preview-hud-r44.bat. States: the avatar selected (idle breathing), a worker selected,
+# the large human headquarters with its upgrade buttons.
+set covers ui
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+setup select_hero
+wait 1s
+setup hero_at 205 285
+setup peace
+key space
+wait 1s
+setup select_hero
+wait 20s
+# The right click on a free stone out of reach is a walk order (UI-01-123, 571e15d43); the claim is an in-reach try, so the hero stands beside the stone.
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+pan_to figure $w
+wait 3s
+click figure $w
+wait 20s
+# The headquarters trio: small (2), medium (1), large (3); the large one offers the upgrade
+# buttons. Build them in order: 2029 DependentBuildingID chains them (medium needs small, large
+# needs medium, 0x006D8010, RTS-01-10), so `setup building 3` alone is refused MissingBuilding.
+setup building 2 217 287 complete
+setup building 1 226 285 complete
+setup building 3 205 266 complete
+wait 10f
+pan_to building 3
+wait 2s
+click building 3
+wait 20s
+setup select_hero
+wait 20s

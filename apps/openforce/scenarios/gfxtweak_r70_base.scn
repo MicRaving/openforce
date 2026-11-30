@@ -1,0 +1,26 @@
+# gfxtweak_r70_base: the distant ground view with no setting touched; the same file runs on main and
+# on gfxtweak-r70 and the captures are diffed (default = pixel-identical).
+set covers render
+set window 1920 1080
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup peace
+setup reveal all
+weather clear
+clock 30
+pan_to cell 69 267
+wait 2s
+clock 30
+view 95.2,36.0,372.0,95.2,30.0,340.0
+wait 3s
+capture near
+view 95.2,33.0,372.0,95.2,31.0,320.0
+wait 3s
+capture far

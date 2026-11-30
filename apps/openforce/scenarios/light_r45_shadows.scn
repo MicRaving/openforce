@@ -1,0 +1,24 @@
+# light_r45_shadows: the noon ground shadows and blob contact under trees/buildings (light-r45 item 2).
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 12
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 900s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+wheel 3
+wait 8s
+capture noon_plaza
+pan_to cell 178 300
+wait 3s
+capture noon_meadow

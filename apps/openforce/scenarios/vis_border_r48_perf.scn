@@ -1,0 +1,26 @@
+# vis_border_r48_perf: the ground overlay's frame cost at 4K (MAP-01-T2, round 48). The Greyfell
+# start at the play camera in a 3840x2160 window, held 20 s for the frame log
+# (OPENFORCE_GPU_PROFILE=1 OPENFORCE_FRAME_LOG=<path>); run once more with
+# OPENFORCE_TERRAIN_NO_FAN=1 for the cell blend's cost on the same build.
+set covers render
+set window 3840 2160
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup peace
+setup reveal all
+weather clear
+clock 30
+pan_to cell 69 267
+wait 20s
+capture perf_start
+pan_to cell 69 263
+wheel 3
+wait 20s
+capture perf_close

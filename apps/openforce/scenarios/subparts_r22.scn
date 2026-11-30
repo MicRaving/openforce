@@ -1,0 +1,69 @@
+# subparts_r22: a building's own script effects (RENDER-01-47, `object_building_init.lua`'s
+# `AttachEffect` rows). The temple of light (17) carries the effect `Temple` - its crystal 2 up
+# and 2.5 along -y of the building's frame, turning once a second; the Soulforger's fountains
+# (166 black, 165 green) their crystals; the undead spawns (153 grave, 148 crypt) their `MiniFog`.
+# Each is placed complete for the player (a real building record) on Greyfell and captured from a
+# fixed camera that holds only the building (the avatar stays at the campaign start): the probe
+# `render.effects.subparts` names the effect's drawn place, and the pair 0.25 s apart shows the
+# crystal turned / the fog stirred.
+set covers render
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 60s
+key escape
+wait_until cutscene == false within 120s
+setup reveal all
+setup stop
+
+# The temple of light (17) at (178,291): its crystal in the middle of the pavilion, one turn a
+# second. The camera looks at the crystal's own place (the cell's x, the frame's footprint offset
+# less the movie's 2.5 along -y, the ground plus its 2) from the south-east, 4.5 over it.
+setup building 17 176 300 complete
+wait 2s
+expect render.effects.named contains Temple
+print render.effects
+view 258.2,29.0,400.1,249.2,24.5,409.1
+wait 1s
+capture 01_temple_a
+wait 0.25s
+capture 02_temple_b
+wait 0.25s
+capture 03_temple_c
+
+# The Soulforger's fountain (166) at (184,301), the black crystal floating 2 over its mouth.
+setup building 166 186 300 complete
+wait 2s
+expect render.effects.named contains SoulforgerCrystal
+view 263.6,29.5,414.8,257.6,26.8,422.8
+wait 1s
+capture 04_soulforger_black_a
+wait 0.25s
+capture 05_soulforger_black_b
+
+# The same fountain with the green crystal (165) at (191,297).
+setup building 165 196 300 complete
+wait 2s
+expect render.effects.named contains SoulforgerCrystalGreen
+view 273.4,29.5,409.2,267.4,26.8,417.2
+wait 1s
+capture 06_soulforger_green_a
+wait 0.25s
+capture 07_soulforger_green_b
+
+# The undead spawns: the grave (153) at (217,289) and the crypt (148) at (223,286), each under
+# its `MiniFog`.
+setup building 153 206 300 complete
+setup building 148 216 300 complete
+wait 2s
+expect render.effects.named contains MiniFog
+view 310.4,27.0,400.1,304.4,23.8,408.1
+wait 1s
+capture 08_undead_fog_a
+wait 0.25s
+capture 09_undead_fog_b
+print buildings
+print render.effects

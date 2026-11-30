@@ -1,0 +1,47 @@
+# light_r36_night: the round-36 lighting review's night half (RENDER-02-10). The hour is fixed per
+# run, so the night is its own file; `preview-lighting-r36.bat` runs this after `light_r36.scn`.
+# Borderless fullscreen at the monitor's resolution, each state held 25 s so the owner can judge it
+# live. The Modern light (OPENFORCE_LIGHTING=new) is the branch's light; the bat's `old` runs the
+# same states in the calibrated Classic light to compare against.
+#
+# The states judge the round-36 night findings: the engine's own star field (a natural scatter —
+# no lattice, no clumps, no squares), the moon's disc, and the moon's own light on the ground
+# (MODERN_MOON_GAIN: the moon now casts a real directional light while the shade stays deep).
+set covers render
+set windowmode borderless
+set autostart on
+set hour 22
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup hero_level 8
+
+# The sky above the meadow: the camera stands above the monument's valley and looks along +x,
+# where the moon (35.6 degrees at 22:00) stands, so the disc and the star field are clear of the
+# monument's ring. The star field is the engine's own round `sky_star` sprite at a natural 3-D
+# scatter.
+view 60,60,300,260,203,300
+wait 25s
+capture r36_night_sky
+
+# The moon's own light on the ground: the town's south gates and the obelisk in the open — the
+# moonlit walls hold their shape and the moon casts a directional light (the shadow map follows
+# it), while the shade stays the tables' own deep blue.
+view 524,76,316,549,63,340
+wait 25s
+capture r36_night_ground
+
+# The monument's valley under the moon: the meadow keeps its shape under the fuller moon.
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+wheel 3
+wait 25s
+capture r36_night_monument

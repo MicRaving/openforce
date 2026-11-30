@@ -1,0 +1,16 @@
+# hud_bottom: the in-game HUD after the opening cutscene; the bottom middle must hold only what the
+# original shows (no permanent empty slots), compared against Screenshots/start_original.png.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+capture hud_idle
+click hero
+wait 1s
+capture hud_hero_selected

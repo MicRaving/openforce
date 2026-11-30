@@ -1,0 +1,28 @@
+# The updater nudges: a pending marker is a one-line banner on the main menu, with Later and
+# Details; no modal, no interruption, no save touched (owner 2026-11-28). The marker is written
+# by the check in updates/pending.json; the fixture writes the same file into a temporary folder
+# (setup pending_update) instead of asking a release feed.
+set covers ui
+set window 1280 720
+set timeout 120
+wait_until phase == MainMenu within 90s
+capture menu
+setup pending_update v0.2.0
+wait 10f
+expect update.tag == v0.2.0
+expect update.banner contains installs when you quit
+capture banner
+# The sentence follows the launcher's setting (SETUP-01-18-3): with automatic installation off
+# nothing installs on quit, so the line names Details instead.
+setup pending_automatic off
+wait 10f
+expect update.banner contains open Details to install it
+capture banner_manual
+setup pending_automatic on
+wait 10f
+expect update.banner contains installs when you quit
+# Later hides the line for this session (the marker and its helper stay).
+click px 1140 12
+wait 10f
+expect update.banner == ""
+capture banner_later

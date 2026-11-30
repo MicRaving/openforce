@@ -1,0 +1,108 @@
+# render12_wet_review (lane render12, polish12 row a): the wet look after rain, live. Owner
+# 11-25: "The wet look after rain looks like oil and does not disappear when the rest is already
+# drying." Ours (RENDER-09-02; the original has no ground wetness: its weather kinds only swap
+# light records, 0x00878F10). Review tier: borderless at the monitor's resolution, each state
+# held 20 s or more, cuts only (no pans).
+#
+# The cameras (Greyfell's big lake, a house on its north bank, the hero and a squad there):
+#   G ground  - the north bank's meadow at a grazing angle: the darkening, the sheen, the puddles
+#   F figures - low over the north bank: the figures and the house
+#
+# What to look for:
+#   DRY       - nothing wet.
+#   STORM     - heavy rain for a while: the ground darker and slightly glossy (damp, not black,
+#               no oily film), puddles only in the hollows, rippling; figures a little darker.
+#   STOPPED   - the rain ends: still damp, the puddles hold.
+#   DRYING    - the game runs 4x: the ground, the puddles and the figures dry together - no
+#               dark gloss left on the figures or the house once the ground looks dry.
+#   DRY AGAIN - the dry look of the start.
+set covers render
+set windowmode borderless
+set daylight on
+set autostart on
+set map map/campaign/000_Greyfell.map
+set timeout 2400
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+setup reveal all
+setup building 2 330 212 complete
+setup hero_at 326 217
+setup spawn 497 323 218 0 6
+wind_schedule 0.6 0
+wait 3s
+
+# DRY
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 10s
+capture dry_ground
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 10s
+capture dry_figures
+
+# STORM: heavy rain; 4x so the ground soaks and the hollows gather water.
+weather storm
+wind_schedule 1.0 1.0
+speed 4
+wait 40s
+speed 1
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 10s
+print weather
+capture storm_ground
+wait 10s
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 10s
+capture storm_figures
+wait 10s
+
+# STOPPED: the rain ends, everything still damp.
+weather clear
+wind_schedule 0.6 0
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 10s
+print weather
+capture stopped_ground
+wait 10s
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 10s
+capture stopped_figures
+wait 10s
+
+# DRYING: 4x, one camera per stretch (about 80 s of sim each).
+speed 4
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 20s
+print weather
+capture drying1_ground
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 20s
+print weather
+capture drying2_figures
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 20s
+print weather
+capture drying3_ground
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 20s
+print weather
+capture drying4_figures
+
+# DRY AGAIN: the rest of the drying at 8x (about four minutes of sim), then normal speed.
+speed 8
+wait 30s
+speed 1
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 20s
+print weather
+capture dried_ground
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 20s
+capture dried_figures

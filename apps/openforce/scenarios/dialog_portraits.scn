@@ -1,0 +1,44 @@
+# dialog_portraits: the conversation shows the two speakers' busts in the bottom-left and
+# bottom-right HUD squares, with no minimap while it runs; the minimap returns afterwards.
+# Fixtures: the hero is placed beside Greyfell's captain (figure 44 at (68,151)) and the map is
+# revealed so the capture shows the dialog.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 4
+wait 1s
+key space
+wait 1s
+setup reveal all
+setup hero_at 68 154
+key space
+wait 2s
+expect ctrl_groups.0.len == 0
+click hero
+expect selection.len == 1
+
+# The captain offers one answer ("How do I get to Greyfell?").
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.answers.len == 1 within 30s
+expect minimap == null
+print ui
+capture dialog_open
+
+# Number key 1 takes the offered answer: the NPC's next line starts.
+key 1
+wait 1s
+expect ui.answers.len == 0
+capture dialog_answered
+
+# The dialog ends; the minimap is back.
+wait_until ui.dialog == false within 60s
+expect minimap != null
+capture dialog_closed

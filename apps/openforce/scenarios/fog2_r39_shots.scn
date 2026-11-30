@@ -1,0 +1,125 @@
+# fog2_r39_shots: stills of the fog of war (I1, fog2-r39) in the strategic and the third-person
+# camera, for the before/after comparison, and the B7 hillside cliffs. An enemy hut stands 26
+# cells south of the hero and a goblin 22 cells east: both beyond the sight (20) and its
+# three-cell rim, so the fog cloaks them. Trees on unexplored ground are not drawn, those on
+# explored ground are. Ground the hero leaves keeps its light for 150 periods of 6 s (15 min of
+# game time) and then fades to the explored level; only then is the hut cloaked again
+# (0x00897B48, 0x00891E10). In the third-person camera the fog is off (0x007A5B80).
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+setup peace
+setup hero_at 190 297
+setup building 4 190 271 complete for 2
+setup spawn 161 212 297 0
+key space
+# The farthest strategic zoom.
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 3s
+print fog
+capture rts_start
+
+# The edge of the sight, north of the hero.
+pan_to cell 190 318
+wait 3s
+capture rts_edge
+
+# South: the hut is in the fog.
+pan_to cell 190 276
+wait 3s
+print fog
+capture rts_hut_cloaked
+
+# The hero walks up: the hut comes into the light.
+rclick cell 190 286
+wait 12s
+pan_to cell 190 276
+wait 3s
+print fog
+capture rts_hut_seen
+
+# The hero goes back north: the hut's ground keeps its light for now, the hut stays drawn.
+setup hero_at 190 300
+wait 3s
+pan_to cell 190 280
+wait 3s
+print fog
+capture rts_hut_lingering
+
+# 16 minutes of game time later the light has faded to the explored level: the hut is cloaked.
+print tick
+speed 50
+# (eleven: the map's ten in the fog and the hut)
+wait_until fog.hidden_buildings >= 11 within 1300s
+print tick
+speed 1
+wait 3s
+print fog
+capture rts_hut_remembered
+
+# The third-person camera: the fog is not drawn.
+key space
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 1s
+wheel 1
+wait 3s
+print fog
+print camera.third_person
+capture rpg
+
+# The cliffs of the hillside where the r38 veil's sheets showed as hard-edged polygons (B7):
+# the screen-space veil draws no geometry, and seen ground passes through untouched.
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+wheel -1
+wait 1s
+setup hero_at 75 249
+wait 2s
+pan_to cell 78 236
+wheel 3
+wait 4s
+capture cliff_seen
+# The whole map explored (`reveal all`): the explored look away from the hero, no polygons.
+setup reveal all
+wait 4s
+print fog
+capture cliff_revealed

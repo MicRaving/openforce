@@ -1,0 +1,22 @@
+# item_requirements: an item the hero cannot use is red in the backpack and its tooltip lists
+# what it asks, each row marked (ITEM-01-5).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key space
+wait 1s
+# 4410 Bronze Spear: needs two skills at once (item flag 0x10); the hero has neither.
+setup give 4410 1
+key i
+wait 1s
+move canvas 324 237
+wait 1s
+capture red_item

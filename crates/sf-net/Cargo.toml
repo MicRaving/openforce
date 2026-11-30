@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+# sf-net is layer 6 (`xtask/src/layers.rs`): the multiplayer protocol and transport. It reads
+# `sf-game`'s `Command` values (layer 3) for the `Cmd` datagram's payload codec and `sf-core`'s
+# errors; nothing else, and nothing reads it from below the apps that drive a session. No
+# third-party dependencies: the datagrams are hand-framed bytes over `std` (`AGENTS.md`,
+# "No panics on input" - every length is bounded before an allocation).
+[dependencies]
+sf-core = { path = "../sf-core" }
+sf-game = { path = "../sf-game" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

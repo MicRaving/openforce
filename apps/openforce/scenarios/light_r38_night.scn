@@ -1,0 +1,26 @@
+# light_r38_night: the bindstone's light at night (H5, RENDER-02-11). The Bindstone effect's
+# NewLight (Att1 = Att2 = 1: near = far, the engine's step light) was dropped by the effect
+# evaluator; the special's own object effect was never hung on the chunk 0x1E bindstones. Each
+# state held 25 s (preview-light-r38.bat night).
+set covers render
+set windowmode borderless
+set autostart on
+set daylight on
+set hour 22
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 187 293
+wheel 3
+wait 25s
+capture r38_night_bindstone

@@ -1,0 +1,62 @@
+# windows_r65_pickup_quest (windows-r65 items 2 and 6): the live look at the two-click pick-up
+# (first left click attaches the item to the mouse, the second inserts it in the clicked slot)
+# and at the quest page's hover text on a step of the detail column (0x009C7750 gives every step
+# row a hover text).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 1s
+setup give 625 1
+click hud Inventory
+wait 1s
+click charwin page equipment
+wait 1s
+print ui.bag_order
+click charwin bag 0
+wait 10f
+print ui.carried
+expect ui.carried == 625
+move charwin bag 2
+wait 10f
+print ui.carried_at_pointer
+expect ui.carried_at_pointer == true
+capture carried
+move charwin doll 2
+wait 10f
+expect ui.carried_at_pointer == true
+capture carried_over_doll
+# The second left click inserts it in the clicked slot (the helm place).
+click charwin doll 0
+wait 10f
+print ui.carried
+expect ui.carried == null
+expect heroes.characters.0.worn.0 == 625
+capture dropped
+
+click charwin page questbook
+wait 1s
+click charwin quest 1
+wait 1s
+print ui.quest_chosen
+expect ui.quest_chosen != null
+move charwin step 0
+wait 1s
+print ui.quest_hover
+print ui.quest_hover_title
+print ui.tip_drawn
+expect ui.quest_hover != null
+expect ui.tip_drawn == @ui.quest_hover_title
+capture step_hover
+move charwin step 1
+wait 1s
+print ui.quest_hover
+capture step_hover_1

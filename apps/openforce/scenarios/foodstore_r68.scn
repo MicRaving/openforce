@@ -1,0 +1,137 @@
+# foodstore_r68: a food store (8) with its worker. The farmer's harvest is delivered to the store,
+# whose worker (kind 24) enters job 57 (RTS-01-25: 0x006E9EA0 / 0x006E9F90); the captures frame the
+# store while it works, to see the worker drawn and the box/crane moving. A review scenario for
+# r68 rts-r68 (the owner's "store worker animation"). A REVIEW scenario: it proves no behaviour (its
+# food expect holds from the start); judge the captures by eye.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 2s
+let w = nearest worker
+click rts QueueWorker
+wait_until rts.workers >= 2 within 240s
+wait 4s
+click figure $w
+setup building 2 217 287
+wait 10f
+pan_to building 2
+wait 10f
+rclick building 2
+wait 5s
+speed 20
+wait_until rts.complete.2 >= 1 within 300s
+speed 6
+wait 1s
+setup building 12 206 280
+wait 10f
+pan_to building 12
+wait 10f
+rclick building 12
+wait 5s
+speed 20
+# A roaming monster razes a rising site (monsters attack buildings, play2-final O2-10; 'setup peace'
+# covers figures only): the hostile figures around the site are taken out every few seconds.
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+setup clear cell 206 280
+wait 6s
+wait_until rts.complete.12 >= 1 within 400s
+wait_until figure.$w.job == 85 within 120s
+speed 6
+wait_until figure.$w.job == 86 within 120s
+wait_until figure.$w.job == 85 within 120s
+wait_until figure.$w.job == 86 within 120s
+
+# The store, built by the second worker, who stays as its food worker.
+setup building 8 214 290
+wait 10f
+pan_to building 8
+wait 10f
+let w2 = nearest worker
+click figure $w2
+rclick building 8
+speed 20
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+setup clear cell 214 290
+wait 6s
+wait_until rts.complete.8 >= 1 within 400s
+setup ripe_fields
+speed 6
+pan_to building 8
+wait_until rts.stock.food >= 10 within 400s
+speed 1
+pan_to building 8
+wait 1s
+capture store_working_a
+wait 2s
+capture store_working_b
+expect rts.stock.food >= 10
+

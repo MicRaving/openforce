@@ -1,0 +1,44 @@
+# reads_menu19: the install-path MENU flow: menu art, new character, the opening movie decoded from
+# the install's converted pair (AV1 or H.264, loose or in videos.ofpak), the loading screen and the
+# map. Counterpart of reads_session19 (the in-game families). The picture counter is the decoder's
+# own: a movie that does not decode, or whose pair the player cannot find, shows 0.
+# env OPENFORCE_READ_AUDIT=../../../target/scenario-runs/reads_menu19.audit.txt
+# requires gamedata:videos :: the opening movie is the setup's converted AV1/H.264 pair (videos.ofpak, or a videos/ folder of the curated set); without it the decoder shows a placeholder and the picture counter stays 0, which is a missing-data run, not a broken reader
+set covers audio,smoke,render
+set window 1280 720
+set intro on
+set timeout 900
+set speed 4
+
+wait_until phase == MainMenu within 120s
+move button StartCampaign
+wait 5f
+click button StartCampaign
+wait_until phase == PreGame within 15s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button ToggleSkipPrologue
+click button Accept
+
+# The opening movie: its converted pair decodes (the picture counter is the decoder's own).
+wait_until phase == Video within 30s
+wait_until video.shown >= 40 within 60s
+expect video.shown >= 40
+capture intro
+key space
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+
+wait_until cutscene == true within 120s
+wait 2s
+capture cutscene
+expect cutscene == true
+
+# The menu's, the loading screen's and the map's art went through the shared resolvers, and the
+# movie's stream was looked up (the audit lists the layer: a loose pair, or videos.ofpak).
+expect reads.on == true
+expect reads.areas.vfs:texture.hits >= 500
+expect reads.areas.video:videos.hits >= 1
+expect reads.areas.video:videos.misses == 0

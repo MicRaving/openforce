@@ -1,0 +1,48 @@
+# r47_urias: P206 Red Wastes' ghost Urias follows the avatar's local teleport (round-47 finding 5,
+# the `Umspawn` half). `script/P206/n8784.lua` waits on
+# `ODER(AvatarLocalTeleport{}, IsNpcFlagTrue{BitteUmspawnen})` and spawns
+# `Umspawn{UnitId = self, Target = Avatar}`: the ghost vanishes and reappears at the avatar's
+# cell. The event condition sits inside the OR, so the pump's event latch has to reach into the
+# logical condition (it did not: a bindstone jump left Urias at his post). The map's opening
+# spends the load-time `BitteUmspawnen` flag in `AvoidUmspawnAfterMapStartCutscene`, so the
+# umspawn here can only come from the teleport. The spawn re-creates the figure in a new slot,
+# so the scenario follows the npc id, not a slot.
+set covers campaign
+set window 1280 720
+set autostart on
+set map map/Campaign3/P206_Red_Wastes.map
+set scripts on
+set speed 6
+set timeout 400
+
+wait_until phase == InGame within 600s
+# The map's opening scene begins a moment after the load; let it play and end.
+wait 60s
+wait_until cutscene == false within 180s
+wait 5s
+expect hero.exists == true
+# The ghost is placed at his post (npc 8784, unit 931).
+let g = nearest npc 8784
+expect figure.$g.exists == true
+expect figure.$g.npc == 8784
+expect figure.$g.unit == 931
+print figure.$g.cell
+
+# A local teleport: the avatar's own teleport command (0xFF8, the bind-point travel's) puts it ~50 cells away
+# and raises event 0x33 (SCRIPT-02-23: only that command raises it, a fixture that merely moves the hero does
+# not). The umspawn takes the ghost out of the world (its old figure loses the npc id) and spawns it at the
+# avatar's cell. The standard camera does not follow a teleport (CAM-01-11), so Space centres it.
+setup teleport 200 100
+wait 8s
+key space
+wait 1s
+pan_to hero
+wait 2s
+expect figure.$g.npc != 8784
+let u = nearest npc 8784
+expect figure.$u.exists == true
+expect figure.$u.npc == 8784
+expect figure.$u.unit == 931
+expect figure.$u.distance <= 3
+print figure.$u.cell
+capture urias_follows

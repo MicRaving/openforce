@@ -1,0 +1,46 @@
+# inventory_rp (brief phase P4, MP-01-17): the character window's world writes go through the
+# command queue. The worn helmet comes off the doll and goes back on by the window's own drags
+# (a queued EquipAvatar/UnequipAvatar each), and a stat point is spent on the character info
+# page's `+` (a queued SpendStat). Every window write here is one the queue applied at a tick's
+# start; in a session the same values travel to the peers.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+setup select_hero
+wait 1s
+# The helmet on the doll's head slot, and points to spend (fixtures set the stage; the actions
+# below are all clicks, no fixtures).
+setup wear 0 625
+setup points 3 1
+wait 10f
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page equipment
+wait 1s
+expect heroes.characters.0.worn.0 == 625
+
+# Unequip through the window's drag: the doll's head slot to the container's first cell.
+drag charwin doll 0 to charwin bag 0
+wait 10f
+expect heroes.characters.0.worn.0 == 0
+# And wear it again from the container.
+drag charwin bag 0 to charwin doll 0
+wait 10f
+expect heroes.characters.0.worn.0 == 625
+
+# A stat point through the queue: the character info page's `+` of the first stat row
+# (strength, the + at window-local (520, 126) - canvas (554, 217) to (570, 233)).
+click charwin page CharInfo
+wait 1s
+click canvas 562 225
+wait 10f
+expect input.charwin_presses >= 3
+expect errors.total == 0
+capture inventory_rp

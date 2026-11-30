@@ -1,0 +1,51 @@
+# savecut_r59: a save taken after the opening cutscene (skipped with Escape) must not play the
+# cutscene again when it is loaded back in the game's own Load window (the platform script's
+# played-once state rides in the save, SAVE-01-T2).
+set covers ui
+set window 1280 720
+set autostart on
+set intro off
+set timeout 900
+set speed 3
+
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 60s
+wait 2s
+
+# Save under a typed name in the Save window.
+key escape
+wait_until options.open == true within 10s
+click options menu 1
+wait_until phase == SaveLoad within 30s
+text SaveCutFixture
+wait 2f
+click saveload ok
+wait 5f
+expect phase == InGame
+
+# Load it back in place. Row 0 of the list is the folders' first hero save, which would start a new
+# game (the opening cutscene plays, correctly); this scenario's own save is the list's last row, so the
+# list is scrolled to the end and the row is picked by its label.
+key escape
+wait_until options.open == true within 10s
+click options menu 2
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+wait 5f
+print saveload
+wheel -40
+wait 5f
+print saveload.scroll
+click saveload label SaveCutFixture
+wait 5f
+print saveload.selected
+wait 3f
+click saveload ok
+wait_until phase == InGame within 3000s
+
+# 40 s of game time after the load: no scene may have started (it began at tick 31 on a new game).
+print cutscene
+wait 40s
+print cutscene
+expect cutscene == false

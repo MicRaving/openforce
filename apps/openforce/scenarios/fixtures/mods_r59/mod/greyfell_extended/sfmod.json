@@ -1,0 +1,11 @@
+{
+  "id": "greyfell_extended",
+  "name": "Greyfell Extended",
+  "version": "1.2.0",
+  "depends": ["balance"],
+  "options": [
+    { "key": "hard_mode", "label": "Hard mode", "kind": "bool", "default": 0 },
+    { "key": "gold_rate", "label": "Gold rate", "kind": "int", "min": 0, "max": 10, "default": 5 },
+    { "key": "theme", "label": "Theme", "kind": "choice", "choices": ["Light", "Dark", "Auto"], "default": 1 }
+  ]
+}

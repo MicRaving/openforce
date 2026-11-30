@@ -1,0 +1,70 @@
+# overhaul_variant: the installed overhaul is a game variant the player picks on the Custom
+# Campaigns screen (MOD-02-39). The synthetic overhaul is built from the corpus by a test (a
+# changed GameData.cff with a NEW platform 9000 that Greyfell's portal 1117 now leads to, a renamed
+# copy of Liannon as that platform's map, its scripts, a changed script line; nothing of the game is
+# committed). PLAY starts the variant through the Order's pre-game flow; the variant's own database
+# and files are the session's; the portal reaches the NEW map; the save goes to the variant's own
+# folder (MOD-02-34).
+#
+# prepare cargo test -p openforce --test overhaul_variant generate_overhaul_fixture -- --ignored
+# env OPENFORCE_MODS_ROOT=../../../target/overhaul19/root
+set covers ui,campaign,save
+set window 1280 720
+set intro off
+set speed 6
+set timeout 1200
+
+wait_until phase == MainMenu within 90s
+expect variant == null
+click button CustomCampaigns
+wait_until custom_list == true within 30s
+# The overhaul is the list's row, titled from its manifest.
+click button Select(0)
+wait 10f
+capture overhaul_list
+
+# PLAY: the Order's pre-game flow, now over the variant's data.
+click button Start
+wait_until phase == PreGame within 120s
+expect variant.id == "synthetic"
+capture overhaul_pregame
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button ToggleSkipPrologue
+click button Accept
+wait_until phase == Loading within 60s
+wait_until phase == InGame within 600s
+
+# Greyfell under the variant: its mod set names the variant first, the saves are its own.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+expect map.platform == 63
+expect variant.id == "synthetic"
+expect tuning.mods.0 == "overhaul:synthetic"
+capture overhaul_greyfell
+
+# Portal 1117 now leads to the variant's NEW platform 9000: the renamed copy of Liannon.
+expect portals.0.id == 1117
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+capture overhaul_new_map
+expect map.platform == 9000
+expect map.stem == "900_variant_liannon"
+expect hero.cell == [114, 23]
+expect hero.dead == false
+
+# A save made here goes to the variant's own folder and records the variant.
+key f7
+wait 2s
+expect variant.save_dir contains "variants"

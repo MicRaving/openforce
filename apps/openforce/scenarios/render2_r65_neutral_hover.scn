@@ -1,0 +1,31 @@
+# render2_r65_neutral_hover (render2-r65 item 5; UI-01-109): Greyfell's two crossbow towers (kind
+# 13 at 68,143 and 68,153) belong to no player and are of race 1, which the player's race regards
+# as friendly (0x00968741 through 0x006DA4F0, World::standing_of_building). Under the pointer such
+# a building takes the blue ring the neutral figures take (`Object`); the base drew every
+# building that is not the player's in the hostile red (`rts.hover_rings.0 == "Hostile"`). A
+# building of a hostile race (Greyfell's orc camp, race 105) stays red. 1080p capture for the look.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 900s
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 3
+wait 2s
+setup vip
+setup peace
+setup reveal all
+setup hero_at 74 148
+wait 1s
+key space
+pan_to cell 70 146
+wait 1s
+move cell 68 143
+wait 1s
+print rts
+expect rts.hover_rings.0 == "Object"
+capture 01_tower_hover

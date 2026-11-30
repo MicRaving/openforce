@@ -1,0 +1,46 @@
+# bindfx_r47 (worldfx-r47): the bindstone's bind burst and its one light after it. The owner's
+# round-47 finding: our taken stone showed a white "taken" glow and a purple glow at different
+# positions; the original shows one white/yellow light at the bind moment (the engine's
+# `MonumentBind`, kGdEffectPlayerBind) and the data's one purple light otherwise. Greyfell's
+# bindstone at (187,293), night, close up. Captures: the burst 0.5 s and 1.5 s after the bind,
+# then after it is over (4 s) the stone back at its one light.
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 22
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup hero_at 190 297
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+key space
+wait 1s
+pan_to cell 187 293
+wheel 3
+wait 4s
+# The bind: the claim starts the MonumentBind burst on the stone.
+setup claim 1721 for 1
+clock 40
+wait 1f
+capture bind_burst_early
+clock 42
+wait 1f
+capture bind_burst_mid
+# The burst is over: the stone back at its one `Bindstone` light, no second glow anywhere.
+wait 4s
+capture after_burst

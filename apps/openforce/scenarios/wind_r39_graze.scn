@@ -1,0 +1,50 @@
+# wind_r39_graze: the lake at a grazing angle (round 39, I7: where the owner saw the checker). One
+# low camera over Greyfell's lake, four conditions: a breeze straight across the shipped swell's
+# way (the case that crossed two wave sets), the weather's own rain with its beat on the surface,
+# a gale, and the dead calm. Pinned clock, golden window size; played against the old build and
+# this one (the lane's report lists the direction sources the surface sums).
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup reveal all
+setup peace
+wait 6s
+weather clear
+
+view 461.0,28.4,352.0,461.0,26.9,312.0
+wind 0 12 0.5
+wait 14s
+clock 60
+wait 2f
+capture graze_cross
+clock 63.5
+wait 2f
+capture graze_cross_b
+
+weather rain
+wind 90 10 0.5
+wait 30s
+clock 80
+wait 2f
+capture graze_rain
+
+weather clear
+wind 135 24 0.8
+wait 20s
+clock 90
+wait 2f
+capture graze_storm
+
+wind 45 1.5 0.1
+wait 20s
+clock 100
+wait 2f
+capture graze_calm

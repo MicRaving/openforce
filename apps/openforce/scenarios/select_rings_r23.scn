@@ -1,0 +1,85 @@
+# select_rings_r23 (selectring23, FIG-STAT-T9): a figure's selection ring is
+# `0.5 x max(1, select x record_scale)`, the select size being the longest `ShadowSize` key of the
+# body mesh (`object/object_figure_init.lua`: `_titan_` = 2.0, `hero` = 1.0, `human` = 1.0,
+# `human_siege` = 0.8) - not `0.35 x head height`, and the work/fight offset half of that, not a
+# fixed 0.5. A base titan (unit 1099, creature Scaling 90) measures 2.0 x 0.90 = 1.8, so its ring
+# is 0.9 units (0.64 cells); the avatar's hero body 1.0 x 1.00 = 1.0, its ring 0.5 (the engine's
+# fixed hero window); a human siege body 0.8, under the effect's floor of 1, also 0.5.
+# Captures: each figure selected, and hovered beside the previous selection, at a fixed 1080p
+# window so a before/after pair compares texel for texel. Probe `figure_rings`: slot, the drawn
+# extent in percent of a cell and the radius in thousandths of a world unit (900 against 500).
+set covers render
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 600s
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 196 312
+setup reveal all
+key space
+wait 1s
+# The titan (1099, the human griffin) and a human siege body (1402) on the lawn beside the hero.
+setup spawn 1099 192 308 1 1
+setup spawn 1402 194 306 1 1
+wait 1s
+pan_to cell 192 308
+wheel -1
+wheel -1
+wait 1s
+# The titan: hover, then select by a click on its own cell (the pick aims by the drawn body).
+move cell 191 308
+wait 1s
+capture 01_titan_hover
+print figure_rings
+expect figure_rings.1.hover == true
+expect figure_rings.1.extent == 180
+expect figure_rings.1.radius_mu == 900
+click cell 192 308
+wait 1s
+print selection
+print figure_rings
+expect selection.len == 1
+expect figure_rings.0.hover == false
+expect figure_rings.0.extent == 180
+expect figure_rings.0.radius_mu == 900
+capture 02_titan_selected
+# The human body: 0.8 x 1.00, under the ring's floor, so 0.5 units - hovered beside the titan,
+# then selected.
+move cell 194 306
+wait 1s
+capture 03_human_hover
+print figure_rings
+expect figure_rings.1.hover == true
+expect figure_rings.1.extent == 80
+expect figure_rings.1.radius_mu == 500
+click cell 194 306
+wait 1s
+print selection
+print figure_rings
+expect selection.len == 1
+expect figure_rings.0.extent == 80
+expect figure_rings.0.radius_mu == 500
+capture 04_human_selected
+# The avatar: a hero body, `hero` 1.0 - the engine's fixed window for heroes.
+pan_to cell 196 312
+wheel 1
+wait 1s
+move cell 196 312
+wait 1s
+capture 05_hero_hover
+print figure_rings
+click cell 196 312
+wait 1s
+print selection
+print figure_rings
+expect selection.len == 1
+expect figure_rings.0.extent == 100
+expect figure_rings.0.radius_mu == 500
+capture 06_hero_selected

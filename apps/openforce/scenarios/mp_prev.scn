@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_prev: the owner's live review of the multiplayer session (briefs P6-P9, MP-01-19..22). Run it
+# real-time and visible, the host's window at the top-left corner:
+#   $env:OPENFORCE_WINDOW_AT='0,0'; openforce run --scenario mp_prev --realtime
+# Two 960 x 540 windows side by side (the one exception to the borderless-fullscreen rule of a
+# review scenario: two fullscreen windows would lie on top of each other). Each state is held 20 s or
+# more: the lobby with both players in, the running game, then the second window's process ends -
+# its player's game "crashed" - and the host's window shows "Waiting for joiner" at 3 s and "has
+# lost the connection" at 10 s, a new window starts at 14 s under the same name, takes the seat back
+# from the free-game screen (the host saves and sends the game, a line says so), and both play on
+# from the same world, the lines saying who is back.
+set covers ui
+set retired a review by hand: real-time, visible, two windows (docs/TESTING.md, multiplayer)
+set window 960 540
+set wallclock on
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_joiner_visible 980
+set mp_joiner_scenario mp_prev_join
+set mp_rejoiner_scenario mp_prev_join2
+set mp_rejoiner_delay 14
+set mp_port 25435
+set mp_map The_Pit
+set timeout 1200s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+click button Box(Seat(2))
+click button Pick(Seat(2),1)
+click button Box(Seat(3))
+click button Pick(Seat(3),1)
+click button Box(Team(0))
+click button Pick(Team(0),1)
+click button Box(Team(2))
+click button Pick(Team(2),2)
+click button Box(Team(3))
+click button Pick(Team(3),2)
+wait_until mp.joined >= 2 within 180s
+wait_until mp.waiting == "" within 90s
+# State 1: the lobby with both players in.
+wait 20s
+key enter
+wait_until mp.session.on == true within 240s
+# State 2: the running game, both windows.
+wait 20s
+rclick cell 65 350
+wait 20s
+# State 3: the other window ends; the lines come, the world waits.
+wait_until mp.session.rejoins >= 1 within 300s
+wait_until phase == Loading within 60s
+wait_until phase == InGame within 240s
+wait_until mp.session.on == true within 60s
+# State 4: both back in the same world.
+wait 20s
+rclick cell 70 350
+wait 20s
+expect mp.session.desync == 0
+capture mp_prev_host

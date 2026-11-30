@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# figure_detail_o542: the figure detail quality setting (O5-42, owner 2026-11-23). The HD figures are
+# baked by the setup at 3 segments per source edge (the default) or 4 (High); in the game the Graphics
+# tab's Model quality asks for one (High = 3, Extreme = 4), and while the converted figures are not the
+# ones asked for the page says so in orange (the restart note's place). The folder is declared 3-segment
+# here (`set figuresegments 3`); no golden reference.
+
+set covers ui
+set window 1280 720
+set figuresegments 3
+set timeout 200
+
+wait_until phase == MainMenu within 90s
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+# The default, High: 3 segments, the converted ones: no note.
+expect options.value.Graphic.ModelLevel == 2
+expect options.figure_note == false
+capture 01_high_matches
+# Extreme asks for 4: the note.
+click options row 6
+wait 3f
+expect options.open_row == 6
+click options entry 3
+wait 3f
+expect options.value.Graphic.ModelLevel == 3
+expect options.figure_note == true
+capture 02_extreme_needs_setup
+# Back to High: the note is gone; Middle (no HD models) has none either.
+click options row 6
+wait 3f
+click options entry 2
+wait 3f
+expect options.value.Graphic.ModelLevel == 2
+expect options.figure_note == false
+capture 03_high_again

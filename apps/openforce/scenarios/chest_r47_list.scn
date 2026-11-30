@@ -1,0 +1,98 @@
+# chest_r47_list: Greyfell's HUD chest list after a minute of play, then every chest picked and
+# emptied (item 2). The report claimed the list collapses 7 -> 1 after ~20 s. The list is fixed at
+# load: the seven entries must all still answer to their own place on the screen (`target`, the
+# pick the mouse uses) and their loot store must still empty through the loot window's transfer
+# (`empty_chest`), with the lid of every treasure chest opening.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 60s
+key escape
+wait_until cutscene == false within 120s
+setup follow on
+wait 2s
+setup reveal all
+wait 60s
+expect chests.len == 7
+print chests
+
+# 0: (132,260) - treasure chest
+setup hero_at 132 263
+wait_until cutscene == false within 120s
+wait 2s
+expect chests.0.target == true
+setup empty_chest 132 260
+wait 2s
+expect chests.0.open == true
+# O5-29 / OBJECT-01-11: this look has no lid clip of its own and stays shut, as in the original.
+expect chests.0.lid == false
+
+# 1: (290,308) - treasure chest
+setup hero_at 290 311
+wait_until cutscene == false within 120s
+wait 2s
+expect chests.1.target == true
+setup empty_chest 290 308
+wait 2s
+expect chests.1.open == true
+# O5-29 / OBJECT-01-11: this look has no lid clip of its own and stays shut, as in the original.
+expect chests.1.lid == false
+
+# 2: (154,161) - treasure chest
+setup hero_at 154 164
+wait_until cutscene == false within 120s
+wait 2s
+expect chests.2.target == true
+setup empty_chest 154 161
+wait 2s
+expect chests.2.open == true
+# O5-29 / OBJECT-01-11: this look has no lid clip of its own and stays shut, as in the original.
+expect chests.2.lid == false
+
+# 3: (44,206) - treasure chest
+setup hero_at 44 209
+wait_until cutscene == false within 120s
+wait 2s
+expect chests.3.target == true
+setup empty_chest 44 206
+wait 2s
+expect chests.3.open == true
+# O5-29 / OBJECT-01-11: this look has no lid clip of its own and stays shut, as in the original.
+expect chests.3.lid == false
+
+# 4: (166,224) - treasure chest
+setup hero_at 166 227
+wait_until cutscene == false within 120s
+wait 2s
+expect chests.4.target == true
+setup empty_chest 166 224
+wait 2s
+expect chests.4.open == true
+# O5-29 / OBJECT-01-11: this look has no lid clip of its own and stays shut, as in the original.
+expect chests.4.lid == false
+
+# 5: (386,330) - a corpse prop with loot (no state clip: no lid)
+setup hero_at 386 333
+wait_until cutscene == false within 120s
+wait 2s
+expect chests.5.target == true
+setup empty_chest 386 330
+wait 2s
+expect chests.5.open == true
+
+# 6: (452,209) - treasure chest
+setup hero_at 452 212
+wait_until cutscene == false within 120s
+wait 2s
+expect chests.6.target == true
+setup empty_chest 452 209
+wait 2s
+expect chests.6.open == true
+expect chests.6.lid == true
+
+expect chests.len == 7
+print chests

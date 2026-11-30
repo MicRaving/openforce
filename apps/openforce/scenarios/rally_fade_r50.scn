@@ -1,0 +1,54 @@
+# rally_fade_r50: the rally click's own effect (RTS-01-43, lane vis-objects2-r50). After the rally
+# command the rally behaviour (0x00A39A40) plays `RallyFade` (2008) once at the clicked cell
+# through the client effect list (0x00883C70, window now .. now + 2.0 s): the rally flag fading
+# out along a parabola and the `groundwave` decal (alpha 0.4 -> 0, scale 0.1 -> 3 over 1 s).
+# The monument is then deselected, so the selection pass's own flag goes and the fading one
+# stands alone.
+set covers render,rts
+set window 1280 720
+set hour 10
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup peace
+weather clear
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+wait 1s
+pan_to cell 186 286
+wait 1s
+expect rts.rally_fade_count == 0
+# No rally button (owner decision r60, 7a79b9f76): a right click on the ground with the monument
+# selected sets the rally point (CUiMouseBehaviourSetRallyPoint 0x00A39A40).
+rclick cell 184 284
+wait 1f
+capture wave_01
+wait 1f
+capture wave_02
+expect rts.exit.0 == 184
+expect rts.rally_fades.0.0 == 184
+expect rts.rally_fades.0.1 == 284
+capture wave_early
+wait 0.3s
+capture wave_mid
+# Deselect: the selection pass's flag goes, the fading one plays on.
+setup select_hero
+wait 3f
+expect rts.rally_flag_count == 0
+capture fading_alone
+wait 2s
+# The window is over: the fading flag is gone.
+expect rts.rally_fade_count == 0
+capture after

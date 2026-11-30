@@ -1,0 +1,88 @@
+# auras_r70 (lane auras-r70, the AllyAuras mod by Somka; docs/PARITY.md "Allied auras"): with
+# the Game page's "Friendly auras on allies" row on, a friendly aura also reaches an **allied**
+# figure - here an NPC of the avatar's own race (unit 1402, owner 0) standing inside the aura's
+# radius - and not only its caster's owner's figures. Off (the shipped default, the engine's
+# pick at 0x0072FD40) that allied figure never takes it (unit test
+# `spells::scenarios::an_allied_figure_takes_the_aura_with_the_switch_on_only`, and the copy of
+# this scenario with the row left off, which fails here).
+# Base 756a4c06: the row does not exist (`options row 14` on the Game page opens nothing and
+# `expect options.value.Game.AlliedAuras == 1` fails at once); the ally's `spell_lines` stay
+# empty, so the `wait_until figure.$a.spell_lines contains 118` below times out.
+# The aura: Aura of Fast Fighting (spell 1076, line 110, kind 1 = a friendly aura, radius 9),
+# whose sub-spell carries line 118 - the line the pick leaves on the figure it reached.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup vip
+setup hero_at 190 297
+setup mana 4000
+
+# The switch lives on the Game page (mode 2), the last row of the page (row 14: rally at 9
+# and 10, the status icons at 11, the mod voices at 12 and 13): a checkbox, off by default.
+expect settings_game.allied_auras == false
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+capture auras_row_off
+click options row 14
+wait 3f
+expect options.value.Game.AlliedAuras == 1
+capture auras_row_on
+click options accept
+wait 5f
+expect options.open == false
+expect settings_file.Game.AlliedAuras == 1
+expect settings_game.allied_auras == true
+
+# The caster: a summoned hero five cells from the avatar with the aura on its bar (setup party);
+# an allied NPC of the avatar's own faction standing by it, and a goblin enemy behind them.
+setup spawn 1402 196 301 1 1
+let h = nearest ally
+setup party 0 figure $h 1076
+setup mana_for figure $h 4000
+setup spawn 1402 195 296 0 1
+let a = nearest neutral
+setup spawn 1002 191 302 0 1
+let e = nearest hostile
+pan_to figure $h
+wait 1s
+# The ally the aura is about: the spawned NPC, not a map figure (the nearest neutral could be
+# one), so its cell must be the spawn's - 195,296 is the requested cell and `setup spawn` takes
+# the nearest free one to it.
+print figure.$h.cell
+print figure.$a.cell
+print figure.$e.cell
+expect figure.$a.spell_lines.len == 0
+expect figure.$e.spell_lines.len == 0
+
+# The aura is a self-cast: the selected hero's first slot casts it on the click, no target pick
+# (SPELL-01-29), and the hero carries the aura line while it runs.
+click figure $h
+wait 1s
+click hud Command(0)
+expect armed_spell == null
+wait_until casters.1.lines.0 == 110 within 90s
+capture hero_aura
+
+# The ally takes the sub-spell, the enemy never does (it is hostile, dropped before the pick's
+# friend test).
+wait_until figure.$a.spell_lines contains 118 within 90s
+wait 3s
+capture ally_aura
+print figure.$a.spell_lines
+print figure.$e.spell_lines
+expect figure.$a.spell_lines contains 118
+expect figure.$e.spell_lines.len == 0

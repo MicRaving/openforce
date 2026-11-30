@@ -1,0 +1,33 @@
+# cutscene_r38: the live review of H3 (the Dark One's scene from an awkward state) and H4
+# (the right-button drag). Run realtime through preview-cutscene-r38.bat; no captures.
+#
+#   1. Greyfell's opening plays. Afterwards the camera is panned far off (cell 60,265), the
+#      avatar is put 12 cells from Dark Rohen and W is held as the trigger fires: the scene begins
+#      (letterbox), nothing stays held, the messenger is brought to its spot (despawn and
+#      respawn), Rohen freezes the avatar, the scene ends and the camera is back on the avatar.
+#   2. H4: drag the view with the right button; the pointer stays where it was pressed and the
+#      view pans by the raw mouse travel (INPUT-01-24; run preview-input-r39.bat on a real mouse).
+set covers render,ui
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+wait 3s
+
+setup select_hero
+pan_to cell 60 265
+wait 2s
+setup hero_at 120 244
+hold w 2s
+wait_until cutscene == true within 60s
+wait_until cutscene == false within 240s
+wait 4s
+
+# 2. Drag test: the view is on the avatar; right-drag it around by hand for a while.
+key space
+wait 40s

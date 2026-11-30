@@ -1,0 +1,68 @@
+# native_shell (lane uifix11-final, UI-GOLDEN): the shell screens at native 1920 x 1080 for
+# `cargo xtask native` (digests of the full frame, xtask/src/native.rs).
+# Not part of the normal suite (this folder is not listed by `xtask scenarios`).
+set covers ui
+set window 1920 1080
+set intro on
+set timeout 1500
+
+wait_until phase == MainMenu within 90s
+capture menu
+
+click button Options
+wait_until phase == Options within 10s
+click options mode 0
+wait 3f
+capture options_general
+click options mode 1
+wait 3f
+capture options_graphics
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+move px 1700 1000
+wait 3f
+capture options_graphics_list
+key escape
+wait 3f
+click options mode 2
+wait 3f
+capture options_game
+click options mode 3
+wait 3f
+capture options_controls
+click options mode 4
+wait 3f
+capture options_mods
+key escape
+wait_until phase == MainMenu within 10s
+
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 35s
+wait_until pregame.rows >= 1 within 30s
+capture pregame_slot0
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+capture creation_slot0
+click button Back
+wait_until phase == PreGame within 35s
+click button Back
+wait_until phase == MainMenu within 10s
+
+click button StartCampaign(BreathOfWinter)
+wait_until phase == PreGame within 35s
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+capture creation_slot1
+click button Back
+wait_until phase == PreGame within 35s
+click button Back
+wait_until phase == MainMenu within 10s
+
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 35s
+click button ImportCharacter
+wait_until pregame.import == true within 10s
+capture import_slot2
+

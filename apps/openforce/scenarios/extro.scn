@@ -1,0 +1,25 @@
+# extro: the campaign end's hook (PLAY-01-12): the EndGame action (command 0x1FC0, what a final
+# map's cutscene ends with) plays the slot's extro full-screen, writes the end-of-session save
+# and returns to the main menu. No unlock happens: the menu offers the same buttons afterwards
+# (PLAY-01-02). The fixture raises what the script output would; the extro is the slot's
+# (videos\extro for the Order of Dawn).
+set covers render,ui
+set window 1280 720
+set autostart on
+set intro on
+set timeout 420
+
+# The unattended start plays the campaign intro (intro.bik); any key skips it.
+wait_until phase == Video within 60s
+key space
+wait_until phase == InGame within 120s
+wait 2s
+capture ingame
+setup end_game
+wait_until phase == Video within 20s
+wait 2s
+capture extro
+key space
+wait_until phase == MainMenu within 30s
+capture menu_after_extro
+expect phase == MainMenu

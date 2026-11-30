@@ -1,0 +1,50 @@
+# look_r47_ground: the round-47 ground-tiling finding (look-r47) - the RPG close-up of the
+# Greyfell start plaza's cobble path (the owner's Screenshots/ground.png spot). The original
+# shows the cobble continuous; ours chopped it into columns with seams. Captures at three
+# heights over the same path, plus the paved circle, so flat and near-flat spots are covered.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+setup peace
+weather clear
+wait 6s
+
+# The dev menu's fog switch off so the plaza and the path are drawn (assets_r45_ground's way).
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+
+# The hero at the plaza, the camera centred on them (the start cell of the hud scenarios).
+setup hero_at 205 285
+pan_to hero
+wheel -3
+wait 3s
+capture hero_rts
+
+# The path south of the plaza, RPG close (the owner's framing: steps at the top, path below).
+view 288,10.5,396,290,6.5,406
+wait 3s
+capture path_close
+
+# A little higher: the border band path/grass across more cells.
+view 288,14,394,290,6,408
+wait 3s
+capture path_mid
+
+# The paved circle and its steps (the flat paving).
+view 288,13,397,289,7,406
+wait 3s
+capture plaza

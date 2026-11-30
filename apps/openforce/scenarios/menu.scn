@@ -1,0 +1,13 @@
+set covers ui,smoke
+set window 1280 720
+set timeout 120
+wait_until phase == MainMenu within 90s
+capture menu
+move button StartCampaign
+wait 10f
+capture menu_hover
+click button StartCampaign
+wait_until phase == PreGame within 10s
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+capture creation

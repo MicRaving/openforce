@@ -1,0 +1,50 @@
+# uilook_r47_review: the round's review slice, live on the owner's monitor (borderless, the
+# display's own resolution, each state held long enough to judge).
+# 1. The single selected hero's detail portrait breathes (item 1); then a multi-selection whose
+#    small portraits hold their pose.
+# 2. The resource slots' homogeneous fill (item 2) and the avatar button's flush bars (item 6).
+# 3. The "back to the main menu?" confirm with its transparent surroundings (item 4).
+# 4. The inventory opening without a stall, the portrait arriving off-thread (item 11).
+set covers ui
+set windowmode borderless
+set autostart on
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+
+# 1: the hero's portrait animates (20 s of breathing).
+setup select_hero
+wait 20s
+# 1: a multi-selection holds its portraits.
+setup hero_at 190 297
+setup spawn 1402 186 300 1 8
+setup spawn 1403 186 304 1 8
+wait 2s
+setup select_own
+wait 20s
+setup select_hero
+wait 2s
+
+# 2 + 6: the top bar's slots and the avatar button (nothing to do but look).
+wait 15s
+
+# 3: the confirm's transparency over the world.
+key escape
+wait 1s
+click options menu 3
+wait 5f
+wait 15s
+click options cancel
+wait 1s
+key escape
+wait 1s
+
+# 4: the inventory opens (the pictures arrive off the frame thread).
+click hud Inventory
+wait 20s
+key i
+wait 5s

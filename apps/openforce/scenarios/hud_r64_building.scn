@@ -1,0 +1,60 @@
+# hud_r64_building: the build menu footer counts every building of the kind that stands, a site under
+# construction included (UI-01-53; r63's count - r63c's finished-only count cited 0x006D6A80, a record-slot
+# allocator). On the base (1dd47509) rts.build_menu.built reads [{kind 4, built 0}] before the hut is finished.
+# The selected building shows its worker slots (r65, 0x00A49760).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+click rts QueueWorker
+wait_until rts.workers >= 2 within 240s
+setup stock wood 500
+setup stock stone 500
+
+click hud BuildMenu
+wait 1s
+expect rts.build_menu.built == []
+click buildmenu 4
+wait 10f
+click site 4
+expect rts.placing == null
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+wait_until rts.placed.4 >= 1 within 300s
+wait 2s
+
+# The unfinished hut already counts as standing.
+click hud BuildMenu
+wait 1s
+expect rts.build_menu.built contains {"kind": 4, "built": 1}
+capture menu_count
+click hud BuildMenu
+
+# The hut selected once it is finished (its builders have left the cell): its worker row shows the
+# record's maximum many slots, the assigned ones filled (0x00A49760). On the r64 base (crew cells)
+# ui.portraits reads 2 and ui.worker_row is [].
+wait_until rts.complete.4 >= 1 within 300s
+wait 2s
+click building 4
+wait 1s
+expect rts.building != null
+expect ui.portraits == 0
+expect ui.worker_row.0 >= 1
+expect ui.worker_row.1 >= 1
+capture building_crew

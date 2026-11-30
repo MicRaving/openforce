@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+# Round 47: the tuning keys (`docs/MODS.md` 6). The camera, the weather and the veil read their
+# numbers here instead of a `const`, so a `tuning.conf` can change them without a rebuild.
+sf-config = { path = "../sf-config" }
+# Layer 1: the Annex-B access-unit split, the format authority the cutscene video is cut with.
+sf-io = { path = "../sf-io" }
+# D22's sanctioned decoder: the video presenter needs the pictures the H.264 stream carries.
+openh264 = "0.9"
+# Layer 2 readers: the mesh/animation/texture contracts and the map's typed views. The renderer
+# consumes them; nothing below depends on the renderer (`xtask/src/layers.rs`).
+sf-assets = { path = "../sf-assets" }
+sf-image = { path = "../sf-image" }
+sf-data = { path = "../sf-data" }
+sf-map = { path = "../sf-map" }
+# Layer 3: the renderer reads the game world through its read-only accessors and never
+# mutates it (`docs/ARCHITECTURE.md` §4).
+sf-game = { path = "../sf-game" }
+# Layer 3: the figure library tables ship as Lua bytecode (`script/sql_item.lua`).
+sf-lua = { path = "../sf-lua" }
+# D5: the approved render backend, behind one abstraction layer so a second backend stays possible.
+wgpu = "30"
+# D5/D11: the approved window shell. The offscreen capture does not need it; the windowed front does.
+winit = "0.30"
+# Blocks on wgpu's async adapter/device request without pulling an async runtime.
+pollster = "1"
+# Casts the vertex/index arrays to bytes for the upload (already in the workspace lock).
+bytemuck = { version = "1", features = ["derive"] }
+# Encodes the captured frame as PNG: a standard container, one small purpose-built crate.
+png = "0.18"
+# The capture metadata sidecar and the command result are JSON.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Layer 4: the camera-program lexer and the motion-spline reader the cutscene camera plays
+# (`cutscene_camera.rs`, CUTSCENE-01-06).
+sf-script = { path = "../sf-script" }
+
+[target.'cfg(windows)'.dependencies]
+# O5-18: the pointer's real place at a button event (GetCursorPos).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+# The animated objects' refined meshes are converted in-process by `tests/object_hd.rs` (OBJECT-01-08).
+sf-meshhd = { path = "../sf-meshhd" }
+# `tests/face_head_seam.rs` reads a head asset the way the app does (layer 3, below the renderer).
+sf-face = { path = "../sf-face" }
+# `hd_models`'s test packs a model set into an `.ofpak` (a published HD set arrives as one).
+sf-pack = { path = "../sf-pack" }
+# Validates the WGSL modules without a device (the shader translator wgpu already builds on).
+naga = { version = "30", features = ["wgsl-in"] }
+
+# `examples/ram_report.rs` measures the process's working set at each stage of a map load. `std`
+# exposes no process-memory figure (`apps/sfkit/src/perf.rs` defers it for the same reason).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"
+
+[[test]]
+name = "cloth_collision"
+path = "tests/cloth_collision.rs"
+
+
+[[test]]
+name = "cloth_hd"
+path = "tests/cloth_hd.rs"
+
+
+[[test]]
+name = "face_head_hair"
+path = "tests/face_head_hair.rs"
+
+
+[[test]]
+name = "face_head_hd_hair"
+path = "tests/face_head_hd_hair.rs"
+
+
+[[test]]
+name = "face_head_light"
+path = "tests/face_head_light.rs"
+
+
+[[test]]
+name = "face_head_seam"
+path = "tests/face_head_seam.rs"
+
+
+[[test]]
+name = "object_anim"
+path = "tests/object_anim.rs"
+
+
+[[test]]
+name = "object_hd"
+path = "tests/object_hd.rs"

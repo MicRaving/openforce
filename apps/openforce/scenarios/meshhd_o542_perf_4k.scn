@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# meshhd_o542_perf_4k: O5-42 cost of the HD figures - the same 60-figure crowd held 30 s at 3840x2160; run with OPENFORCE_PROFILE=1, once per models_hd set. No golden references.
+set window 3840 2160
+set covers perf
+set hdmodels on
+set hour 10
+set wallclock off
+set autostart on
+set speed 3
+set timeout 900s
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup vip
+setup peace
+setup reveal all
+weather clear
+setup hero_at 178 302
+key space
+wait 1s
+# A crowd: 60 figures of five kinds (female NPC, dwarf, orc, troll, lava golem), 12 each, on the
+# free cells around the hero, in the RPG view pulled back so all of them are drawn.
+setup spawn 627 184 298 0 12
+setup spawn 710 184 306 0 12
+setup spawn 390 192 300 0 12
+setup spawn 449 172 298 0 12
+setup spawn 22 176 310 0 12
+wheel -3
+wait 5s
+capture crowd_start
+# The held view: OPENFORCE_PROFILE=1 prints the frame's laps every 2 s.
+wait 30s
+capture crowd

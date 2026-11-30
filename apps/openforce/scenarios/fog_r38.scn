@@ -1,0 +1,42 @@
+# fog_r38: the live review of the fog of war (G2, fog-r38). Run realtime through
+# preview-fog-r38.bat: borderless, one state at a time. Set OPENFORCE_FOG_LOOK=original for
+# the original's look (black unexplored, a quarter of the light where explored).
+#
+#   1. The start: the hero sees the sight radius around it; everything else sinks in a dark,
+#      drifting mist. A goblin (unit 161) stands 20 cells north, beyond the sight: not drawn,
+#      not pickable, until the hero walks up to it.
+#   2. The hero walks a long line: the mist parts smoothly ahead, and the ground behind
+#      stays dimmed and cool (explored, remembered) with a pale haze along the seen edge.
+#   3. The hero jumps far away: the old patch stays explored; the new place is new mist.
+#   4. The whole map is revealed: the mist lifts (the veil follows the revealed cells).
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+wait 3s
+
+# 1. The unseen goblin.
+setup select_hero
+setup spawn 161 69 242 0
+wait 12s
+
+# 2. Walk north; the goblin comes into view.
+rclick cell 69 262
+wait 14s
+key space
+rclick cell 69 238
+wait 16s
+
+# 3. Somewhere else.
+setup hero_at 461 308
+wait 14s
+
+# 4. Lift the fog.
+setup reveal 0
+wait 12s

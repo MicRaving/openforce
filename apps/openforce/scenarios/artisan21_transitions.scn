@@ -1,0 +1,94 @@
+# artisan21_transitions (owner 11-26 "worker <-> artisan transitions are glitchy"; RTS-01-97,
+# RACE-01-37/38): one worker walks to a food store (8, a door type, 3 s door dwell), goes in
+# along the store's work bones (job 68, 0x007DC850), becomes the store's keeper on the last bone
+# (job 14 -> 56, 0x006EDA00 / 0x007DCC30), and is then ordered away (the leave, job 69's walk
+# back, 0x007DCA00). Every tick of each transition is logged (`watch`: job, cell, drawn point,
+# facing, clip, body), so a jump of the drawn body or a wrong clip shows as numbers; the captures
+# frame the walk-in, the keeper at work and the walk-out. The building is placed complete (a
+# fixture: construction is rts_construction's part).
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+setup hero_at 186 302
+wait 6s
+key space
+
+setup building 8 200 300 complete
+wait 10f
+expect rts.complete.8 >= 1
+let k = nearest free_worker
+pan_to figure $k
+wait 10f
+click figure $k
+expect figure.$k.selected == true
+pan_to building 8
+wheel 3
+wait 10f
+rclick building 8
+speed 1
+wait_until figure.$k.job == 13 within 30s
+# The walk to the door, the door dwell (68), the start of the work (14) and the keeper's search
+# (56), tick by tick.
+wait_until figure.$k.job == 68 within 60s
+watch 12 figure.$k.job figure.$k.cell figure.$k.drawn figure.$k.heading figure.$k.clip figure.$k.body
+capture walk_in_mid
+watch 30 figure.$k.job figure.$k.cell figure.$k.drawn figure.$k.heading figure.$k.clip figure.$k.body
+capture keeper_on_bone
+expect figure.$k.building != 0
+wait 3s
+capture keeper_at_work
+
+# The keeper is ordered away: the walk out of the store (job 69 along the bones backwards to its
+# cell, 0x007DCA00) as a plain worker, then the walk it was given.
+click figure $k
+expect figure.$k.selected == true
+rclick cell 189 286
+expect figure.$k.job == 69
+watch 15 figure.$k.job figure.$k.cell figure.$k.drawn figure.$k.heading figure.$k.clip figure.$k.body
+capture walk_out
+watch 25 figure.$k.job figure.$k.cell figure.$k.drawn figure.$k.heading figure.$k.clip figure.$k.body
+wait 3s
+capture walked_out
+expect figure.$k.building == 0
+
+# The same at a sawmill (5, a 5 s door dwell, more work bones): in along the bones, the worker on
+# the last one, out again.
+setup building 5 190 280 complete
+wait 10f
+setup select_own
+expect figure.$k.selected == true
+pan_to building 5
+wait 10f
+rclick building 5
+wait_until figure.$k.job == 68 within 60s
+watch 25 figure.$k.job figure.$k.cell figure.$k.drawn figure.$k.heading figure.$k.clip figure.$k.body
+capture sawmill_walk_in
+watch 30 figure.$k.job figure.$k.cell figure.$k.drawn figure.$k.heading figure.$k.clip figure.$k.body
+capture sawmill_worker_on_bone
+setup select_own
+expect figure.$k.selected == true
+rclick cell 195 285
+expect figure.$k.job == 69
+watch 25 figure.$k.job figure.$k.cell figure.$k.drawn figure.$k.heading figure.$k.clip figure.$k.body
+capture sawmill_walk_out
+watch 30 figure.$k.job figure.$k.cell figure.$k.drawn figure.$k.heading figure.$k.clip figure.$k.body
+expect figure.$k.building == 0

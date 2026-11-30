@@ -1,0 +1,57 @@
+# water_review_r48: the live review of lane water-r48 (RENDER-01-34; the brief's review
+# scenario: borderless fullscreen at the monitor's resolution, every state held long enough to
+# judge it). Five states, 25 s each:
+#   1. the lake from the RPG-like height: the planar mirror (trees, ruins, the house), the far
+#      bank's shore in the mirror without the bright sky band;
+#   2. the same bank lower and closer: the reflected shore strip at the waterline;
+#   3. the far sea at the horizon: one clean sea-sky line (the flattened far field), no
+#      single-pixel specks;
+#   4. the island cliff from the waterside: the reflection runs to the island's own height, no
+#      straight cut (the r42 "hard edge on large water");
+#   5. the start's ground close up: the edge cells' ragged dapple from the decoded overlay
+#      pick (MAP-01-T2), lone cells not squares.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup peace
+weather clear
+setup reveal all
+key space
+wait 1s
+
+# State 1 - the big lake, low over its south shore (25 s hold).
+view 460.6,36.0,352.0,461.0,27.0,302.0
+clock 47
+wait 25s
+capture review_lake_mirror
+
+# State 2 - the south bank close up: the water fades into the shore, the reflected bank strip.
+view 470.0,31.0,362.0,459.0,26.6,368.0
+clock 50
+wait 25s
+capture review_shore_strip
+
+# State 3 - the open sea at the RPG eye height: the horizon line holds still and clean.
+view 700,4.5,608,780,3.6,690
+clock 9.2
+wait 25s
+capture review_horizon
+
+# State 4 - the south-east cliff from the waterside: the island's reflection uncut.
+view 696,6,560,672,3,530
+clock 10
+wait 25s
+capture review_cliff_reflection
+
+# State 5 - the start's ground close up: the path's edge cells' dapple.
+view 178,4.2,300,182,3.4,306
+clock 9.2
+wait 25s
+capture review_ground_edges

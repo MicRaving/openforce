@@ -1,0 +1,211 @@
+# injured_walk_r47: the owner's round-47 finding - a unit glitches/teleports when it switches
+# from an attack walk (job 125) to the injured walk (the Retreat clip below 26 % life). The
+# scenario damages a melee unit below the threshold, orders it onto a monster eight cells away
+# and prints the sim cell and the drawn point every tick around the arrival, so the log shows
+# whether the sim cell jumps or the drawn motion snaps.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup hero_at 140 300
+setup spawn 777 188 294 1
+let b = nearest ally
+print figure.$b
+# The hostile monster eight cells north of the injured unit.
+setup spawn 1002 188 286 0
+print figure.14
+pan_to cell 188 290
+wait 1s
+click figure $b
+expect selection.len == 1
+# The attackers' race is neutral to the target (RTS-01's relation test, 0x006FE7B9), so a plain click
+# is refused and walks, as in the original (INPUT-01, 0x00A3A880): Alt orders the attack.
+keydown alt
+rclick cell 188 286
+keyup alt
+speed 1
+wait 6t
+print figure.$b
+capture walk_run
+setup damage figure $b 1000
+wait_until figure.$b.clip == Retreat within 20s
+print figure.$b
+capture walk_switch
+expect figure.$b.clip == Retreat
+wait 2t
+print figure.$b
+capture walk_limp
+# Every tick of the attack walk, the arrival and the first blows.
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+wait 1t
+print figure.$b
+# State, not a tick count: under a gate run's load the arrival lands a few ticks later.
+wait_until figure.$b.job == 40 within 60s
+capture arrival
+# The unit arrived and fights; the limp played through the walk.
+expect figure.$b.job == 40

@@ -1,0 +1,203 @@
+# weather_r44_live: the live review of lane weather-r44 (RENDER-04 section 12, RENDER-09-06/07/08).
+# Run realtime through preview-weather-r44.bat (borderless fullscreen, the wall clock drives the
+# plants, the water and the weather; every state is held 20 s or more, nothing pans quickly).
+#
+# What to look for, state by state:
+#   CALM          - the map's own wind schedule at its low end: the crowns stir a little, the
+#                   lake is near a mirror. `print weather` says the wind's speed.
+#   MODERATE      - the schedule pinned at its moderate window (drift 1.2): the crowns lean and
+#                   breathe, the water has a small chop; no gust.
+#   GUST          - the schedule pinned at a gust's peak (drift 1.0, gust 1.0): the crowns bend
+#                   hard, the leaves rattle, the gustiness is up; the water breaks.
+#   CALM AGAIN    - back to the low end, the crowns settle.
+#   RAIN START    - `weather rain`: the deck closes, the streaks shade in drop by drop, the
+#                   ground darkens over ~20 s (the wet maps).
+#   RAIN FALLING  - the storm: dense slanted streaks. Judge: a drop falls along one world line
+#                   and lands ON THE GROUND - on the bank, the meadow and the water - not in
+#                   mid-air and not through the land (round 44's finding: they used to vanish
+#                   at the water field's level, which stood at 0 where no water was drawn).
+#   WET           - the rain stops, the ground stays dark and glossy for a while (wetness ~1).
+#   DRYING        - the game runs 6x for 60 s: the darkening and the sheen fade, the hollows
+#                   last.
+#   SNOW          - Icegate Marsh (its cells carry 0.147 snow): the flakes drift and tumble and
+#                   land on the terrain's own height; the cover settles on the level ground.
+#   SNOW SETTLED  - 6x for 30 s: the cover, then normal speed.
+#   SNOW MELT     - `weather clear`, 6x for 60 s: the light cover melts on its own (round 44:
+#                   a snowbound map's air stays under freezing, so the old thaw never opened).
+#   LAVA          - The Rift (its cells carry 0.176 lava): `weather rain` and `weather snow` are
+#                   asked for and the map plays an overcast instead - no drop, no flake, ever.
+set covers render
+set windowmode borderless
+set daylight on
+set wallclock on
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 6
+set timeout 2400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+view 448.0,32.0,364.0,483.0,27.6,362.0
+
+# CALM: the schedule's low end.
+wind_schedule 0.45 0
+wait 22s
+print weather
+capture r44_calm
+wait 2s
+
+# MODERATE: a moderate window, no gust.
+wind_schedule 1.2 0
+wait 25s
+print weather
+capture r44_moderate
+wait 2s
+
+# GUST: a gust's peak.
+wind_schedule 1.0 1.0
+wait 20s
+print weather
+capture r44_gust
+wait 2s
+
+# CALM AGAIN.
+wind_schedule 0.45 0
+wait 20s
+capture r44_calm_again
+wait 2s
+
+# RAIN START.
+wind_schedule off
+weather rain
+wait 28s
+print weather
+capture r44_rain_start
+wait 2s
+
+# RAIN FALLING: the storm, and a slow look over the bank and the lake.
+weather storm
+wait 20s
+print weather
+capture r44_rain_falling
+wait 2s
+hold down 0.25s
+wait 1s
+hold down 0.25s
+wait 1s
+hold down 0.25s
+wait 1s
+hold down 0.25s
+wait 1s
+hold down 0.25s
+wait 1s
+hold down 0.25s
+wait 1s
+hold down 0.25s
+wait 1s
+hold down 0.25s
+wait 1s
+wait 8s
+hold up 0.25s
+wait 1s
+hold up 0.25s
+wait 1s
+hold up 0.25s
+wait 1s
+hold up 0.25s
+wait 1s
+hold up 0.25s
+wait 1s
+hold up 0.25s
+wait 1s
+hold up 0.25s
+wait 1s
+hold up 0.25s
+wait 1s
+wait 4s
+
+# WET: the rain stops, the ground keeps its darkening.
+weather clear
+wait 20s
+print weather
+capture r44_wet
+wait 2s
+
+# DRYING: 6x for 60 s, then normal.
+speed 6
+wait 60s
+speed 1
+wait 18s
+print weather
+capture r44_drying
+wait 2s
+
+# SNOW on Icegate Marsh (a map whose cells are 0.147 snow).
+set map map map/campaign/006_icegate_marsh.map
+wait_until map.stem != 000_Greyfell within 180s
+# The world is built before its scene is on the GPU and the loading screen holds the sim back
+# (PERF-01-SCENE-47): wait for the game itself before the cutscene's tick budget can be spent.
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather snow
+wait 28s
+print weather
+capture r44_snow
+wait 2s
+
+# SNOW SETTLED.
+speed 6
+wait 30s
+speed 1
+wait 20s
+print weather
+capture r44_snow_settled
+wait 2s
+
+# SNOW MELT: clear, then 6x for 60 s (the cover melts on its own).
+weather clear
+speed 6
+wait 60s
+speed 1
+wait 20s
+print weather
+capture r44_snow_melt
+wait 2s
+
+# LAVA: The Rift; a rain and a snow ask play an overcast, no drop falls.
+set map map map/campaign/019_the_rift.map
+wait_until map.stem != 006_icegate_marsh within 180s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather rain
+wait 24s
+print weather
+capture r44_lava_rain
+wait 2s
+weather snow
+wait 24s
+print weather
+capture r44_lava_snow
+wait 2s
+weather clear
+wait 20s
+capture r44_lava_clear

@@ -1,0 +1,55 @@
+# attack_resume: an ordered cast is a one-shot, and the idle that ends it hands the figure back
+# to the automatic battle check (COMBAT-01-14). The owner's round-35 finding: "resume auto-attack
+# repeats the last attack or spell forever". The manual hit target mode belongs to the ordered
+# chain (jobs 125/40/39/103/43/7/138); the idle after 138 is 0xA0 ([trace T-001] ticks
+# 4426/4883-4888/6834-6839) and the remembered order is dropped with it. Before the fix the hero
+# re-cast its ordered Pain at the spell's cadence for as long as the target lived.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect spells.len >= 1
+
+# A fixture stands the hero six cells from a monster, which leaves the hero alone (vip) so the
+# cast is not cut short and the hero has nothing in reach to fall back on.
+let m = nearest lootable
+setup hero_beside figure $m at 6
+setup vip
+key space
+wait 500ms
+print figure.$m
+
+# The ordered cast: the spell bar's first slot arms Pain, the click on the monster orders it
+# (42 -> 125 -> 103 -> 43 -> 7 -> 138).
+click hud Command(0)
+expect armed_spell != null
+click figure $m
+wait_until hero.mana < 40 within 20s
+capture cast
+# The order is in force while the chain runs.
+expect hero.manual != null
+
+# The chain resolves into idle, and the idle clears the order. The hero does not re-cast: a
+# looping order would repeat within Pain's recast and pay the mana again.
+wait_until hero.job == 42 within 30s
+print hero.manual
+expect hero.manual == null
+capture idle
+
+# Ten seconds later: still idle, no second cast, no second mana payment.
+wait 10s
+print hero.job
+print hero.mana
+print figure.$m
+expect hero.job == 42
+expect hero.manual == null
+expect hero.mana >= 25
+capture still_idle

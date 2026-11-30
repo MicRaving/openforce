@@ -1,0 +1,24 @@
+# overhaul_modtexture: an enabled global mod (`redtrees.ofpak`: the tree textures (`nature_tree_*`) of both
+# tiers recoloured flat magenta, under the install's own names `textures/`, `textures_hd/`) is
+# read by the game's texture loader instead of the curated folder's own (MOD-02-40, docs/MODS.md
+# 9: one resolver). The fixture is GENERATED from the machine's curated game folder (nothing of
+# the game is committed); `overhaul_original` is the same start without the mod.
+#
+# prepare cargo test -p openforce --test overhaul_variant generate_texture_mod_fixture -- --ignored
+# requires gamedata:textures :: the red-tree mod is generated from the curated texture set (its nature_tree_* entries), so the fixture cannot be built without a conversion (OPENFORCE_GAMEDATA, or the setup's textures.ofpak)
+# env OPENFORCE_MODS_ROOT=../../../target/overhaul19/texroot
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 8
+expect map.platform == 63
+expect tuning.mods.0 == "redtrees"
+wait 2s
+capture modtexture_greyfell

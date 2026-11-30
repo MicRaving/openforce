@@ -1,0 +1,61 @@
+# portrait_o27 (O2-7, the owner's "portrait camera for units in the bottom left still wrong, e.g. Sharknar"):
+# the single detail view of Sharknar (unit 719) and three other large or non-humanoid units - a Troll
+# Titan (1098), a Minotaurus (1405), a wolf (1199)- one capture each. Sharknar is a human mentalist body (scale 1.08).
+set covers ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 600
+
+wait_until phase == InGame within 400s
+setup select_hero
+setup peace
+wait 2s
+expect ui.camera_rows > 500
+
+setup spawn 719 133 131 1 1
+let u = nearest ally
+pan_to cell 133 131
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+print ui.detail_eye_pull
+print ui.detail_empty
+capture sharknar_detail
+
+setup hero_at 128 136
+setup spawn 1098 130 136 1 1
+let d = nearest ally
+pan_to cell 130 136
+wait 10f
+click figure $d
+wait 1s
+print ui.detail_eye_pull
+print ui.detail_empty
+capture troll_titan_detail
+
+setup hero_at 128 126
+setup spawn 1405 130 126 1 1
+let m = nearest ally
+pan_to cell 130 126
+wait 10f
+click figure $m
+wait 1s
+print ui.detail_eye_pull
+print ui.detail_empty
+capture minotaur_detail
+
+setup hero_at 138 136
+setup spawn 1199 140 136 1 1
+let w = nearest ally
+pan_to cell 140 136
+wait 10f
+click figure $w
+wait 1s
+print ui.detail_eye_pull
+print ui.detail_empty
+capture wolf_detail

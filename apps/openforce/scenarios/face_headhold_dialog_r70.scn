@@ -1,0 +1,50 @@
+# face_headhold_dialog_r70: in a dialog the heads of its participants swap in once, at its beginning,
+# and back once, at its end - never between the lines (FACE-02-36, owner 2026-11-18).
+set covers render,ui
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup facial full
+setup hero_at 68 154
+wait 2s
+key space
+wait 2s
+click hero
+setup face_view 44 0.9
+wait 4s
+
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until settings_game.face.live.shown contains 44 within 20s
+print settings_game.face.live
+wait 3s
+print settings_game.face.live
+wait 3s
+print settings_game.face.live
+wait 3s
+print settings_game.face.live
+wait_until ui.answers.len == 1 within 60s
+print settings_game.face.live
+wait 3s
+print settings_game.face.live
+# Held to the end: no release and no bare head during the lines.
+expect settings_game.face.live.session_releases == 0
+expect settings_game.face.live.bare_far == 0
+expect settings_game.face.live.shown contains 44
+key 1
+wait_until ui.dialog == false within 90s
+print settings_game.face.live
+wait 3s
+print settings_game.face.live

@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net25_checks_join: the join side of net25_checks (the host run spawns it hidden). It reports a
+# different data/gamedata.cff (NET-01-01's stand-in for a second install), joins the host's LAN
+# game and asserts the host's refusal names the file - the engine's checksum-pair box 0x1BA8,
+# then the password (UI-01-218).
+set covers ui
+set retired a child scenario: the run of net25_checks starts it and it cannot play alone
+set window 1280 720
+set mp_controls on
+set mp_alter gamedata
+set mp_port 25431
+set timeout 300s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.refusal != "" within 90s
+print mp.refusal
+expect mp.refusal contains "data/gamedata.cff"
+expect mp.me == 0
+expect errors.total == 0
+capture net25_checks_join

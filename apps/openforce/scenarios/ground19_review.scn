@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# ground19 live review (the blend stripes, owner 2026-11-24): Eloni's start meadow with the HD
+# ground on, borderless at the monitor's resolution, three views of 20 s each. Look for: no regular
+# grid of darker bands, no smeared columns or rows over the grass (the `...D` detail map's
+# transparent strip columns used to keep the upscaler's darkening). `set hdtextures off` is the
+# reference: the shipped ground is unchanged by the fix.
+# Run: copy target\release\openforce.exe to a unique name and `<copy> run --scenario ground19_review`.
+set covers render
+set windowmode borderless
+set wallclock on
+set hdtextures on
+set autostart on
+set map map/campaign/002_eloni.map
+set speed 1
+set timeout 600
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+setup peace
+weather clear
+note state 1: the default camera over the start meadow
+wait 20s
+view 177.80,34.00,446.00,177.80,22.00,432.00
+note state 2: closer over the meadow below the start
+wait 20s
+view 177.80,46.00,452.00,177.80,22.00,432.00
+note state 3: higher over the same meadow
+wait 20s

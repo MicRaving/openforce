@@ -1,0 +1,20 @@
+# loadmem_r46: the load's picture in the real window (Greyfell, HD textures on, the curated folder):
+# the ground, the trees' cut-outs and the water after the streaming load uploaded every texture
+# from its file (PERF-01-RAM). The load's wall time and memory are printed by the shell
+# (`load of ... in N phases`) and sampled by the lane's watcher.
+set covers render
+set hdtextures on
+set window 1600 900
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup peace
+weather clear
+wait 6s
+capture loadmem_r46_greyfell

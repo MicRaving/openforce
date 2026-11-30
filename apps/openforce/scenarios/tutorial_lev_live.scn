@@ -1,0 +1,30 @@
+# tutorial_lev_live (scriptcmd-final, O-F4): the owner's sighting "Lev regenerated to 91 %, so 'heal
+# him' solved without a heal", through the real window loop. A fresh tutorial; the intro cutscene
+# skipped with Escape about 2 s after it starts, as a player does (the skip fast-forwards the
+# same ticks, `play.rs` `skip_cutscene`). Lev (npc 3326) must stand at death's door afterwards
+# (`n0.lua` holds him at 2 life while he is under 10 %), and must stay there.
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 120s
+wait 2s
+key escape
+wait_until cutscene == false within 120s
+let lev = nearest npc 3326
+print figure.$lev
+wait 10s
+print figure.$lev
+setup hero_beside figure $lev at 3
+wait 5s
+capture 01_lev_after_skip
+print figure.$lev
+expect figure.$lev.life < 10
+wait 60s
+print figure.$lev
+expect figure.$lev.life < 10
+capture 02_lev_a_minute_later

@@ -1,0 +1,30 @@
+# tower_r64: the crossbow tower's shooter must stand still in the draw (the owner's "crossbow
+# shooters on towers move on their own"; the sim pins the shooter's cell, tower_shoot.rs). While a
+# goblin walks up and the tower shoots, the shooter's drawn point stays on the tower's cell
+# (`drawn`), and it has no model clip (the body is the invisible item 2323: nothing animates).
+set covers render,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+setup hero_at 174 280
+setup building 13 180 286 complete
+wait 1s
+pan_to cell 181 287
+wait 1s
+setup spawn 161 188 292 0
+wait 3s
+expect figure.7.unit == 833
+expect figure.7.drawn == [180.0, 286.0]
+expect figure.7.clip == null
+wait 6s
+expect figure.7.drawn == [180.0, 286.0]
+expect figure.7.clip == null
+capture tower_shot

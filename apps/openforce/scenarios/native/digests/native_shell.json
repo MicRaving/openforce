@@ -1,0 +1,20 @@
+{
+  "captures": {
+    "creation_slot0": "5d3b6704709d1b73315095432a1c9bfe",
+    "creation_slot1": "2c9c5687d1afe2964c7192474dde5c2b",
+    "import_slot2": "56d6a8b732349ff158a87ef725fd6614",
+    "menu": "7e3b9f05790b30793a53e1613fd220e8",
+    "options_controls": "bdaf57a559df64fc8d8e672e822a1145",
+    "options_game": "4104a2a253afffb76fb30d133a30a40a",
+    "options_general": "317101422404d44073486d7b3f8b5429",
+    "options_graphics": "c1feb5847403f71c1abad423cb5172cd",
+    "options_graphics_list": "3000b6ce6d74ea7963dbad5d741fb2f8",
+    "options_mods": "d34fff10b93e0f4981d8a2e67ec5b28c",
+    "pregame_slot0": "d1a95f555bfb11c94286fd359ea1bf48"
+  },
+  "note": "native-resolution digests (cargo xtask native); no pixels, no game art",
+  "size": [
+    1920,
+    1080
+  ]
+}

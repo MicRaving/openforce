@@ -1,0 +1,286 @@
+# charwin_drag40_r63c (kb-r63c item 2): forty drags on the character window, each with its own
+# expectations. The brief's count ("2 of 40 presses arrive") is settled with two counters: every
+# `drag` sends one press (`input.drag_presses_sent`), every press that reaches the character
+# window's own handler increments its count (`input.charwin_presses`, ingame/input.rs). The sweep
+# moves the worn chest (578) between doll slot 2 and the container page and back twenty times, so
+# each drag changes the wear rows and no drag is a no-op on an empty cell.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+setup select_hero
+wait 1s
+setup give 3265 1
+setup give 3266 1
+wait 10f
+click hud Inventory
+wait_until ui.inventory == true within 30s
+# The equipment page is the window's first page; the starter kit wears the chest in slot 2.
+expect heroes.characters.0.worn.2 == 578
+print ui.bag_order
+
+# drag 1: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 1
+expect input.charwin_presses == 1
+# drag 2: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 2
+expect input.charwin_presses == 2
+
+# drag 3: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 3
+expect input.charwin_presses == 3
+# drag 4: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 4
+expect input.charwin_presses == 4
+
+# drag 5: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 5
+expect input.charwin_presses == 5
+# drag 6: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 6
+expect input.charwin_presses == 6
+
+# drag 7: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 7
+expect input.charwin_presses == 7
+# drag 8: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 8
+expect input.charwin_presses == 8
+
+# drag 9: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 9
+expect input.charwin_presses == 9
+# drag 10: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 10
+expect input.charwin_presses == 10
+
+# drag 11: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 11
+expect input.charwin_presses == 11
+# drag 12: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 12
+expect input.charwin_presses == 12
+
+# drag 13: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 13
+expect input.charwin_presses == 13
+# drag 14: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 14
+expect input.charwin_presses == 14
+
+# drag 15: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 15
+expect input.charwin_presses == 15
+# drag 16: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 16
+expect input.charwin_presses == 16
+
+# drag 17: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 17
+expect input.charwin_presses == 17
+# drag 18: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 18
+expect input.charwin_presses == 18
+
+# drag 19: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 19
+expect input.charwin_presses == 19
+# drag 20: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 20
+expect input.charwin_presses == 20
+
+# drag 21: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 21
+expect input.charwin_presses == 21
+# drag 22: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 22
+expect input.charwin_presses == 22
+
+# drag 23: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 23
+expect input.charwin_presses == 23
+# drag 24: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 24
+expect input.charwin_presses == 24
+
+# drag 25: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 25
+expect input.charwin_presses == 25
+# drag 26: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 26
+expect input.charwin_presses == 26
+
+# drag 27: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 27
+expect input.charwin_presses == 27
+# drag 28: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 28
+expect input.charwin_presses == 28
+
+# drag 29: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 29
+expect input.charwin_presses == 29
+# drag 30: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 30
+expect input.charwin_presses == 30
+
+# drag 31: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 31
+expect input.charwin_presses == 31
+# drag 32: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 32
+expect input.charwin_presses == 32
+
+# drag 33: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 33
+expect input.charwin_presses == 33
+# drag 34: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 34
+expect input.charwin_presses == 34
+
+# drag 35: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 35
+expect input.charwin_presses == 35
+# drag 36: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 36
+expect input.charwin_presses == 36
+
+# drag 37: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 37
+expect input.charwin_presses == 37
+# drag 38: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 38
+expect input.charwin_presses == 38
+
+# drag 39: the chest off the doll into the container.
+drag charwin doll 2 to charwin bag 19
+wait 10f
+expect heroes.characters.0.worn.2 == 0
+expect input.drag_presses_sent == 39
+expect input.charwin_presses == 39
+# drag 40: and back on from the cell it landed in (lowest free slot of its page: 2, the given items hold 0 and 1, UI-01-182).
+drag charwin bag 2 to charwin doll 2
+wait 10f
+expect heroes.characters.0.worn.2 == 578
+expect input.drag_presses_sent == 40
+expect input.charwin_presses == 40

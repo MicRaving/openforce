@@ -1,0 +1,43 @@
+# freegame_r42_hd: the rebuilt free-game lobby (UI-01-66 round 3) at 1920x1080: the same screens as
+# freegame_r42 at the larger window, to see that every caption still fits its widget (the panel
+# test `every_caption_fits_its_widget_at_1280x720_and_1920x1080` measures them all; this is the
+# look). No game is started.
+set covers ui
+set window 1920 1080
+set scripts off
+set timeout 300
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+# r60: the free game starts on the pre-load screen (free-game mode): New Character opens the creator.
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 275
+wait 1s
+capture hd_lobby
+click canvas 150 615
+wait 1s
+expect lobby.open == Some(Difficulty)
+capture hd_difficulty_open
+click canvas 150 702
+wait 1s
+expect lobby.difficulty == 2
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+capture hd_stage
+click canvas 600 128
+wait 1s
+capture hd_startpoint_open
+click canvas 600 214
+wait 1s
+click canvas 850 225
+wait 1s
+expect lobby.open == Some(Seat(1))
+capture hd_seat_open

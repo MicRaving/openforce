@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-gamesave"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Saving and loading sf-game worlds in retail savegames (SAVE-01-T2)."
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2 = "1"
+sf-data = { path = "../sf-data" }
+sf-game = { path = "../sf-game" }
+sf-io = { path = "../sf-io" }
+sf-map = { path = "../sf-map" }
+sf-save = { path = "../sf-save" }
+
+[dev-dependencies]
+sf-assets = { path = "../sf-assets" }
+# The tuning record test resolves a mod layer into rules (round 47); the script writer test names
+# a variable's kind (round 51).
+sf-config = { path = "../sf-config" }
+sf-save = { path = "../sf-save" }
+serde_json = "1"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

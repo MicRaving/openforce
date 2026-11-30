@@ -1,0 +1,910 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The GPU backend of `assets.convert`'s `hd_upscale`: Real-ESRGAN (`realesrgan-ncnn-vulkan`, the
+//! standalone tool `tools/upscale/upscale.py setup` places under `<gamedata>/tools/realesrgan`)
+//! run as a child process, one launch per chunk of textures.
+//!
+//! The rules are those of `tools/upscale` (its README): the executable always runs at its native
+//! `-s 4` (the x4 models misplace tiles at other scales) and the wanted factor is reached by a
+//! Lanczos resample of the result; `figure_`/`effect_` textures take the anime model, everything
+//! else `realesrgan-x4plus`; font and UI atlases, cube maps, tiny sources (< 32 px) and sources
+//! that would pass the 2048 px cap are not upscaled; terrain and water are wrap-padded so they
+//! stay seamless; the colour under transparent texels is bled outward before the pass; RGB and
+//! alpha go through the model separately; normal maps (decided from the texels) are renormalised,
+//! every other result has its colour brought back to the source
+//! (`assets_convert::restore_source_colour`). A result that is not
+//! registered to its source is refused. Without the tool, without a Vulkan device, or with the
+//! CPU forced, the caller keeps its Lanczos path.
+
+// The pixel loops index within sizes they validated first (`prepare` checks the buffer length;
+// `combine` checks the tool's output size); an input never reaches a bare index unchecked.
+#![allow(clippy::indexing_slicing, clippy::chunks_exact_to_as_chunks)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The executable's name under `<gamedata>/tools/realesrgan`.
+const EXE_NAME: &str = "realesrgan-ncnn-vulkan.exe";
+/// The scale the executable runs at.
+const EXE_SCALE: u32 = 4;
+/// Textures per launch of the tool.
+const CHUNK: usize = 64;
+/// Output cap in pixels on the longest side (tools/upscale `MAX_OUTPUT`).
+const MAX_OUTPUT: u32 = 2048;
+/// Sources under this longest side are utility textures (tools/upscale `MIN_SOURCE`).
+const MIN_SOURCE: u32 = 32;
+/// Wrap padding of a tiling texture, in source pixels.
+const TILE_PAD: u32 = 16;
+/// Bleed iterations of the colour under transparent texels.
+const ALPHA_BLEED: u32 = 4;
+/// Largest accepted mean difference of source and result at 64 x 64, over the visible texels.
+const REGISTRATION_LIMIT: f32 = 16.0;
+/// The release of the upscaler the tool folder ships (xtask/src/package.rs pins the archive).
+const TOOL_RELEASE: &str = "realesrgan-0.2.5.0";
+/// The id an HD source records when the GPU pass was refused for it (the Lanczos result is what
+/// was written): the pass is not attempted again until the tool changes, so a source the model
+/// cannot register is not run through the GPU on every setup run.
+pub const REFUSED: &str = "gpu-refused";
+
+/// The located tool.
+#[derive(Clone, Debug)]
+pub struct Tool {
+    pub exe: PathBuf,
+    pub models: PathBuf,
+}
+
+impl Tool {
+    /// The tool's identity as a stamp: its release, the executable's length and every model
+    /// file's name and length. A recorded refusal is retried only when this changes (a repacked
+    /// tool, a different model set); the lengths move when the shipped download does.
+    pub fn version(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Ok(meta) = std::fs::metadata(&self.exe) {
+            parts.push(format!("{}:{}", EXE_NAME, meta.len()));
+        }
+        let mut models: Vec<(String, u64)> = std::fs::read_dir(&self.models)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        Some((name, e.metadata().ok()?.len()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        models.sort();
+        for (name, len) in models {
+            parts.push(format!("{name}:{len}"));
+        }
+        format!(
+            "{TOOL_RELEASE}-{:016x}",
+            sf_assets::bc_encode::fnv1a64(parts.join("|").as_bytes())
+        )
+    }
+}
+
+/// The backend one run uses.
+#[derive(Clone, Debug)]
+pub enum Backend {
+    /// Real-ESRGAN on the GPU.
+    Gpu(Tool),
+    /// The Lanczos resampler, with the reason the GPU was not used.
+    Lanczos(String),
+}
+
+impl Backend {
+    /// One line for the log.
+    pub fn describe(&self) -> String {
+        self.machine().label
+    }
+
+    /// The backend as a progress line states it: whether the GPU did the work and the line for
+    /// the setup's log.
+    pub fn machine(&self) -> crate::jobs::Machine {
+        match self {
+            Backend::Gpu(tool) => crate::jobs::Machine {
+                gpu: true,
+                label: format!("Real-ESRGAN on the GPU ({})", tool.exe.display()),
+            },
+            Backend::Lanczos(why) => crate::jobs::Machine {
+                gpu: false,
+                label: format!("Lanczos on the CPU ({why})"),
+            },
+        }
+    }
+}
+
+/// Where the tool lives for a gamedata folder, when it is complete.
+pub fn find_tool(gamedata: &Path) -> Option<Tool> {
+    let dir = gamedata.join("tools").join("realesrgan");
+    let exe = dir.join(EXE_NAME);
+    let models = dir.join("models");
+    let has_models = std::fs::read_dir(&models)
+        .map(|rd| {
+            rd.flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "param"))
+        })
+        .unwrap_or(false);
+    (exe.is_file() && has_models).then_some(Tool { exe, models })
+}
+
+/// The backend decision: the tool must exist, the CPU must not be forced, and `probe` (a Vulkan
+/// device answered) must say yes. `probe` runs only when the first two allow the GPU.
+pub fn choose_backend(
+    tool: Option<Tool>,
+    force_cpu: bool,
+    probe: impl FnOnce(&Tool) -> bool,
+) -> Backend {
+    if force_cpu {
+        return Backend::Lanczos("CPU forced".into());
+    }
+    let Some(tool) = tool else {
+        return Backend::Lanczos("no Real-ESRGAN tool under tools/realesrgan".into());
+    };
+    if probe(&tool) {
+        Backend::Gpu(tool)
+    } else {
+        Backend::Lanczos("no Vulkan device answered".into())
+    }
+}
+
+/// Run one tiny image through the tool; a Vulkan device answers, else it fails.
+pub fn vulkan_probe(tool: &Tool, work: &Path) -> bool {
+    let _ = std::fs::create_dir_all(work);
+    let input = work.join("probe_in.png");
+    let output = work.join("probe_out.png");
+    let Ok(png) = encode_png_rgb(&[0u8; 16 * 16 * 3], 16, 16) else {
+        return false;
+    };
+    if std::fs::write(&input, png).is_err() {
+        return false;
+    }
+    let status = Command::new(&tool.exe)
+        .arg("-i")
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .args(["-s", "2", "-n", "realesrgan-x4plus", "-m"])
+        .arg(&tool.models)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    matches!(status, Ok(s) if s.success()) && output.is_file()
+}
+
+/// Whether the texture of a `texture/...` key repeats across a surface (terrain, water): it is
+/// wrap-padded for the model and its colour restoration wraps (ASSETS-02-CR1).
+pub fn is_tiling_key(key: &str) -> bool {
+    matches!(class_of(key), "terrain" | "water")
+}
+
+/// The texture class of a `texture/...` key's file name (tools/upscale `classify`).
+fn class_of(key: &str) -> &'static str {
+    let rel = key
+        .strip_prefix("texture/")
+        .unwrap_or(key)
+        .to_ascii_lowercase();
+    let name = rel.rsplit('/').next().unwrap_or(&rel);
+    if name.starts_with("font_") {
+        "font"
+    } else if name.starts_with("ui_") {
+        "ui"
+    } else if format!("/{rel}").contains("/terrain/") || name.starts_with("landscape_") {
+        "terrain"
+    } else if format!("/{rel}").contains("/water/") || name.starts_with("wm_") {
+        "water"
+    } else if name.starts_with("figure_") {
+        "figure"
+    } else if name.starts_with("effect_") {
+        "effect"
+    } else {
+        "other"
+    }
+}
+
+/// The model of a class: the anime model for the hand-painted figure and effect art.
+fn model_of(class: &str) -> &'static str {
+    match class {
+        "figure" | "effect" => "realesrgan-x4plus-anime",
+        _ => "realesrgan-x4plus",
+    }
+}
+
+/// Why a texture is not upscaled by the GPU pass (tools/upscale's skip rules), if it is not.
+/// `factor` is the run's upscale factor: the cap applies to the **result** (`longest * factor`),
+/// not to a fixed x2 - a 1,024 px source is at the cap for x2 and over it for x4/x8 (owner 11-27).
+pub fn skip_reason(key: &str, w: u32, h: u32, factor: u32) -> Option<&'static str> {
+    let class = class_of(key);
+    let name = key.rsplit('/').next().unwrap_or(key).to_ascii_lowercase();
+    if class == "font" {
+        return Some("font atlas");
+    }
+    if class == "ui" {
+        return Some("UI atlas");
+    }
+    if name.contains("cube") {
+        return Some("cube map");
+    }
+    let longest = w.max(h);
+    if longest < MIN_SOURCE {
+        return Some("tiny");
+    }
+    if longest.saturating_mul(factor.max(1)) > MAX_OUTPUT {
+        return Some("already at the cap");
+    }
+    None
+}
+
+/// One texture for the GPU pass.
+pub struct GpuItem {
+    /// The install key (`texture/...`), which decides the class and the model.
+    pub key: String,
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// An upscaled RGBA8 image.
+pub type Upscaled = (Vec<u8>, u32, u32);
+
+struct Prepared {
+    id: String,
+    model: &'static str,
+    pad: u32,
+    has_alpha: bool,
+    normal: bool,
+}
+
+/// Upscale `items` by `factor` with the tool. One result per item, in order; an `Err` is that
+/// item's failure (the caller falls back to Lanczos for it). `work` is a scratch folder.
+pub fn upscale_batch(
+    tool: &Tool,
+    items: &[GpuItem],
+    factor: u32,
+    work: &Path,
+) -> Vec<Result<Upscaled, String>> {
+    let mut results: Vec<Option<Result<Upscaled, String>>> = items.iter().map(|_| None).collect();
+    // Group by model: one launch handles one model.
+    for model in ["realesrgan-x4plus", "realesrgan-x4plus-anime"] {
+        let idx: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, it)| model_of(class_of(&it.key)) == model)
+            .map(|(i, _)| i)
+            .collect();
+        for chunk in idx.chunks(CHUNK) {
+            run_chunk(tool, items, chunk, model, factor, work, &mut results);
+        }
+    }
+    results
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|| Err("not processed".into())))
+        .collect()
+}
+
+fn run_chunk(
+    tool: &Tool,
+    items: &[GpuItem],
+    chunk: &[usize],
+    model: &'static str,
+    factor: u32,
+    work: &Path,
+    results: &mut [Option<Result<Upscaled, String>>],
+) {
+    let dir_in = work.join("in");
+    let dir_out = work.join("out");
+    let _ = std::fs::remove_dir_all(&dir_in);
+    let _ = std::fs::remove_dir_all(&dir_out);
+    if std::fs::create_dir_all(&dir_in).is_err() || std::fs::create_dir_all(&dir_out).is_err() {
+        for &i in chunk {
+            set(results, i, Err("scratch folder not writable".into()));
+        }
+        return;
+    }
+    let mut prepared: Vec<(usize, Prepared)> = Vec::new();
+    for &i in chunk {
+        let Some(item) = items.get(i) else { continue };
+        match prepare(item, i, model, &dir_in) {
+            Ok(p) => prepared.push((i, p)),
+            Err(e) => set(results, i, Err(e)),
+        }
+    }
+    if prepared.is_empty() {
+        return;
+    }
+    let output = Command::new(&tool.exe)
+        .arg("-i")
+        .arg(&dir_in)
+        .arg("-o")
+        .arg(&dir_out)
+        .args(["-s", &EXE_SCALE.to_string(), "-n", model, "-m"])
+        .arg(&tool.models)
+        .args(["-j", "1:2:2"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    let tool_error = match output {
+        Ok(o) if o.status.success() => None,
+        Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Some(e.to_string()),
+    };
+    for (i, p) in prepared {
+        let result = match (&tool_error, items.get(i)) {
+            (_, None) => Err("item vanished".to_string()),
+            (Some(e), _) if !dir_out.join(format!("{}_rgb.png", p.id)).is_file() => {
+                Err(format!("tool failed: {e}"))
+            }
+            (_, Some(item)) => combine(item, &p, &dir_in, &dir_out, factor),
+        };
+        set(results, i, result);
+    }
+}
+
+fn set(results: &mut [Option<Result<Upscaled, String>>], i: usize, r: Result<Upscaled, String>) {
+    if let Some(slot) = results.get_mut(i) {
+        *slot = Some(r);
+    }
+}
+
+fn prepare(
+    item: &GpuItem,
+    index: usize,
+    model: &'static str,
+    dir_in: &Path,
+) -> Result<Prepared, String> {
+    let class = class_of(&item.key);
+    let (w, h) = (item.width as usize, item.height as usize);
+    if item.rgba.len() < w * h * 4 || w == 0 || h == 0 {
+        return Err("bad image".into());
+    }
+    let alpha: Vec<u8> = item.rgba.chunks_exact(4).map(|p| p[3]).collect();
+    let has_alpha = alpha.iter().any(|&a| a != 255);
+    let mut rgb: Vec<u8> = item
+        .rgba
+        .chunks_exact(4)
+        .flat_map(|p| [p[0], p[1], p[2]])
+        .collect();
+    if has_alpha {
+        bleed(&mut rgb, &alpha, w, h, ALPHA_BLEED);
+    }
+    let pad = if matches!(class, "terrain" | "water") {
+        TILE_PAD
+    } else {
+        0
+    };
+    let id = format!("t{index:05}");
+    let padded = wrap_pad(&rgb, w, h, pad as usize);
+    let (pw, ph) = (w + 2 * pad as usize, h + 2 * pad as usize);
+    write_rgb(
+        &dir_in.join(format!("{id}_rgb.png")),
+        &padded,
+        pw as u32,
+        ph as u32,
+    )?;
+    if has_alpha {
+        let a3: Vec<u8> = alpha.iter().flat_map(|&a| [a, a, a]).collect();
+        let padded = wrap_pad(&a3, w, h, pad as usize);
+        write_rgb(
+            &dir_in.join(format!("{id}_a.png")),
+            &padded,
+            pw as u32,
+            ph as u32,
+        )?;
+    }
+    Ok(Prepared {
+        id,
+        model,
+        pad,
+        has_alpha,
+        // From the texels, never the name: `figure_animal_buffalo_normal` is a colour map
+        // (ASSETS-02-CR2).
+        normal: crate::assets_convert::is_normal_map(&item.rgba),
+    })
+}
+
+fn combine(
+    item: &GpuItem,
+    p: &Prepared,
+    dir_in: &Path,
+    dir_out: &Path,
+    factor: u32,
+) -> Result<Upscaled, String> {
+    let _ = p.model;
+    let (w, h) = (item.width, item.height);
+    let native = (w * EXE_SCALE, h * EXE_SCALE);
+    let read = |name: String| -> Result<Vec<u8>, String> {
+        let bytes = std::fs::read(dir_out.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+        let img = decode_png(&bytes).map_err(|e| format!("{name}: {e}"))?;
+        let want = ((w + 2 * p.pad) * EXE_SCALE, (h + 2 * p.pad) * EXE_SCALE);
+        if (img.width, img.height) != want {
+            return Err(format!(
+                "{name}: tool wrote {}x{}, wanted {}x{}",
+                img.width, img.height, want.0, want.1
+            ));
+        }
+        // Crop the tile pad.
+        let crop = (p.pad * EXE_SCALE) as usize;
+        let iw = img.width as usize;
+        let mut out = Vec::with_capacity((native.0 * native.1 * 4) as usize);
+        for y in crop..crop + native.1 as usize {
+            let row = y * iw * 4;
+            out.extend_from_slice(
+                img.pixels
+                    .get(row + crop * 4..row + (crop + native.0 as usize) * 4)
+                    .ok_or("short image")?,
+            );
+        }
+        Ok(out)
+    };
+    let mut rgba = read(format!("{}_rgb.png", p.id))?;
+    if p.has_alpha {
+        let a = read(format!("{}_a.png", p.id))?;
+        for (px, ap) in rgba.chunks_exact_mut(4).zip(a.chunks_exact(4)) {
+            px[3] = ap[0];
+        }
+    } else {
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+    }
+    // The model's colour shift is taken out before the check (ASSETS-02-CR1); a normal map keeps
+    // its vectors and is renormalised below.
+    if !p.normal {
+        crate::assets_convert::restore_source_colour(
+            &mut rgba,
+            native.0,
+            native.1,
+            &item.rgba,
+            w,
+            h,
+            p.pad > 0,
+            sf_assets::curated_textures::is_terrain_level_stem(
+                &sf_assets::curated_textures::texture_stem(&item.key),
+            ),
+        );
+    }
+    // The registration check against the source (64 x 64 box means, visible texels only).
+    let diff = registration_diff(
+        &item.rgba,
+        w as usize,
+        h as usize,
+        &rgba,
+        native.0 as usize,
+        native.1 as usize,
+    );
+    if diff > REGISTRATION_LIMIT {
+        return Err(format!(
+            "result not registered to its source (mean diff {diff:.1})"
+        ));
+    }
+    if p.normal {
+        renormalize(&mut rgba);
+    }
+    let _ = dir_in;
+    let (nw, nh) = (w * factor, h * factor);
+    if (nw, nh) == native {
+        Ok((rgba, nw, nh))
+    } else {
+        crate::assets_convert::resample_rgba_channel_separated(&rgba, native.0, native.1, nw, nh)
+            .ok_or_else(|| "the resample refused the image".to_string())
+    }
+}
+
+/// A PNG the tool wrote, as RGBA8 (the tool's files can be 16-bit or palette; `sf-image` only
+/// reads the common 8-bit forms).
+struct Png {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+fn decode_png(bytes: &[u8]) -> Result<Png, String> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0u8; reader.output_buffer_size().ok_or("png too large")?];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    buf.truncate(info.buffer_size());
+    let pixels = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .chunks_exact(2)
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+        png::ColorType::Indexed => return Err("indexed png".into()),
+    };
+    Ok(Png {
+        width: info.width,
+        height: info.height,
+        pixels,
+    })
+}
+
+/// Mean difference of a result and its source over a 64 x 64 grid of boxes, counted on the
+/// **visible** texels only: a source texel with alpha 0 contributes nothing and the box's weight
+/// is the sum of its alpha.
+///
+/// The colour under a fully transparent texel is not the source's. The pass replaces it on
+/// purpose (`prepare` bleeds the visible colour into the transparent texels, as the reference
+/// does), so an all-texel comparison measures that bleed: the owner's run refused 17 **registered**
+/// textures whose alpha cutouts cover 42-96 % of the picture (trees, rocks, a fishing net, a
+/// figure's `_id3` texture), and the refusals' mean diffs (16.1-74.2) are the bleed's own
+/// difference (measured on the sources: nature_crushable_rock_id3 37.3 vs the logged 37.4). What
+/// the check is for - a result that is not this source's picture, a mispaired or mis-scaled
+/// output - still shows on the visible texels; a fully transparent source has nothing to check.
+fn registration_diff(
+    source: &[u8],
+    sw: usize,
+    sh: usize,
+    result: &[u8],
+    rw: usize,
+    rh: usize,
+) -> f32 {
+    let (a, wa) = box_visible(source, sw, sh);
+    let (b, _) = box_visible(result, rw, rh);
+    let mut sum = 0f32;
+    let mut weight = 0f32;
+    for i in 0..64 * 64 {
+        let Some(w) = wa.get(i).copied() else {
+            continue;
+        };
+        if w <= 0.0 {
+            continue;
+        }
+        for c in 0..3 {
+            let (Some(x), Some(y)) = (a.get(i * 3 + c), b.get(i * 3 + c)) else {
+                continue;
+            };
+            sum += (x - y).abs() * w;
+        }
+        weight += w * 3.0;
+    }
+    if weight <= 0.0 {
+        0.0
+    } else {
+        sum / weight
+    }
+}
+
+/// Mean RGB of a 64 x 64 grid of boxes, weighted by the texels' alpha, and each box's weight (the
+/// sum of its alpha). A box without a visible texel has weight 0 and mean 0.
+fn box_visible(rgba: &[u8], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
+    let mut out = vec![0f32; 64 * 64 * 3];
+    let mut weights = vec![0f32; 64 * 64];
+    if w == 0 || h == 0 {
+        return (out, weights);
+    }
+    for gy in 0..64 {
+        for gx in 0..64 {
+            let (x0, x1) = (gx * w / 64, ((gx + 1) * w / 64).max(gx * w / 64 + 1).min(w));
+            let (y0, y1) = (gy * h / 64, ((gy + 1) * h / 64).max(gy * h / 64 + 1).min(h));
+            let mut sum = [0f32; 3];
+            let mut n = 0f32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = y * w + x;
+                    let Some(px) = rgba.get(i * 4..i * 4 + 4) else {
+                        continue;
+                    };
+                    let a = f32::from(px[3]) / 255.0;
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    for (s, &v) in sum.iter_mut().zip(px) {
+                        *s += f32::from(v) * a;
+                    }
+                    n += a;
+                }
+            }
+            let o = gy * 64 + gx;
+            weights[o] = n;
+            if n > 0.0 {
+                for (c, s) in sum.iter().enumerate() {
+                    out[o * 3 + c] = s / n;
+                }
+            }
+        }
+    }
+    (out, weights)
+}
+
+/// Push opaque colour into the transparent texels (4-neighbour dilation).
+fn bleed(rgb: &mut [u8], alpha: &[u8], w: usize, h: usize, iterations: u32) {
+    let mut known: Vec<bool> = alpha.iter().map(|&a| a > 0).collect();
+    for _ in 0..iterations {
+        if known.iter().all(|&k| k) {
+            break;
+        }
+        let mut next = known.clone();
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if known[i] {
+                    continue;
+                }
+                // Left, right, up, down neighbours (wrapping, as the reference's roll).
+                let nb = [
+                    y * w + (x + w - 1) % w,
+                    y * w + (x + 1) % w,
+                    ((y + h - 1) % h) * w + x,
+                    ((y + 1) % h) * w + x,
+                ];
+                if let Some(&j) = nb.iter().find(|&&j| known[j]) {
+                    for c in 0..3 {
+                        rgb[i * 3 + c] = rgb[j * 3 + c];
+                    }
+                    next[i] = true;
+                }
+            }
+        }
+        known = next;
+    }
+}
+
+/// Wrap-pad a `w x h` RGB image by `pad` pixels on every side.
+fn wrap_pad(rgb: &[u8], w: usize, h: usize, pad: usize) -> Vec<u8> {
+    if pad == 0 {
+        return rgb.to_vec();
+    }
+    let (pw, ph) = (w + 2 * pad, h + 2 * pad);
+    let mut out = Vec::with_capacity(pw * ph * 3);
+    for y in 0..ph {
+        let sy = (y + h * 4 - pad) % h;
+        for x in 0..pw {
+            let sx = (x + w * 4 - pad) % w;
+            out.extend_from_slice(
+                rgb.get((sy * w + sx) * 3..(sy * w + sx) * 3 + 3)
+                    .unwrap_or(&[0, 0, 0]),
+            );
+        }
+    }
+    out
+}
+
+/// Renormalise tangent-space normals to unit length.
+fn renormalize(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        let v: [f32; 3] = [0, 1, 2].map(|c| f32::from(px[c]) / 255.0 * 2.0 - 1.0);
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let len = if len == 0.0 { 1.0 } else { len };
+        for c in 0..3 {
+            px[c] = ((v[c] / len * 0.5 + 0.5) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        }
+    }
+}
+
+fn write_rgb(path: &Path, rgb: &[u8], w: u32, h: u32) -> Result<(), String> {
+    let png = encode_png_rgb(rgb, w, h)?;
+    std::fs::write(path, png).map_err(|e| e.to_string())
+}
+
+fn encode_png_rgb(rgb: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    let mut enc = png::Encoder::new(&mut buf, w, h);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    let mut writer = enc.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(rgb).map_err(|e| e.to_string())?;
+    drop(writer);
+    Ok(buf)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn tool() -> Tool {
+        Tool {
+            exe: "x.exe".into(),
+            models: "m".into(),
+        }
+    }
+
+    #[test]
+    fn backend_is_gpu_only_with_tool_and_device() {
+        assert!(matches!(
+            choose_backend(Some(tool()), false, |_| true),
+            Backend::Gpu(_)
+        ));
+        // No device: the probe says no.
+        assert!(matches!(
+            choose_backend(Some(tool()), false, |_| false),
+            Backend::Lanczos(_)
+        ));
+        // No tool, or forced CPU: the probe never runs.
+        let probed = std::cell::Cell::new(false);
+        assert!(matches!(
+            choose_backend(None, false, |_| {
+                probed.set(true);
+                true
+            }),
+            Backend::Lanczos(_)
+        ));
+        assert!(matches!(
+            choose_backend(Some(tool()), true, |_| {
+                probed.set(true);
+                true
+            }),
+            Backend::Lanczos(_)
+        ));
+        assert!(!probed.get());
+    }
+
+    #[test]
+    fn skip_rules_follow_tools_upscale() {
+        assert_eq!(
+            skip_reason("texture/font_big.dds", 256, 256, 2),
+            Some("font atlas")
+        );
+        assert_eq!(
+            skip_reason("texture/ui_main.tga", 256, 256, 2),
+            Some("UI atlas")
+        );
+        assert_eq!(
+            skip_reason("texture/sky_cube.dds", 256, 256, 2),
+            Some("cube map")
+        );
+        assert_eq!(skip_reason("texture/figure_a.dds", 16, 16, 2), Some("tiny"));
+        assert_eq!(
+            skip_reason("texture/figure_a.dds", 2048, 2048, 2),
+            Some("already at the cap")
+        );
+        // The cap follows the factor, not a fixed x2: 512 px is fine at x4 (2,048) and over it
+        // at x8; 1,024 px is already over it at x4 (owner 11-27).
+        assert_eq!(skip_reason("texture/figure_a.dds", 512, 512, 4), None);
+        assert_eq!(
+            skip_reason("texture/figure_a.dds", 512, 512, 8),
+            Some("already at the cap")
+        );
+        assert_eq!(
+            skip_reason("texture/figure_a.dds", 1024, 1024, 4),
+            Some("already at the cap")
+        );
+        assert_eq!(skip_reason("texture/figure_a.dds", 256, 256, 4), None);
+    }
+
+    #[test]
+    fn model_and_class_follow_the_name() {
+        assert_eq!(
+            model_of(class_of("texture/figure_x.dds")),
+            "realesrgan-x4plus-anime"
+        );
+        assert_eq!(
+            model_of(class_of("texture/effect_x.dds")),
+            "realesrgan-x4plus-anime"
+        );
+        assert_eq!(
+            model_of(class_of("texture/building_x.dds")),
+            "realesrgan-x4plus"
+        );
+        assert_eq!(class_of("texture/terrain/grass_l8.dds"), "terrain");
+    }
+
+    #[test]
+    fn wrap_pad_copies_the_opposite_edge() {
+        // 2 x 1 image: pixels A B; pad 1 -> B A B A in the middle row.
+        let rgb = [1, 1, 1, 2, 2, 2];
+        let out = wrap_pad(&rgb, 2, 1, 1);
+        let mid: Vec<u8> = out
+            .get(4 * 3..8 * 3)
+            .unwrap_or_default()
+            .iter()
+            .step_by(3)
+            .copied()
+            .collect();
+        assert_eq!(mid, vec![2, 1, 2, 1]);
+    }
+
+    /// A 16 x 16 source: the left half visible (a gradient), the right half transparent with the
+    /// colour the bleed replaces. The upscale `k x k` repeats the source.
+    fn cutout_source_and_result(k: u32, bled: u8, shift: i32) -> (Vec<u8>, Vec<u8>, u32, u32) {
+        let (w, h) = (16usize, 16usize);
+        let mut src = Vec::new();
+        let mut out = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let visible = x < w / 2;
+                let v = u8::try_from((x * 12 + y * 3) % 200).unwrap_or(0);
+                src.extend_from_slice(&[v, v, v, if visible { 255 } else { 0 }]);
+            }
+        }
+        for y in 0..h * k as usize {
+            for x in 0..w * k as usize {
+                let sx = x / k as usize;
+                let sy = y / k as usize;
+                let visible = sx < w / 2;
+                let v = u8::try_from((sx * 12 + sy * 3) % 200).unwrap_or(0);
+                let a = if visible {
+                    u8::try_from((i32::from(v) + shift).clamp(0, 255)).unwrap_or(0)
+                } else {
+                    bled
+                };
+                out.extend_from_slice(&[a, a, a, if visible { 255 } else { 0 }]);
+            }
+        }
+        (src, out, w as u32, h as u32)
+    }
+
+    /// The owner's refused textures (2026-11-24): the colour under a transparent texel is the
+    /// bleed's, not the source's, so the check must not look at it - otherwise every alpha cutout
+    /// is refused however well the model registered it.
+    #[test]
+    fn a_transparent_area_does_not_make_a_registered_result_stale() {
+        let (src, out, sw, sh) = cutout_source_and_result(4, 220, 0);
+        // Registered: the visible texels are the source's own.
+        let diff = registration_diff(
+            &src,
+            sw as usize,
+            sh as usize,
+            &out,
+            sw as usize * 4,
+            sh as usize * 4,
+        );
+        assert!(diff <= 1.0, "registered result measured {diff}");
+        // The all-texel mean over the same pair is the bleed's difference, well over the limit
+        // (the old check: alpha treated as opaque everywhere).
+        let opaque = |img: &[u8]| -> Vec<u8> {
+            img.chunks_exact(4)
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect()
+        };
+        let (a, _) = box_visible(&opaque(&src), sw as usize, sh as usize);
+        let (b, _) = box_visible(&opaque(&out), sw as usize * 4, sh as usize * 4);
+        let all: f32 = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32;
+        assert!(
+            all > REGISTRATION_LIMIT,
+            "the cutout would refuse it: {all}"
+        );
+        // A result that is not this source's picture still fails on the visible half.
+        let (_, wrong, _, _) = cutout_source_and_result(4, 0, 120);
+        let diff = registration_diff(
+            &src,
+            sw as usize,
+            sh as usize,
+            &wrong,
+            sw as usize * 4,
+            sh as usize * 4,
+        );
+        assert!(
+            diff > REGISTRATION_LIMIT,
+            "a misregistered result measured {diff}"
+        );
+        // A source with nothing visible has no registration to check.
+        let blank: Vec<u8> = vec![0; 16 * 16 * 4];
+        assert_eq!(registration_diff(&blank, 16, 16, &blank, 64, 64), 0.0);
+    }
+
+    /// The refusal stamp names the tool, so a later tool retries it and this one does not.
+    #[test]
+    fn the_version_stamp_follows_the_tools_files() {
+        let dir = std::env::temp_dir().join(format!("gpu-upscale-version-{}", std::process::id()));
+        let models = dir.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let exe = dir.join(EXE_NAME);
+        std::fs::write(&exe, b"exe").unwrap();
+        std::fs::write(models.join("a.param"), b"param").unwrap();
+        std::fs::write(models.join("a.bin"), b"bin").unwrap();
+        let tool = Tool {
+            exe: exe.clone(),
+            models: models.clone(),
+        };
+        let first = tool.version();
+        assert!(first.starts_with(TOOL_RELEASE), "{first}");
+        assert_eq!(first, tool.version(), "the stamp is stable");
+        // A replaced model changes the stamp; a new file does, too.
+        std::fs::write(models.join("a.bin"), b"another model").unwrap();
+        let second = tool.version();
+        assert_ne!(first, second);
+        std::fs::write(exe, b"a longer executable").unwrap();
+        assert_ne!(second, tool.version());
+        let refusal = format!("{REFUSED}-{second}");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(refusal.starts_with("gpu-refused-"));
+    }
+}

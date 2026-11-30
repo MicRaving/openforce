@@ -1,0 +1,47 @@
+# models_r46_live: the owner's live review of the HD models (round 46, ASSETS-03-12). Borderless at
+# the monitor's resolution, each state held 25 s so the subdivision can be judged at rest and in
+# motion. Run it with preview-models-r46.bat (the main tree) and OPENFORCE_GAMEDATA pointing at a
+# folder whose models_hd holds the conversion (sfkit hdmesh --category figure|building|nature).
+# The switch is on by default (r46); `set hdmodels on` keeps this file honest on an old settings
+# file.
+set covers render
+set windowmode borderless
+set hdtextures on
+set hdmodels on
+set hour 10
+set wallclock off
+set autostart on
+set speed 3
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+wait 1s
+setup reveal all
+
+# 1 - the town from the RPG camera's normal distance (25 s): houses, the monument, the round parts.
+wait 25s
+capture town
+
+# 2 - a slow walk through the town (25 s): the refined meshes in motion, the near houses large.
+keydown w
+wait 25s
+keyup w
+capture walk
+
+# 3 - the lake shore's trees, close (25 s).
+view 524,76,316,549,63,340
+wait 25s
+capture trees
+
+# 4 - the hero, close (25 s): the figure's parts, the ground and the buildings behind.
+setup hero_at 470 340
+wait 4s
+view 466.0,30.0,336.0,470.0,28.4,340.0
+wait 25s
+capture hero

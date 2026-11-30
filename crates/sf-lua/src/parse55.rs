@@ -1,0 +1,879 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Lua 5.5 parser (`docs/spec/LUA-55-PLAN.md` §6.1), a recursive-descent reader over the
+//! shared lexer.
+//!
+//! [`parse55`] is called with [`Dialect::Lua55`] for 5.5 sources. The migration tool also
+//! calls it with [`Dialect::Lua40`] to read an old-dialect source: that mode accepts the 4.0
+//! spellings (`%name` upvalues, `and`/`or` on one precedence level, the table `for`, the
+//! implicit `arg`) and records what the printer needs to turn them into 5.5.
+
+use std::rc::Rc;
+
+use crate::ast55::*;
+use crate::error::{LuaError, R};
+use crate::lex::{lex_as, Dialect, Lexed, Token};
+
+struct Local {
+    name: String,
+    id: usize,
+    is_const: bool,
+}
+
+#[derive(Default)]
+struct FuncState {
+    scopes: Vec<Vec<Local>>,
+    declared: Vec<String>,
+    vararg: bool,
+    frozen: Vec<Frozen>,
+    uses_arg: bool,
+}
+
+struct P {
+    toks: Vec<Lexed>,
+    pos: usize,
+    chunk: String,
+    d: Dialect,
+    funcs: Vec<FuncState>,
+    assigned: Vec<bool>,
+    depth: usize,
+    /// Stands in if the function stack were ever empty (it never is while parsing).
+    spare: FuncState,
+}
+
+/// Parse `src` as a chunk of the given dialect.
+pub fn parse55(chunk_name: &str, src: &[u8], dialect: Dialect) -> R<Chunk> {
+    let toks = lex_as(src, dialect)?;
+    let mut p = P {
+        toks,
+        pos: 0,
+        chunk: chunk_name.to_string(),
+        d: dialect,
+        funcs: Vec::new(),
+        assigned: Vec::new(),
+        depth: 0,
+        spare: FuncState::default(),
+    };
+    p.funcs.push(FuncState {
+        scopes: vec![Vec::new()],
+        vararg: true,
+        ..FuncState::default()
+    });
+    let body = p.stats()?;
+    if *p.peek() != Token::Eof {
+        return p.err("'<eof>' expected");
+    }
+    let fs = p.funcs.pop().unwrap_or_default();
+    let main = Func {
+        name: "main".into(),
+        line: 0,
+        source: Rc::from(chunk_name),
+        params: Vec::new(),
+        vararg: true,
+        vararg_name: None,
+        body,
+        frozen: fs.frozen,
+        uses_arg: fs.uses_arg,
+        declared: fs.declared,
+    };
+    Ok(Chunk {
+        name: chunk_name.to_string(),
+        main: Rc::new(main),
+        assigned: p.assigned,
+    })
+}
+
+const MAX_DEPTH: usize = 200;
+
+impl P {
+    fn peek(&self) -> &Token {
+        self.toks
+            .get(self.pos)
+            .map(|t| &t.token)
+            .unwrap_or(&Token::Eof)
+    }
+    fn peek_at(&self, n: usize) -> &Token {
+        self.toks
+            .get(self.pos + n)
+            .map(|t| &t.token)
+            .unwrap_or(&Token::Eof)
+    }
+    fn line(&self) -> usize {
+        self.toks
+            .get(self.pos)
+            .or(self.toks.last())
+            .map(|t| t.line)
+            .unwrap_or(0)
+    }
+    fn bump(&mut self) -> Token {
+        let t = self.peek().clone();
+        if self.pos + 1 < self.toks.len() {
+            self.pos += 1;
+        }
+        t
+    }
+    fn accept(&mut self, t: &Token) -> bool {
+        if self.peek() == t {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+    fn err<T>(&self, msg: &str) -> R<T> {
+        Err(LuaError::syntax(format!(
+            "{}:{}: {} near '{}'",
+            self.chunk,
+            self.line(),
+            msg,
+            self.peek().spelling()
+        )))
+    }
+    fn expect(&mut self, t: Token) -> R<()> {
+        if self.accept(&t) {
+            Ok(())
+        } else {
+            self.err(&format!("'{}' expected", t.spelling()))
+        }
+    }
+    fn name(&mut self) -> R<String> {
+        match self.peek().clone() {
+            Token::Name(n) => {
+                self.bump();
+                Ok(n)
+            }
+            _ => self.err("<name> expected"),
+        }
+    }
+    fn d55(&self) -> bool {
+        self.d == Dialect::Lua55
+    }
+
+    // ----------------------------------------------------------------- scopes
+
+    fn fs(&mut self) -> &mut FuncState {
+        match self.funcs.last_mut() {
+            Some(f) => f,
+            None => &mut self.spare,
+        }
+    }
+    fn push_scope(&mut self) {
+        self.fs().scopes.push(Vec::new());
+    }
+    fn pop_scope(&mut self) {
+        self.fs().scopes.pop();
+    }
+    fn declare(&mut self, name: &str, is_const: bool) {
+        let id = self.assigned.len();
+        self.assigned.push(false);
+        let fs = self.fs();
+        if !fs.declared.iter().any(|n| n == name) {
+            fs.declared.push(name.to_string());
+        }
+        if fs.scopes.is_empty() {
+            fs.scopes.push(Vec::new());
+        }
+        if let Some(s) = fs.scopes.last_mut() {
+            s.push(Local {
+                name: name.to_string(),
+                id,
+                is_const,
+            });
+        }
+    }
+    /// `(function level from the top, local id, const)` of the innermost visible local.
+    fn resolve(&self, name: &str, current_only: bool) -> Option<(usize, usize, bool)> {
+        for (lvl, f) in self.funcs.iter().rev().enumerate() {
+            if current_only && lvl > 0 {
+                break;
+            }
+            for s in f.scopes.iter().rev() {
+                for l in s.iter().rev() {
+                    if l.name == name {
+                        return Some((lvl, l.id, l.is_const));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    // ------------------------------------------------------------- statements
+
+    fn block_end(&self) -> bool {
+        matches!(
+            self.peek(),
+            Token::Eof | Token::End | Token::Else | Token::Elseif | Token::Until
+        )
+    }
+
+    fn stats(&mut self) -> R<Block> {
+        let mut out = Vec::new();
+        while !self.block_end() {
+            if self.accept(&Token::Semi) {
+                continue;
+            }
+            let last = matches!(self.peek(), Token::Return);
+            if let Some(s) = self.statement()? {
+                out.push(s);
+            }
+            if last {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn scoped(&mut self) -> R<Block> {
+        self.push_scope();
+        let b = self.stats();
+        self.pop_scope();
+        b
+    }
+
+    fn statement(&mut self) -> R<Option<Stat>> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return self.err("chunk has too many syntax levels");
+        }
+        let r = self.statement_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn statement_inner(&mut self) -> R<Option<Stat>> {
+        let line = self.line();
+        Ok(Some(match self.peek().clone() {
+            Token::If => {
+                self.bump();
+                let mut arms = Vec::new();
+                let c = self.expr()?;
+                self.expect(Token::Then)?;
+                arms.push((c, self.scoped()?));
+                let mut other = None;
+                loop {
+                    if self.accept(&Token::Elseif) {
+                        let c = self.expr()?;
+                        self.expect(Token::Then)?;
+                        arms.push((c, self.scoped()?));
+                    } else if self.accept(&Token::Else) {
+                        other = Some(self.scoped()?);
+                        self.expect(Token::End)?;
+                        break;
+                    } else {
+                        self.expect(Token::End)?;
+                        break;
+                    }
+                }
+                Stat::If(arms, other)
+            }
+            Token::While => {
+                self.bump();
+                let c = self.expr()?;
+                self.expect(Token::Do)?;
+                let b = self.scoped()?;
+                self.expect(Token::End)?;
+                Stat::While(c, b)
+            }
+            Token::Do => {
+                self.bump();
+                let b = self.scoped()?;
+                self.expect(Token::End)?;
+                Stat::Do(b)
+            }
+            Token::For => {
+                self.bump();
+                self.for_stat()?
+            }
+            Token::Repeat => {
+                self.bump();
+                self.push_scope();
+                let b = self.stats();
+                let b = match b {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.pop_scope();
+                        return Err(e);
+                    }
+                };
+                if let Err(e) = self.expect(Token::Until) {
+                    self.pop_scope();
+                    return Err(e);
+                }
+                let c = self.expr();
+                self.pop_scope();
+                Stat::Repeat(b, c?)
+            }
+            Token::Function => {
+                self.bump();
+                let mut path = self.name()?;
+                let mut target = Expr::Name(path.clone());
+                self.note_assign(&target)?;
+                let mut method = false;
+                loop {
+                    if self.accept(&Token::Dot) {
+                        let k = self.name()?;
+                        path = format!("{path}.{k}");
+                        target = Expr::Index(Box::new(target), Box::new(Expr::Str(k.into_bytes())));
+                    } else if self.accept(&Token::Colon) {
+                        let k = self.name()?;
+                        path = format!("{path}:{k}");
+                        target = Expr::Index(Box::new(target), Box::new(Expr::Str(k.into_bytes())));
+                        method = true;
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                let f = self.func_body(path, line, method)?;
+                Stat::Assign(vec![target], vec![Expr::Function(f)])
+            }
+            Token::Local => {
+                self.bump();
+                if self.accept(&Token::Function) {
+                    let n = self.name()?;
+                    self.declare(&n, false);
+                    let f = self.func_body(n.clone(), line, false)?;
+                    Stat::LocalFunction(n, f)
+                } else {
+                    let mut names = Vec::new();
+                    loop {
+                        let n = self.name()?;
+                        let mut attr = Attr::None;
+                        if self.d55() && self.accept(&Token::Lt) {
+                            let a = self.name()?;
+                            attr = match a.as_str() {
+                                "const" => Attr::Const,
+                                "close" => Attr::Close,
+                                _ => return self.err(&format!("unknown attribute '{a}'")),
+                            };
+                            self.expect(Token::Gt)?;
+                        }
+                        names.push((n, attr));
+                        if !self.accept(&Token::Comma) {
+                            break;
+                        }
+                    }
+                    let exprs = if self.accept(&Token::Eq) {
+                        self.expr_list()?
+                    } else {
+                        Vec::new()
+                    };
+                    for (n, a) in &names {
+                        self.declare(n, *a != Attr::None);
+                    }
+                    Stat::Local(names, exprs)
+                }
+            }
+            Token::ColonColon => {
+                self.bump();
+                let n = self.name()?;
+                self.expect(Token::ColonColon)?;
+                Stat::Label(n)
+            }
+            Token::Return => {
+                self.bump();
+                let exprs = if self.block_end() || *self.peek() == Token::Semi {
+                    Vec::new()
+                } else {
+                    self.expr_list()?
+                };
+                self.accept(&Token::Semi);
+                Stat::Return(exprs)
+            }
+            Token::Break => {
+                self.bump();
+                Stat::Break
+            }
+            Token::Goto => {
+                self.bump();
+                Stat::Goto(self.name()?)
+            }
+            Token::Global => {
+                self.bump();
+                if self.accept(&Token::Function) {
+                    let n = self.name()?;
+                    let f = self.func_body(n.clone(), line, false)?;
+                    Stat::Assign(vec![Expr::Name(n)], vec![Expr::Function(f)])
+                } else {
+                    if self.d55() && *self.peek() == Token::Lt {
+                        // `global <const> *` and friends: the attribute is read and ignored.
+                        self.bump();
+                        self.name()?;
+                        self.expect(Token::Gt)?;
+                    }
+                    if self.accept(&Token::Star) {
+                        return Ok(Some(Stat::GlobalDecl(Vec::new(), Vec::new())));
+                    }
+                    let mut names = Vec::new();
+                    loop {
+                        names.push(self.name()?);
+                        if self.d55() && self.accept(&Token::Lt) {
+                            self.name()?;
+                            self.expect(Token::Gt)?;
+                        }
+                        if !self.accept(&Token::Comma) {
+                            break;
+                        }
+                    }
+                    let exprs = if self.accept(&Token::Eq) {
+                        self.expr_list()?
+                    } else {
+                        Vec::new()
+                    };
+                    Stat::GlobalDecl(names, exprs)
+                }
+            }
+            _ => {
+                let e = self.suffixed()?;
+                if matches!(self.peek(), Token::Eq | Token::Comma) {
+                    let mut targets = vec![e];
+                    while self.accept(&Token::Comma) {
+                        targets.push(self.suffixed()?);
+                    }
+                    self.expect(Token::Eq)?;
+                    let values = self.expr_list()?;
+                    for t in &targets {
+                        self.note_assign(t)?;
+                    }
+                    Stat::Assign(targets, values)
+                } else if matches!(e, Expr::Call(..) | Expr::Method(..)) {
+                    Stat::Call(e)
+                } else {
+                    return self.err("syntax error");
+                }
+            }
+        }))
+    }
+
+    /// An assignment target: mark a local assigned, refuse a `<const>` one.
+    fn note_assign(&mut self, target: &Expr) -> R<()> {
+        match target {
+            Expr::Name(n) => {
+                if let Some((_, id, is_const)) = self.resolve(n, !self.d55()) {
+                    if is_const && self.d55() {
+                        return self.err(&format!("attempt to assign to const variable '{n}'"));
+                    }
+                    if let Some(a) = self.assigned.get_mut(id) {
+                        *a = true;
+                    }
+                }
+                Ok(())
+            }
+            Expr::Index(..) => Ok(()),
+            _ => self.err("syntax error"),
+        }
+    }
+
+    fn for_stat(&mut self) -> R<Stat> {
+        let first = self.name()?;
+        let ro = self.d55();
+        if self.accept(&Token::Eq) {
+            let a = self.expr()?;
+            self.expect(Token::Comma)?;
+            let b = self.expr()?;
+            let c = if self.accept(&Token::Comma) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            self.expect(Token::Do)?;
+            self.push_scope();
+            let id = self.assigned.len();
+            self.declare(&first, ro);
+            let body = self.stats();
+            self.pop_scope();
+            let mut body = body?;
+            self.expect(Token::End)?;
+            let mut first = first;
+            if !ro && self.assigned.get(id).copied().unwrap_or(false) {
+                // A 4.0 loop variable may be assigned; in 5.5 it is read-only. The loop
+                // gets a hidden variable and the body a local copy under the old name.
+                let hidden = format!("{first}__lv");
+                body.insert(
+                    0,
+                    Stat::Local(vec![(first, Attr::None)], vec![Expr::Name(hidden.clone())]),
+                );
+                first = hidden;
+            }
+            return Ok(Stat::NumFor(first, a, b, c, body));
+        }
+        let mut names = vec![first];
+        while self.accept(&Token::Comma) {
+            names.push(self.name()?);
+        }
+        self.expect(Token::In)?;
+        let exprs = self.expr_list()?;
+        self.expect(Token::Do)?;
+        self.push_scope();
+        let first_id = self.assigned.len();
+        for n in &names {
+            self.declare(n, ro);
+        }
+        let body = self.stats();
+        self.pop_scope();
+        let mut body = body?;
+        self.expect(Token::End)?;
+        if !ro {
+            // 4.0 loop variables may be assigned; copy those (see the numeric `for`).
+            let mut names = names;
+            let mut copies = Vec::new();
+            for (i, n) in names.iter_mut().enumerate() {
+                if self.assigned.get(first_id + i).copied().unwrap_or(false) {
+                    let hidden = format!("{n}__lv");
+                    copies.push(Stat::Local(
+                        vec![(std::mem::replace(n, hidden.clone()), Attr::None)],
+                        vec![Expr::Name(hidden)],
+                    ));
+                }
+            }
+            copies.append(&mut body);
+            return Ok(Stat::GenFor(names, exprs, copies, true));
+        }
+        Ok(Stat::GenFor(names, exprs, body, false))
+    }
+
+    fn func_body(&mut self, name: String, line: usize, method: bool) -> R<Rc<Func>> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return self.err("chunk has too many syntax levels");
+        }
+        self.funcs.push(FuncState {
+            scopes: vec![Vec::new()],
+            ..FuncState::default()
+        });
+        let r = self.func_body_inner(name, line, method);
+        let fs = self.funcs.pop().unwrap_or_default();
+        self.depth -= 1;
+        let mut f = r?;
+        f.frozen = fs.frozen;
+        f.uses_arg = fs.uses_arg;
+        f.declared = fs.declared;
+        Ok(Rc::new(f))
+    }
+
+    fn func_body_inner(&mut self, name: String, line: usize, method: bool) -> R<Func> {
+        let mut params = Vec::new();
+        if method {
+            self.declare("self", false);
+            params.push("self".to_string());
+        }
+        let mut vararg = false;
+        let mut vararg_name = None;
+        self.expect(Token::LParen)?;
+        if *self.peek() != Token::RParen {
+            loop {
+                if self.accept(&Token::Ellipsis) {
+                    vararg = true;
+                    if self.d55() {
+                        if let Token::Name(n) = self.peek().clone() {
+                            self.bump();
+                            self.declare(&n, false);
+                            vararg_name = Some(n);
+                        }
+                    }
+                    break;
+                }
+                let n = self.name()?;
+                self.declare(&n, false);
+                params.push(n);
+                if !self.accept(&Token::Comma) {
+                    break;
+                }
+            }
+        }
+        self.expect(Token::RParen)?;
+        self.fs().vararg = vararg;
+        let body = self.stats()?;
+        self.expect(Token::End)?;
+        Ok(Func {
+            name,
+            line,
+            source: Rc::from(self.chunk.as_str()),
+            params,
+            vararg,
+            vararg_name,
+            body,
+            frozen: Vec::new(),
+            uses_arg: false,
+            declared: Vec::new(),
+        })
+    }
+
+    // ------------------------------------------------------------ expressions
+
+    fn expr_list(&mut self) -> R<Vec<Expr>> {
+        let mut v = vec![self.expr()?];
+        while self.accept(&Token::Comma) {
+            v.push(self.expr()?);
+        }
+        Ok(v)
+    }
+
+    fn expr(&mut self) -> R<Expr> {
+        self.subexpr(0)
+    }
+
+    fn binop(&self) -> Option<(BinOp, u8, u8)> {
+        let t = self.peek();
+        let d55 = self.d55();
+        Some(match t {
+            Token::Or => (BinOp::Or, 1, 1),
+            Token::And => (BinOp::And, if d55 { 2 } else { 1 }, if d55 { 2 } else { 1 }),
+            Token::Lt | Token::Gt | Token::Le | Token::Ge | Token::Ne | Token::EqEq => {
+                let (l, r) = if d55 { (3, 3) } else { (2, 2) };
+                let op = match t {
+                    Token::Lt => BinOp::Lt,
+                    Token::Gt => BinOp::Gt,
+                    Token::Le => BinOp::Le,
+                    Token::Ge => BinOp::Ge,
+                    Token::Ne => BinOp::Ne,
+                    _ => BinOp::Eq,
+                };
+                (op, l, r)
+            }
+            Token::Pipe if d55 => (BinOp::Bor, 4, 4),
+            Token::Tilde if d55 => (BinOp::Bxor, 5, 5),
+            Token::Amp if d55 => (BinOp::Band, 6, 6),
+            Token::Shl if d55 => (BinOp::Shl, 7, 7),
+            Token::Shr if d55 => (BinOp::Shr, 7, 7),
+            Token::Concat => {
+                if d55 {
+                    (BinOp::Concat, 9, 8)
+                } else {
+                    (BinOp::Concat, 4, 3)
+                }
+            }
+            Token::Plus => (
+                BinOp::Add,
+                if d55 { 10 } else { 5 },
+                if d55 { 10 } else { 5 },
+            ),
+            Token::Minus => (
+                BinOp::Sub,
+                if d55 { 10 } else { 5 },
+                if d55 { 10 } else { 5 },
+            ),
+            Token::Star => (
+                BinOp::Mul,
+                if d55 { 11 } else { 6 },
+                if d55 { 11 } else { 6 },
+            ),
+            Token::Slash => (
+                BinOp::Div,
+                if d55 { 11 } else { 6 },
+                if d55 { 11 } else { 6 },
+            ),
+            Token::SlashSlash if d55 => (BinOp::Idiv, 11, 11),
+            Token::Percent if d55 => (BinOp::Mod, 11, 11),
+            Token::Caret => {
+                if d55 {
+                    (BinOp::Pow, 14, 13)
+                } else {
+                    (BinOp::Pow, 9, 8)
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    fn subexpr(&mut self, limit: u8) -> R<Expr> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return self.err("chunk has too many syntax levels");
+        }
+        let r = self.subexpr_inner(limit);
+        self.depth -= 1;
+        r
+    }
+
+    fn subexpr_inner(&mut self, limit: u8) -> R<Expr> {
+        let line = self.line();
+        let unary = if self.d55() { 12 } else { 7 };
+        let un = match self.peek() {
+            Token::Not => Some(UnOp::Not),
+            Token::Minus => Some(UnOp::Neg),
+            Token::Hash if self.d55() => Some(UnOp::Len),
+            Token::Tilde if self.d55() => Some(UnOp::BNot),
+            _ => None,
+        };
+        let mut left = if let Some(op) = un {
+            self.bump();
+            let e = self.subexpr(unary)?;
+            Expr::Un(op, Box::new(e), line)
+        } else {
+            self.simple()?
+        };
+        while let Some((op, l, r)) = self.binop() {
+            if l <= limit {
+                break;
+            }
+            let line = self.line();
+            self.bump();
+            let rhs = self.subexpr(r)?;
+            left = Expr::Bin(op, Box::new(left), Box::new(rhs), line);
+        }
+        Ok(left)
+    }
+
+    fn simple(&mut self) -> R<Expr> {
+        Ok(match self.peek().clone() {
+            Token::Number(n) => {
+                self.bump();
+                Expr::Num(n)
+            }
+            Token::Int(i) => {
+                self.bump();
+                Expr::Int(i)
+            }
+            Token::Str(s) => {
+                self.bump();
+                Expr::Str(s)
+            }
+            Token::Nil => {
+                self.bump();
+                Expr::Nil
+            }
+            Token::True => {
+                self.bump();
+                Expr::True
+            }
+            Token::False => {
+                self.bump();
+                Expr::False
+            }
+            Token::Ellipsis => {
+                if !self.d55() {
+                    return self.err("cannot use '...' outside a vararg function");
+                }
+                self.bump();
+                Expr::Vararg
+            }
+            Token::LBrace => self.table()?,
+            Token::Function => {
+                let line = self.line();
+                self.bump();
+                Expr::Function(self.func_body("anonymous".into(), line, false)?)
+            }
+            _ => self.suffixed()?,
+        })
+    }
+
+    fn primary(&mut self) -> R<Expr> {
+        match self.peek().clone() {
+            Token::Name(n) => {
+                self.bump();
+                if !self.d55() && n == "arg" && self.resolve("arg", true).is_none() {
+                    let fs = self.fs();
+                    if fs.vararg {
+                        fs.uses_arg = true;
+                    }
+                }
+                Ok(Expr::Name(n))
+            }
+            Token::LParen => {
+                self.bump();
+                let e = self.expr()?;
+                self.expect(Token::RParen)?;
+                Ok(Expr::Paren(Box::new(e)))
+            }
+            Token::Percent if !self.d55() => {
+                self.bump();
+                let n = self.name()?;
+                // The local of an enclosing function this freezes, if any.
+                let local = match self.resolve(&n, false) {
+                    Some((lvl, id, _)) if lvl > 0 => Some(id),
+                    Some((_, id, _)) => Some(id),
+                    None => None,
+                };
+                let fs = self.fs();
+                if !fs.frozen.iter().any(|f| f.name == n) {
+                    fs.frozen.push(Frozen {
+                        name: n.clone(),
+                        local,
+                    });
+                }
+                Ok(Expr::Upval(n))
+            }
+            _ => self.err("unexpected symbol"),
+        }
+    }
+
+    fn suffixed(&mut self) -> R<Expr> {
+        let mut e = self.primary()?;
+        loop {
+            let line = self.line();
+            match self.peek().clone() {
+                Token::Dot => {
+                    self.bump();
+                    let k = self.name()?;
+                    e = Expr::Index(Box::new(e), Box::new(Expr::Str(k.into_bytes())));
+                }
+                Token::LBracket => {
+                    self.bump();
+                    let k = self.expr()?;
+                    self.expect(Token::RBracket)?;
+                    e = Expr::Index(Box::new(e), Box::new(k));
+                }
+                Token::Colon => {
+                    self.bump();
+                    let m = self.name()?;
+                    let args = self.call_args()?;
+                    e = Expr::Method(Box::new(e), m, args, line);
+                }
+                Token::LParen | Token::LBrace | Token::Str(_) => {
+                    let args = self.call_args()?;
+                    e = Expr::Call(Box::new(e), args, line);
+                }
+                _ => return Ok(e),
+            }
+        }
+    }
+
+    fn call_args(&mut self) -> R<Vec<Expr>> {
+        match self.peek().clone() {
+            Token::Str(s) => {
+                self.bump();
+                Ok(vec![Expr::Str(s)])
+            }
+            Token::LBrace => Ok(vec![self.table()?]),
+            Token::LParen => {
+                self.bump();
+                let args = if *self.peek() == Token::RParen {
+                    Vec::new()
+                } else {
+                    self.expr_list()?
+                };
+                self.expect(Token::RParen)?;
+                Ok(args)
+            }
+            _ => self.err("function arguments expected"),
+        }
+    }
+
+    fn table(&mut self) -> R<Expr> {
+        self.expect(Token::LBrace)?;
+        let mut fields = Vec::new();
+        while *self.peek() != Token::RBrace {
+            match self.peek().clone() {
+                Token::LBracket => {
+                    self.bump();
+                    let k = self.expr()?;
+                    self.expect(Token::RBracket)?;
+                    self.expect(Token::Eq)?;
+                    fields.push(Field::Keyed(k, self.expr()?));
+                }
+                Token::Name(n) if *self.peek_at(1) == Token::Eq => {
+                    self.bump();
+                    self.bump();
+                    fields.push(Field::Keyed(Expr::Str(n.into_bytes()), self.expr()?));
+                }
+                _ => fields.push(Field::Pos(self.expr()?)),
+            }
+            if !self.accept(&Token::Comma) && !self.accept(&Token::Semi) {
+                break;
+            }
+        }
+        self.expect(Token::RBrace)?;
+        Ok(Expr::Table(fields))
+    }
+}

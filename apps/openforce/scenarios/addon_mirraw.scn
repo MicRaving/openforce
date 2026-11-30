@@ -1,0 +1,18 @@
+# addon_mirraw: Mirraw Thur (P101, 442 scripted figures) in the window - the load/frame budget look
+# beside addon_crypts: the review run's map change starts the map as its own run, the HUD comes
+# up and the hub is held at real speed.
+set covers campaign
+set window 1280 720
+set autostart on
+set timeout 1200
+
+set map map/campaign2/P101_Mirraw_Thur.map
+wait_until map.stem == P101_Mirraw_Thur within 240s
+wait_until phase == InGame within 300s
+wait 3s
+capture mirraw_arrival
+expect hero.exists == true
+speed 1
+wait 60s
+capture mirraw_held
+expect hero.dead == false

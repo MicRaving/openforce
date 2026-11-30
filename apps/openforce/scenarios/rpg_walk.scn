@@ -1,0 +1,57 @@
+# rpg_walk: the RPG close-up's walk (CAM-01-14). W is an ordinary walk order, so it goes through
+# the same step check as an RTS walk (PATH-01-08, FIG-JOB-07): in the woods north of Greyfell's
+# valley the hero walks at the engine's step time (FIG-JOB-08) and never stands on a blocked cell
+# (a tree's or a rock's ground); it stops at what it cannot pass instead of walking through it.
+# The wheel hands over to the close-up (CAM-01-11); the walk is `apps/openforce/src/play/camera.rs`
+# and the step check `crates/sf-game/src/collision.rs`.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+# The north end of the start valley, facing north (the walk_smooth fixture's spot).
+setup hero_at 75 249
+setup vip
+key space
+wait 1s
+# The standard zoom steps, then the refused closest one hands over to the close-up.
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+print camera
+expect camera.third_person == true
+capture rpg_start
+speed 1
+keydown w
+wait 1s
+print hero
+expect hero.on_blocked == false
+# The body the frame drew is on the walk's line (CAM-01-14, ours); an axis-aligned walk keeps it
+# there by construction, so this guards the line against a regression.
+expect hero.off_line >= 0
+expect hero.off_line < 0.01
+capture rpg_walking
+keyup w
+wait 500ms
+hold w 6s
+wait 1s
+print hero
+expect hero.on_blocked == false
+expect camera.third_person == true
+capture rpg_stopped
+# The body stays where it stopped: no creep into the trees' blocked ground.
+wait 2s
+print hero
+expect hero.on_blocked == false
+capture rpg_stopped_later

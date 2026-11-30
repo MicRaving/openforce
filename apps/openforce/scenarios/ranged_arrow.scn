@@ -1,0 +1,48 @@
+# ranged_arrow: the arrow seen from the side. The hero with the hunters' bow (item 1402) shoots a
+# beetle eight cells to his left, so the arrow flies across the view (not towards the camera) and its
+# length shows: effect 24 is the mesh `equipment_weapon_elf_arrow` (0.55 long) at scale 1.5, a
+# 0.8-cell shaft, drawn eight times along its last 0.03 s of flight (the global trail, EFFECT-01-14),
+# a streak behind the head. Captures are taken a few frames apart in slow motion.
+# Fixtures: the hero on open ground with the bow in his second hand, VIP so the beetle's answer does
+# not end the scenario, the beetle created to his left on the same row.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup bow 1402
+setup vip
+setup spawn 1002 182 297 0
+key space
+wheel 3
+wait 1s
+let m = nearest hostile
+capture before_shot
+
+rclick figure $m
+wait_until hero.job == 71 within 30s
+speed 0.1
+wait_until fx.arrows >= 1 within 60s
+wait 4f
+capture flying_a
+wait 4f
+capture flying_b
+wait 4f
+capture flying_c
+wait 4f
+capture flying_d
+speed 3
+wait_until figure.$m.life < @figure.$m.life_max within 90s
+expect fx.shots >= 1

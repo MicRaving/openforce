@@ -1,0 +1,36 @@
+# water_guard_r45: the RPG camera at eye height along Greyfell's south-east shore, the cliff at the
+# frame's edges (round 45, the reflection loses the environment at the edges). The water clock is
+# pinned so two runs (OPENFORCE_MIRROR_GUARD=1.0 and the default 1.25) differ only by the guard band.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup reveal all
+key space
+wait 1s
+
+view 700,4.5,608,640,6,545
+clock 40
+wait 3s
+capture shore_a
+view 700,4.5,608,668,6,520
+clock 41
+wait 3s
+capture shore_b
+view 700,4.5,608,690,5,540
+clock 42
+wait 3s
+capture shore_c
+view 690,4.5,600,620,7,560
+clock 43
+wait 3s
+capture shore_d

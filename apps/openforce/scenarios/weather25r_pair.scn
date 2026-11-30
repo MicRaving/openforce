@@ -1,0 +1,34 @@
+# weather25r_pair: does the rain fall? Two captures 200 ms apart over Greyfell's lake with rain
+# on, in a fixed 1280x720 window. Run it with `--realtime`, as a review is run: the drops are a
+# pure function of the water/cloud/wind clock, so where that clock stands still the two pictures
+# hold the same drops in the same places (round 25, weather25r). `print render.rain` says the
+# precipitation pass drew. Without `--realtime` the clock is pinned (the golden rule) and the
+# pair is two stills of one moment.
+set retired evidence only: two --realtime stills show motion and are not comparable; run it with `openforce run --scenario weather25r_pair --realtime`
+set covers render
+set windowmode windowed
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+setup reveal all
+
+view 460.6,44.0,362.0,461.0,27.0,306.0
+weather rain
+wait 14s
+print render.rain
+capture rain_a
+wait 200ms
+capture rain_b
+wait 2s
+print render.rain

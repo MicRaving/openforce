@@ -1,0 +1,55 @@
+# water_distance: the owner's distance look (water2). "The ocean stays the distant version
+# until way closer proximity - this looks stylistically better."
+#
+# The sea keeps the shipped distant look (the engine's two normal layers over the body colour
+# and the coast's breaking train) while the camera is at least NEAR_WATER_FAR = 30 m above the
+# surface, and takes the full look (the planar mirror, the wakes' ripples) inside
+# NEAR_WATER_NEAR = 10 m; the 10..30 band fades between (three times the near range, so a zoom
+# crosses it without a step). A lake keeps the mirror at every distance.
+#
+# The demo runs borderless fullscreen and dwells on each band 25 s, the water's clock running
+# so the move can be judged live. Each band looks the same way - the south-east coast's cliff
+# from over the water - so the bands differ only by the camera's height over the surface: the
+# coastline in the mirror's picture is what the distance buys. Heights over the surface: 42 m
+# (the distant look), 17.4 m (the band's exact middle: half the detail), 3.4 m (the full look).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+
+# Band 1 - the surveillance height (42 m over the surface): the shipped distant ocean holds.
+# The coast reads, but the water no longer mirrors it.
+view 700,45,608,658,6,525
+wait 25s
+capture band_far
+
+# Band 2 - the band's middle (17.4 m over the surface): half the detail; the shore reflection
+# fades in under the cliff.
+view 700,20,608,658,4,525
+wait 25s
+capture band_fade
+
+# Band 3 - at the waterside (3.4 m over the surface): the full look; the coast hangs in the
+# mirror down to its foot, and the surface ripples move it.
+view 696,6,560,672,3,530
+wait 25s
+capture band_near
+
+# A slow pan at the waterside: the same look stepped sideways - the mirror's content follows
+# continuously at the near look.
+view 690,7,560,672,3,530
+wait 25s
+capture band_near_pan_1
+view 668,8,548,648,3,508
+wait 25s
+capture band_near_pan_2

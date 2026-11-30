@@ -1,0 +1,91 @@
+# spell_learn: spells from scrolls, end to end (SPELL-01-25, ITEM-01-9), compared with the
+# original's spell book page (Screenshots/spellbook_original.png): the spell bar (memory) row on
+# top, the open book with its 24 slots in two pages, the backpack's spell tab on the left.
+#  1. The Pain hero's book holds Pain (item 1578) and its memory slot 0 shows it.
+#  2. A scroll (fixture: `setup give`) is dragged from the backpack onto the book: it becomes the
+#     installed spell item and is known (the engine moves it without a check, ITEM-01-9).
+#  3. A spell is dragged from the book onto a memory slot: the equip check runs there. A scroll
+#     whose school levels the hero lacks (191, Summon Skeleton, needs 7/2) is marked red in the
+#     book and refused; a scroll of the hero's own school (3983) is memorised.
+#  4. Pain is dragged out of the memory row (forgotten, the bar slot empties), then from the book
+#     onto the HUD's command row, where a click arms it and the hero casts it at a monster.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect memory.0 == 1578
+expect known.len == 1
+expect spells.len == 1
+
+click hud Inventory
+wait 10f
+click charwin page spellbook
+wait 10f
+capture book_start
+
+# 2. Two scrolls (`setup scroll`: the first free cells of the spell tab) into the backpack; the Summon Skeleton scroll is dragged onto the book.
+setup scroll 191
+setup scroll 3983
+wait 10f
+capture scrolls_in_bag
+drag charwin bag 0 to charwin book 1
+wait 10f
+expect known.len == 2
+capture learned_red
+drag charwin bag 1 to charwin book 2
+wait 10f
+expect known.len == 3
+capture learned_two
+
+# 3. The red spell (book cell 1) onto memory slot 4: refused, the memory is unchanged.
+drag charwin book 1 to charwin memory 4
+wait 10f
+expect memory.4 == 0
+# The spell of the hero's school (book cell 2) onto memory slot 5.
+drag charwin book 2 to charwin memory 5
+wait 10f
+expect memory.5 == 3995
+expect memory.0 == 1578
+capture memorised
+
+# A memorised spell moves to another slot.
+drag charwin memory 5 to charwin memory 6
+wait 10f
+expect memory.5 == 0
+expect memory.6 == 3995
+capture moved
+
+# 4. Pain leaves the memory row (dragged out), and comes back from the book onto the command row.
+drag charwin memory 0 to charwin bag 10
+wait 10f
+expect memory.0 == 0
+expect known.len == 3
+capture forgotten
+drag charwin book 0 to hud Command(2)
+wait 10f
+expect memory.2 == 1578
+capture on_bar
+
+
+key i
+wait 10f
+
+# The hero casts the memorised Pain at a monster from the bar's third slot.
+let m = nearest lootable
+setup hero_beside figure $m at 6
+key space
+wait 500ms
+click hud Command(2)
+expect armed_spell != null
+setup vip
+click figure $m
+wait_until hero.mana < 40 within 20s
+capture cast_from_bar

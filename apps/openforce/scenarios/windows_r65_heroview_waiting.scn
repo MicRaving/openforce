@@ -1,0 +1,43 @@
+# windows_r65_heroview_waiting (windows-r65 items 4 and 5): a hero rune waits on the board
+# unsummoned. Its character button stays (0x009BF5D0 shows button k while board place k - 1
+# holds a rune; owner 11-15: yes), and choosing it dresses the equipment page's 3-D view for that
+# hero, not the avatar; the avatar's button brings the avatar back.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+setup rune 776
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click charwin page equipment
+wait 2s
+print ui.char_buttons
+expect ui.char_buttons == 2
+print ui.inventory_picture
+capture avatar_first
+click charwin char 1
+wait 3s
+print ui.inventory_waiting
+print ui.inventory_picture
+expect ui.inventory_waiting == 0
+expect ui.inventory_picture == 1
+wait_until ui.inventory_picture_shown == true within 10s
+capture waiting_hero
+click charwin char 0
+wait 3s
+print ui.inventory_picture
+wait_until ui.inventory_picture_shown == true within 10s
+capture avatar_again
+

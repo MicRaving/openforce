@@ -1,0 +1,56 @@
+# ranged_hero: the hero with the hunters' bow (item 1402, 5..10, range 2..10) shoots a monster from
+# afar. An attack order against a target two or more cells away is a shot (COMBAT-01-10): the walk
+# stops inside the weapon's reach, the aim (job 71) lasts a cycle, the release rolls the hit and sends
+# an arrow that flies `distance * 1400 / 3000` ticks and deals the damage when it lands (COMBAT-01-09).
+# Fixtures: the hero on open ground with the bow in its second hand, a wolf nine cells away, and the
+# VIP flag so the wolf does not cut the scenario short.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+# The open ground beside the monument: the hero with the bow, a wolf (unit 1002) about nine cells off.
+setup hero_at 190 297
+setup bow 1402
+setup vip
+setup spawn 1002 185 294 0
+key space
+wheel 3
+wait 1s
+let m = nearest hostile
+print figure.$m
+capture before_shot
+expect fx.shots == 0
+
+# A right click on the monster: the hero shoots instead of walking up to it.
+rclick figure $m
+wait_until hero.job == 71 within 30s
+capture aiming
+# Slow the clock right down for the flight of the first arrow (about 3 ticks).
+speed 0.1
+wait_until fx.arrows >= 1 within 60s
+capture arrow_a
+wait 1s
+capture arrow_b
+wait 1s
+capture arrow_c
+wait 1s
+capture arrow_d
+speed 3
+wait_until figure.$m.life < @figure.$m.life_max within 90s
+# The hero stood where the order found the wolf in reach: it never needed the blow.
+expect hero.job != 40
+wait_until figure.$m.dead == true within 150s
+capture killed
+expect fx.shots >= 2

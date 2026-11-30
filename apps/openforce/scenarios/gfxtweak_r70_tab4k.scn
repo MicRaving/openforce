@@ -1,0 +1,20 @@
+# gfxtweak_r70_tab4k: the Graphics tab with its 16 rows (nine to a column) at 4K: nothing clipped or overlapping.
+set covers ui
+set window 3840 2160
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 1
+expect options.mode == 1
+capture graphics_tab_4k

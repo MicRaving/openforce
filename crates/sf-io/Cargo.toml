@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-io"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+# Windows-1252 ↔ UTF-8 for the engine's NUL-terminated fixed strings. `encoding_rs`
+# is whatwg-standard, allocation-light and dependency-free.
+encoding_rs = "0.8"
+# zlib 1.1.4 streams (ChunkFile flags bit 0; the `78 9c` header). `flate2` is the
+# standard Rust binding; miniz_oxide backend keeps it pure Rust.
+flate2 = "1"
+# The engine's H.264 decoder (owner decision D22 in `docs/DECISIONS.md`): openh264
+# decodes the Annex-B H.264 stream that `video.extract` writes from a cutscene, so the
+# engine plays the seven in-tree with no platform media binding. The crate compiles
+# Cisco's OpenH264 from source (`openh264-sys2`), so nothing prebuilt is bundled; it is
+# the one new dependency the ruling sanctions, and it is a leaf (sf-io is layer 1).
+openh264 = "0.9"
+# The engine's AV1 decoder (video-r50): `rav1d`, the pure-Rust port of dav1d, decodes the
+# low-overhead OBU stream `video.extract` now writes. It is built with the `asm` feature
+# off (pure Rust, no nasm) and 8-bit only (the cutscenes are 8-bit 4:2:0), so nothing
+# prebuilt is bundled and no C toolchain is needed beyond what openh264 already uses.
+rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8"] }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

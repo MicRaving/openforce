@@ -1,0 +1,30 @@
+# water_shore_r45: the shoreline between the grass cliff and the water in the RTS camera
+# (owner finding: a solid black band/wedge along the island's left edge).
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+wait 2s
+capture default_rts
+setup reveal all
+wait 2s
+capture default_revealed
+
+# The west coast from the RTS height, looking at the island's left edge.
+view 330,45,300,380,10,300
+wait 2s
+capture west_a
+view 300,40,200,360,10,200
+wait 2s
+capture west_b
+view 300,40,420,360,10,420
+wait 2s
+capture west_c

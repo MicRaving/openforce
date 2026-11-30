@@ -1,0 +1,18 @@
+# icons25 (owner 11-29), at 1080p: the top bar's seven resource icons are cut-outs over the bar's own art,
+# never black boxes. Greyfell's RTS part with the bar visible.
+set covers ui
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 2s
+capture topbar_1080

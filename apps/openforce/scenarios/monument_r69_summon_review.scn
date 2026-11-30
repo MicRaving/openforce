@@ -1,0 +1,47 @@
+# monument_r69_summon_review (monument-r69, live review for the owner's 11-17 row "Hero monument
+# summon animation is incorrect"): the hero monument's summoning as the data defines it, borderless.
+# 0x006BEC60 starts the production with the open-ended kGdEffectMonumentWorking record (22), whose
+# register row for the hero monument (0x309) is `HeroMonumentActive` (two `MonumentActive` beams
+# from the statues' eyes, smoke and the hypno fountain at the weld, the `object_obelisk` sound);
+# kGdEffectSummonHero (9) has no register row and draws nothing; the hero comes out with
+# `MaterializeInMonument` (kGdEffectHeroAppears 10, `spell_summon_hero`). EFFECT-01-17.
+# At half speed (the 10 s summoning held about 20 s), then 25 s with the hero out.
+# The bisect of round 69 found this look pixel-identical to 778aa648 (the state the owner accepted
+# in the r66 review). Review only: a live preview, not a suite proof.
+set covers render
+set windowmode borderless
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 400s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+click hud Inventory
+wait 10f
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+click cell 131 124
+wait 10f
+speed 0.5
+click rts SummonHero(0)
+wait 5f
+expect rts.monument_clip == Summoning
+expect render.effects.named contains HeroMonumentActive
+wait_until heroes.alive >= 1 within 60s
+wait 25s
+capture summoned

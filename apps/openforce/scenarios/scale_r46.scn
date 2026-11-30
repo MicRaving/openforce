@@ -1,0 +1,53 @@
+# scale_r46: the unit-scale proof (scale-r46). A mixed group at the RPG camera: the hero next
+# to spawned enemies whose body items carry a race reference (goblins, a wolf, undead, an orc,
+# a troll, a lava golem). Under the corrected rule (FIG-STAT-T4 rule 6) every body draws at its
+# creature row's Scaling alone: the goblins 1.30 (were 0.975), the troll 1.00 (were 1.45), the
+# lava golem 1.00 (were 2.0), the skeleton 1.00 (were 0.85), the zombie 1.20 (were 0.96).
+# Run before/after by checking the branch out and replaying this same file.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900s
+set hour 10
+set wallclock off
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup reveal all
+weather clear
+setup hero_at 190 291
+key space
+wait 1s
+
+# The close neighbours: a lava golem (unit 22: drawn 2.0 before, 1.00 now), a goblin (268:
+# 0.975 before, 1.30 now) and a wolf (349: 1.30 both ways) right beside the hero.
+setup spawn 22 187 290 0
+setup spawn 268 185 290 0
+setup spawn 349 191 290 0
+# The second row: skeleton, zombie, orc, troll, goblin.
+setup spawn 603 184 288 0
+setup spawn 227 187 288 0
+setup spawn 390 190 288 0
+setup spawn 449 193 288 0
+setup spawn 161 196 288 0
+wait 2s
+
+# The RPG close-up (zoom step 0: 15 units, -27 degrees): the hero, the golem, the goblin, the wolf.
+wheel 1
+wait 300ms
+wheel 1
+wait 2s
+capture close_rpg
+
+# Step back out to the wide lineup (every spawned kind in one frame).
+wheel -1
+wait 300ms
+wheel -1
+wait 2s
+capture lineup

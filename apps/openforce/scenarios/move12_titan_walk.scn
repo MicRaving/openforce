@@ -1,0 +1,65 @@
+# move12_titan_walk: the owner's movement row (2026-11-25) - "evade and rearrange when units are
+# walking through other own units is missing; the titans clip through the rest of the army".
+# The player's titan (unit 1099, the huge human griffin) is ordered through a packed block of the
+# player's own idle bowmen in the RTS view. The step the owner misses is the engine's step check
+# (PATH-01-08, PATH-01-T5, 0x006D26FB): the walker swaps cells with an idle own figure in its next
+# cell (0x006D3117), the displaced figure walks one step aside (job 2, 0x006E3A90) and the walker
+# carries on. The scenario logs every frame's cells and jobs (`watch`, `near`) and asserts that no
+# two of the player's live figures ever stand on one cell (`rts.overlaps`) during the crossing -
+# a walk that passes *through* a figure instead of waiting, swapping or pushing it aside fails
+# here. Captures: the packed block before the order and the block after the titan went through.
+# Fixture: three rings of bowmen (unit 1402) of the player packed around (194..196, 307..309) on
+# the lawn south-east of Greyfell's monument, the hero out of the way. The titan is selected with
+# a click on its own cell and ordered onto the far eastern bowman (slot 53) - a click on a figure
+# is aimed by its drawn body, which is what a player does (a clicked ground *cell* on this slope
+# lands up to eight cells off, so the order names a figure).
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 500
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 240s
+speed 4
+wait 1s
+setup hero_at 196 312
+setup vip
+setup peace
+key space
+wait 1s
+setup spawn 1402 194 307 1 6
+setup spawn 1402 196 307 1 6
+setup spawn 1402 195 309 1 6
+wait 1s
+setup spawn 1099 193 311 1 1
+wait 1s
+pan_to cell 194 308
+wheel -1
+wait 1s
+print rts
+expect rts.overlaps == 0
+capture before
+# Select the titan (the only big figure on the west edge of the block), then send it through the
+# block to the far eastern bowman.
+click cell 192 308
+wait 500ms
+print selection
+expect selection.len == 1
+rclick figure 53
+wait 300ms
+print near
+speed 1
+watch 60 near
+expect rts.overlaps == 0
+capture entering
+watch 60 near
+expect rts.overlaps == 0
+capture passed
+speed 4
+wait_until rts.walking == 0 within 60s
+wait 1s
+print near
+capture arrived
+expect rts.overlaps == 0

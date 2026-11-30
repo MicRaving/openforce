@@ -1,0 +1,43 @@
+# mapchain_r48: the load chain - map changes one after another. sound-r48 found it: `set map map
+# PATH` worked for the first changes and a later consecutive change left `map.stem` = none for
+# 240 s (the load never started). This is the shell path a campaign player hits travelling through
+# several maps in a row.
+#
+# The waits are on the *world* (`map.stem`), not on the phase: that is what sound-r48's scenario
+# did, and the difference is the bug - the shell is still handing the previous map's scene to the
+# window (PERF-01-SCENE-47) when the next `set map` arrives, and `awaiting_scene` gated the new
+# load's worker off.
+set covers campaign,smoke
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+expect map.stem == "000_Greyfell"
+
+# Change 1: Greyfell -> Liannon. Wait only for the world, then a short beat (as sound-r48 did):
+# the scene is still uploading over the loading screen.
+set map map map/campaign/001_liannon.map
+wait_until map.stem == "001_liannon" within 240s
+wait 12s
+print phase
+expect map.stem == "001_liannon"
+
+# Change 2: Liannon -> Eloni.
+set map map map/campaign/002_eloni.map
+wait_until map.stem == "002_eloni" within 240s
+wait 12s
+print phase
+expect map.stem == "002_eloni"
+
+# Change 3: Eloni -> Icegate Marsh.
+set map map map/campaign/006_icegate_marsh.map
+wait_until map.stem == "006_icegate_marsh" within 240s
+wait_until phase == InGame within 60s
+expect map.stem == "006_icegate_marsh"
+capture arrival_third

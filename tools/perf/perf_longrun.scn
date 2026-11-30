@@ -1,0 +1,90 @@
+# perf_longrun (perf2-r39, owner finding I9): the campaign start played for many minutes of game
+# time with the long-run probe on (`OPENFORCE_PROFILE=1`): the opening cutscene at one tick per
+# frame, then the hero idles, then fights its way through the nearest monsters. The probe prints
+# the frame's laps, the tick's stages and the sizes of everything that could grow every two
+# seconds; the window host prints the renderer's spans. Not a test: a rig, run by path.
+#   OPENFORCE_PROFILE=1 openforce run --scenario tools/perf/perf_longrun.scn --no-audio
+set window 1920 1080
+set autostart on
+set speed 1
+set timeout 5400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 900s
+setup vip
+setup select_hero
+key space
+wait 120s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+wait 60s

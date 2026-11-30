@@ -1,0 +1,26 @@
+# free_game_menu: the menu's Free Game button (tag 3) is not a slot (PLAY-01-01): it reuses
+# slot 0's folder, plays no campaign movie, takes no starter kit, and its saves name the map
+# (PLAY-01-03 code 8). The engine opens the free-game panel here; OpenForce's map/template panel
+# is PP-5a, so the scenario starts one on the map the settings name, on the first shipped
+# predefined template (pdc_01).
+set covers ui
+set window 1280 720
+set map map/lanfreegame/Coop_01_rpg.map
+set scripts off
+set timeout 300
+set speed 4
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == Loading within 20s
+capture loading
+wait_until phase == InGame within 240s
+expect map.stem == Coop_01_rpg
+expect hero.exists == true
+wait 2s
+capture hud
+
+# The free game's quicksave names the map (PLAY-01-03 code 8): the notice shows the file.
+key f7
+wait 2s
+capture quicksave_notice

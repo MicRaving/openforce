@@ -1,0 +1,29 @@
+# figlayer_r40: review of lane figlayer-r40 (owner finding J7, RENDER-06-J7): the opening cinematic's Rohen
+# shots - the side shot (captures side_*), the shots from behind with his arms out (behind_*) and a wider shot
+# of the monument with Rohen and the hero moving (wide_*). Borderless at the monitor's resolution; the
+# captures are for looking at (no goldens). A figure takes no cast shadow any more: the hard, moving
+# patches the pauldron and cape threw on Rohen's sleeve, tunic and belt are gone. The grey strip under the
+# left pauldron while he talks is the undersleeve passing through the chainmail sleeve (open, see the spec).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 300
+
+wait_until cutscene == true within 120s
+wait 38s
+capture side_a
+wait 500ms
+capture side_b
+wait 3s
+capture behind_a
+wait 500ms
+capture behind_b
+wait 2500ms
+capture behind_c
+wait 3s
+capture wide_a
+wait 2s
+capture wide_b
+wait 2s
+capture wide_c

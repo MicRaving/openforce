@@ -1,0 +1,72 @@
+# collapse_decal_r64 (render-r64 item 3): collapse_human_r60's three falls at 1080p with the decal
+# probe. On destruction the building's decal goes (the owner's 11-14 report; round 62 had kept it)
+# and the smoke is the data's Destroy, started at the fall (40 particles flying out on every side).
+set covers rts,ui
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 2400
+
+# In the map first; the map's own intro (Rohen) begins a few seconds after InGame and owns
+# the camera until it is over: wait for it, fast-forward it, then drive.
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup select_hero
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+# ---- human large headquarters (kind 3; 2 and 1 are its requirements, felled first) ----
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 3 200 288 complete for 2
+wait 10f
+wait 4s
+print rts.decals_shown
+expect rts.decals_shown == 3
+setup select_own
+setup building_damage 2 99
+setup select_own
+pan_to building 2
+setup order_attack 1 building 2
+wait_until rts.fallen_count >= 1 within 300s
+wait 12s
+setup building_damage 1 99
+setup select_own
+pan_to building 1
+setup order_attack 1 building 1
+wait_until rts.fallen_count >= 2 within 300s
+wait 12s
+setup building_damage 3 99
+setup select_own
+pan_to building 3
+setup order_attack 1 building 3
+speed 1
+wait_until rts.fallen_count >= 3 within 300s
+# All three fallen: no decal left (base 1dd47509: 3, the round-62 keep).
+expect rts.decals_shown == 0
+view 292,64,412,292,23.5,394
+capture human_00
+wait 1s
+capture human_01
+wait 1s
+capture human_02
+wait 1s
+capture human_03
+wait 3s
+capture human_rest
+wait 5s
+capture human_gone
+# The debris goes 12.5 s after the fall (collapse DONE_TIME): nothing of the building is left.
+wait 4s
+capture human_after
+print rts.decals_shown
+expect rts.decals_shown == 0

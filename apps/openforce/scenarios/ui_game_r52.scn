@@ -1,0 +1,56 @@
+# ui_game_r52: review scenario of ui-game-r52 - group portraits (D10, the grid-mode camera window),
+# the control-group buttons, and the trade window's unusable / too-poor tiles (E1). Borderless at
+# the monitor's resolution to compare with Screenshots\*_original.png.
+set covers ui
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 240s
+speed 12
+wait_until cutscene == false within 300s
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+# Groups: six bowmen selected fill the detail view with small cells; Ctrl+1 stores them.
+setup hero_at 190 297
+setup vip
+setup spawn 1402 186 300 1 6
+key space
+wait 1s
+setup select_own
+expect selection.len == 6
+wait 3s
+capture groups_grid
+keydown ctrl
+key 1
+keyup ctrl
+expect ctrl_groups.0.len == 6
+wait 3s
+capture groups_stored
+click hero
+wait 3s
+capture groups_hero_only
+
+# Trade: the first merchant, a purse too poor for a scroll.
+let m = nearest merchant
+setup hero_beside figure $m at 5
+setup copper 10
+key space
+wait 1s
+rclick figure $m
+wait_until trade.open == true within 20s
+wait 2s
+capture trade_open
+click trade tab buy 1
+wait 1s
+click trade stack buy 0
+wait 1s
+click trade button
+wait 2s
+expect trade.notice contains money
+capture trade_too_poor

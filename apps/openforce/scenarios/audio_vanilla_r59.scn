@@ -1,0 +1,22 @@
+# audio_vanilla_r59: a vanilla install with no conversion (OPENFORCE_GAMEDATA names an empty folder, so
+# there is no <gamedata>/audio and no .opus twin) plays the original MP3/WAV files: the start cutscene
+# speaks (speech mp3), the map's music streams, and the UI/ambience samples decode from the paks.
+# `sound.sources` lists `kind:name:format`; the counters prove nothing came from an Opus file.
+set covers audio
+set retired evidence only: needs the real sound system (xtask plays --no-audio); run it with OPENFORCE_GAMEDATA=<empty folder> via `openforce run --scenario audio_vanilla_r59`
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+print sound
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 20s
+print sound
+print music
+expect sound.mp3_loads > 0
+expect sound.opus_loads == 0

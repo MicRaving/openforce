@@ -1,0 +1,47 @@
+# contact_ground: the contact ground under placed things (RENDER-01-29) - the terrain's falloff
+# darkening around a building's footprint, a pine and a rock, and the blended skirt of the
+# ground decals (the tree square was the mode-0 rim). Each subject at two distances, held so the
+# contact can be judged; the monitor's own size (borderless), a demo, not a golden. The camera
+# is pinned by `view` (renderer space), so the subject is framed exactly.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 12
+set timeout 1800
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+
+# The orc town's forge (cell 191,166; ground 23.5): a building on its darkened footprint.
+view 259.6,32.5,224.6,268.1,25.5,233.1
+wait 20s
+capture building_close
+view 246.1,43.5,211.1,268.1,25.5,233.1
+wait 20s
+capture building_far
+
+# A fir pine (cell 101,159; ground 30.0) - no decal quad: the terrain rule alone beds it.
+view 133.6,39.0,214.8,142.1,32.0,223.3
+wait 20s
+capture pine_close
+view 120.1,50.0,201.3,142.1,32.0,223.3
+wait 20s
+capture pine_far
+
+# An elf tree with its ground decal (cell 425,276; ground 58.4) - the skirt blends now.
+view 587.2,67.4,378.6,595.7,60.4,387.1
+wait 20s
+capture elftree_close
+view 573.7,78.4,365.1,595.7,60.4,387.1
+wait 20s
+capture elftree_far
+
+# A greenland rock (cell 314,255; ground 27.4).
+view 431.8,36.4,349.2,440.3,29.4,357.7
+wait 20s
+capture rock_close
+view 418.3,47.4,335.7,440.3,29.4,357.7
+wait 20s
+capture rock_far

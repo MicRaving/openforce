@@ -1,0 +1,157 @@
+# avatarjump20_rpg_walk: the owner's 0.1.8 playtest saves walked in the close-up camera. The
+# owner's row: "in RPG walk the avatar is sometimes glitch-teleported a bit left or right".
+# `hero.drawn_jumps` counts the ticks the drawn body moved more than 0.6 cells (the run covers
+# about a quarter cell a tick) or more than 1.75 times what the sim's walk curve moved,
+# `drawn_step_max` is the largest step; the `watch` lines in
+# log.json give the drawn point and the sim cell tick by tick. WASD walk with a mouse-look turn,
+# release and press again at a slant, a walk through the working town, and a click-walk.
+# A released key stops at once: the avatar stands without sliding and keeps what it is drawn off its
+# walk curve (`hero.pull`, under a cell; owner 2026-11-27). The click-walk ends on its curve.
+set covers input,sim
+set window 1280 720
+set speed 1
+set timeout 900
+set save_fixture target/avatarjump20-save/owner_mike
+
+wait_until phase == MainMenu within 120s
+load Mike~002_eloni
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+key space
+wait 1s
+# The standard zoom steps, then the refused closest one hands over to the close-up.
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+expect camera.third_person == true
+
+# 1. Through the town the save stands in, at the slant the close-up starts with: villagers work
+# here (their tool changes redraw figures) while W is held.
+setup hero_at 247 136
+wait 1s
+capture eloni_town_start
+keydown w
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+keyup w
+wait 1s
+print hero.pull
+expect hero.job == 42
+expect hero.drawn_step < 0.001
+expect hero.pull < 1.0
+print hero.drawn_step_max
+print hero.drawn_jumps
+capture eloni_town_end
+
+# 2. The long free lane at x = 282 (cells 82..159 free), walking south.
+drag right frac 0.5 0.5 to frac 0.377 0.5
+wait 500ms
+setup hero_at 282 85
+wait 1s
+keydown w
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+# A look drag while the key is held (the right button is the third-person look, CAM-01-07).
+drag right frac 0.50 0.5 to frac 0.53 0.5
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+# Release and press again, several times, on the slanted line.
+keyup w
+wait 700ms
+print hero.pull
+expect hero.job == 42
+expect hero.drawn_step < 0.001
+expect hero.pull < 1.0
+keydown w
+watch 17 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+keyup w
+watch 9 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+wait 1s
+print hero.pull
+expect hero.job == 42
+expect hero.drawn_step < 0.001
+expect hero.pull < 1.0
+keydown w
+watch 23 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+keyup w
+watch 9 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+wait 1s
+print hero.pull
+expect hero.job == 42
+expect hero.drawn_step < 0.001
+expect hero.pull < 1.0
+keydown w
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+keyup w
+wait 1s
+print hero.pull
+expect hero.job == 42
+expect hero.drawn_step < 0.001
+expect hero.pull < 1.0
+capture eloni_lane_end
+
+# 3. Click-walk in the close-up: back through the same ground.
+setup hero_at 247 136
+wait 1s
+rclick cell 252 141
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+wait 3s
+print hero.pull
+expect hero.job == 42
+expect hero.pull < 0.05
+print hero.cell
+print hero.drawn_step_max
+print hero.drawn_jumps
+expect hero.on_blocked == false
+expect hero.drawn_jumps == 0
+
+# 4. The other save of the session: Liannon, WASD with a turn and a re-press.
+load Mike~001_liannon
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+key space
+wait 1s
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+expect camera.third_person == true
+drag right frac 0.5 0.5 to frac 0.54 0.5
+wait 500ms
+capture liannon_start
+keydown w
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+drag right frac 0.50 0.5 to frac 0.53 0.5
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+keyup w
+watch 9 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+wait 1s
+print hero.pull
+expect hero.job == 42
+expect hero.drawn_step < 0.001
+expect hero.pull < 1.0
+keydown w
+watch 60 hero.drawn hero.drawn_step hero.cell hero.job hero.evading hero.walk_line_stored
+keyup w
+wait 1s
+print hero.pull
+expect hero.job == 42
+expect hero.drawn_step < 0.001
+expect hero.pull < 1.0
+print hero.drawn_step_max
+print hero.drawn_jumps
+capture liannon_end
+expect hero.on_blocked == false
+expect hero.drawn_jumps == 0

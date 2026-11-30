@@ -1,0 +1,30 @@
+# saveload_scroll_r49: the load window's list past its 14 visible rows (UI-01-64): enough saves are
+# made under typed names that the scrollbar has work, then the wheel and the thumb move the list.
+set covers ui
+set retired evidence only: the list depends on the player's save folder, so no golden
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+
+key f10
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+print saveload.count
+capture list_top
+wheel -3
+wait 5f
+capture list_wheel_down
+wheel -30
+wait 5f
+capture list_end
+wheel 30
+wait 5f
+capture list_back_up
+

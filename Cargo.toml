@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[workspace]
+resolver = "2"
+members = ["crates/*", "apps/*", "xtask"]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/MicRaving/openforce"
+
+# Workspace lint policy (`AGENTS.md`, rule "No panics on input"): shipped code never panics, never
+# indexes data-driven ranges without a bounds check, never leaves a TODO stub.
+# Test files start with `#![allow(...)]` for the lints they exercise on purpose.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+# The smoke runs load Greyfell (terrain bake, paks, scripts) and took minutes at opt-level 0.
+opt-level = 2
+
+# The test suite is almost entirely parsing and scanning (83 binaries, many of them walking
+# the whole installation), so `opt-level = 0` makes it cost about 53 minutes. Optimising the
+# test profile is worth the one-off rebuild: `debug-assertions` stays on, so the overflow and
+# range checks the suite relies on still fire.
+[profile.test]
+opt-level = 2
+debug = "line-tables-only"
+
+# rav1d's own `debug_assertions` paths (notably `CArc`'s pointer-equality check on every data
+# access) make the AV1 decode ~40x slower under a test/`dev` build, which would turn the video
+# corpus tests from seconds into hours. The decode is pure computation over a bitstream the
+# project already verifies with its own bounds checks, so rav1d is built at full optimisation
+# with its assertions off in both profiles - the parser crates' own no-panic checks are
+# unaffected (they live in this workspace, not in the dependency).
+[profile.dev.package.rav1d]
+opt-level = 3
+debug-assertions = false
+
+[profile.test.package.rav1d]
+opt-level = 3
+debug-assertions = false

@@ -1,0 +1,12 @@
+{
+  "rows": [
+    {
+      "key": 22,
+      "fields": {
+        "ID": 22,
+        "StringID": 0,
+        "Sharpness": 100
+      }
+    }
+  ]
+}

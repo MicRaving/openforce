@@ -1,0 +1,37 @@
+# wind_species: the close-ups on a second map (001_liannon, corpus): a mountain birch and a
+# beech at the untouched default wind. Their species rules differ (the birch bends softer at
+# its shorter hinge and flutters more), and a dead tree beside each of them stands rigid the
+# whole run. The clock pins make every capture reproducible.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 500
+set map map/Campaign/001_liannon.map
+
+wait_until phase == InGame within 180s
+speed 12
+wait 2s
+speed 1
+setup reveal all
+setup peace
+# The reveal's quest notices fade before the captures (their typography is no one's review).
+wait 10s
+
+# The mountain birch at (208,133), from the south-east. Two clocks: the swing's two poses.
+view 294.6,9.6,191.6,291.2,11.5,186.2
+clock 30
+wait 2s
+capture birch_a
+clock 32.4
+wait 1s
+capture birch_b
+
+# The beech large at (205,65), the same arrangement.
+view 291.8,17.6,97.6,287.0,20.5,91.0
+clock 30
+wait 2s
+capture beech_a
+clock 32.4
+wait 1s
+capture beech_b

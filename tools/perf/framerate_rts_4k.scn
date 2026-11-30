@@ -1,0 +1,24 @@
+# perf-r61 rig (PERF-01-4K-61): the owner's 4K target (90 fps). Run by path with
+#   OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1 OPENFORCE_NOVSYNC=1 OPENFORCE_FRAME_LOG=<file>
+#   openforce run --scenario <this> --no-audio
+# borderless = the monitor's own resolution (3840x2160 on the owner's box). 900 one-tick frames.
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 3600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+setup vip
+setup hero_at 190 293
+setup spawn 497 187 290 0 24
+setup spawn 638 193 296 0 24
+setup select_hero
+key space
+wheel -2
+wait 5f
+wait 900f
+capture rts_4k
+

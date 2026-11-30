@@ -1,0 +1,50 @@
+# face_motion_chat19: the faces MOVE in a dialog (owner 2026-11-24: "facial animations are gone
+# completely" after the setup packed faces/ into faces.ofpak and the loose rigs, lipsync tracks and
+# head assets were no longer found). Greyfell's captain (figure 44) talks to the avatar with facial
+# animation FULL: the face director must have faces posed, a head asset shown for the captain, and
+# the jaw / mouth must open while a line is spoken. Fails on a face library that finds no rig.
+# Run it against the owner's packed install (SPELLFORCE_INSTALL / OPENFORCE_GAMEDATA there) and the
+# dev corpus; watch it live with a window (borderless, voice on) via the one-line command in the
+# lane report.
+set covers render,ui
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup facial full
+setup hero_at 68 154
+wait 2s
+key space
+wait 2s
+click hero
+setup face_view 44 0.9
+wait 4s
+
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until settings_game.face.live.shown contains 44 within 30s
+capture 01_dialog_start
+# A line is spoken: the face director has the line, and the jaw opens.
+wait_until settings_game.face.speaking == true within 60s
+wait_until settings_game.face.jaw > 0.05 within 30s
+expect settings_game.face.enabled == true
+expect settings_game.face.faces >= 1
+expect settings_game.face.head_assets >= 1
+print settings_game.face
+capture 02_speaking
+wait 1s
+capture 03_speaking_later
+wait_until ui.answers.len == 1 within 90s
+key 1
+wait_until ui.dialog == false within 90s

@@ -1,0 +1,35 @@
+# clouds_r46_sky_probe: find a camera that frames the sky (lane clouds-r46). The reviewer's
+# finding: the review captures looked down at the ground. This probe tries a few low cameras over
+# the sea at a pinned clock; `sky_probe.py` reads which one has sky in its top 40 %.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+weather clear
+clock 30
+# A: low over the open sea, looking at the horizon (north-west of the map's edge).
+view 700,40,600,700,40,200
+wait 2s
+capture sky_a
+# B: the same eye, a target 60 units up (a slight upward pitch).
+view 700,40,600,700,100,200
+wait 1s
+capture sky_b
+# C: from the coast at cell 470,375 towards the open sea.
+view 658,45,525,658,45,120
+wait 1s
+capture sky_c
+# D: the same, pitched up.
+view 658,45,525,658,105,120
+wait 1s
+capture sky_d

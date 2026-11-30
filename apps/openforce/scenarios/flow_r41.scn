@@ -1,0 +1,68 @@
+# flow_r41: Escape in dialogs, the avatar's death and a following cinematic (round 41, flow).
+#
+# 1. A dialog shows the "ESC Exit" ending row (UI strings 4513/4514, DIALOG-01-18) and Escape
+#    ends the conversation without opening the game menu.
+# 2. The avatar dies: Escape (after the first turn of the death camera) sends it back to the bind
+#    point and takes the death penalty off the experience (CAMPAIGN-01-16, 0x00628630: 5% of the
+#    level's span). A second death with no key ends by itself after the engine's 200-tick
+#    heartbeat (20 s).
+# 3. The Greyfell opening is a following cinematic (the messenger walks to the avatar): its
+#    camera aim glides between the figure's cells (CUTSCENE-01-19).
+set covers ui,input,campaign,cutscene
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 600
+
+# 3. The opening cinematic: captures while the camera follows the messenger.
+wait_until cutscene == true within 120s
+wait 40s
+capture follow_a
+wait 4s
+capture follow_b
+speed 12
+wait_until cutscene == false within 240s
+speed 4
+wait 1s
+
+# 1. The captain's dialog, ended with Escape.
+setup select_hero
+setup reveal all
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.answers.len == 1 within 30s
+expect ui.esc_ends == true
+capture dialog_esc_row
+key escape
+wait 1s
+expect ui.dialog == false
+expect game_menu == false
+capture dialog_esc_ended
+
+# 2. Death and Escape: the experience before and after.
+setup xp 400
+print hero.xp
+setup kill
+wait_until post_mortem == true within 10s
+wait 3s
+print hero.xp
+capture death_screen
+key escape
+wait_until post_mortem == false within 10s
+wait 1s
+print hero.xp
+expect hero.dead == false
+expect game_menu == false
+capture respawned_by_escape
+
+# The second death ends by itself.
+setup kill
+wait_until post_mortem == true within 10s
+wait_until post_mortem == false within 40s
+wait 1s
+expect hero.dead == false
+print hero.xp
+capture respawned_by_timeout

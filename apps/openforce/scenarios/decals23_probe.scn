@@ -1,0 +1,46 @@
+# decals23_probe: the ground decal's contribution over the ground, measured (RENDER-01-29 4h).
+# Greyfell's orc town (buildings 107..113, each with its own `*_decal` on the ground) seen steeply
+# from above, so the decals' skirts and the grass round them are in frame and the ground under
+# every footprint is visible beside the roofs. The second view moves the whole camera exactly one
+# cell (1.4 world units) along x: the pixel shift between the two captures gives the capture's
+# world-to-pixel scale, so a contribution can be read at a stated distance (1 m, 2 m) with no
+# projection arithmetic.
+# The A/B is the environment: OPENFORCE_DECALS=off draws the same frame without a decal
+# (`gpu::ground_decals_off`), so the pair gives the decal's own contribution, pixel by pixel.
+set covers render
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+weather clear
+clock 30
+setup reveal all
+setup hero_at 200 300
+wait 30t
+print buildings
+
+# The orc town from above, 37 units over it (cell 192,164 -> world 269.5,230.3).
+view 269.5,60,236,269.5,23,230.3
+wait 15t
+capture town
+
+# The same camera, the whole view one cell (1.4 world units) along x.
+view 270.9,60,236,270.9,23,230.3
+wait 15t
+capture town_shift
+
+# From the east at the forge wall (the owner's draw_priority.png angle).
+view 285,24.5,233.1,273,25.8,233.1
+wait 15t
+capture forge_low
+
+# The frame really drew the map's ground decals (the owner's r45/r23 findings were decals that
+# did not draw at all or drew too strongly: this stays green while they draw).
+print render.decals
+expect render.decals.drawn > 1

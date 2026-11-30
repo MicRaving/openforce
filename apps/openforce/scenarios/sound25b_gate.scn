@@ -1,0 +1,44 @@
+# sound25b_gate: the 3-D play gate and the two voice pools on a distant battle (SOUND-01-30,
+# SOUND-01-31). No captures: the probes are the evidence.
+#
+# The avatar stands at the campaign start's monument (190,297) and is made a VIP (no fight comes
+# to it). A player figure and two monsters are spawned around (230,330), ~45 cells away: the
+# fight's cues - the war cry, the hit, the scream - fire at that place, far beyond every cue's own
+# `FallOffMax` (15..200 world units) from the listener (the camera at the avatar). The engine's
+# gate (`0x00953F10`) does not start a 3-D sample past its own far distance, so with a mixer
+# `sound.pool.gate_far` rises while nothing of the fight is heard; the pool counters show that a
+# gated play takes no voice and that the 2-D pool never steals (`dropped_2d` counts its drops).
+#
+# The harness's ordinary suite passes `--no-audio`, so without a mixer the `sound.pool` probes are
+# null; the fight's planned cues (`sound.played`, recorded without a mixer too) are what the suite
+# asserts, and the pool probes are read from a run with the device (the lane's report names it).
+set covers audio,rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+print sound.voice_cap
+print sound.flat_voice_cap
+# The avatar is not part of the distant fight: no cue comes from its own cell.
+setup vip
+setup hero_at 190 297
+wait 1s
+# The distant battle: two player figures and two monsters beside them, ~45 cells from the avatar.
+setup spawn 777 230 330 1 2
+setup spawn 161 231 330 0 2
+wait 30s
+# The figures and their cells: the fight is not at the avatar's.
+print near
+print sound.pool
+print sound.stream
+print sound.played
+# The fight ran at that distance: its hit cue was planned (and, with a mixer, not started).
+expect sound.played contains battle_hit_fist
+print sound.missing

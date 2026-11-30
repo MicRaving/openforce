@@ -1,0 +1,58 @@
+# world_review_r63 (world-r63): the live review of the round's animated work, borderless at the
+# monitor's resolution, each state held 20 s or more (the brief's review rule). States:
+#   1. the night village (item 5): the lanterns' pools, no flood - 25 s;
+#   2. the fall's smoke (item 3): the CollapseDust bursts emitted over the fall window - 25 s.
+# The summoning burst's live state is world_summon_review_r63 (Liannon; a scenario cannot
+# switch maps mid-run).
+set covers render
+set windowmode borderless
+set autostart on
+set hour 22
+set speed 6
+set timeout 1500
+
+wait_until phase == InGame within 180s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+setup select_hero
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 32 206 293 complete for 2
+wait 5s
+setup select_hero
+pan_to cell 202 290
+wheel 3
+# state 1: the night lanterns
+wait 25s
+
+# state 2: the fall's smoke (the tower falls; the bursts ride the window)
+setup spawn 750 205 282 1 12
+setup select_own
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 3 200 288 complete for 2
+wait 10f
+setup building 32 191 279 complete for 2
+wait 10f
+wait 4s
+setup select_own
+setup building_damage 32 99
+setup select_own
+pan_to building 32
+setup order_attack 1 building 32
+speed 1
+wait_until rts.fallen_count >= 1 within 300s
+# state 2: the smoke bursts over the fall window
+wait 25s
+speed 6

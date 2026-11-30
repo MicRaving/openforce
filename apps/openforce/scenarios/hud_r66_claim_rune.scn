@@ -1,0 +1,37 @@
+# hud_r66_claim_rune: an unclaimed race monument's button is the race's rune place (0x00A4FBB0,
+# UI-01-113): `ui_btn_rune_slot_<race>_default` while the player's board holds a rune of the race,
+# `_empty` without; drawn at alpha 0.7 and refused while the claim test (0x006B8D60) fails - the
+# avatar out of reach or a guard near - and at full alpha once it passes.
+# Base (before r66): rts.claim_icon reads "ClaimMonument" (the bottom bar's monument art) and
+# rts.claim_enabled does not exist (null).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+# Far from Greyfell's human monument: the claim is refused, the rune place greyed.
+setup hero_at 170 297
+key space
+pan_to cell 194 293
+click cell 194 293
+wait 10f
+print rts.claim_icon
+expect rts.claim_icon contains ClaimRune
+expect rts.claim_enabled == false
+capture claim_far
+
+# Beside it: the claim test passes, the rune place at full alpha.
+setup hero_at 192 295
+wait 1s
+click cell 194 293
+wait 10f
+print rts.claim_icon
+expect rts.claim_enabled == true
+capture claim_near

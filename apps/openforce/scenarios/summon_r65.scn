@@ -1,0 +1,44 @@
+# summon_r65 (render-r65 item 3): the hero monument's summoning from the data. 0x006BEC60 fires the
+# open-ended kGdEffectMonumentWorking record at every production start - a hero's too - so the hero monument
+# (0x309) shows its register row `HeroMonumentActive` (beams, smoke and the fountain) for the summoning; its
+# kGdEffectSummonHero record (9) has no row and draws nothing. Set-up as hero_summon (Liannon, rune 776).
+# Base 345ff709: the summoning drew the saved `Summon` on kind 9 (our hook) and no HeroMonumentActive.
+set covers render
+set window 1920 1080
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+wait 5f
+expect rts.monument_clip == Summoning
+speed 1
+wait 1s
+print render.effects.named
+expect render.effects.named contains HeroMonumentActive
+capture summoning
+wait 2s
+capture summoning_b

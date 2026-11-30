@@ -1,0 +1,39 @@
+# portrait_effects: the detail view's portrait shows one icon per lasting spell of the selected
+# figure (UI-01-81, J15): a friend-cast spell (`CastType1` 2) in the buff column, an enemy-cast one
+# (`CastType1` 1) in the debuff column, each the spell **line**'s own icon, cut to the line's border.
+# `setup spell` applies a lasting spell of the install as a cast would (a harness fixture).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+key space
+wait 1s
+setup select_hero
+wait 500ms
+capture none
+
+# Invulnerability (spell 24, line 6, `ui_spell_WM_Blessing_Invulnerability`): a lasting, friend-cast
+# spell. Its line carries the portrait flag, so the portrait shows a buff icon.
+setup spell 24 hero
+wait 1s
+print ui.buffs
+expect ui.buffs >= 1
+capture buff
+
+# Aura of Slow Walking (spell 23, line 4, `ui_spell_BM_Curse_AuraSlowWalking`): a lasting,
+# enemy-cast spell, so the debuff column shows its icon. Its line carries the portrait flag and an
+# enemy relation, but the modifier's own resist roll (Params[0] = 10) can refuse it, exactly as a
+# real cast is refused; a player recasts, so the fixture does too (the repeated line refreshes
+# rather than stacking).
+repeat 4 setup spell 23 hero
+wait 1s
+print ui.debuffs
+expect ui.debuffs >= 1
+capture debuff

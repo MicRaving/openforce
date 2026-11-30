@@ -1,0 +1,39 @@
+# portal_r68: a right click inside the portal's ring, not on its own cell, sends the avatar through.
+# Mirraw Thur portal 1253 is at (27,421); (29,421) is 2 cells away, inside the 4.0-unit ring (2.86 cells).
+# On the base (c4cc8938) the click is a plain move order: the phase stays InGame and the wait fails.
+set covers campaign
+set window 1280 720
+set intro on
+set timeout 1500
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(BreathOfWinter)
+wait_until phase == PreGame within 10s
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+
+wait_until phase == Video within 30s
+key space
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.platform == 101
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 8
+setup select_hero
+setup peace
+setup hero_at 27 424
+wait 4s
+key space
+pan_to cell 27 421
+rclick cell 29 421
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until loading.travel == true within 10s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 102

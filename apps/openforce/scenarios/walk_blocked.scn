@@ -1,0 +1,47 @@
+# walk_blocked: a ground click on a cell the hero cannot stand on (blocked ground, a closed
+# cell, or a cell outside the hero's walk sector) walks to the nearest standing cell in its
+# sector instead of stopping: the engine's offset-spiral search (0x006C1BA0, the table the
+# group spread 0x006FBFF5 walks; INPUT-01-03). The old finding (PATH-01-07, FIG-JOB-07) was
+# that such an order left the hero frozen in the walk job; the no-way flag stays clear here
+# because a standing place exists. `walk_recovery.rs` proves the still-refused case on grids
+# with no standing place at all.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup hero_at 190 297
+setup vip
+key space
+wait 1s
+pan_to cell 189 303
+capture courtyard
+# Open grass to the south, but not in the hero's walk sector: the nearest cell its sector
+# holds is taken instead, and the hero walks there instead of standing still.
+rclick cell 189 309
+wait_until hero.job == 42 within 30s
+print hero
+expect hero.no_way == false
+expect hero.cell != [190, 297]
+pan_to hero
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+capture nearest_cell
+wait 2s
+print hero
+expect hero.job == 42
+expect hero.no_way == false
+capture still_idle

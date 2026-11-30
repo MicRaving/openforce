@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-game"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The deterministic SpellForce world, built from the engine's own rules (docs/spec)."
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# sf-assets: the `.des` reader, for the job table (`data\JobData.des`, FIG-JOB-02). Layer 2, so
+# legal for this layer-3 crate (`cargo xtask layers`).
+sf-assets = { path = "../sf-assets" }
+# sf-data: `GameData.cff`, for the object and building outlines (MAP-01-07). Layer 2.
+sf-data = { path = "../sf-data" }
+# sf-map: the `.map` reader, for the world grid (MAP-01). Layer 2.
+sf-map = { path = "../sf-map" }
+# Round 47: the registry of tuning keys (`docs/MODS.md` 6). Layer 0, so the simulation may read the
+# typed rules the application resolved from the mod layers (`crate::rules`).
+sf-config = { path = "../sf-config" }
+
+[dev-dependencies]
+# The trace-diff tests read the runtime rig's JSONL traces (tools/trace).
+serde_json = "1"
+sf-io = { path = "../sf-io" }
+# The grid test compares with the cell array a save holds (dev-only: sf-save is layer 3 too).
+sf-save = { path = "../sf-save" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

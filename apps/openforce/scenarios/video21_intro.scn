@@ -1,0 +1,41 @@
+# video21: a cutscene starts at once on the owner's install layout.
+#
+# The owner's install carries the converted pairs inside `videos.ofpak` and no `.bik`: the movie
+# must be on screen and moving with its sound a fraction of a second after the trigger, not after
+# the whole track has been decoded. The stage times are the `video <stem> start: +N ms ...` lines
+# the player writes; the `intro pacing` summary at the end reports dropped/repeated pictures and
+# the picture-to-audio offset over the run.
+#
+# This run keeps its sound (no `--no-audio`): the audio clock is what paces the pictures. The
+# captures show the movie after 3 s and after 12 s.
+set covers ui,smoke
+set window 1280 720
+set intro on
+set timeout 300
+set speed 1
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 30s
+
+# Spend the 30 stat points the creation screen offers, accept: the campaign intro follows.
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == Video within 30s
+
+# The first picture is on screen a fraction of a second after the trigger on an install with the
+# converted pair (the stage lines say how long); a dev install without one converts the movie
+# first, so the wait is generous here and the run then plays it to 12 s and captures it twice.
+wait_until video.shown > 0 within 900s
+wait 3s
+capture intro_3s
+expect phase == Video
+wait 9s
+capture intro_12s
+expect phase == Video
+key space
+wait_until phase == Loading within 30s
+capture loading

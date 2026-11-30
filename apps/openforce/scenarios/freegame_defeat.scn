@@ -1,0 +1,92 @@
+# freegame_defeat: a free game's defeat (FREEGAME-01-07, the engine's end check 0x005862B0).
+#
+# The human's avatar dies with no bindstone and no other live figure of its clan - the engine's
+# defeat test 0x0096780E - so the per-frame check posts its string once (0x1B92 "You have been
+# defeated", through 0x0057FCD0) and latches its flag (+0x150, which nothing inside a game reads
+# again).
+# The session keeps running: the death screen's own 200-tick heartbeat (message 0x1F94 -> receiver
+# 0x00628630) brings the avatar back at its bind point - in a free game the seat's start
+# (FREEGAME-01-05) - and the defeat is not announced again. The statistics panel is the **session
+# end**'s screen (0x00583660's free-game branch -> 0x00599B80, UI-01-97), so it comes when the run
+# leaves the game through the in-game menu's Main Menu, not at the defeat.
+#
+# The death is a blow from a world tick (the hero is left at one life and a goblin, unit 161, is
+# spawned on it): the check runs before a frame's step, so the defeat string lands on the HUD's
+# notice line after the death screen's own "You have fallen" line and stays there.
+#
+# Captures: the death screen with the defeat message, the avatar back at its seat's start, the
+# in-game menu and its quit confirm, and the statistics panel over the session that just ended.
+set covers rts,ui
+set window 1280 720
+set scripts off
+set timeout 900
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 275
+wait 1s
+click canvas 925 699
+wait 1s
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+wait 2s
+
+# The human's side at the start is the avatar alone, and the free game's bind point is the hero
+# block's (no 0x301 stone of its own), so its death is the defeat. Coop_02_light's human seat is
+# (145, 384) (the run prints bind.last (146, 385) - the stone-free start's own cell).
+expect map.free_game == true
+expect map.outcome == null
+expect bind.count >= 1
+print bind.last
+print hero.cell
+setup one_hit hero
+setup spawn 161 145 384 0 3
+wait_until map.outcome == lost within 60s
+# The goblins vanish again so the captured death state and the return are the defeat's own, not a
+# fight at the bind point (the loss is latched; a vanished monster changes nothing).
+setup clear cell 145 384
+wait_until post_mortem == true within 10s
+capture defeat_message
+expect hero.dead == true
+expect phase == InGame
+
+# No screen opened and no sim stopped: the world ticks on until the engine's 0x1F94 heartbeat
+# (200 ticks) closes the death screen and places the avatar (0x00628630 -> 0x00630340). That can
+# only happen if the world is still running.
+wait_until post_mortem == false within 60s
+wait 1s
+expect hero.dead == false
+expect hero.life == @hero.life_max
+expect map.outcome == lost
+capture defeat_respawned
+
+# Leaving the free game is the session end: the in-game menu's Main Menu (Escape's window) asks
+# its "quit the current game?" confirm first, then the leave path builds the panel.
+key escape
+wait_until game_menu == true within 10s
+wait 1s
+capture defeat_menu
+click canvas 504 404
+wait 1s
+capture defeat_confirm
+click canvas 442 425
+wait_until phase == Statistics within 20s
+wait 1s
+capture statistics_overview
+click canvas 300 195
+wait 1s
+capture statistics_units
+click canvas 520 195
+wait 1s
+capture statistics_resources
+key enter
+wait_until phase == MainMenu within 30s

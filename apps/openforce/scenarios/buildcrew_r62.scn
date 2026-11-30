@@ -1,0 +1,96 @@
+set covers rts
+# buildcrew_r62 (game-r62, WP-r62 owner row "Global build menu"): a placement from the global
+# build menu takes the maximum crew the building's MaxWorkers allows, not one worker, and a
+# placement made while every worker is busy goes into the busy builders' per-worker queue
+# (RTS-01-37). Eight workers are produced at the claimed monument; then three huts (kind 4,
+# MaxWorkers 5): the first must take 5, the second the remaining 3 idle, the third is placed with
+# nobody idle and must succeed, queued behind the second hut's crew, which walks on when it can.
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+setup stock wood 5000
+setup stock stone 5000
+setup stock food 5000
+setup stock iron 5000
+
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 2 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 3 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 4 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 5 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 6 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 7 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 8 within 300s
+capture eight_workers
+
+# Hut 1: a plain click takes the building's maximum crew (5), not one worker.
+click hud BuildMenu
+wait 1s
+click buildmenu 4
+wait 10f
+click site 4
+wait 1s
+expect rts.placing == null
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 1
+expect rts.crews.4 >= 5
+capture hut_max_crew
+
+# Hut 2: the three workers still idle walk (the pool is empty afterwards).
+click hud BuildMenu
+wait 1s
+click buildmenu 4
+wait 10f
+pan_to cell 206 284
+click site 4
+wait 1s
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 2
+wait_until rts.crews.4 >= 8 within 60s
+capture hut_two_crews
+
+speed 20
+wait_until rts.complete.4 >= 1 within 600s
+capture hut_one_done
+
+# Hut 3 with nobody idle: the placement must not be refused - the busy builders of hut 2 get
+# the site queued behind it (the per-worker queue) and walk on when hut 2 is done.
+speed 6
+click hud BuildMenu
+wait 1s
+click buildmenu 4
+wait 10f
+pan_to cell 218 272
+click site 4
+wait 1s
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 3
+capture hut_three_queued
+
+speed 20
+wait_until rts.complete.4 >= 2 within 600s
+capture hut_two_done
+speed 6

@@ -1,0 +1,53 @@
+# weather25_probe: the stills lane weather25 judges (round 25): the three skies over one
+# camera (clear / overcast / rain, RND-06), rain over the lake and its far bank (the drops'
+# depth against the hill and the water, RND-05) and a long field of objects (no distance fade,
+# owner 2026-11-29, docs/PARITY.md). Windowed at 1280x720 with the pinned clock, so a run compares with
+# the next (the golden size). The live review is weather25_review.scn.
+set covers render
+set windowmode windowed
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+# The foliage option (RND-10): the shipped install's value is in effect.
+expect settings_game.adorn_mode == 3
+
+# The lake's south shore looking north over the water to its far bank: the hill, the trees and
+# the ruins of the bank stand behind the falling drops.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+clock 30
+wait 20s
+capture hill_clear
+print weather
+
+weather overcast
+wait 20s
+capture hill_overcast
+print weather
+
+weather rain
+wait 20s
+capture hill_rain
+print weather
+
+# A long diagonal over the meadow: objects stand from the eye out to the fog, whole at every
+# distance (no object fade, owner 2026-11-29).
+view 480.0,45.0,420.0,300.0,10.0,300.0
+wait 4s
+capture far_rain
+
+weather clear
+wait 20s
+capture far_clear

@@ -1,0 +1,98 @@
+# formation_route25: a squad of six made a formation is sent far across the lawn - past the
+# 19-cell direct radius - so the leader takes a quad route (0x007225C0 -> 0x007212C0) and walks it
+# in grid legs toward the centre of the node two ahead (0x00721B30, 0x007218E0; FORMATION-01-06).
+# Mid-march the game is quicksaved and quickly loaded: the saved route comes back with the
+# formation (chunk 0x0E) and the march goes on along it, without turning back - the leader's
+# distance to the target falls from where it was saved and the route is used up as it advances.
+# Before SIM-15 the trigger ignored the saved route and searched a fresh grid path of its own.
+# Fixtures: the squad of formation_buttons (three melee units of unit 1403 and three bowmen of
+# unit 1402) on the lawn beside the monument, the hero left alone by fights (VIP) and the map's
+# trolls kept out of the fight (peace), so nothing takes the members off their slots.
+set covers save,sim,input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup vip
+setup peace
+setup spawn 1403 186 300 1 3
+setup spawn 1402 186 304 1 3
+key space
+wait 1s
+setup select_own
+expect selection.len == 6
+pan_to cell 181 300
+wait 1s
+# Six of the player's figures that are no formation: the button offers to make one.
+expect formation.buttons == offered
+expect formation.count == 0
+click hud Formation
+wait_until formation.count == 1 within 10s
+expect formation.members == 6
+expect formation.kind == 1
+wait_until formation.on_slots == 6 within 40s
+capture formed
+
+# The far click: more than twenty cells west, on the open lawn the squad stands on. The view is
+# panned to the target first, so the right click lands on the cell the scenario names. One tick a
+# frame from here, so the save below catches the route before the leader closes to 19 cells.
+pan_to cell 164 296
+speed 1
+wait 1s
+rclick cell 164 296
+wait_until formation.arrived == false within 10s
+wait_until formation.route > 0 within 10s
+expect formation.route_kept == true
+expect formation.to_target >= 19
+print formation
+
+# Quicksave mid-march, then load it: the formation, its route and the march come back.
+quicksave
+expect ui.notice contains "Quicksaved"
+capture marching
+key f9
+wait_until phase == InGame within 600s
+setup select_own
+expect formation.count == 1
+expect formation.members == 6
+expect formation.arrived == false
+expect formation.route > 0
+expect formation.route_kept == true
+keep ROUTE formation.route
+keep LEFT formation.to_target
+capture loaded
+
+# The march goes on: no turn back, the route is used up, the squad arrives. The watch writes the
+# leader's cell, distance and route each tick, so the log shows the steps on the saved route.
+speed 6
+watch 24 formation.leader formation.to_target formation.route
+wait_until formation.to_target < %LEFT within 120s
+wait_until formation.route < %ROUTE within 120s
+expect formation.arrived == false
+capture marching_on
+wait_until formation.arrived == true within 180s
+wait 8s
+print formation
+# The six stand on six cells and on their six slots: a member's step is the engine's own walk
+# written into its job record (0x006E3660), so two members whose slots are each other's cells
+# swap instead of waiting for each other (FORMATION-01-07, FORMATION-01-09).
+expect group.distinct == 6
+expect formation.on_slots == 6
+expect formation.arrived == true
+speed 3
+expect formation.to_target == 0
+pan_to cell 172 301
+wait 1s
+capture arrived

@@ -1,0 +1,21 @@
+# requires gamedata:audio :: the converted Opus audio comes from the setup programme (OPENFORCE_GAMEDATA), loose `audio/` or the installer's packed `audio.ofpak`; without it the game plays the original MP3s and opus_loads stays 0
+# audio_opus_r48: speech and music play from the setup's converted Ogg Opus files when
+# <gamedata>/audio exists (OPENFORCE_GAMEDATA), else from the original MP3s. The start cutscene
+# speaks (mono speech, 32 kbps Opus) and the map's music track streams (320 kbps Opus, capped at
+# the source); `sound.sources` lists `kind:name:format` per decoded cue and the counters prove it.
+set covers audio
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+print sound
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 20s
+print sound
+print music
+expect sound.opus_loads > 0

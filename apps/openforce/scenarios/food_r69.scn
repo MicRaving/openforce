@@ -1,0 +1,354 @@
+# food_r69: the food producers deliver to the food store, played the way a player builds (WP-5,
+# r69). On Greyfell the player claims the monument, makes workers and places, with the worker's
+# own plan buttons, a headquarters (2), a food store (8), a farm (12) and a hunting lodge (9) at
+# ordinary distances; each builder stays as the building's worker. The hunter takes its meat to
+# the store (0x006E1D00: human store 8 within 25 of the lodge, job 133) and the farmer its grain
+# (0x006DF810, job 22). Base (6fa4a697): `rts.store_walks.133` stays absent - the hunter walked
+# home with the meat (132) - so its wait fails.
+# Fixtures: the buildings' cost (`setup stock`), the store's and farm's plan scrolls, peace, and
+# the farm's ripe fields (74 minutes of growth, `setup ripe_fields`).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 2400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+wait_until rts.workers >= 8 within 600s
+wait 4s
+setup stock wood 600
+setup stock stone 600
+# Greyfell's starter kit holds no plan for the store or the farm (its seven: 4, 7, 75, 14, 9,
+# 13, 2); a player finds them as loot and learns them. The learned plans, the board items
+# (chunk 2003 `ItemType1` 9: 260 store 8, 248 farm 12), are given here (fixture, as build_menu's
+# 258). Greyfell has no fish, so the fisher is the headless test's (`rts_food_store.rs`).
+setup give 260 1
+setup give 248 1
+wait 10f
+print rts.plans
+expect rts.plans contains 8
+expect rts.plans contains 12
+
+# The headquarters, then the store on the same builder (it stays as the storekeeper).
+let w1 = nearest worker
+click figure $w1
+expect figure.$w1.selected == true
+pan_to cell 214 288
+wait 10f
+click rts Place(2)
+expect rts.placing == 2
+click cell 217 287
+wait 10f
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.2 >= 1
+speed 20
+wait_until rts.complete.2 >= 1 within 400s
+speed 6
+wait 1s
+click figure $w1
+expect figure.$w1.selected == true
+pan_to cell 210 274
+wait 10f
+click rts Place(8)
+expect rts.placing == 8
+move cell 210 274
+wait 5f
+print rts.preview
+click cell 210 274
+wait 10f
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.8 >= 1
+# Greyfell's goblin raid razes an unguarded base, the store first (RTS-01-25): the raiders are
+# kept off while it is built, as for the later buildings (a fixture).
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+speed 20
+wait_until rts.complete.8 >= 1 within 400s
+speed 6
+wait 1s
+
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+# The hunting lodge north of the monument, towards the deer, by a third worker.
+let w3 = nearest free_worker
+click figure $w3
+expect figure.$w3.selected == true
+pan_to cell 200 278
+wait 10f
+click rts Place(9)
+expect rts.placing == 9
+click site 9
+wait 10f
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.9 >= 1
+speed 20
+wait_until rts.complete.9 >= 1 within 600s
+speed 6
+wait 1s
+
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+# The farm east of the store, by another worker.
+print rts.carriers
+let w2 = nearest free_worker
+click figure $w2
+expect figure.$w2.selected == true
+click rts Place(12)
+expect rts.placing == 12
+pan_to cell 222 278
+wait 10f
+move cell 222 278
+wait 5f
+print rts.preview.fits
+click cell 222 278
+wait 10f
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.12 >= 1
+speed 20
+wait_until rts.complete.12 >= 1 within 600s
+speed 6
+wait 1s
+
+speed 20
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait_until rts.complete.12 >= 1 within 600s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait_until rts.complete.9 >= 1 within 600s
+wait_until rts.hunters >= 1 within 60s
+print rts.carriers
+print rts.loads
+print rts.stock
+
+# Seen in the window: a hunter on its way to the store with the meat (job 133, good 16).
+# Carriers: [slot, kind, job, good, target building kind].
+speed 12
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait_until rts.store_walks.133 >= 1 within 600s
+wait_until figure.$w3.job == 133 within 900s
+expect figure.$w3.good == 16
+print rts.carriers
+speed 1
+pan_to figure $w3
+wait 1s
+capture hunter_to_store
+speed 12
+
+# Five game minutes of work. The farmers sow first; their fields are then made ripe (fixture:
+# 74 minutes of growth) and harvested.
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup ripe_fields
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait 10s
+print rts.carriers
+print rts.loads
+print rts.stock
+expect rts.fallen_count == 0
+expect rts.complete.8 >= 1
+# Every load went to the store: the lodge and the farm hold none (base 6fa4a697: the hunter's
+# meat went home, rts.loads.9 >= 1, and no walk 133 was ever made).
+expect rts.loads.9 == 0
+expect rts.loads.12 == 0
+expect rts.stock.food >= 40
+
+# Seen in the window: a farmer on its way to the store with the grain (job 22, good 9).
+setup ripe_fields
+setup clear cell 185 163
+setup clear cell 250 170
+setup clear cell 245 220
+setup clear cell 195 262
+wait_until rts.store_walks.22 >= 1 within 600s
+wait_until figure.$w2.job == 22 within 900s
+expect figure.$w2.good == 9
+print rts.carriers
+speed 1
+pan_to figure $w2
+wait 1s
+capture farmer_to_store
+speed 12
+wait 30s
+print rts.loads
+print rts.stock
+expect rts.loads.12 == 0

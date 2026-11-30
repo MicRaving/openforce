@@ -1,0 +1,57 @@
+# ragdoll_r38: the live review of the thrown corpses (H9, ragdoll-r38). Run realtime through
+# preview-ragdoll-r38.bat, which turns Graphic.Ragdolls on; `preview-ragdoll-r38.bat off` draws
+# the original's death animation for comparison (the sim result is the same either way).
+# No captures; this file is for watching.
+#
+#   1. a goblin four cells north of the hero dies to the hero's blows: the body is thrown away from
+#      the hero with a small hop, rolls onto its side and is still in about a second.
+#   2. two goblins from the east and west, one after the other: each is thrown the other way.
+#   3. the hero then walks back and forth across the corpses: they are nudged a little.
+#   4. a spell-sized blow (the damage fixture) on a fresh goblin throws it farther than a sword
+#      blow; a corpse by water or a cliff stays on dry, open ground.
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+wait 3s
+setup select_hero
+key space
+wait 2s
+
+# 1. One goblin north.
+setup spawn 161 69 256 0
+wait 2s
+rclick cell 69 256
+wait 25s
+
+# 2. One from each side.
+setup spawn 161 63 262 0
+wait 2s
+rclick cell 63 262
+wait 20s
+setup spawn 161 75 262 0
+wait 2s
+rclick cell 75 262
+wait 25s
+
+# 3. Walk over the bodies.
+rclick cell 69 256
+wait 10s
+rclick cell 63 262
+wait 10s
+rclick cell 75 262
+wait 10s
+rclick cell 69 256
+wait 10s
+
+# 4. Another goblin, killed again.
+setup spawn 161 69 250 0
+wait 2s
+rclick cell 69 250
+wait 30s

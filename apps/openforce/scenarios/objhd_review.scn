@@ -1,0 +1,56 @@
+# objhd_review: the live review of lane objhd-r48 (animated objects and the HD ground). Borderless
+# at the monitor's resolution, 24 s per state, so the motion is judged live:
+#   1. the human foodstore drawn at 45 degrees - the crane swings its loop, the house stands still;
+#   2. an opened chest (the lid held up) beside Greyfell's own static chest;
+#   3. the Liannon gate opened;
+#   4. the HD ground: the flat meadow, the cobble path and the steep cliff face.
+# HD textures are on; run the same script with `set hdtextures off` (objhd_r48_hdoff.scn) for the
+# other half of the ground review.
+set covers render
+set windowmode borderless
+set hdtextures on
+set autostart on
+set speed 1
+set timeout 1500s
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+setup follow on
+weather clear
+clock 30
+wait 2s
+setup reveal all
+
+# 1. the foodstore at 45 degrees, the crane looping (24 s on the same framing).
+setup scenery_building 8 193 280 45
+setup hero_at 193 284
+wait 2s
+wheel 4
+wait 24s
+
+# 2. the chest: Greyfell's own (static, the `_03` mesh) and a base-mesh chest opened beside it.
+setup hero_at 130 260
+view 185,35.5,359.5,185,32.8,364
+wait 3s
+setup object 132 260 867
+wait 2s
+setup empty_chest 132 260
+wait 24s
+
+# 3. the Liannon gate, opened.
+setup hero_at 470 330
+view 600,90,390,645,55,448
+wait 3s
+setup flag GreyfellLiannonGateOpen on
+wait 24s
+
+# 4. the HD ground: flat meadow, cobble path, steep cliff.
+view 95.2,44.0,372.0,95.2,30.0,366.8
+wait 24s
+view 96.6,38.0,386.0,96.6,30.5,382.2
+wait 24s
+view 128.8,34.0,386.0,128.8,18.0,382.2
+wait 24s

@@ -1,0 +1,56 @@
+# monument_r69_abandon (RTS-01-44, the owner's 11-17 row): giving up the last monument that holds
+# a rune-board place kills the player's figures of that place - the confirm's own text 0x11A8 says
+# the units vanish. The hero monument's button binds the hero's place (0xFBE, 0x00A4EDD0) with the
+# summoning and the hero carries it (0x006BA390 -> 0x006B6FB0, record +0x1FC); the release
+# (0xFCA -> 0x006BB190 -> 0x006BB6E0) finds no other monument of the player holding it
+# (0x006BDE30 == 1) and 0x006BBA20 deals the hero 0x7FFF damage. Buildings are no figures and stay.
+# Base (6fa4a697): heroes.alive stays 1 after the release.
+set covers sim,rts,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 600
+
+wait_until phase == InGame within 400s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+expect heroes.alive == 1
+capture hero_out
+click cell 131 124
+wait 10f
+expect rts.commands.9.action == "ReleaseMonument"
+click rts ReleaseMonument
+wait 10f
+click rts Confirm(OK)
+wait 1s
+expect rts.claimed == 0
+wait_until heroes.alive == 0 within 20s
+expect heroes.alive == 0
+expect hero.dead == false
+capture hero_gone

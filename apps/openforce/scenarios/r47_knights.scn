@@ -1,0 +1,113 @@
+# r47_knights: Greyfell's Order knights join the player (round-47 finding 1), and the town event
+# waits for the cave-orc wave (round 47 item 4).
+#
+# `script/p63/n3030_CutsceneSartarius.lua` sets `OrdensritterZuBefehl` at its step [510]; the seven
+# knights' `OnIdleGoHome` transitions run `ChangeOwner{Owner = OwnerPlayer}` (npc 3031 and
+# 3074..3079, `script/p63/n303*.lua`). They must then be one group with the avatar: a plain box
+# selects them with it, the avatar leads the list, and they are not carried to the next map.
+#
+# Round 4 (`OrksTownDead`): `n0.lua`'s one-time event is a *global* event; global events are not
+# attached to `NewState` states, and those are created as `SSS: ...` (GdsStateSystem.lua:27/223,
+# GdsGlobalEventSystem.lua:2188). The Sartarius scene runs in `SSS: CutSceneState_Sartarius 1_*`,
+# so the event is NOT evaluated while quest 442 is Active and the 22 cave orcs (3120..3143) are
+# still born-dead (`SpawnOnlyWhen` vanishes them at init; `FigureDead` reads true for a vanished
+# npc, SCRIPT-01-39). `OrcTownAttack` is set at the scene's step [330], inside the scene, so the
+# orcs are born before the machine returns to `_IDLE`; only their real deaths may fire the event.
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set scripts on
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait_until cutscene == false within 300s
+# The opening hands into the village-attack scenes; they play at the start cell and move the avatar.
+wait 40s
+wait_until cutscene == false within 120s
+wait 2s
+
+# Follow the knights by npc id from here on (the hand-over keeps the id).
+let n1 = nearest npc 3031
+let n2 = nearest npc 3074
+let n3 = nearest npc 3075
+let n4 = nearest npc 3076
+let n5 = nearest npc 3077
+let n6 = nearest npc 3078
+let n7 = nearest npc 3079
+
+# The Sartarius scene begins when the avatar is within 5 of (418, 279); it plays through and sets
+# the hand-over flag.
+setup hero_at 418 279
+wait_until cutscene == true within 90s
+
+# --- round 4: the first 15 s of the scene, per tick ---
+# Quest 442 is Active (BeginActions), `OrcTownAttack` is not set yet, the 22 cave orcs have no
+# figure and no corpse (born-dead), `OrksTownDead` is clear -- the event is not evaluated in the
+# scene's SSS state (the watch lines in the log are the proof).
+watch 150 script.quest.442 flag.gfOrcTownAttack flag.gfOrksTownDead npcs.3120-3131,3134-3143 script.states._NPC_0
+expect script.quest.442 == 3
+expect flag.gfOrcTownAttack == 0
+expect flag.gfOrksTownDead == 0
+expect npcs.3120-3131,3134-3143.live == 0
+expect npcs.3120-3131,3134-3143.dead == 0
+
+# --- the rest of the scene: `OrcTownAttack` at [330] spawns the 22 orcs while it still runs ---
+watch 1100 script.quest.442 flag.gfOrcTownAttack flag.gfOrksTownDead npcs.3120-3131,3134-3143 script.states._NPC_0
+wait_until cutscene == false within 60s
+expect flag.gfOrcTownAttack == 1
+# `OrksTownDead` may already be set if the fight resolved inside the watch; the early-window
+# assertion (before step [330]) is the one that matters, and the watch lines carry the sequence.
+expect script.flags.gfOrdensritterZuBefehl == 1
+# The knights' first `OnIdleGoHome` (the scene's [510]) has handed them to the player.
+wait_until figure.$n1.owner == 1 within 120s
+expect figure.$n2.owner == 1
+expect figure.$n3.owner == 1
+expect figure.$n4.owner == 1
+expect figure.$n5.owner == 1
+expect figure.$n6.owner == 1
+expect figure.$n7.owner == 1
+
+# A plain box over the scene takes the avatar and the knights, the avatar first.
+pan_to cell 424 273
+# The drawn camera settles in frames, not ticks; a gate run's few frames of a tick wait were not
+# enough and the box covered a shifted view (1 of 8 selected).
+wait 10s
+drag left px 240 120 to px 1220 540
+wait 2s
+expect selection.len == 8
+expect selection.0 == @hero.slot
+expect selected == @hero.slot
+expect figure.$n1.selected == true
+capture knights_box
+
+# --- the town fight, per tick: the last orcs die, then `OrksTownDead`, then the hand-back ---
+# The second `OnIdleGoHome` (`ODER(OrdensritterZuBefehl false, OrksTownDead)`; its own
+# `ChangeOwner{Owner = OwnerNpc}` is commented out) takes the routine back and the engine hands
+# the knights to their map owner (SCRIPT-01-40). The watch starts before the last deaths so the
+# log carries the sequence: live orcs -> all 22 dead with the flag still clear -> the flag.
+watch 700 script.quest.442 flag.gfOrksTownDead npcs.3120-3131,3134-3143 figure.$n1.owner
+wait_until flag.gfOrksTownDead == 1 within 400s
+expect flag.gfOrksTownDead == 1
+expect npcs.3120-3131,3134-3143.live == 0
+
+# After the town is saved the routine hands the knights back to neutral.
+wait_until figure.$n1.owner == 0 within 120s
+expect figure.$n2.owner == 0
+expect figure.$n3.owner == 0
+expect figure.$n4.owner == 0
+expect figure.$n5.owner == 0
+expect figure.$n6.owner == 0
+expect figure.$n7.owner == 0
+# Back at the posts the map placed them on (y 261..281), not out on the field.
+expect figure.$n1.cell.1 <= 285
+expect figure.$n2.cell.1 <= 285
+expect figure.$n3.cell.1 <= 285
+expect figure.$n4.cell.1 <= 285
+expect figure.$n5.cell.1 <= 285
+expect figure.$n6.cell.1 <= 285
+expect figure.$n7.cell.1 <= 285
+pan_to figure $n2
+wait 2s
+capture knights_handed_back

@@ -1,0 +1,55 @@
+# avatarjump25_fight (tests25, TST-06): the fight that cuts a held close-up walk short is the
+# **monster's own**, not an order the player gave. `avatarjump20_rpg_walk` proves the drawn body
+# on a click-walk; its fight case (`a_fight_interrupting_a_held_walk_is_not_drawn_on_the_walk_line`)
+# starts with the player's `order_attack`. Here a hostile the fixture spawns engages the avatar by
+# its own AI while W is held: the walk's line must not be drawn on the fighter (CAM-01-14 (d)) and
+# no frame of the fight may jump the drawn body.
+# `hero.drawn_jumps` counts the ticks the drawn body moved more than 0.6 cells or more than 1.75
+# times the sim's walk curve; `hero.drawn_step_max` is the largest step.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+# The standard zoom steps, then the refused closest one hands over to the close-up.
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+expect camera.third_person == true
+
+# Open ground south of Greyfell's start monument (the close-up starts facing south): a forest
+# beetle four cells ahead of the avatar, in its own sight. No `setup peace`: the monster chooses.
+setup hero_at 190 296
+setup spawn 1002 190 300 0 1
+wait 2s
+key space
+wait 1s
+capture 01_engagement_scene
+
+# The avatar walks at the beetle. Its own AI starts the fight: the walk job (38) leaves without an
+# order from the player, and the avatar takes its blow (the fight is real, not the walk stopping
+# at a block).
+keydown w
+wait_until hero.job != 38 within 10s
+wait_until hero.life < @hero.life_max within 20s
+wait 1s
+keyup w
+wait 1s
+print hero.drawn_step_max
+print hero.drawn_jumps
+expect hero.drawn_jumps == 0
+capture 02_fight_drawn

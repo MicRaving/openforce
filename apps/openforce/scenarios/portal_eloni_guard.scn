@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# portal_eloni_guard (portal19, owner 2026-11-24: "lights broken, building fire missing, the gates'
+# effects, spawn point effects, goblin camps missing, decals flicker - after a PORTAL transition; a
+# load or a bindstone travel to the same map corrects it"). The owner's own route with the owner's
+# own settings: Greyfell's portal 1117 to Liannon, Liannon's portal 1127 to Eloni, the CLOAKED map
+# change (the game's default; the scenarios default it off, which is why no guard saw this), then
+# the very stops of eloni_effects_guard with the same counted expectations - the portal arrival
+# must equal the map started directly (every arrival path runs one init).
+set covers render,script,campaign
+set window 1600 900
+set autostart on
+set cloak on
+set speed 8
+set timeout 1800
+
+# The opening cutscene plays once; the portal is used after it.
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 8
+expect map.platform == 63
+
+# Leg 1: Greyfell -> Liannon through portal 1117.
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+move px 100 400
+wait_until cloak == "morph" within 900s
+wait_until phase == InGame within 600s
+wait_until cloak == "" within 120s
+wait 2s
+expect map.platform == 1
+
+# Leg 2: Liannon -> Eloni through portal 1127.
+setup hero_at 56 212
+wait 1s
+key space
+pan_to cell 56 213
+rclick cell 56 213
+move px 100 400
+wait_until cloak == "morph" within 900s
+wait_until phase == InGame within 600s
+wait_until cloak == "" within 120s
+wait 2s
+expect map.platform == 2
+expect map.stem == "002_eloni"
+expect hero.cell == [360, 48]
+
+set hour 22
+setup peace
+setup reveal all
+setup claim 1117 for 1
+
+# The map scripts ran: the camps' Init groups and the platform burst stand (63 -> 130 monsters).
+wait 110s
+print monsters_alive
+print script.machines
+print render.effects.instances
+print render.effects.light_summary.count
+print render.decals.drawn
+expect monsters_alive >= 100
+expect script.machines >= 50
+
+# The goblin camp with the treasure chest (184,281): the chest's light is a night light source.
+setup hero_at 184 281
+wait 2s
+view 257.6,45.0,363.4,257.6,20.0,393.4
+wait 2s
+clock 30
+wait 3f
+capture 01_camp_night
+print render.effects.instances
+print render.effects.light_summary.count
+print render.decals.drawn
+print monsters_alive
+print script.machines
+print render.effects.named
+print fog.enabled
+print fog.drawn
+print fog.lit_cells
+print fog.veil_drawn
+print fog.revision
+print render.effects.named
+print fog.enabled
+print fog.drawn
+print fog.lit_cells
+print fog.veil_drawn
+print fog.revision
+expect render.effects.named contains LootTreasure
+expect render.effects.light_summary.count >= 1
+expect render.effects.instances >= 5
+
+# The stone gate (278,166): its closing effect and the ground decals around it.
+setup hero_at 276 166
+wait 2s
+view 389.2,45.0,202.4,389.2,20.0,232.4
+wait 2s
+clock 30
+wait 3f
+capture 02_gate_night
+print render.effects.instances
+print render.effects.light_summary.count
+print render.decals.drawn
+print monsters_alive
+print script.machines
+print render.effects.named
+print fog.enabled
+print fog.drawn
+print fog.lit_cells
+print fog.veil_drawn
+print fog.revision
+expect render.effects.named contains StoneGateSmallClose
+expect render.effects.instances >= 5
+expect render.decals.drawn >= 1
+
+# The ruin camp (242,146) after the monument claim: the claim effect is drawn.
+setup hero_at 244 150
+wait 2s
+view 338.8,45.0,196.4,338.8,20.0,226.4
+wait 2s
+clock 30
+wait 3f
+capture 03_ruin_camp
+print render.effects.instances
+print render.effects.light_summary.count
+print render.decals.drawn
+print monsters_alive
+print script.machines
+print render.effects.named
+print fog.enabled
+print fog.drawn
+print fog.lit_cells
+print fog.veil_drawn
+print fog.revision
+expect render.effects.named contains HumanMonumentClaimed
+
+
+# The same Eloni through the quicksave (F7/F9): the owner says this arrival is the right one.
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+setup hero_at 184 281
+wait 2s
+view 257.6,45.0,363.4,257.6,20.0,393.4
+wait 2s
+clock 30
+wait 3f
+capture 04_camp_loaded
+print render.effects.instances
+print render.effects.light_summary.count
+print render.decals.drawn
+print monsters_alive
+print script.machines
+print render.effects.named
+print fog.enabled
+print fog.drawn
+print fog.lit_cells
+print fog.revision
+

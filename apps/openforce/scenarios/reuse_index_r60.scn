@@ -1,0 +1,47 @@
+# reuse_index_r60.scn : a building falls, a new one is placed on its table index and must be drawn (collapse2-r60: rts.drawn pruning).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 2400
+
+# In the map first; the map's own intro (Rohen) begins a few seconds after InGame and owns
+# the camera until it is over: wait for it, fast-forward it, then drive.
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup select_hero
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+# ---- the squad ----
+setup spawn 750 205 282 1 6
+setup select_own
+pan_to cell 200 288
+
+# ---- towers ----
+setup building 2 200 288 complete for 2
+wait 10f
+setup select_own
+setup building_damage 2 99
+pan_to building 2
+setup order_attack 1 building 2
+speed 1
+wait_until rts.fallen_count >= 1 within 300s
+wait 12s
+capture reuse_a_fallen
+print rts.fallen_count
+setup building 2 191 279 complete for 2
+wait 3s
+pan_to building 2
+wait 5s
+capture reuse_b_new
+speed 6
+wait 3s
+

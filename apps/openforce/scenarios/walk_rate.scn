@@ -1,0 +1,89 @@
+# walk_rate: a slow figure (unit 120, walk speed 50) and a fast one (unit 1402, walk speed 100)
+# walk to the same cell together. The engine's walk clock adds the ground the drawing covers
+# (0x007D9BD0) and one clip period spans the library's walk cycle (`SetWalkCycleDistance`: 1.3
+# cells for the walk, 2.7 for the run), so the clip's rate is the step cadence. A right click
+# orders the run (job 38 with RUN_MODE), so both play the run cycle, and the slow one's legs turn
+# over at half the fast one's rate and it falls behind (FIG-JOB-T8). The cadence itself is
+# FIG-JOB-08: the step time is `base * 100 / walk_speed`. Tests:
+# `figure_anim::tests::the_walk_clip_rate_follows_the_step_time`, sf-game's `walk_cadence.rs`
+# (100/75/50 ticks a cell), sf-render's `walk_clip.rs` (the measured cycles per second).
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+# The start valley's walk route (walk_smooth): open ground and a target in the same sector.
+setup hero_at 75 249
+setup vip
+setup spawn 120 73 248 1
+setup spawn 1402 71 248 1
+key space
+wait 1s
+setup select_own
+expect selection.len == 2
+capture standing
+
+# Both walk the same way; the slow figure's legs turn over at half the fast figure's rate, so the
+# two are never at the same point of the walk clip once they set off.
+pan_to cell 69 259
+rclick cell 63 269
+wait 1s
+let s = nearest ally
+print figure.$s
+expect figure.$s.unit == 120
+expect figure.$s.job == 38
+expect figure.$s.clip == Run
+expect group.walking == 2
+capture walking_1
+wait 2s
+print figure.$s
+expect figure.$s.job == 38
+expect group.walking == 2
+capture walking_2
+# The cycle itself is the library's, not a constant: unit 120 is a golem (animset
+# figure_npc_golem) and the golem's own run cycle is 2.1 cells (object_figure_init.lua
+# `walkcycle`) - the human constant this set played before (2.7) is the owner's "way too fast".
+expect figure.$s.walk_cycle == 2.1
+# Three seconds in, the fast figure has pulled ahead: the slow one is still walking, and the
+# captures show it shorter-strided in time, not in space (one cell per step at any speed).
+wait 3s
+print figure.$s
+expect group.walking >= 1
+capture walking_3
+# The slow figure is still on the way (the fast one may already be there); the rate itself is
+# pinned by the unit tests above.
+expect figure.$s.job == 38
+
+# A different library walks at its own cycle: the golem above pinned its set's run cycle; this
+# second walker (unit 750) walks the same right click with whatever set the unit table gives it
+# - its animset and cycle land in the log, and the capture shows its tempo against the golem's.
+setup peace
+setup clear cell 68 258
+# The walker is a giant spider (unit 750, animset figure_npc_giantspider: `walkcycle` walk 1.7,
+# run 4.0 - the human constant 2.7 played its run nearly half again as fast). The hero stands
+# near enough that `nearest ally` is the walker; the pan centres the walker itself, so the click
+# takes it and nothing else. The two frames let the drawing sync the reused slot (the vanish
+# freed it the same tick the spawn took it).
+setup hero_at 78 253
+setup spawn 750 68 258 1 1
+wait 2f
+let w = nearest ally
+expect figure.$w.unit == 750
+print figure.$w
+pan_to figure $w
+click figure $w
+expect figure.$w.selected == true
+rclick cell 62 264
+wait_until figure.$w.job == 38 within 5s
+expect figure.$w.walk_cycle == 4
+capture wolf_run
+wait 2s
+expect figure.$w.walk_cycle == 4
+capture wolf_run_late

@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# portal_effects_guard (portalfx20, owner 2026-11-26: "substantial effects bugs after a transition
+# via portal" - the movable gate dislocated, the spawn points' look, the colour of Liannon's
+# scripted torches, the buildings' fire and fall, perhaps the worker bar's plan order; a load
+# corrects it). The owner's own route from the owner's own save, with the CLOAKED map change (the
+# game's default): Eloni -> portal 1140 -> Liannon (the save's trailer holds Liannon's dump), back
+# through portal 1127 to Eloni (Eloni's own dump), and to Liannon once more (the dump this run made).
+#
+# Identity and order (`keep` / `%NAME`): every map object (`id:kind@cell/angle s<script>`), the
+# scripts' running effects (`fig<slot>` / `obj<script id>` / `at<x>,<y>` -> effect number: the
+# scripted torches and the spawn points are these rows) and every drawn effect instance
+# (`name@cell` + record kind/line) must be
+# - the same on a map after the portal as when the map was left (the dump's round trip; kept on
+#   the cloak's pan, where the dump is taken and the world stands still: the rows the dump writes,
+#   `map.objects_dumped`, and the effects anchored in the world, `identity_world` - the avatar is out
+#   of that world, so the figures it no longer sees carry no drawn effect), and
+# - the same after the portal as after a quicksave of that moment (F7/F9: the path the owner says
+#   is right);
+# and the worker bar's plan rows (`[page, slot, item]`, the bar's order) the same on every map.
+#
+# The clock (`render.effects.clock_lag`, the sim tick minus the clock the last effect frame ran
+# at) under one tick after every arrival: the cause of the owner's finding. The cloak's morph leg
+# drew the arrival map through `Game::freeze_frame`, whose clock (seconds from 0, never cleared)
+# then ran every effect of that map for its whole life. Every movie's transform and colour tracks
+# lay before their begin and were dropped (sf_render::effects::eval applies a track from parameter
+# 0): the gate's door leaf stood untransformed beside the gatehouse, the torches showed their
+# uncoloured first key, the spawn points their first frame, the buildings' fire and fall windows
+# never began. `render.effects.places` (each named effect's mean offset from its anchor) prints it.
+#
+# Fixture: cargo xtask scenarios builds target/portalfx20-save/owner_mike from the owner's saves
+# (recipe owner_mike: OPENFORCE_OWNER_MIKE, target/owner, or Documents\OpenForce\SAVE).
+set covers render,campaign
+set window 1600 900
+set cloak on
+set speed 8
+set timeout 2400
+set save_fixture target/portalfx20-save/owner_mike
+
+wait_until phase == MainMenu within 120s
+load Mike~002_eloni
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+expect map.stem == "002_eloni"
+setup reveal all
+wait 1s
+print render.effects.clock_lag
+expect render.effects.clock_lag < 2
+expect render.effects.clock_lag > -2
+print rts.plans
+print rts.plan_rows
+keep PLANS rts.plan_rows
+keep PLANKINDS rts.plans
+# Eloni loaded from the save: a spawn point (the scripts' `GroundWave` at (180,118)).
+view 252,45.0,138,252,20.0,168
+wait 1s
+capture 01_eloni_spawn_loaded
+print render.effects.places
+
+# Leg 1: Eloni -> Liannon through portal 1140 (the owner's 17:40 log: arrival (57, 212), the
+# map's dump overlaid). Eloni as it is left, kept for its return.
+view off
+setup hero_at 360 48
+wait 1s
+setup select_hero
+key space
+wait 2s
+pan_to cell 363 48
+rclick cell 363 48
+move px 100 400
+# The dump is taken as the pan begins, and the world it was taken from stands still under the
+# pan: this is the map exactly as its dump holds it.
+wait_until cloak == "pan" within 900s
+print tick
+keep E_OBJ map.objects_dumped
+keep E_SCR script_effects
+keep E_FX render.effects.identity_world
+wait_until cloak == "morph" within 900s
+# The freeze's hand-over to the sim tick, recorded (TST-07); the visible stretch follows below.
+speed 1
+watch 10 render.effects.clock render.effects.clock_back_max
+print render.effects.clock_back_max
+speed 8
+wait_until phase == InGame within 600s
+wait_until cloak == "" within 120s
+wait 2s
+# With the veil gone no effect may step back (TST-07): the observation starts after the freeze's
+# own hand-over, which the print above recorded.
+setup clock_watch
+watch 20 render.effects.clock render.effects.clock_back_max
+expect render.effects.clock_back_max == 0
+expect map.platform == 1
+expect map.stem == "001_liannon"
+setup reveal all
+wait 1s
+print render.effects.clock_lag
+expect render.effects.clock_lag < 2
+expect render.effects.clock_lag > -2
+# The worker bar's plans cross with the player (CAMPAIGN-01-12): the same rows, the same order.
+print rts.plan_rows
+expect rts.plan_rows == %PLANS
+expect rts.plans == %PLANKINDS
+print render.effects.places
+# Placement against the same map loaded fresh (F9 below, and both builds' loads): the gate leaves'
+# offsets from their anchors, the torches' and campfires' flame heights (their translation
+# tracks), within 0.3 units. The portal arrival before portalfx20: all 0 - every mesh stood
+# untransformed on its anchor.
+expect render.effects.places.GateSmallClose.dx < -0.4
+expect render.effects.places.GateSmallClose.dy < -1.3
+expect render.effects.places.GateSmallOpen.dy > 1.3
+expect render.effects.places.Torch.dz > 2.2
+expect render.effects.places.Torch.dz < 2.8
+expect render.effects.places.Campfire.dz > 0.5
+expect render.effects.places.Campfire.dz < 1.1
+
+# The arrival as the player sees it: the gatehouse's door leaf, the village's scripted torches,
+# the orc camp hut set burning.
+view 89.6,45.0,258.4,89.6,20.0,288.4
+wait 1s
+capture 02_liannon_gate_portal
+view 210,45.0,110,210,20.0,140
+wait 1s
+capture 03_liannon_torches_portal
+setup building_damage 115 60
+view 218.4,45.0,264,218.4,20.0,294
+wait 3s
+capture 04_liannon_fire_portal
+print render.effects.named
+print render.effects.places
+# The burning hut's BuildingFire at its destroy bones, 2.33 over the anchor on the fresh load.
+expect render.effects.places.BuildingFire.dz > 2.0
+expect render.effects.places.BuildingFire.dz < 2.7
+
+# The same moment through a quicksave (the owner: a load corrects it).
+speed 1
+wait 2f
+keep L_OBJ map.objects
+keep L_SCR script_effects
+keep L_FX render.effects.identity
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 2f
+print render.effects.clock_lag
+expect render.effects.clock_lag < 2
+expect render.effects.clock_lag > -2
+expect map.objects == %L_OBJ
+expect script_effects == %L_SCR
+expect render.effects.identity == %L_FX
+expect rts.plan_rows == %PLANS
+print render.effects.places
+speed 8
+view 89.6,45.0,258.4,89.6,20.0,288.4
+wait 1s
+capture 05_liannon_gate_loaded
+view 210,45.0,110,210,20.0,140
+wait 1s
+capture 06_liannon_torches_loaded
+view 218.4,45.0,264,218.4,20.0,294
+wait 1s
+capture 07_liannon_fire_loaded
+
+# Leg 2: back to Eloni through portal 1127: Eloni's own dump comes back, as it was left.
+view off
+setup hero_at 56 210
+wait 1s
+setup select_hero
+key space
+wait 2s
+pan_to cell 56 213
+rclick cell 56 213
+move px 100 400
+# The dump is taken as the pan begins, and the world it was taken from stands still under the
+# pan: this is the map exactly as its dump holds it.
+wait_until cloak == "pan" within 900s
+print tick
+keep L2_OBJ map.objects_dumped
+keep L2_SCR script_effects
+keep L2_FX render.effects.identity_world
+wait_until cloak == "morph" within 900s
+speed 1
+wait_until phase == InGame within 600s
+print tick
+expect map.platform == 2
+expect map.objects_dumped == %E_OBJ
+expect script_effects == %E_SCR
+expect render.effects.identity_world == %E_FX
+expect rts.plan_rows == %PLANS
+print render.effects.places
+speed 8
+wait_until cloak == "" within 120s
+wait 1s
+print render.effects.clock_lag
+expect render.effects.clock_lag < 2
+expect render.effects.clock_lag > -2
+print render.effects.places
+# Eloni after the round trip against Eloni loaded fresh: the spawn points' GroundWave and the
+# torches stand at their heights (2.87 and 2.52 on the load; 0 on the portal arrival before).
+expect render.effects.places.GroundWave.dz > 2.5
+expect render.effects.places.GroundWave.dz < 3.2
+expect render.effects.places.Torch.dz > 2.2
+expect render.effects.places.Torch.dz < 2.8
+view 252,45.0,138,252,20.0,168
+wait 1s
+capture 08_eloni_spawn_portal
+
+# Leg 3: to Liannon once more through portal 1140: the dump this run made of Liannon comes back.
+view off
+setup hero_at 357 48
+wait 1s
+setup select_hero
+key space
+wait 4s
+pan_to cell 363 48
+rclick cell 363 48
+move px 100 400
+wait_until cloak == "morph" within 900s
+speed 1
+wait_until phase == InGame within 600s
+print tick
+expect map.platform == 1
+expect map.objects_dumped == %L2_OBJ
+expect script_effects == %L2_SCR
+expect render.effects.identity_world == %L2_FX
+expect rts.plan_rows == %PLANS
+speed 8
+wait_until cloak == "" within 120s
+wait 1s
+print render.effects.clock_lag
+expect render.effects.clock_lag < 2
+expect render.effects.clock_lag > -2
+view 218.4,45.0,264,218.4,20.0,294
+wait 1s
+capture 09_liannon_fire_again

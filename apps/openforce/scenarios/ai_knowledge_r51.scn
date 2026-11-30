@@ -1,0 +1,55 @@
+# ai_knowledge_r51 (ai-r51, item 0; owner decision 11-09 night): the Game page's "AI knowledge" row
+# (ours, Game/AiKnowledge = 0 fair, 1 faithful; AI-01-17c). The row sits on the Game page (mode 2)
+# beside GameMode, stores `Game.AiKnowledge`, and the game reads it into its setting probe. Fair is
+# the default. Captures: ai_fair (the default), ai_row (the Game page with the row), ai_faithful.
+set covers ui,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+# A campaign map: the row is a setting, not a computer seat, so any running game shows it.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+expect settings_game.ai_knowledge == "fair"
+capture ai_fair
+
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+capture ai_row
+# Row 1 (row 0 is the engine's difficulty): entry 1 is faithful.
+click options row 1
+wait 3f
+click options entry 1
+wait 3f
+expect options.value.Game.AiKnowledge == 1
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.ai_knowledge == "faithful"
+capture ai_faithful
+
+# Back to fair: the default, and the row's first entry.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 1
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Game.AiKnowledge == 0
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.ai_knowledge == "fair"

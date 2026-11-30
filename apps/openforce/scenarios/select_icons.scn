@@ -1,0 +1,38 @@
+# select_icons: the avatar button of the HUD selects (and centres on) the hero; the portraits of a
+# multi-selection select groups of it (multi_select covers those). The race-group buttons of the
+# quick-select row (x = 752) are not built: the original's screenshot shows none at the start, and
+# the six small group tabs under the resource bar belong to control groups (INPUT-01-13, built in
+# `ingame/ctrlgroups.rs`; not exercised here).
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+# The avatar is selected at the map start (INPUT-01-22, owner finding 11-06): one figure, the hero,
+# and the HUD's detail view shows the bust.
+expect selection.len == 1
+expect hero.selected == true
+
+# A click on empty ground clears it; the HUD's avatar button selects the hero again.
+click px 80 450
+wait 1s
+expect selection.len == 0
+click hud Avatar
+wait 1s
+capture avatar_clicked
+expect selection.len == 1
+expect hero.selected == true
+
+# A click on empty ground clears it again, the avatar selects it once more.
+click px 80 450
+wait 1s
+expect selection.len == 0
+click hud Avatar
+wait 1s
+expect hero.selected == true

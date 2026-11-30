@@ -1,0 +1,32 @@
+# ui_r62_windows: the inventory window survives the HUD's partial repaints (round 62, the
+# owner's "hero vanishes / merchant overdrawn" row). The kept window picture and the warm frame
+# are laid back clipped now; before the fix, the first partial repaint after the pictures
+# arrived replaced the window's rectangle with the cache (the equipment page's 3-D hero
+# vanished) and wiped the merchant's content outside the repainted zone.
+# Fixture: the default Greyfell start; the inventory opened on the equipment page, then the
+# character info page (whose big hero frame the owner's screenshot shows empty).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+key space
+wait 2s
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+# The dressed hero arrives a few frames later (the bust worker renders it).
+wait 3s
+capture hero_shown
+click charwin page charinfo
+wait 1s
+capture charinfo_switched
+# Many partial repaints later (clock, bars, minimap) the hero must still be in its frame.
+wait 12s
+capture charinfo_hero_still_there

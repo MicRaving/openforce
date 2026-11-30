@@ -1,0 +1,82 @@
+# summon_r68 (lane summon-r68, the owner's r68 row "summon companion spells are completely broken"):
+# the avatar's Summon Skeleton in the real window.
+# - The click chain (SPELL-01-27): the row's CastType is (2 friend, 1 figure); the bars aim every
+#   cell at the one selected entry - the avatar itself - and a cell click casts there at once
+#   (0x009E3550, 0x009E6840 -> 0x0069FB90). The skeleton comes out by the caster (0x007499B0).
+# - The summon is of the avatar's side (0x006F65B0 links it with 0x006B6D10(pet, caster, 0), so
+#   0x006DA2C0 reads the master's race): it never attacks the avatar, it keeps by it, and it
+#   fights the avatar's enemy. Base a3257903: the undead skeleton takes the human avatar as its
+#   enemy - `hero.life` drops below `hero.life_max` and the expect fails.
+# - K destroys it (0x009EF000, "kill selection"): the summon is selected by a click and K kills
+#   it. Base: the click selects nothing (`selection.len` stays 0) and K kills the avatar alone.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+setup hero_at 190 297
+# No peace fixture: it makes every own figure a VIP the battle check skips, which would hide
+# the pet's hostility. The hostiles near the start go instead.
+setup clear hero
+setup mana 4000
+setup memorise 31
+pan_to hero
+wheel 1
+wait 1s
+
+# The click chain: with the avatar selected, the bar slot casts the summon at once - no cast tool,
+# no target click (the bars' target is the one selected entry, the avatar itself: 0x009E3550,
+# 0x009E6840). Base: the slot arms the tool (armed_spell == 31) and waits for a click.
+click hud Command(0)
+expect armed_spell == null
+wait_until summons.len == 1 within 60s
+expect summons.0.master == @hero.slot
+expect summons.0.follows == false
+pan_to hero
+wait 300ms
+capture summon_appears
+
+# Side by side for a while: the skeleton never strikes its caster.
+wait 8s
+expect summons.len == 1
+expect hero.life == @hero.life_max
+pan_to hero
+wait 300ms
+capture summon_beside_avatar
+
+# The avatar walks off; the summon keeps by it (the pet idle's walk to its master).
+setup hero_at 196 297
+wait_until summons.0.distance <= 4 within 30s
+pan_to hero
+wait 300ms
+capture summon_follows
+
+# A goblin two cells away: the summon takes it on (its battle check: job 39 hunt / 40 strike).
+let s = summon 0
+setup spawn 783 198 297 0
+let g = nearest hostile
+expect figure.$g.exists == true
+wait_until figure.$s.job == 40 within 40s
+pan_to hero
+wait 300ms
+capture summon_fights
+wait 2s
+
+# K: a click on the summon selects it, K destroys it.
+click figure $s
+wait 500ms
+expect selection.len == 1
+expect selection.0 == @summons.0.slot
+pan_to hero
+wait 300ms
+capture summon_selected
+key k
+wait_until summons.len == 0 within 10s
+expect hero.dead == false
+capture summon_dismissed

@@ -1,0 +1,59 @@
+# trade_unusable_r59: the unusable-item state (red tile under an item the hero fails the equip check for), driven from a merchant window (trade E1).
+# (ITEM-01-3, -8). Starts in Greyfell with the default hero.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+# The opening cutscene runs at high speed.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+# The market is far from the start: a fixture stands the hero beside the first merchant (the walk
+# across the map is not what this scenario checks) with money to spend.
+let m = nearest merchant
+print figure.$m
+setup hero_beside figure $m at 5
+setup copper 2000000
+# Three backpack items out of category order, so the sort button has work to do.
+setup give 4410 1
+setup give 625 1
+setup give 3782 1
+key space
+wait 1s
+capture before_trade
+expect trade.open == false
+
+# A right click on the merchant opens his window.
+rclick figure $m
+wait_until trade.open == true within 20s
+expect trade.goods > 5
+capture window_open
+
+# The goods tabs: every category's cells that the level-1 hero cannot use sit on a red tile.
+click trade tab buy 0
+wait 1s
+capture goods_tab0
+click trade tab buy 2
+wait 1s
+capture goods_tab2
+click trade tab buy 3
+wait 1s
+capture goods_tab3
+click trade tab buy 4
+wait 1s
+capture goods_tab4
+click trade tab sell 0
+wait 1s
+capture backpack_tab0
+key escape
+wait 1s
+expect trade.open == false

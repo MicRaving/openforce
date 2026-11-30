@@ -1,0 +1,25 @@
+# clouds_r46_probe: the lane's first look at the volumetric deck (lane clouds-r46). A short run
+# for the developer: the sky over the meadow at a pinned clock, clear and overcast, the capture
+# camera raised to look at the deck.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+weather clear
+view 480,60,420,480,120,330
+clock 30
+wait 2s
+capture probe_clear
+weather overcast
+wait 3s
+capture probe_overcast

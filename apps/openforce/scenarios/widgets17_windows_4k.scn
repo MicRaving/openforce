@@ -1,0 +1,92 @@
+# widgets17_windows_4k (widgets17, O5-43): the in-game character window at 4K with the HUD's self-check on:
+# open it, sweep the pointer over it, walk its pages, hover and click. A rig for the window's repaint cost
+# (OPENFORCE_PROFILE=1 prints each HUD repaint), not a golden. hud.mismatches must stay 0.
+set covers perf,ui
+set window 3840 2160
+set autostart on
+set speed 1
+set timeout 900
+set hud_verify on
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+setup wear 0 625
+setup give 4410 1
+setup give 3782 1
+setup points 3 1
+wait 1s
+key space
+wait 1s
+click hud Inventory
+wait_until ui.inventory == true within 30s
+wait 20f
+click charwin page equipment
+wait 12f
+move canvas 120 250
+wait 4f
+move canvas 180 250
+wait 4f
+move canvas 240 250
+wait 4f
+move canvas 300 300
+wait 4f
+move canvas 360 300
+wait 4f
+click charwin page CharInfo
+wait 12f
+move canvas 562 225
+wait 4f
+click canvas 562 225
+wait 12f
+click charwin page spellbook
+wait 12f
+move canvas 300 250
+wait 4f
+move canvas 420 250
+wait 4f
+click charwin page runeboard
+wait 12f
+click charwin page plans
+wait 12f
+click charwin page Questbook
+wait 12f
+click charwin page equipment
+wait 12f
+drag charwin doll 0 to charwin bag 0
+wait 12f
+drag charwin bag 0 to charwin doll 0
+wait 12f
+# A held item follows the pointer out of the window onto the HUD and back: the window's rectangle and the
+# carried box repaint, nothing else.
+move charwin doll 0
+wait 4f
+down left
+wait 4f
+move canvas 300 300
+wait 4f
+move canvas 500 400
+wait 4f
+move canvas 700 650
+wait 4f
+move canvas 900 700
+wait 4f
+move charwin bag 3
+wait 4f
+up left
+wait 12f
+move charwin doll 0
+wait 4f
+down left
+wait 4f
+move charwin bag 0
+wait 4f
+up left
+wait 12f
+# The self-check counts the pixels where a partial repaint differs from a fresh full one: none may
+# appear. (The 292-pixel box at the quick bar's cell - the armed spell's pressed face left under the
+# plain one - is fixed: PERF-01-80.)
+print hud.mismatches
+expect hud.mismatches == 0

@@ -1,0 +1,180 @@
+# workpos_o5_25 (O5-25, RTS-01-97): where working figures are drawn. Greyfell's human monument
+# makes seven workers; four take human workplaces (woodcutter 4, stonecutter 7, food store 8,
+# sawmill 5), three are made orcs by a fixture and take orc ones (woodcutter 61, food store 63,
+# forge 68). The captures frame each at work: the gatherers' tool on the tree or stone (the reach
+# rule), the building workers on the building's last work bone (0x007DCC30). Run it twice, once
+# with OPENFORCE_WORK_POSE=off (the drawing as before) for the before pictures. A REVIEW
+# scenario: it proves no behaviour; judge the captures by eye.
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 2400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+speed 20
+wait_until rts.workers >= 7 within 900s
+speed 6
+wait 3s
+key space
+
+# Human workplaces, complete (the fixture pays their cost and stands them).
+setup building 4 204 300 complete
+setup building 7 196 291 complete
+setup building 8 214 290 complete
+setup building 5 198 304 complete
+wait 10f
+let w1 = nearest free_worker
+pan_to figure $w1
+wait 10f
+click figure $w1
+pan_to building 4
+wait 10f
+rclick building 4
+# The worker walks in and is employed before the next one is picked.
+wait 12s
+let w2 = nearest free_worker
+pan_to figure $w2
+wait 10f
+click figure $w2
+pan_to building 7
+wait 10f
+rclick building 7
+# The worker walks in and is employed before the next one is picked.
+wait 12s
+let w3 = nearest free_worker
+pan_to figure $w3
+wait 10f
+click figure $w3
+pan_to building 8
+wait 10f
+rclick building 8
+# The worker walks in and is employed before the next one is picked.
+wait 12s
+let w4 = nearest free_worker
+pan_to figure $w4
+wait 10f
+click figure $w4
+pan_to building 5
+wait 10f
+rclick building 5
+# The worker walks in and is employed before the next one is picked.
+wait 12s
+
+# Orc workplaces: three workers made orcs (fixture), then hired as the humans were.
+setup building 61 186 312 complete
+setup building 63 200 314 complete
+setup building 68 214 308 complete
+wait 10f
+let o1 = nearest free_worker
+setup race figure $o1 5
+pan_to figure $o1
+wait 10f
+click figure $o1
+pan_to building 61
+wait 10f
+rclick building 61
+# The worker walks in and is employed before the next one is picked.
+wait 12s
+let o2 = nearest free_worker
+setup race figure $o2 5
+pan_to figure $o2
+wait 10f
+click figure $o2
+pan_to building 63
+wait 10f
+rclick building 63
+# The worker walks in and is employed before the next one is picked.
+wait 12s
+let o3 = nearest free_worker
+setup race figure $o3 5
+pan_to figure $o3
+wait 10f
+click figure $o3
+pan_to building 68
+wait 10f
+rclick building 68
+# The worker walks in and is employed before the next one is picked.
+wait 12s
+key space
+
+# The building workers: on their bones while they work.
+speed 12
+# A food store's or a forge's worker works only while there is something to carry or make, so the
+# jobs are not waited for: a fixed time at speed 12 lets the crews settle, and the captures show
+# each as it is (a worker idle at its building is drawn on its cell, as before).
+wait 25s
+speed 1
+pan_to building 8
+wheel 3
+wait 2s
+capture human_foodstore
+print rts
+wheel -3
+pan_to building 5
+wheel 3
+wait 2s
+capture human_sawmill
+wheel -3
+pan_to building 63
+wheel 3
+wait 2s
+capture orc_foodstore
+wheel -3
+pan_to building 68
+wheel 3
+wait 2s
+capture orc_forge
+wheel -3
+
+# The gatherers at their tree and stone (jobs 26 and 35).
+speed 12
+wait_until figure.$w1.job == 26 within 400s
+speed 1
+pan_to figure $w1
+wheel 4
+pan_to figure $w1
+wait 5f
+capture human_woodcutter
+wheel -4
+speed 12
+wait_until figure.$o1.job == 26 within 400s
+speed 1
+pan_to figure $o1
+wheel 4
+pan_to figure $o1
+wait 5f
+capture orc_woodcutter
+wheel -4
+speed 12
+# The stone cutter finds a stone only within its search radius of the quarry: not asserted, the
+# capture shows what it does (job 35 at a stone).
+wait 60s
+speed 1
+pan_to figure $w2
+wheel 4
+pan_to figure $w2
+wait 5f
+capture human_stonecutter
+wheel -4
+print rts

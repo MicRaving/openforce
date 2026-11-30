@@ -1,0 +1,107 @@
+# formation_buttons: a squad of six (three melee units of unit 1403 and three bowmen of unit 1402) is
+# selected; the one formation button (owner's eighth playtest) makes it a formation (command 0xFC8,
+# FORMATION-01-03) and each further click steps the kind on: loose -> circle -> two rows -> half
+# circle -> block -> loose. A right click on the ground walks the squad as one: the leader steps at
+# the pace of the slowest member (110 percent of its step time) and the members keep their slots
+# (FORMATION-01-06). The button is the original's small one (CUiBottom 0x009CC110: 28 x 46 at
+# y 191, x 764); its face is the current kind's own art, and the three shape buttons over the
+# right command slots (x = 547 + 50 i) are gone.
+# Fixtures: the squad created on the lawn beside the monument, selected without the hero, who is left
+# alone by fights (VIP).
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup vip
+# The squad stays out of fights (the map's trolls walk into the
+# squad on its lawn, which keeps the members off their slots): a fixture, the sim is unchanged.
+setup peace
+setup spawn 1403 186 300 1 3
+setup spawn 1402 186 304 1 3
+key space
+wait 1s
+setup select_own
+expect selection.len == 6
+pan_to cell 181 300
+wait 1s
+# Six of the player's figures that are no formation: the button offers to make one.
+expect formation.buttons == offered
+expect formation.count == 0
+capture offered
+
+# The second click makes a formation that keeps the shape the squad has (loose, kind 1).
+click hud Formation
+wait_until formation.count == 1 within 10s
+expect formation.members == 6
+expect formation.kind == 1
+expect formation.buttons == active1
+wait 1s
+capture loose
+
+# The circle: the melee units (class byte 100) outside, the bowmen (40) in the middle.
+click hud Formation
+wait_until formation.kind == 2 within 10s
+wait_until formation.on_slots == 6 within 40s
+expect formation.buttons == active2
+expect group.distinct == 6
+capture circle
+
+# One right click on the ground: the squad walks as one and holds its shape on the way.
+speed 1
+rclick cell 177 298
+wait_until formation.leader != @formation.target within 10s
+wait 4s
+capture walking
+expect formation.arrived == false
+expect group.distinct == 6
+speed 3
+wait_until formation.arrived == true within 120s
+wait_until formation.on_slots == 6 within 40s
+move frac 0.6 0.12
+wait 1s
+print formation
+capture arrived
+expect group.distinct == 6
+
+# The two rows, the half circle, the block, and back to loose: one click each, no other button.
+speed 12
+click hud Formation
+wait_until formation.kind == 3 within 10s
+wait_until formation.on_slots == 6 within 60s
+expect formation.buttons == active3
+speed 3
+capture two_rows
+speed 12
+click hud Formation
+wait_until formation.kind == 4 within 10s
+wait_until formation.on_slots == 6 within 60s
+expect formation.buttons == active4
+speed 3
+capture half_circle
+speed 12
+click hud Formation
+wait_until formation.kind == 5 within 10s
+wait_until formation.on_slots == 6 within 60s
+expect formation.buttons == active5
+speed 3
+capture block
+speed 12
+click hud Formation
+wait_until formation.kind == 1 within 10s
+wait_until formation.on_slots == 6 within 60s
+expect formation.buttons == active1
+speed 3
+capture loose_again

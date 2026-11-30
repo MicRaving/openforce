@@ -1,0 +1,18 @@
+# rts_map_tower_crew_r66: Greyfell's two map-placed crossbow towers (kind 13 at 68,143 and 68,153)
+# have their shooter (unit 833, job 142) from the first tick, as the engine's start save holds them
+# (RTS-01-40, trace T-001). `World::init_rts` made the crews before it inserted the building
+# records, so no map tower had one: on the base figure 165 is the hero (idle, job 42), here the
+# first shooter, then the second at 166 (the map's 164 figures keep slots 1..164).
+set covers rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until figure.43.exists == true within 300s
+wait 2s
+expect figure.165.job == 142
+expect figure.166.job == 142
+# The map's own guards beside the towers keep idling where they were placed.
+expect figure.43.job == 42
+expect figure.44.job == 42

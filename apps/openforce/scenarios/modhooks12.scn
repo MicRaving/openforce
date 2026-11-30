@@ -1,0 +1,20 @@
+# modhooks12: a mod's `sfmod.json` `scripts` run at the platform load in the real game
+# (docs/spec/EVENTS-01.md §4.9). The fixture mod sets a script flag and logs one line; the
+# scenario reads the flag through the script host and captures the loaded game. Without the
+# wiring (no `scripts` field, no manifest reader) the flag is unset and this scenario fails.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_hooks12
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+expect map.platform == 63
+expect tuning.mods.0 == "hooks12"
+expect script.flags.gfModHooks12Loaded == 1
+wait 2s
+capture modhooks12_loaded

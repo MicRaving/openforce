@@ -1,0 +1,35 @@
+# hd_wall_r49_on: the HD-model wall streak review (vis-objects-r49 item 3, OPEN-ITEMS-r42 hdmesh-r41
+# review), HD models on. Greyfell's south town wall (`building_human_wall_long` / `_tower`,
+# (406..442, 321)) textured at the game camera, then close and closer, 20 s each; the refined
+# meshes come from `OPENFORCE_GAMEDATA`'s `models_hd` (sf-meshhd 7). The pair is hd_wall_r49_off.
+# A review scenario (borderless): it needs the local HD folder, so it has no golden references.
+# Frame time: run with OPENFORCE_PROFILE=1 and read the `profile` lines of the last hold.
+set covers render
+set windowmode borderless
+set hdmodels on
+set hour 10
+set wallclock off
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup reveal all
+setup hero_at 425 327
+key space
+wait 20s
+capture wall
+wheel 6
+wait 20s
+capture wall_close
+wheel 3
+wait 20s
+capture wall_closer
+wheel -9
+wait 20s

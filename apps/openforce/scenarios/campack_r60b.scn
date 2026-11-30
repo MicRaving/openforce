@@ -1,0 +1,16 @@
+# campack_r60b: see campack_r60. A campaign map of the base install named by its corpus-relative path
+# (`set map map`), read loose or from `map.ofpak`.
+set covers campaign
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+set map map/campaign2/P101_Mirraw_Thur.map
+
+wait_until phase == InGame within 300s
+expect map.stem == "P101_Mirraw_Thur"
+print map.path
+print map.platform
+wait 200f
+print tick
+capture campack_mirraw

@@ -1,0 +1,79 @@
+# ui_r61_hud (ui-r61): the in-game widgets of the round-61 list at 1080p.
+# 43: the avatar bars keep the avatar's own life/mana while another figure is selected.
+# 44: the quickspell bar's spell icons sit aligned in their cells.
+# 45: the monument claim icon fills its square slot.
+# 47: the global worker menu's counts sit in their corners.
+# 34: the inventory's equipment page keeps its 3-D hero.
+set covers ui
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup select_hero
+wait 1s
+key space
+wait 500ms
+capture hud_hero
+
+# The avatar hurt: the detail bars follow (23/43).
+setup damage hero 20
+wait 1s
+capture hud_avatar_hurt
+
+# 43: a hurt figure selected: the avatar bars stay the avatar's, the detail view shows the
+# figure's.
+setup spawn 475 190 297 1
+setup damage figure 7 30
+wait 1s
+pan_to cell 190 297
+click cell 190 297
+wait 1s
+print selection
+print figure.7
+capture hud_other_selected
+# Hurt him while he stays selected: the detail bars follow without a re-select.
+setup damage figure 7 20
+wait 1s
+print figure.7
+capture hud_other_hurt_more
+click cell 190 290
+wait 500ms
+
+# 45 + 47: the unclaimed monument's claim button, then the claim, then the worker menu's
+# counts.
+setup hero_at 190 297
+setup peace
+pan_to cell 194 293
+click monument
+expect rts.monument != null
+wait 1s
+capture claim_button
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+click rts QueueWorker
+click rts QueueWorker
+wait_until rts.workers >= 2 within 300s
+wait 1s
+capture worker_menu
+click rts QueueWorker
+click rts QueueWorker
+wait_until rts.workers >= 2 within 300s
+wait 1s
+capture worker_menu
+
+# 34: the inventory's equipment page.
+key i
+wait 1s
+capture inventory_open
+wait 2s
+capture inventory_settled
+key i
+wait 500ms

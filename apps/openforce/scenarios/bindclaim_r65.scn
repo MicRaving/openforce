@@ -1,0 +1,49 @@
+# bindclaim_r65 (render-r65 item 2): a held bindstone shows the engine's bind record. 0x006BAFB0 gives a
+# stone the player holds a stone-to-stone kGdEffectPlayerBind record with no length, which the register
+# draws as `MonumentBind` (four pale-yellow diamonds with star halos turning round the stone); the claim's
+# kGdEffectMonumentClaimed has no bindstone row. Greyfell's bindstone 1721 at (187,293), night and day.
+# Base 345ff709: 5 s after the claim the named effects are [Bindstone, BindClaimLight] (the composed
+# white plate light, ours) - no MonumentBind once the 3 s bind burst is over.
+set covers render
+set window 1920 1080
+set autostart on
+set daylight on
+set hour 22
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup hero_at 190 297
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+key space
+wait 1s
+pan_to cell 187 293
+wheel 3
+wait 4s
+print render.effects.named
+expect render.effects.named contains Bindstone
+capture n_unclaimed
+setup claim 1721 for 1
+wait 5s
+print render.effects.named
+expect render.effects.named contains MonumentBind
+capture n_claimed
+clock 41.7
+wait 2f
+capture n_claimed_b
+hour 12
+wait 2f
+capture d_claimed

@@ -1,0 +1,36 @@
+# addon_dialog_r52: a Breath of Winter NPC (Mirraw Thur, npc 5539, a side-quest giver) talked to in
+# the window: the dialog window opens, the speaker's line and the answers show (PLAYABILITY: no
+# windowed dialog on any addon map).
+set covers ui,campaign
+set window 1280 720
+set autostart on
+set timeout 900
+set map map/campaign2/P101_Mirraw_Thur.map
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 2
+wait 2s
+setup select_hero
+setup reveal all
+setup peace
+key space
+wait 1s
+let n = nearest npc 5539
+setup flag P101AedarDialogAn on
+wait 6s
+setup hero_beside figure $n at 3
+key space
+wait 2s
+capture before_talk
+rclick figure $n
+wait_until ui.dialog == true within 30s
+wait_until ui.dialog_speaker == npc within 30s
+wait 3s
+capture npc_speaks
+wait_until ui.answers.len >= 1 within 60s
+wait 2s
+capture offer
+

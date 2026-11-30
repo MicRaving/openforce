@@ -1,0 +1,59 @@
+# windows_r64_scrolls_4k: a spell scroll in the backpack (the spell book page's left grid) at
+# 3840 2160 borderless - the crop pair against Screenshots/scrolls.png. The spell picture takes the
+# engine's spell layer rectangle of the slot: x 14, y 12, 28 x 28 of the 58-unit slot
+# (0x005434B0 read by the slot filler 0x00979560, UI-01-90); in our 57 x 56 cell that is
+# (14, 12, 28, 27). The base (1dd47509) drew it 38 px (64/95 of the drawn scroll, r63 4442fd19).
+set covers ui
+set windowmode borderless
+set window 3840 2160
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 2s
+setup give 2019 1
+setup give 2020 1
+setup give 2025 1
+setup give 2040 1
+setup give 2041 1
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page spellbook
+wait 3s
+expect ui.scroll_spell.0 == 14
+expect ui.scroll_spell.1 == 12
+expect ui.scroll_spell.2 == 28
+expect ui.scroll_spell.3 == 27
+# The roll covers the whole slot, stretched per axis (0x00979560 keeps scale mode 1 with an empty
+# rect for item type 4; 0x008F7910 stretches it to the slot). Base: fitted at its 95 x 79 aspect,
+# (0, 4, 57, 47) of the 57 x 56 cell, so the picture covered most of its face.
+expect ui.scroll_roll.1 == 0
+expect ui.scroll_roll.3 == 56
+capture spellbook_scroll_bag
+
+# The merchant's pages fill their slots through the same filler (0x009C5B50 -> 0x00979560): the
+# magic tab's scrolls carry the spell layer at the same slot rectangle. The base (1dd47509) drew
+# a spell good as the flat spell picture enlarged to the 45-px icon area (r48 8c703493).
+click hud Inventory
+wait 1s
+let m = nearest merchant
+setup hero_beside figure $m at 5
+key space
+wait 1s
+rclick figure $m
+wait_until trade.open == true within 20s
+click trade tab buy 1
+wait 2s
+print ui.scroll_spell
+expect ui.scroll_spell.0 == 14
+expect ui.scroll_spell.2 == 28
+print ui.scroll_roll
+expect ui.scroll_roll.3 == 56
+capture merchant_scrolls

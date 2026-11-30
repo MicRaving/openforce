@@ -1,0 +1,41 @@
+# apps/editor/scenarios/quest_save.scn - make a quest in the campaign editor and save it.
+#
+# The quest book a modder writes: load the campaign from the game folder, switch to the Quests
+# sub-tab, add a quest with one objective, and press the one Save (Ctrl+S). The project Save writes
+# the book into the mod's own overlay files (`data/2061.json`, `data/2016.json`), which the `file`
+# lines read back from disk: a quest that only lived in the window would fail them.
+#
+# The project is written once, by `newproject` itself (a `saveproject` before the campaign load
+# would leave a "Saved ... (3 staged file(s) written)" status line on the first capture, before any
+# save of the quest).
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only quest_save --profile dev
+# Reference: golden/quest_save/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 240s
+
+newproject:Editorproof Quests,@work/project,blank
+campaign:@install
+wait 2s
+quests:page=quests
+wait 1s
+quests:new=The Keeper's Gate
+quests:objective=reach
+wait 1s
+capture quest_new
+expect tab == Campaign
+expect campaign.view == Quests
+expect quests.name == The Keeper's Gate
+expect quests.count >= 1
+expect quests.pending == yes
+probe status
+
+saveproject
+wait 1s
+capture quest_saved
+expect campaign.view == Quests
+expect quests.pending == no
+expect project.dirty == no
+file work/project/data/2061.json exists
+probe status

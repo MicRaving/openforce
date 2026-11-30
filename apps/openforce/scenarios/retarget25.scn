@@ -1,0 +1,72 @@
+# retarget25: a fight switches when the enemy the figure is on leaves its blow's band (FIG-JOB-56).
+# The cycle end's decision is the **battle check's own score** (0x0075C5C1, the current target's rank
+# doubled by 0x0075E982, then 0x0075BB20): an enemy inside the band is blown, one outside it is
+# chased again while the figure may move and it stands inside the 40-cell leash, and only otherwise
+# does the stand-down run (0x007607A7).
+#
+# The fixture needs no clicks: a spawned goblin (owner 0) engages the hero placed beside it (its
+# sight pass writes the hero's hate word, its check starts job 40); the player's soldier spawned
+# beside the goblin starts its own fight by the area scan (0x0075E491) and its blow writes the
+# goblin's second hate word. Then the hero is moved out of the blow's band and the goblin's next
+# cycle end takes the soldier, which stands in the band. A click (the old fixture's `rclick figure
+# $m`) can land on a friendly figure that overlaps the enemy's pixel; the fixture avoids that.
+#
+# Base: the r47 model (FIG-JOB-54) re-ran the retarget scan 0x0075EDA1 - the map's **specials**, not
+# figures - from `walk_failed`/`hit_target`; FIG-JOB-56 retires it and the ordinary score picks.
+# Headless twins: crates/sf-game/src/battle.rs
+#   battle::tests::a_failed_chase_does_not_switch_on_the_failure_tick
+#   battle::tests::a_target_out_of_the_band_is_chased_again
+#   battle::tests::a_retarget_tie_keeps_the_enemy_the_figure_is_on
+set covers sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+speed 3
+wait 1s
+
+# The hero beside the goblin; the map's own hostiles within 20 cells go, so no third party joins.
+setup hero_at 329 207
+setup clear cell 330 208
+setup spawn 777 330 208 0 1
+let m = nearest hostile
+wait 1s
+# The goblin's check starts the fight on its own, at the hero in reach.
+wait_until figure.$m.job == 40 within 30s
+expect figure.$m.job_target.index == @hero.slot
+print figure.$m
+capture 01_monster_on_hero
+
+# The soldier: its own area scan starts its fight, its swing writes the goblin's second hate word.
+setup spawn 1160 331 208 1 1
+let p = nearest ally
+wait 1s
+wait_until figure.$p.job == 40 within 30s
+wait_until figure.$m.life < @figure.$m.life_max within 30s
+print figure.$m
+print figure.$p
+print hero
+
+# The hero steps out of the goblin's blow's band (four cells): the cycle end's score keeps the
+# soldier, which stands in the band, and the goblin fights it - job 40, kind 1, not the hero and
+# not the idle.
+setup hero_at 326 208
+wait 1s
+wait_until figure.$m.job_target.index != @hero.slot within 30s
+wait_until figure.$m.job == 40 within 30s
+expect figure.$m.job_target.kind == 1
+expect figure.$m.job_target.index != @hero.slot
+wait_until figure.$p.life < @figure.$p.life_max within 30s
+print figure.$m
+print figure.$p
+print hero
+capture 02_switched_to_soldier
+
+wait 300ms
+expect figure.$m.job_target.index != @hero.slot
+expect figure.$m.job_target.kind == 1
+expect figure.$p.life < @figure.$p.life_max
+capture 03_switch_holds

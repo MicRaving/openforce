@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# eye14_mindbreaker (eye14, EFFECT-02-10 answered): a finished norcaine mindbreaker (building kind
+# 0x67) stands on the field and its standing orb is drawn at the tower's `Shoot` bone.
+#   0x006D8DE0's case 0x67 fires kGdEffectMentalTowerIdle (32), length 0, from the building to
+#   itself (0x006DC880; the record carries the building's own x/y and no height). The register row
+#   is `TowerMentalIdle`, and that object is `NewObject{subobject={eye}, bone="Shoot"}`
+#   (object_effect_tests.lua:1498): the text names the target object's skeleton bone
+#   (0x007CD860 -> 0x008AAD30, looked up by 0x008B6930), and the tower's `.bor` has `Bip Bone
+#   Shoot` at 7.79 - the top. So the 1.3-unit eye hangs at the top, not on the grass at the foot.
+#   The eye carries the script's three rotations (heading range 10 and 4, pitch +-30, all bouncing
+#   on a cosine), so it looks around while the tower stands.
+# At base (before eye14) `render.effects.kinds` has no 32 (the app skipped the record) and the
+# capture shows a bare tower; `orb_lift` was not probed.
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup vip
+setup reveal all
+setup hero_at 190 297
+key space
+wait 1s
+
+# The mindbreaker: `setup building` takes the free site nearest the asked cell and places it
+# at (201,287) = game (281.4,401.8), ground about 22, so the orb sits at ~29.8 (7.77 up, the
+# tower's `Shoot` bone). `print rts.buildings` records the cell the fixture really chose.
+setup building 103 200 292 complete
+wait 2s
+print rts.buildings
+expect render.effects.kinds contains 32
+expect render.effects.named contains "TowerMentalIdle"
+expect render.effects.orb_lift > 7
+print render.effects
+# From the south, level with the eye: the tower's top fills the frame, the orb on it.
+view 281.4,32.0,391.8,281.4,29.0,401.8
+wait 5f
+capture mindbreaker_eye_top
+# 3 s later: the orb has turned (the heading range 10 s and 4 s tracks).
+wait 30f
+capture mindbreaker_eye_turn
+# From the west: the orb's profile against the sky over the tower.
+view 269.4,32.0,401.8,281.4,29.0,401.8
+wait 5f
+capture mindbreaker_eye_side
+print render.effects
+setup stop

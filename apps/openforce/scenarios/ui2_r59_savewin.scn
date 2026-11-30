@@ -1,0 +1,28 @@
+# ui2_r59_savewin: the world hover tooltip and the HUD notice must not show through the Save Game
+# window (owner r59): a figure under the pointer (tooltip) and a fresh notice (quicksave), then F12.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup reveal all
+setup hero_at 68 154
+key space
+wait 2s
+key f7
+wait 10f
+move figure 44
+wait 5f
+expect ui.world_tip contains "Wulfgar"
+capture before_window
+key f12
+wait_until phase == SaveLoad within 30s
+wait 10f
+capture save_window

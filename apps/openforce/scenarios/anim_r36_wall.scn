@@ -1,0 +1,28 @@
+# anim_r36_wall: the lowering stone wall (RENDER-01-31), on Liannon (campaign 1, map
+# map/campaign/001_liannon.map): the SteinTorKlein at (160,156) is object 2142 closed -> 2163
+# open, whose mesh `worlditem_stonegate_short_open` ships its own clip
+# `worlditem_stonegate_short_open.bob` (8 tracks on `worlditem_stonegate_short.bor`) - the door
+# leaf lowers into the ground. Run realtime through preview-anim-r36.bat, borderless fullscreen.
+#
+# No map carries both a town gate and a stone gate, so this is a scenario of its own; the bat runs
+# it after anim_r36.
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set map map/campaign/001_liannon.map
+set speed 1
+set timeout 900s
+
+# The gate is closed until the flag `LiannonGateOpen` (n3164.lua). The hero stands 12 cells south
+# of it; the standard camera looks towards +y. (Liannon's own intro cutscene may run on its own;
+# this scenario does not wait for it.)
+wait_until phase == InGame within 180s
+wait 5s
+setup select_hero
+setup vip
+setup hero_at 160 144
+wait 3s
+setup flag LiannonGateOpen on
+wait 30s

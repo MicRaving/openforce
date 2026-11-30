@@ -1,0 +1,68 @@
+# meshhd_r59_bld_on: buildings (farmhouse, wall tower, gate, dome) and a second tree species; the order of stations sets the camera, keep it hdmodels on. Review scenario: needs OPENFORCE_GAMEDATA with models_hd; no golden references.
+set covers render
+set window 1280 720
+set hdmodels on
+set hour 10
+set wallclock off
+set autostart on
+set speed 3
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup reveal all
+
+setup hero_at 300 300
+key space
+wheel -40
+wait 2s
+wheel 14
+wait 4s
+capture a
+
+setup hero_at 300 300
+key space
+wheel -40
+wait 2s
+wheel 18
+wait 4s
+capture b
+
+setup hero_at 190 291
+key space
+wheel -40
+wait 2s
+wheel 12
+wait 4s
+capture c
+
+setup hero_at 184 289
+key space
+wheel -40
+wait 2s
+wheel 16
+wait 4s
+capture d
+
+setup hero_at 442 322
+key space
+wheel -40
+wait 2s
+wheel 10
+wait 4s
+capture house_tower
+
+setup hero_at 442 322
+key space
+wheel -40
+wait 2s
+wheel 14
+wait 4s
+capture gate_dome
+
+

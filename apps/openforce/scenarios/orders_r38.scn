@@ -1,0 +1,49 @@
+# orders_r38: the live review of H10, H11 and D4/D12 (orders-r38). Run realtime through
+# preview-orders-r38.bat: borderless fullscreen, one state at a time, each held 20-30 s. No captures.
+#
+#   H10  1. the command strip left of the portrait (Move, Attack, Patrol, Hold, Role): Move walks
+#           without fighting; Attack walks and engages the goblins placed on the way
+#   H10  2. Patrol with Shift: three waypoints, the hero patrols them and back
+#   H10  3. Hold position: a goblin walks up; the hero fights it in reach and never steps
+#   D12  4. the quick bar: the avatar column and, once a hero is summoned, its column
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+wait 3s
+setup select_hero
+
+# 1. Move, then Attack with goblins on the way.
+setup spawn 161 69 256 0
+setup spawn 161 69 254 0
+click hud strip0
+click cell 69 262
+wait 20s
+click hud strip1
+click cell 69 250
+wait 30s
+
+# 2. Patrol: three waypoints with Shift.
+click hud strip2
+click cell 66 250
+keydown shift
+click cell 72 250
+click cell 72 256
+keyup shift
+wait 40s
+key escape
+
+# 3. Hold position; a goblin comes to the hero.
+click hud strip3
+setup spawn 161 69 245 0
+wait 30s
+click hud strip3
+
+# 4. The quick bar.
+wait 20s

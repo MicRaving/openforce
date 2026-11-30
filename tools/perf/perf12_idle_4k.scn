@@ -1,0 +1,18 @@
+# perf12_idle_4k (perf12): the 4K copy of perf12_idle, for the capture comparison of the effect
+# batch's view cull (the same scene, the same clock, the same tick). A rig, not a test.
+set window 3840 2160
+set speed 1
+set timeout 2400
+set save_fixture target/perf12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 900s
+wait 3s
+setup peace
+setup select_hero
+key space
+wheel -2
+wait 10s
+wait 10s
+capture perf12_idle_4k

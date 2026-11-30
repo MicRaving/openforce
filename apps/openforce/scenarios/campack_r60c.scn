@@ -1,0 +1,54 @@
+# requires file:target/campack-proof/proof/proof/mods-root :: the editor mini-campaign proof is not built here (heavy; the build command is in the lines below)
+# REVIEW-ONLY (not part of the suite's golden set): this scenario needs the editor's mini-campaign proof built first, which is heavy (minutes).
+# Build it with:  set ED_CAMPAIGN_OUT=<this worktree>\target\campack-proof\proof  then  cargo test -p editor the_mini_campaign -- --ignored  (heavy; see apps/editor/src/campaign/proof.rs),
+# so that <worktree>\target\campack-proof\proof\proof\mods-root exists. Both paths below are relative to the worktree root, so any worktree runs it the same.
+# campack_r60c: the installed custom campaign "Ember Road" (built by the editor's mini-campaign proof) as ONE PACK (`ember-road.ofpak` in the mods root, nothing unpacked; CAMPAIGN-PACK lane B)
+# is started from Custom Campaigns, and its first portal leads to map 2, a map only the campaign
+# payload and the mod carry (the portal's map is resolved under the payload and the mod folders
+# before the corpus and the install: here from inside the pack). The run needs OPENFORCE_MODS_ROOT to name the proof's
+# `mods-root` (the mod's data rows: platforms 901-904, portals 9101-9103) and `set campaigns` to the
+# proof's `campaigns` folder; the xtask harness passes the environment on.
+# env OPENFORCE_MODS_ROOT=../../../target/campack-proof/proof/proof/mods-root
+set covers ui,campaign
+set window 1280 720
+set campaigns target\campack-proof\proof\proof\mods-root
+set speed 8
+set timeout 900
+
+wait_until phase == MainMenu within 90s
+click button CustomCampaigns
+wait_until custom_list == true within 30s
+click button Select(0)
+wait 5f
+capture list
+click button Start
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == Loading within 30s
+wait_until phase == InGame within 300s
+wait 3s
+expect map.platform == 901
+capture map1
+# The mod's opening cutscene (platform 901's n0.lua) plays first.
+wait_until cutscene == false within 240s
+setup select_hero
+setup vip
+
+# Stand beside the first portal (a fixture only moves the hero) and walk into it.
+setup hero_at 41 107
+wait 1s
+key space
+pan_to cell 41 108
+capture portal_map1
+rclick cell 41 108
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+capture map2
+expect map.platform == 902
+expect map.stem == "e2_Saltmarch"

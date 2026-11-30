@@ -1,0 +1,69 @@
+# addon_chain1: windowed play through the Breath of Winter's chain (CAMPAIGN-MAPS section 2):
+# the addon-1 slot starts on P101 Mirraw Thur, the portal 1253 at (27,421) takes the avatar to
+# P102 Stormcleaver Rocks (arrival 39,76), and its return portal 1256 at (39,78) brings the
+# avatar back to Mirraw Thur (arrival 29,421). Both hops run the portal path a player uses
+# (the loading screen, the travel flight, the arrival cell, CAMPAIGN-01-06/-13).
+set covers campaign
+set window 1280 720
+set intro on
+set timeout 1500
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(BreathOfWinter)
+wait_until phase == PreGame within 10s
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+
+wait_until phase == Video within 30s
+key space
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == P101_Mirraw_Thur
+
+# The map's opening cutscene plays once; the portal is used after it.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 8
+setup select_hero
+setup peace
+
+# Hop 1: Mirraw Thur -> Stormcleaver Rocks. Stand the hero beside the portal, centre the view
+# and right click the portal itself (the player's own act).
+expect map.platform == 101
+setup hero_at 27 424
+wait 4s
+key space
+pan_to cell 27 421
+capture portal_mirraw_thur
+rclick cell 27 421
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until loading.travel == true within 10s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 102
+expect map.stem == P102_Stormcleaver_Rocks
+capture stormcleaver_arrival
+
+# Hop 2: back through Stormcleaver's return portal 1256 at (39,78).
+wait_until cutscene == false within 240s
+setup hero_at 39 81
+wait 4s
+key space
+# A neutral figure (owner 0) stands on the portal's own cell and a figure under the pointer wins the pick,
+# so the click goes on the ground inside the portal's ring, one cell aside: a right click anywhere in
+# the ring picks the portal (CAMPAIGN-01-05b).
+pan_to cell 40 80
+rclick cell 40 80
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until loading.travel == true within 10s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 101
+expect map.stem == P101_Mirraw_Thur
+capture back_mirraw_thur

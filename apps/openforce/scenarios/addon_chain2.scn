@@ -1,0 +1,67 @@
+# addon_chain2: windowed play through the Shadow of the Phoenix's chain (CAMPAIGN-MAPS
+# section 2): the addon-2 slot starts on P201 Blackwater Coast (the Phoenix-Bearer side), the
+# portal 1300 at (188,33) takes the avatar to P203 Onyx Shores (arrival 27,457), and Onyx
+# Shores' return portal 1301 at (25,459) brings the avatar back (arrival 188,34).
+set covers campaign
+set window 1280 720
+set intro on
+set timeout 1500
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 10s
+click button ImportCharacter
+wait_until pregame.import == true within 10s
+wait 1s
+# The import panel (r49): the first listed avatar is chosen; its Accept (canvas 936,705) imports it.
+click px 1168 660
+
+wait_until phase == Video within 30s
+key space
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == P201_Blackwater_Coast
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 8
+setup select_hero
+setup peace
+
+# Hop 1: Blackwater Coast -> Onyx Shores through portal 1300.
+expect map.platform == 201
+setup hero_at 188 32
+wait 1s
+key space
+pan_to cell 188 33
+capture portal_blackwater
+rclick cell 188 33
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until loading.travel == true within 10s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 203
+expect map.stem == P203_Onyx_Shores
+capture onyx_shores_arrival
+
+# Hop 2: back through Onyx Shores' return portal 1301.
+wait_until cutscene == false within 240s
+setup hero_at 25 458
+wait 1s
+key space
+pan_to cell 25 459
+rclick cell 25 459
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until loading.travel == true within 10s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 201
+expect map.stem == P201_Blackwater_Coast
+capture back_blackwater
+
+
+
+

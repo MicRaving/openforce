@@ -1,0 +1,36 @@
+# windows_r63_scrolls: a spell scroll in the backpack (the spell book page's left grid) with
+# its spell picture on the parchment face - the crop pair against Screenshots/scrolls.png
+# (the r63b review's item 6 rest: the picture sits "a little further up" the parchment, and
+# the inventory/merchant spell icons are ~1.37x too large).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 2s
+# Candidate scroll items (chunk 2003 category 4); the bag_order print names each one's
+# database page, kind and kind2, so the spell scrolls (kind 4) are identifiable.
+setup give 2019 1
+setup give 2020 1
+setup give 2025 1
+setup give 2030 1
+setup give 2040 1
+setup give 2041 1
+setup give 2048 1
+setup give 2060 1
+setup give 2065 1
+setup give 2072 1
+print ui.bag_order
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page spellbook
+wait 2s
+capture spellbook_scroll_bag

@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# OpenForce - the Flatpak build (`docs/DECISIONS.md` D15: code, converters and docs; no game
+# data is ever packaged - the player's own installation supplies it).
+#
+# Build it from the repository root with the cargo sources vendored for the offline sandbox:
+#
+#   python3 flatpak-cargo-generator.py Cargo.lock -o packaging/flatpak/cargo-sources.json
+#   flatpak-builder --user --install --force-clean build packaging/flatpak/com.openforce.OpenForce.yaml
+#
+# `.github/workflows/release.yml` does exactly that on a tag and uploads the bundle.
+app-id: com.openforce.OpenForce
+runtime: org.freedesktop.Platform
+# 26.08 (the current supported branch): its `rust-stable` extension carries Rust 1.99, which the
+# workspace's `rust-version = 1.98` (and egui 0.37's 1.95) need. 24.08 stopped at Rust 1.89.
+runtime-version: "26.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: openforce
+
+finish-args:
+  # A game window on the player's compositor, with direct rendering.
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # The mixer.
+  - --socket=pulseaudio
+  # The player's installation: Steam (and its libraries) live in the home folder, and the setup
+  # programme converts into OpenForce's own folder there. Nothing outside home is touched.
+  - --filesystem=home
+
+modules:
+  - name: openforce
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/openforce/cargo
+    build-commands:
+      - cargo build --release --offline --locked -p openforce -p openforce-setup
+      # The product's name is OpenForce (D1): the game binary installs as `openforce`.
+      - install -Dm755 target/release/openforce /app/bin/openforce
+      - install -Dm755 target/release/openforce-setup /app/bin/openforce-setup
+      - install -Dm644 packaging/flatpak/com.openforce.OpenForce.desktop
+        /app/share/applications/com.openforce.OpenForce.desktop
+      - install -Dm644 packaging/flatpak/com.openforce.OpenForce.metainfo.xml
+        /app/share/metainfo/com.openforce.OpenForce.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/com.openforce.OpenForce/LICENSE
+    sources:
+      - type: dir
+        path: ../..
+      # Generated from Cargo.lock by the Flatpak project's generator (not committed: large and
+      # derived). Its absence is a build error, which is the honest outcome of a missing vendor.
+      - cargo-sources.json

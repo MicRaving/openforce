@@ -1,0 +1,44 @@
+# uichar25_autoset: the character page's auto-set button (btAutoSet, 0x009AA210) and the doll's
+# blue set slots (0x009BD7F0). Three worn pieces of one set - the Iron Falcons' helmet 3811, chest
+# 3809 and greaves 3810 (chunk 2003 SetID 4) - paint their slots' ground blue under the items. The
+# level-2 points the auto-set spends come from `setup xp 30` (the campaign avatar starts at level 1);
+# the click is the player's press and release with the window's held control printed between them.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+setup wear 0 3811
+setup wear 2 3809
+setup wear 5 3810
+setup xp 30
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page Equipment
+wait 2s
+expect ui.worn_sets.0 == 4
+expect ui.worn_sets.2 == 4
+expect ui.worn_sets.5 == 4
+expect ui.completed_set == 4
+capture uichar25_set
+click charwin page CharInfo
+wait 2s
+expect ui.auto_set.stat_points > 0
+capture uichar25_autoset
+print ui.auto_set
+move charwin autoset
+down left
+print ui.auto_set.held
+up left
+wait 1s
+print ui.auto_set
+expect ui.auto_set.stat_points == 0
+expect ui.auto_set.ability_points == 0
+capture uichar25_autoset_spent

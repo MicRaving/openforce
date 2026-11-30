@@ -1,0 +1,41 @@
+# wild_sea: the wild-sea study (RENDER-01-26), review images only - not the default look.
+#
+# The sea is the magic accident that broke the worlds apart: a really wild sea with an
+# occasional lightning strike. Three suggestions from the same camera, each an in-game
+# capture with the HUD: a grey storm swell, a magic-lit storm, and a lightning flash moment.
+# The switch is the scenario step `sea calm|swell|magic|flash [strength]`; the default look
+# (calm) is unchanged.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup peace
+key space
+wait 1s
+
+# Low over the open sea at the south-east border, looking west across the water.
+view 820,12,500,650,0,500
+clock 30
+wait 2s
+
+# 1. A grey storm swell.
+sea swell
+wait 3s
+capture wild_swell
+
+# 2. A magic-lit storm: cold light in the crests, violet in the hollows.
+sea magic
+wait 3s
+capture wild_magic
+
+# 3. A lightning flash moment.
+sea flash 0.9
+wait 1s
+capture wild_flash

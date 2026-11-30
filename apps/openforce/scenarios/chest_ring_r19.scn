@@ -1,0 +1,29 @@
+# chest_ring_r19 (select19): the hover circle of a chest against its drawn mesh. Greyfell's chest at
+# (166,224); a close view, the pointer over the chest's body. The circle stands where the original's
+# mouse-over effect puts it (the object's own place and select size, UI-01-43).
+set covers render
+set window 1920 1080
+set autostart on
+set daylight on
+set hour 12
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup peace
+setup reveal all
+setup hero_at 168 229
+wait 2s
+pan_to cell 166 224
+wheel 8
+wait 2s
+capture 01_chest_plain
+move cell 166 224
+wait 1s
+print hovered
+capture 02_chest_hover

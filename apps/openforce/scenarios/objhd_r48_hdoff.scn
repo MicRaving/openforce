@@ -1,0 +1,125 @@
+# objhd_r48 (lane objhd-r48): animated objects and the HD ground, HD textures on. The owner's
+# finding: "Animated objects and HD ground are still substantially broken."
+#
+# Objects (RENDER-01-31). The skin of a map object's mesh comes from the `.bor`'s skinned-vertex
+# numbers (the `.msb` `+0x24` field is a vertex number, not a bone index); with that the crane, the
+# saw, the smelting ramp, the chest's lid and the poison plant move, and the object's pose carries no
+# figure facing, so a clip plays in the object's own frame.
+#   A. A human foodstore (kind 8) drawn at 45 degrees: its crane loops its 10 s movie. First the
+#      wide follow view (the house must stand turned with its footprint and still), then a pinned
+#      close view of the crane at four points of its loop (2.5 s apart = a quarter each).
+#   B. The chest at (132,260). Greyfell's own chest (kind 1011) is drawn from
+#      `nature_prop_treasurechest_03`, a mesh whose skinned-vertex numbers do not match the chest
+#      rig, so no rig binds it and it stays the static chest; the fixture changes it to kind 867
+#      (the base mesh, the one the 73 flagged chest types share) and then empties it: the `_open`
+#      lid clip plays once over 2 s and holds.
+#   C. Greyfell's Liannon gate (461,320): closed, then the guard's flag opens it (the ChangeObject
+#      to the open mesh and the door-leaf effect).
+# The ground part pins the same spots terrain_r46/look_r47 used (flat meadow, cobble path, the steep
+# cliff face east of the start, and the wide border), all with HD on. `objhd_r48_hdoff.scn` draws the
+# same spots with `set hdtextures off`.
+#
+# The object camera is the follow view first: a `view` step pins the camera for the rest of the run.
+set covers render
+set window 1280 720
+set hdtextures off
+set autostart on
+set speed 1
+set timeout 1500s
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+setup follow on
+weather clear
+clock 30
+wait 20t
+setup reveal all
+
+# ---- A. a working building at 45 degrees: the foodstore's crane loops its movie ----
+setup scenery_building 8 193 280 45
+setup hero_at 193 284
+wait 20t
+wheel 4
+wait 40t
+capture 01_building45_wide_a
+wait 50t
+capture 02_building45_wide_b
+
+# The crane close up: a pinned view of the building, four states a quarter of the 10 s loop apart.
+view 268,36,392,268,29,398
+wait 30t
+capture 03_crane_t00
+wait 25t
+capture 04_crane_t25
+wait 25t
+capture 05_crane_t50
+wait 25t
+capture 06_crane_t75
+
+# ---- B. the chest at (132,260) ----
+setup hero_at 130 260
+view 185,35.5,359.5,185,32.8,364
+wait 30t
+capture 07_chest_greyfell_closed
+# Greyfell's chest is the `_03` mesh: the fixture swaps it for a base-mesh chest (kind 867), which
+# the chest rig binds, and the scene takes the new kind's state clips.
+setup object 132 260 867
+wait 20t
+capture 08_chest_base_closed
+setup empty_chest 132 260
+wait 4t
+capture 09_chest_lid_opening
+wait 10t
+capture 10_chest_lid_mid
+wait 25t
+capture 11_chest_lid_open
+expect chests.0.lid == true
+
+# ---- C. the Liannon gate (461,320) ----
+setup hero_at 470 330
+view 600,90,390,645,55,448
+wait 30t
+capture 12_gate_closed
+setup flag GreyfellLiannonGateOpen on
+wait 10t
+capture 13_gate_opening
+wait 50t
+capture 14_gate_open
+print buildings
+
+# ---- the HD ground at the round-46/47 spots (the camera is pinned from here on) ----
+# The Greyfell start meadow (flat, cell 68,262).
+view 95.2,44.0,372.0,95.2,30.0,366.8
+wait 20t
+capture 15_ground_meadow
+# The cobble path below the monument (cell 69,273).
+view 96.6,38.0,386.0,96.6,30.5,382.2
+wait 20t
+capture 16_ground_path
+# The steep cliff face east of the start (cell 92,273, slope 3.3): the face and the edge cells.
+view 128.8,34.0,386.0,128.8,18.0,382.2
+wait 20t
+capture 17_ground_cliff_far
+view 128.8,24.0,386.0,128.8,14.0,382.2
+wait 20t
+capture 18_ground_cliff_close
+# The plaza's paving and the border where path meets grass (edge cells), close and wide.
+view 288,10.5,396,290,6.5,406
+wait 20t
+capture 19_ground_path_close
+view 240,60,360,300,20,420
+wait 20t
+capture 20_ground_wide
+
+# ---- bare ground, straight down: no foliage or objects in the frame ----
+# The plaza's paving (flat, no props) and the start meadow's grass, seen from directly above so
+# the frame is ground texels alone: the ground's own HD answer, without the foliage in the way.
+view 288,40,396,288,6,396
+wait 20t
+capture 21_ground_topdown_plaza
+view 95.2,70,372,95.2,26,372
+wait 20t
+capture 22_ground_topdown_meadow

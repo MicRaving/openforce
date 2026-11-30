@@ -1,0 +1,55 @@
+# uifeat14_merchant: the merchant window picks several stacks with Ctrl (O5-14, UI-01-180). A
+# Ctrl click adds a stack to the selection (a second Ctrl click takes it out); the trade button
+# runs every deal, sales first, then the buys, one stack at a time.
+# Starts in Greyfell with the default hero beside the first merchant (as trade_merchant).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+let m = nearest merchant
+setup hero_beside figure $m at 5
+setup copper 2000000
+setup give 4410 1
+setup give 625 1
+setup give 3782 1
+key space
+wait 1s
+rclick figure $m
+wait_until trade.open == true within 20s
+expect trade.goods > 5
+capture window_open
+
+# Two magic stacks of the merchant and one of the backpack, picked with Ctrl.
+click trade tab buy 1
+wait 1s
+keydown ctrl
+click trade stack buy 0
+wait 1s
+click trade stack buy 1
+wait 1s
+click trade tab sell 0
+wait 1s
+click trade stack sell 0
+wait 1s
+keyup ctrl
+wait 1s
+print trade
+capture picked_three
+print hero.copper
+click trade button
+wait_until trade.deals == 3 within 10s
+capture three_deals_done
+print hero.copper
+print trade.bag

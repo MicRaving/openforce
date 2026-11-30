@@ -1,0 +1,32 @@
+# ui2_r59_chest: the window chest take, clicked (owner r59 item 5). The hero is placed with the plain
+# hero_at verb beside the chest at (166,224) (no scripted camera: the game camera follows the hero),
+# the chest is clicked in the world, one item is taken in the loot window and is in the bag.
+set covers ui,input
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+setup select_hero
+setup follow on
+setup reveal all
+setup hero_at 166 227
+wait 3s
+expect ui.bag_count == 10
+capture beside_chest
+rclick chest
+wait_until ui.loot == true within 30s
+expect ui.loot_items == 1
+capture loot_window
+click loot slot 0
+wait 1s
+expect ui.bag_count == 11
+expect ui.loot_items == 0
+capture took_one
+
+

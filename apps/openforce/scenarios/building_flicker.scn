@@ -1,0 +1,31 @@
+# building_flicker: the orc town's buildings (Greyfell, around cell 181 156) seen over several
+# frames while the camera creeps; no building part may toggle between frames (depth fighting or
+# a doubled draw). The captures are compared by tools outside the harness; look at them.
+set covers render,rts
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+setup hero_at 181 156
+key space
+wait 1s
+pan_to cell 181 156
+wheel -3
+wait 5s
+capture town_a
+wait 3f
+capture town_b
+wait 3f
+capture town_c
+hold left 0.3s
+capture town_d
+hold right 0.3s
+capture town_e
+wait 2f
+capture town_f
+print scene.hidden_objects
+expect scene.duplicate_buildings == 0

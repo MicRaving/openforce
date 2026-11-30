@@ -1,0 +1,44 @@
+# chest_dialog_r69: Liannon's locked chest (object 290 at (184,174), script n2494 "locked_chest") has
+# a dialog (INPUT-01-07): a click talks to it instead of opening the loot window (base: the click
+# opens the loot window at once, ui.dialog stays false). The dialog offers the rusty key (item
+# 2629); answering takes the key, `RemoveDialogFromNpc` drops the dialog, and the next click loots
+# the chest. Looting is right click only (owner rule).
+# Fixtures: the hero is placed beside the chest, the map revealed, the key given.
+set covers ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set speed 6
+set timeout 600s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+wait 2s
+setup reveal all
+setup hero_at 181 175
+wait 2s
+setup give 2629 1
+wait 1s
+expect ui.loot_items == 0
+pan_to cell 184 174
+wait 10f
+rclick chest
+wait_until ui.dialog == true within 60s
+wait_until ui.answers.len == 1 within 30s
+expect ui.loot_items == 0
+capture 01_chest_dialog
+
+# The key answer unlocks: the dialog ends and the script drops the dialog from the chest.
+key 1
+wait_until ui.dialog == false within 90s
+wait 1s
+capture 02_unlocked
+
+# Now a click loots it.
+pan_to cell 184 174
+wait 10f
+rclick chest
+wait 2s
+expect ui.dialog == false
+expect ui.loot_items > 0
+capture 03_loot_window

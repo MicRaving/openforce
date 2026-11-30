@@ -1,0 +1,105 @@
+set covers rts,ui
+# build_menu: the global build menu (UI-01-52, owner's eighth playtest): every plan the boards
+# hold as a five-column grid on the right of the screen, a small divider per tier; a click selects
+# a plan (its icon, name, cost and requirement tip in the footer), a plain left click on the ground
+# places it, assigns the nearest available workers up to the building's MaxWorkers (chunk 2029) and
+# closes the menu; a shift left click queues the placement, which starts as soon as its workers
+# exist.
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+capture claimed
+
+# Two workers and enough goods for two woodcutter's huts (chunk 2031).
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+click rts QueueWorker
+wait_until rts.workers >= 2 within 240s
+setup stock wood 500
+setup stock stone 500
+# A plan that needs the small headquarters (building 1 requires 2, chunk 2029) proves the tier
+# grouping: it lands in Tier 2 while the seven starter plans are Tier 1.
+setup give 258 1
+
+# The global button under the top bar (ours) opens the menu: five columns on the right, the
+# starter plans in Tier 1 and the headquarters plan behind its divider in Tier 2.
+click hud BuildMenu
+wait 1s
+expect rts.build_menu.open == true
+expect rts.build_menu.entries >= 8
+expect rts.build_menu.tiers.0 == 1
+expect rts.build_menu.tiers contains 2
+capture build_menu_open
+
+# A click on the plan selects it: the plan keeps a gold frame, the footer names it and its cost,
+# and the menu stays up for the next choice.
+click buildmenu 4
+wait 10f
+expect rts.build_menu.open == true
+expect rts.build_menu.selected == 4
+expect rts.placing == 4
+# Ctrl+wheel turns the plan's preview (r63, item 15): 15 degrees a notch, and back again.
+keydown ctrl
+wheel 2
+keyup ctrl
+expect rts.angle == 30
+keydown ctrl
+wheel -2
+keyup ctrl
+expect rts.angle == 0
+capture build_menu_selected
+
+# A plain left click on the ground places it: the nearest available workers (up to the hut's
+# MaxWorkers) are assigned and the menu closes.
+click site 4
+wait 1s
+expect rts.placing == null
+expect rts.build_menu.open == false
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 1
+expect rts.crews.4 >= 1
+capture placed_hut
+
+# The queue: choose the crossbow tower (plan 13, Tier 1) and shift-click two free sites. Its
+# workers do not exist yet (the hut's crew holds the two), so the placements wait in the queue.
+click hud BuildMenu
+wait 10f
+click buildmenu 13
+wait 10f
+keydown shift
+click site 13
+wait 10f
+click site 13
+keyup shift
+wait 10f
+expect rts.build_queue.len >= 1
+expect rts.build_queue.0.kind == 13
+print rts.build_queue
+capture build_queue
+# Escape cancels the whole queue and the chosen plan (RTS-01-104, owner 11-26; until then one
+# right click did, which now takes back only the last queued plan).
+key escape
+wait 1s
+expect rts.build_queue.len == 0
+expect rts.placing == null
+capture queue_cancelled
+
+# The first hut finishes with its crew (RTS-01-11).
+speed 20
+wait_until rts.complete.4 >= 1 within 400s
+speed 6
+capture built

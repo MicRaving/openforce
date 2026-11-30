@@ -1,0 +1,36 @@
+# scout_alert: a player figure that spots an enemy tells the player, as the original's lookout
+# does (UI-01-54): `kUiSoundEnemySpotted` (`ui_lookout.wav`) plays, a notice shows and the
+# minimap rings the enemy's cell (`ui_oth_minimap_effect_circle`). The engine's sight pass records
+# what each figure saw (0x007635D3); the HUD reads the player's figures' lists.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+# No alert before anything is in sight.
+expect minimap.alerts == 0
+
+# A skeleton appears four cells east; the hero's sight pass sees it within 16 ticks.
+setup spawn 1002 189 297 0
+speed 1
+wait 3s
+print sight
+print minimap
+wait_until minimap.alerts >= 1 within 10s
+print minimap
+print sight
+print sound.played
+capture sighted
+
+# The notice line names the sighting; the ring fades after its three seconds.
+wait 4s
+expect minimap.alerts == 0

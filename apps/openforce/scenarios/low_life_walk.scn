@@ -1,0 +1,43 @@
+# low_life_walk: a figure below 26 % life limps instead of walking or running
+# (FIG-JOB-T4 rule 10: 0x007DB5F0's draw job 2 plays the walk group's `kDrwAnimRetreat`).
+# A bowman of the player's is weakened and ordered to walk; the drawn clip must be Retreat.
+# The hero stands well away first, so `nearest ally` is the bowman and not the avatar.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup peace
+# The hero far from every other ally, so `nearest ally` is the bowman spawned next.
+setup hero_at 140 300
+setup spawn 1402 188 294 1 1
+let b = nearest ally
+# Leaving one point: well below the 26 % threshold whatever the unit's maximum is.
+setup damage figure $b 1000
+print figure.$b
+expect figure.$b.life < @figure.$b.life_max
+setup hero_at 190 297
+wait 500ms
+pan_to figure $b
+wheel 1
+move px 400 300
+wait 500ms
+click figure $b
+pan_to figure $b
+speed 1
+rclick cell 188 286
+wait_until figure.$b.clip == Retreat within 5s
+# A fixed close camera over the path (cell 188,294 -> renderer 263.2,411.6, looking north), so
+# the limping stride reads in both captures.
+view 263.2,45.0,420.0,263.2,28.0,411.0
+wait 2s
+capture limping
+wait 6t
+expect figure.$b.clip == Retreat

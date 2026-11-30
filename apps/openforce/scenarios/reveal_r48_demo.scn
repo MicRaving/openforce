@@ -1,0 +1,48 @@
+# reveal_r48_demo: the owner's live demo of the script reveal (r48 figs-r48). Borderless fullscreen
+# at the monitor's resolution, 22 s or more per state, played by `preview-reveal-r48.bat`.
+#
+# A script fires the map scripts' own `RevealUnExplored` (GdsActions.lua -> `CGdsRevealUnExplored`,
+# the client message 0x1F9C, FOG-01) - the path a campaign script takes - and the map clears:
+#
+#   1. the start: the hero's sight, the fog over ground nobody has seen (the hero stands 26 cells
+#      north of the cell the script will reveal, so that cell is cloaked);
+#   2. the script fires RevealUnExplored(190, 271, Range 10): a ten-cell disc clears;
+#   3. the script fires RevealUnExplored(190, 297, Range 0): the whole map clears.
+#
+# (The shots-style proof with the pinned ticks and the probe fields is `reveal_r48`.)
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+setup hero_at 190 297
+wait 3s
+
+# 1. Frame the cell the script will reveal (26 cells south of the hero) and let the fog stand.
+pan_to cell 190 276
+print minimap.explored
+print fog.revision
+wait 22s
+
+# 2. A ten-cell disc clears where the script reveals (the script fires within a few ticks).
+setup script_reveal 190 271 10
+wait 3s
+print minimap.explored
+print fog.revision
+capture reveal_ranged
+wait 22s
+
+# 3. The whole map clears.
+setup script_reveal 190 297 0
+wait 3s
+print minimap.explored
+print fog.revision
+capture reveal_all
+wait 25s

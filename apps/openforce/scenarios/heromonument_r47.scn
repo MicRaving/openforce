@@ -1,0 +1,41 @@
+# heromonument_r47: the hero monument's queue shows the summoned hero's own face (owner finding
+# r47, item 8: the icon showed the monument's placeholder model). Set-up as heroui_r39: the rune
+# onto the board, the monument claimed, the summon queued; captures the panel with the waiting
+# hero's row.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+wait 1s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+capture queue_hero_portrait
+wait 2s
+capture queue_hero_portrait_later

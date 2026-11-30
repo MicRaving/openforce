@@ -1,0 +1,40 @@
+# ui_r62_hero_switch: the inventory's character buttons switch whose equipment the window
+# shows (the owner's round-62 row "other heroes cannot be selected to equip them", UI-01-79).
+# The hero_summon flow puts a rune on the board and summons its hero; the inventory's
+# character button 1 then selects that hero and the equipment page follows the selection.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+# The rune onto the board (the hero_summon flow).
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+# windows-r63 item 11: the rune on the board is not summoned; its character button shows the
+# waiting hero (SCRIPT-02-16) and inventory_waiting names the place. (The two-click pick-up:
+# attach on the first click, drop on the board place.)
+click charwin bag 0
+wait 10f
+capture rune_attached
+click charwin rune hero 0
+wait 10f
+expect heroes.board.0 == 836
+capture rune_on_board
+click charwin page equipment
+wait 10f
+click charwin char 1
+wait 1s
+expect ui.inventory_waiting == 0
+capture waiting_hero_shown

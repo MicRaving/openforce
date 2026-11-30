@@ -1,0 +1,100 @@
+# menus3_r41: the campaign screen's heroes (UI-01-90, Screenshots/campaign.png): the hero's name, the
+# 3-D figure, the arrows that walk the saved heroes, the hero's own saves with the info panel, and
+# Delete Character with its confirmation.
+#
+# The throwaway hero "Zork" is made through the real creation screen, saved with F7 into this run's own
+# save folder (target/scenario-runs/menus3_r41/save), and left through the in-game menu (Main Menu
+# button, then its OK). The save lists also read the original's saves under Documents\SpellForce when
+# the machine has them, so the other heroes there (Fritz, ...) are shown too; Zork is the only hero
+# Delete Character can remove (it never touches the install's or the original's folders).
+set covers ui,campaign
+set window 1280 720
+set intro off
+set scripts off
+set timeout 900
+set speed 4
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+
+# Name the hero (the name edit takes the keys; clear the default first).
+repeat 24 key backspace
+text Zork
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button ToggleSkipPrologue
+click button Accept
+wait_until phase == InGame within 300s
+wait 3s
+expect hero.exists == true
+
+# Quicksave (F7), then leave to the menu through the game menu's Main Menu button and its confirm.
+key f7
+wait 2s
+key escape
+wait 1s
+expect options.open == true
+click options menu 3
+wait 3f
+click options ok
+wait_until phase == MainMenu within 30s
+wait 2f
+
+# Back to the campaign screen: the first hero, his saves, the info panel.
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+wait_until pregame.heroes >= 2 within 60s
+# The run's own quicksave (F7 above) names the hero Zork; the save list is parsed on the warmer
+# (menus-r40 J6), so wait for the hero to appear, not only for any list.
+wait_until pregame.list contains Zork within 60s
+wait 2s
+# Since r70 the screen opens on the hero played last (setting Game.LastAvatar, savemenu_r70): this run
+# just played Zork, who sorts last, so the screen starts on him, not on the first hero. The scenario's
+# settings file is its own and fresh each run (shell/options.rs), so nothing leaks in from another run.
+expect pregame.hero == "Zork"
+expect pregame.index >= 1
+# The left arrow walks back to the first hero (it clamps there).
+repeat 30 click button PreviousHero
+wait 1s
+expect pregame.index == 0
+expect pregame.rows >= 1
+print pregame
+capture campaign_first_hero
+
+# The right arrow walks to the next hero; the left one is off at the first.
+click button NextHero
+wait 2s
+expect pregame.index == 1
+capture campaign_second_hero
+click button PreviousHero
+wait 2s
+expect pregame.index == 0
+
+# Walk to Zork (the last hero: names sort without regard to case) and ask to delete him. The
+# arrows clamp at the last hero, so the count only has to be large enough for the folders' own
+# heroine list (the machine's saves change the number of heroes).
+repeat 30 click button NextHero
+wait 1s
+expect pregame.hero == "Zork"
+capture campaign_zork
+click button DeleteCharacter
+wait 2s
+expect pregame.confirm == true
+capture delete_character_confirm
+
+# Back keeps him; the OK removes him and the screen shows the first hero again.
+click canvas 580 425
+wait 2s
+expect pregame.confirm == false
+expect pregame.hero == "Zork"
+click button DeleteCharacter
+wait 2s
+click canvas 442 425
+wait 3s
+expect pregame.confirm == false
+expect pregame.index == 0
+capture campaign_after_delete
+

@@ -1,0 +1,33 @@
+# plans15_order: plans a script gives land on their board in the order given (O5-16, UI-01-182).
+# The starter kit fills the human board's cells 0..6; two plans of the next tier (the small
+# headquarters' 258 and the sawmill's 266) are then given and one basic plan (the foodstore's 260).
+# A played hero's backpack holds fourteen more pieces first. Each plan takes the board's lowest free cell (the engine's add, 0x0064F1C0), so the eighth cell of the
+# first row shows the first plan given and the worker's row reads kit, then 258, 266, 260. Before
+# the fix the page-less add used the lowest slot free in the whole bag: the plans landed at cells
+# unrelated to the board and the eighth cell stayed empty.
+set covers ui,rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 2s
+
+setup give 678 14
+setup give 258 1
+setup give 266 1
+setup give 260 1
+
+click hud Inventory
+wait 1s
+click charwin page plans
+wait 1s
+print rts.plan_rows
+print rts.plans
+capture plans_given_order

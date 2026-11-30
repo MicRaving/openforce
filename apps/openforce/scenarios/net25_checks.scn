@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net25_checks (NET-01-01): a joiner whose install differs is refused at the door like the
+# original's four checksum pairs (UI-01-218, 0x00612250): the map, the executable, gamedata.cff
+# and jobdata.des, then the password. Two processes, real loopback sockets, one lobby.
+#
+# This machine has one install, so the joiner reports a different data/gamedata.cff hash
+# (`set mp_alter gamedata`, the stand-in for a second install the way mp.udp's tilt stands in for
+# a second build). The host must refuse it, name the file, and keep its seat table alone; the
+# joiner's own run asserts the refusal's words and exits 0.
+set covers ui
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_joiner_scenario net25_checks_join
+set mp_port 25431
+set mp_map The_Pit
+set timeout 300s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+# This side's own identity: the executable and the two data files, hashed whole (NET-01-01).
+print mp.identity
+# The joiner's attempt is refused; nobody takes the second seat.
+wait_until mp.joiner_exit != -99 within 120s
+expect mp.joiner_exit == 0
+expect mp.joined == 1
+print mp.waiting
+expect mp.waiting contains "waiting for a player"
+expect errors.total == 0
+capture net25_checks_host

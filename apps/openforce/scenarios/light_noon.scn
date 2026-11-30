@@ -1,0 +1,27 @@
+# light_noon: the light review's noon view (RENDER-02). The human monument under the day's sun:
+# the same framing the review wants old and new lighting in (OPENFORCE_LIGHTING=old|new runs it
+# twice; the light the captures take is set before the run starts). The sun view looks along the
+# light so a cloud's shadow is in the shot: the deck's shadow genuinely modulates the sun term.
+# borderless fullscreen at the monitor's resolution (the review rule; the owner judges live)
+set retired an early noon still; light_r36 holds the noon states with the later light
+set covers render
+set windowmode borderless
+set autostart on
+set hour 12
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+wheel 3
+wait 20s
+# The stairs and plaza face the sun squarely: the strongest sun term the view can hold (and with
+# OPENFORCE_BOUNCE=0 the bounce's own share shows here).
+capture noon_stairs

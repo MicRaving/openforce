@@ -1,0 +1,24 @@
+# ui_r59_avatar: the quick-select avatar button shows the hero's head live (owner r59: it was a
+# still picture hovering over the moving detail bust). Five frames 0.5 s apart on the game clock.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+wait 2s
+capture avatar_1
+wait 0.5s
+capture avatar_2
+wait 0.5s
+capture avatar_3
+wait 0.5s
+capture avatar_4
+wait 0.5s
+capture avatar_5

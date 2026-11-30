@@ -1,0 +1,91 @@
+# upgradeui_r42: the building upgrade buttons (RTS-01-37, UI-01-79). The original's panel
+# (0x00A46330) lists the upgrade rows of the selected building's type with their picture, name
+# and cost, greys out a held, unaffordable or blocked one, and shows the running upgrade's
+# progress. A click sends command 0xFA6.
+# 1. The large human headquarters (type 3) offers the titan and the titan advancement: buy the
+#    titan with all the goods given by fixture and wait for it to spawn.
+# 2. The human swarm hut (type 200) offers the bloodhound group: buy it, ten dogs spawn.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 205 285
+setup peace
+key space
+wait 1s
+
+# Round 44: commands.0 of a headquarters is the army-level button, the titan is commands.1.
+# The headquarters trio and the hut stand finished; the player has no goods yet.
+# The headquarters trio stands in order: small (2), medium (1), large (3).
+setup building 2 217 287 complete
+setup building 1 226 285 complete
+setup building 3 205 266 complete
+setup building 200 190 262 complete
+wait 10f
+pan_to building 3
+wait 10f
+click building 3
+wait 10f
+expect rts.buttons >= 2
+expect rts.commands.1.enabled == false
+capture titan_unaffordable
+move rts Upgrade(1)
+wait 20f
+capture titan_unaffordable_tip
+
+# With the goods the titan's button is lit; the click starts the 120 s countdown.
+setup stock wood 2000
+setup stock stone 2000
+setup stock iron 2000
+setup stock food 2000
+setup stock moonsilver 2000
+setup stock aria 2000
+setup stock lenya 2000
+wait 5f
+capture titan_affordable
+move rts Upgrade(1)
+wait 20f
+capture titan_tip
+click rts Upgrade(1)
+wait 10f
+expect rts.upgrades.1 == 0
+capture titan_running
+wait 20s
+expect rts.panel_progress > 5
+capture titan_progress
+speed 20
+wait_until rts.upgrades.1 == 1 within 400s
+speed 6
+wait 2s
+expect rts.units_of.1099 >= 1
+capture titan_done
+
+# The held titan stays greyed with the check mark; the advancement remains to buy.
+expect rts.commands.1.enabled == false
+capture titan_held
+
+# A swarm at the human hut: the dogs come out and the id is consumed again.
+pan_to building 200
+wait 10f
+click building 200
+wait 10f
+expect rts.buttons >= 1
+capture swarm_button
+click rts Upgrade(40)
+wait 10f
+expect rts.upgrades.40 == 0
+capture swarm_running
+speed 20
+wait_until rts.upgrading.len == 0 within 200s
+speed 6
+wait 2s
+expect rts.units_of.2223 >= 10
+capture swarm_done

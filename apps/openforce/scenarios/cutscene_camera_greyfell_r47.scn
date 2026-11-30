@@ -1,0 +1,42 @@
+# cutscene_camera_greyfell_r47: the opening cutscene's first camera shot is the script's own
+# (it used to open on the standard game camera, far from the scene, until the first 0.1 s step).
+# The first program is `CameraTheBeginningI` (step 20); its spline's first eye is
+# (80.4, 323.1, 39.1), which the standard camera near the hero at (66,154) can never be.
+set covers campaign
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set scripts on
+set speed 6
+set timeout 900
+# The opening's letterbox and its 23 subtitle lines repaint their own boxes; the self-check
+# compares every partial repaint with a fresh full one (PERF-01-79).
+set hud_verify on
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 180s
+wait_until camera.scripted == true within 60s
+wait 1f
+expect camera.scripted == true
+expect camera.eye.0 >= 70
+expect camera.eye.0 <= 120
+expect camera.eye.1 >= 290
+expect camera.eye.1 <= 380
+expect camera.eye.2 >= 25
+expect camera.eye.2 <= 60
+print camera.eye
+capture greyfell_first_shot
+wait 3s
+print camera.eye
+capture greyfell_shot_later
+
+# The opening's end: the map start selected the avatar (owner finding 11-06; INPUT-01-22 corrected),
+# so the detail view shows its bust and the order senders have their selection. The intro does not
+# clear it.
+wait_until cutscene == false within 600s
+expect selection.len == 1
+expect hero.selected == true
+wait 2s
+capture greyfell_after_intro
+print hud.mismatches
+expect hud.mismatches == 0

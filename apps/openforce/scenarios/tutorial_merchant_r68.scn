@@ -1,0 +1,155 @@
+# tutorial_merchant_r68: the tutorial's merchant stretch, states 41..48 of n3358.lua, on its own
+# (r68 script-r68, WP-7 "merchant walk (41) and the trade paths (42-47)"). The chain starts as the
+# tutorial does; `setup tutorial_state 40` then stands n3358's machine in Tutorial#40 with what
+# states 38..40 leave behind (gates 3305/3306 open, the gem 2472 in the backpack, the avatar at
+# (254,283)). From there everything is the player's own input: the walk, the right click on the
+# merchant, the trade window's clicks, Escape, the rune board's drag, Escape.
+# The worker rune 783 goes to the board's first race place: worker places run human, dwarf, elf,
+# orc, troll, dark elf (WorkerRace0..5) and the drop refuses a rune on another race's place, so a
+# placed rune proves place 0 is the humans'.
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 300s
+wait 3s
+expect map.platform == 78
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 480s
+speed 6
+wait_until script.states._NPC_3358 contains "Tutorial\u00232" within 60s
+key space
+wait 1s
+setup tutorial_state 40
+wait 5s
+print route.254.283.230.268
+key space
+wait 1s
+# The walk to state 40 would have explored the road here; the jump did not walk it.
+setup script_reveal 245 278 20
+wait 2s
+setup select_hero
+key space
+wait 2s
+print hero.cell
+print script.states._NPC_3358
+wait_until script.states._NPC_3358 contains "Tutorial\u002340" within 10s
+# States 41..48 (r68 script-r68), real input only - n3358.lua after the undead-tor timer:
+#   #41 PlayerInRangeCloseToMerchant  n0.lua: the avatar within 8 of (230,268) (door 3305 is open)
+#   #42 PlayerInRangeMerchant         n0.lua: FigureInRangeNpc{Avatar, 3444, TutorialDefaultRange}
+#   #43 CGdsIsInventoryOpen(5)        the trade window, opened by a right click on the merchant
+#   #44 Negated(PlayerHasItem{2472})  the gem sold (the "loot" tab, the bottom one)
+#   #45 PlayerHasItem{783}            the human worker rune bought (the "bloodrune" tab)
+#   #46 Negated(IsInventoryOpen(5))   the trade window closed (Escape)
+#   #47 Negated(PlayerHasItem{783})   the rune placed on the rune board's human worker place
+#   #48 Negated(IsInventoryOpen(8))   the inventory closed -> door 3307 opens
+# The road from the undead tor north-west to the merchant, a hop at a time (a pan resolves against
+# the view it is given).
+pan_to cell 240 280
+rclick cell 240 280
+wait 8s
+print hero.cell
+pan_to cell 230 268
+rclick cell 230 268
+wait 8s
+print hero.cell
+wait_until script.states._NPC_3358 contains "Tutorial\u002341" within 120s
+key space
+wait 1s
+capture 38_close_to_merchant
+# The merchant (npc 3444) stands beyond the party's sight (script_reveal marks cells explored; it
+# draws no figure), so the player's right click at him is the walk order to his cell (state 42);
+# beside him the right click on the drawn figure opens his window (state 43).
+let mm = nearest npc 3444
+print figure.$mm.cell
+pan_to cell 198 250
+wait 2s
+rclick cell 198 250
+wait_until script.states._NPC_3358 contains "Tutorial\u002342" within 120s
+# State 42's two texts; then, in reach, the right click on him opens his window.
+key space
+wait 1s
+key space
+wait 1s
+print figure.$mm.cell
+print hero.cell
+pan_to figure $mm
+wait 1s
+rclick figure $mm
+wait_until trade.open == true within 60s
+wait_until script.states._NPC_3358 contains "Tutorial\u002343" within 120s
+capture 39_trade_open
+# State 44: the gem on the backpack's "loot" tab (tab 4), offered and sold.
+click trade tab sell 4
+wait 1s
+click trade stack sell item 2472
+wait 1s
+click trade button
+wait_until trade.deals == 1 within 10s
+print hero.copper
+wait_until script.states._NPC_3358 contains "Tutorial\u002344" within 120s
+capture 40_gem_sold
+# State 45: the human worker rune 783 on the goods' rune tab (tab 2), bought.
+click trade tab buy 2
+wait 1s
+click trade stack buy item 783
+wait 1s
+click trade button
+wait_until trade.deals == 2 within 10s
+wait_until script.states._NPC_3358 contains "Tutorial\u002345" within 120s
+capture 41_rune_bought
+# State 46: Escape ends the trade.
+key escape
+wait 1s
+expect trade.open == false
+wait_until script.states._NPC_3358 contains "Tutorial\u002346" within 120s
+# State 47: the inventory's rune board; the rune (the only item on the rune page's bag) onto the
+# human worker place (`rune worker 0`; its tooltip names the human worker rune).
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page runeboard
+wait 1s
+# The rune's bag cell is the page's state, not data: the same sweep as the hero rune of
+# states 28/29 (tutorial_r62_equip); an empty cell drags nothing.
+drag charwin bag 0 to charwin rune worker 0
+drag charwin bag 1 to charwin rune worker 0
+drag charwin bag 2 to charwin rune worker 0
+drag charwin bag 3 to charwin rune worker 0
+drag charwin bag 4 to charwin rune worker 0
+drag charwin bag 5 to charwin rune worker 0
+drag charwin bag 6 to charwin rune worker 0
+drag charwin bag 7 to charwin rune worker 0
+drag charwin bag 8 to charwin rune worker 0
+drag charwin bag 9 to charwin rune worker 0
+drag charwin bag 10 to charwin rune worker 0
+drag charwin bag 11 to charwin rune worker 0
+drag charwin bag 12 to charwin rune worker 0
+drag charwin bag 13 to charwin rune worker 0
+drag charwin bag 14 to charwin rune worker 0
+drag charwin bag 15 to charwin rune worker 0
+drag charwin bag 16 to charwin rune worker 0
+drag charwin bag 17 to charwin rune worker 0
+drag charwin bag 18 to charwin rune worker 0
+drag charwin bag 19 to charwin rune worker 0
+wait 1s
+capture 42_rune_placed
+wait_until script.states._NPC_3358 contains "Tutorial\u002347" within 120s
+# State 48: the inventory closed (door 3307 opens; the road to the second bindstone is next).
+key escape
+wait 1s
+expect ui.inventory == false
+wait_until script.states._NPC_3358 contains "Tutorial\u002348" within 120s
+key space
+wait 1s
+capture 43_inventory_closed
+
+
+
+
+# The rune is on the board's human place and no longer carried.
+print heroes.workers
+expect heroes.workers.0 > 0

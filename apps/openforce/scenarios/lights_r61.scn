@@ -1,0 +1,38 @@
+# lights_r61: the race lanterns and a campfire's falloff light at night, close up (item 32,
+# world-r61: the kind-0 falloff lights carried the r45 spell-cue gain and flooded the night).
+# The headquarters and the tower stand close together so one view holds both lanterns; the
+# placement order follows collapse_human_r60 (a kind needs its lower kinds placed first).
+set covers render
+set window 1280 720
+set autostart on
+set hour 22
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup select_hero
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 32 206 293 complete for 2
+wait 5s
+setup select_hero
+pan_to cell 202 290
+wheel 4
+wait 3s
+capture 01_lanterns_close
+wheel -3
+wait 2s
+capture 02_lanterns_far
+print probe.effects_lights

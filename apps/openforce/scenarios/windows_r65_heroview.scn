@@ -1,0 +1,87 @@
+# windows_r65_heroview (windows-r65 item 4): the inventory's 3-D hero follows the character the
+# window shows - every way of switching: the character buttons (both directions), a selection
+# made in the world while the window is closed, and the character info page.
+set covers ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+# The rune onto the board (the hero_summon flow).
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+# The avatar claims the hero monument and summons the hero.
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+wait 1s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+# The inventory on the equipment page: the avatar is the subject while it is the selection
+# (the selection may be empty after the walk; the window falls back to the avatar).
+
+click hud Inventory
+wait 1s
+click charwin page equipment
+wait 2s
+print ui.inventory_subject
+print ui.inventory_picture
+click charwin char 1
+wait 2s
+let h = nearest runehero
+print ui.inventory_subject
+print ui.inventory_picture
+expect ui.inventory_picture == @selection.0
+wait_until ui.inventory_picture_shown == true within 10s
+capture hero_button
+click charwin char 0
+wait 2s
+print ui.inventory_subject
+print ui.inventory_picture
+expect ui.inventory_picture == @ui.inventory_subject
+capture avatar_button
+click hud Inventory
+wait 1s
+# The hero selected in the world, then the window opened.
+click figure $h
+wait 1s
+print selection.0
+click hud Inventory
+wait 2s
+click charwin page equipment
+wait 2s
+print ui.inventory_subject
+print ui.inventory_picture
+expect ui.inventory_picture == @selection.0
+wait_until ui.inventory_picture_shown == true within 10s
+capture world_selected_hero
+click charwin page charinfo
+wait 2s
+print ui.inventory_picture
+expect ui.inventory_picture == @selection.0
+capture charinfo_hero
+
+
+

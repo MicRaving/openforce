@@ -1,0 +1,37 @@
+# spawnfx_r47 (worldfx-r47): the spawn points' effects. The coop maps' SpawnObject (2541,
+# `system_element_invis`) carries two effects (`object_nature_init.lua` "fx auf coop
+# spawnobject"): the composite `GroundWave` (the `SpawnPointActive` white smoke fountain at
+# 0.6 up, `object_effect_monument.lua` 234, inside `object_effect_register.lua` 551's composite)
+# and the `Lightning` ring. Questplace places one at (97,22).
+set covers render
+set window 1280 720
+set autostart on
+set map D:\spellforce_reconstruction\game_data\gamefiles_shard\map\lanfreegame\Questplace.map
+set daylight on
+set hour 12
+set speed 8
+set timeout 900
+
+wait_until phase == InGame within 240s
+wait_until cutscene == false within 300s
+# The map's intro talk holds the camera; let it run out at high speed.
+speed 12
+wait 180s
+speed 8
+wait 3s
+setup reveal all
+setup hero_at 99 24
+wait 2s
+key space
+wait 1s
+pan_to cell 97 22
+wait 1s
+capture spawn_day
+wheel 1
+wait 500ms
+wheel 1
+wait 1s
+capture spawn_day_close
+hour 22
+wait 4s
+capture spawn_night

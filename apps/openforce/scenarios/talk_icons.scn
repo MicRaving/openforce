@@ -1,0 +1,55 @@
+# talk_icons: the marks over the heads of figures the avatar can talk to (DIALOG-01-07:
+# HAS_DIALOG marks a talkable figure, IMPORTANT_DIALOG picks the main-quest mark; a merchant gets
+# the coin). The effects are the original's own: object_effect_tests.lua's "Dialog" (question),
+# "DialogImportant" (attention) and "Merchant" (coin), at the crown bone and 0.5 above it. They
+# show while the avatar is within TALK_MARK_RANGE (26) steps.
+# Fixtures: the hero beside Greyfell's captain (figure 44 at (68,151), a main-quest NPC), then
+# beside the first merchant.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 4
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup reveal all
+setup hero_at 68 154
+key space
+wait 1s
+expect figure.44.exists == true
+expect talk_marks.count >= 1
+print talk_marks
+capture captain_mark
+
+# Starting the dialog marks the talker (HAS_DIALOG | IMPORTANT | IS_TALKING): the attention mark
+# stays over the head and the dialog window opens.
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.answers.len == 1 within 30s
+expect talk_marks.count >= 1
+capture captain_talking
+key 1
+wait 1s
+capture captain_answered
+wait_until ui.dialog == false within 60s
+
+# A merchant: the coin mark (`Merchant`).
+let m = nearest merchant
+setup hero_beside figure $m at 5
+key space
+wait 1s
+pan_to figure $m
+wait 10f
+expect talk_marks.count >= 1
+print talk_marks
+print near
+capture merchant_coin

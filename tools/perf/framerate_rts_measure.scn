@@ -1,0 +1,25 @@
+# framerate_rts_measure (simcore-r46, PERF-02): framerate_rts's scene at a fixed number of
+# one-tick frames (see framerate_rpg_measure.scn): the scene is set up exactly as
+# framerate_rts.scn does it, then the measuring window is a fixed frame count instead of a
+# tick count (a 60 s wait is 600 ticks at speed 1, whatever the frame time). A rig, run by path.
+set window 1920 1080
+set autostart on
+set speed 1
+set timeout 3600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+setup vip
+setup hero_at 190 293
+setup spawn 497 187 290 0 24
+setup spawn 638 193 296 0 24
+setup select_hero
+key space
+# Zoom out to the steepest standard step (2 -> 3).
+wheel -2
+wait 5f
+# The measuring window: 600 one-tick frames (the same 600 ticks framerate_rts's `wait 60s` runs).
+wait 600f
+capture rts_view

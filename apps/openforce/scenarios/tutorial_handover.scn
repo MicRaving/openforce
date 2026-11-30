@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# tutorial_handover (TUT-1, PLAY-01-17): the prologue's end is a NEW CAMPAIGN START with the hero
+# the creation screen made. From the main menu: a new campaign with the created hero "Lincoln",
+# Skip Prologue left unchecked (the tutorial, platform 78, runs FT_Tutorial's own map avatar under
+# his name); the exit portal (144,196 -> Greyfell) is taken with the cloak ON (the real game's
+# default - the cloaked change starts its build worker at the pan's first frame, which is where the
+# hand-over has to be decided); Greyfell then holds Lincoln as created (level 1, his own sheet),
+# nothing of the prologue's avatar, plans or spellbook. Review scenario (no golden): the captures
+# are the proof, the expects are the name, the platform and the level.
+set covers ui,render
+set window 1280 720
+set intro off
+set cloak on
+set speed 8
+set timeout 1500
+
+wait_until phase == MainMenu within 90s
+wait 4s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+text Lincoln
+wait 1s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+capture creation
+click button Accept
+
+# The prologue: the tutorial map, platform 78, under the created hero's name.
+wait_until phase == InGame within 300s
+wait 3s
+expect map.platform == 78
+# The prologue's map avatar is FT_Tutorial's (Tahira, PLAY-01-17): the engine runs it under its own
+# template; the created hero is restored when the campaign starts.
+print hero
+print spell_bar
+capture tutorial_avatar
+
+# The opening cutscene plays once; the exit portal is used after it.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 8
+setup hero_at 144 197
+wait 1s
+key space
+pan_to cell 144 196
+capture tutorial_portal
+rclick cell 144 196
+move px 100 400
+speed 1
+wait_until cloak == "pan" within 60s
+wait_until cloak == "freeze" within 60s
+wait_until cloak == "morph" within 600s
+wait_until cloak == "" within 120s
+wait 3s
+expect map.platform == 63
+expect hero.name == "Lincoln"
+expect hero.level == 1
+print hero
+print spell_bar
+capture greyfell_avatar

@@ -1,0 +1,61 @@
+# shock25_free: the shock wave in grass and rain with a free camera (round 25, lane review25;
+# RENDER-04 §4, RND-02). The script sets the stage on Greyfell - the grass patch of
+# fx25_review's state 2, rain, goblins, the hero with Shockwave in the bar's first slot and
+# mana to spare - and then hands the window to you (`handover`, docs/TESTING.md).
+#
+# The spell is Shockwave 1285, not 1280: no item in the game data teaches spell 1280, so its
+# bar cell draws empty (the cast works, but there is no icon to press). 1285 is the same line
+# (126, the same `Shock` strike) with a spell item.
+#
+# WHAT TO DO after the hand-over (borderless at your monitor's resolution, real time):
+#   - Pan with the arrow keys or the screen edge, zoom with the mouse wheel, turn the camera
+#     with the right or middle button held and dragged, as in a normal game.
+#   - Press the first slot of the long bottom bar (the green rings icon, at its left end). With
+#     the hero selected the cast goes out at once, centred on the hero (the spell strikes around
+#     the caster, 10 cells), so no goblin has to be clicked; they stand in range. The wind-up
+#     takes about 1.5 s. (If the bar is gone, click the hero to select him.)
+#   - Watch the plants and the rain around the hero at the strike; the push is short (2.2 s).
+#     Cast again once the slot is ready: the hero has mana for many casts. The goblins do not
+#     attack (`setup peace`).
+#   - Close the window (Alt+F4) or quit from the game menu to end the run.
+#
+# Run it:
+#   openforce-review25.exe run --scenario shock25_free --realtime --no-audio
+set covers render
+set window 1280 720
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+set hero_spells 1285
+# Live however it is started: the renderer's clock runs (rain drops, rings and the gush age; RENDER-09-14).
+set wallclock on
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+speed 1
+setup reveal all
+setup select_hero
+setup peace
+setup vip
+setup mana 4000
+wait 3s
+weather rain
+setup spawn 783 181 301 0 5
+setup spawn 783 175 298 0 2
+setup hero_at 178 300
+setup stop
+wait 30s
+key space
+wait 1s
+wheel 1
+wait 1s
+pan_to cell 180 300
+wait 2s
+print hero
+print near
+print spells
+print render.gushes
+capture before_handover
+handover

@@ -1,0 +1,51 @@
+# hero_runeboard: the rune board page of the character window (HERO-01-01) at the start of
+# Greyfell, to compare with the original (Screenshots/runeboard_original.png): the human workers'
+# rune on its race place (board item 796, from SK_ALL.des), one hero place open at level 1 (the
+# avatar's level opens them, 0x009C12C0), the other four drawn disabled, the other races' places
+# empty. Then a hero rune found in the world (fixture: rune 776, Warrior Cord) is clicked in the
+# rune page and lies on the first hero place as its board item (836).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+expect heroes.workers.0 == 796
+expect heroes.open == 1
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+capture runeboard_start
+
+# A rune in the rune page: clicked, it goes to the open hero place.
+setup rune 776
+wait 10f
+expect heroes.runes.len == 1
+capture rune_in_bag
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+expect heroes.runes.len == 0
+capture rune_placed
+
+# Taken back: a click on the board place returns the rune to the rune page.
+click right charwin rune hero 0
+wait 10f
+expect heroes.board.0 == 0
+expect heroes.runes.len == 1
+capture rune_taken_back
+
+# The avatar button at the window's top right exists on the equipment and character info pages
+# only (the original's inventory_original.png and characterinfo_original.png); the rune board,
+# spell book and quest book pages have none.
+click charwin page equipment
+wait 20f
+capture equipment_avatar
+click charwin page charinfo
+wait 20f
+capture charinfo_avatar

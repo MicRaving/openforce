@@ -1,0 +1,48 @@
+# lang_word25: the HUD's fixed words come from the text table (UIG-13, LANG-01-1).
+#
+# The detail view's level line reads UI string 0x1149, and the import list, the monument's
+# production line and the free game's hero list read the same row: German shows "Stufe" where
+# English shows "Level". The text language is switched through the real in-game options page
+# (the same clicks as lang_r60_hud) and the hero is selected so the detail view draws the line.
+# The quest-updated notice's row (0x1B2C) follows the same switch; the probe reads the stored
+# German sentence. The minimap tooltip stays English in the shipped German data (its body text
+# is English in chunk 2059, language 0), so that line is not a missed lookup.
+#
+# Captures: the English detail view, then the German one after the switch.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 700
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect spells.len >= 1
+capture english_detail_level
+
+# German: the in-game options, Game page, Text language row, German; accept.
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Language.Text == 0
+click options accept
+wait 5f
+expect options.open == false
+expect settings_file.Language.Text == 0
+# The quest-updated notice the HUD posts reads the table's German row now (0x1B2C).
+expect ui.quest_notice_text == "Ihr Questbuch wurde aktualisiert"
+setup select_hero
+wait 1s
+capture german_detail_level

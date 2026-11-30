@@ -1,0 +1,77 @@
+# artisan21 live review (owner 11-26: "worker <-> artisan transitions are glitchy"). Borderless at
+# the monitor's resolution, wall clock, each state held 20 s or more, the camera still:
+#   1. a worker walks to a food store, in along its work bones with the walk clip to the last
+#      bone (job 68, 0x007DC850), and stands there as the keeper (job 56, 0x007DCC30);
+#   2. the keeper is ordered away: out along the bones backwards to its cell (job 69, 0x007DCA00),
+#      a plain worker again, then the walk it was given;
+#   3./4. the same at a sawmill (more work bones, a longer path in the same 3 s dwell).
+# Before artisan21 the walk-in jumped about a cell onto the bone and froze its stride for 0.7 s,
+# and the keeper ordered away stood on the bone up to 10 s and then walked off through the wall.
+# Run REAL TIME: copy target\release\openforce.exe to a unique name and
+#   <copy> run --scenario artisan21_review --realtime
+set covers rts,render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+setup hero_at 186 302
+wait 6s
+key space
+setup building 8 200 300 complete
+setup building 5 190 280 complete
+wait 10f
+let k = nearest free_worker
+pan_to figure $k
+wait 10f
+click figure $k
+pan_to building 8
+wheel 4
+wait 10f
+speed 1
+
+note state 1: the walk into the food store and the keeper on its bone
+rclick building 8
+wait_until figure.$k.job == 68 within 60s
+wait 20s
+note state 2: the keeper ordered away walks out through the door
+setup select_own
+rclick cell 189 286
+wait 20s
+note state 1 again: back in
+setup select_own
+rclick building 8
+wait 20s
+note state 2 again: out
+setup select_own
+rclick cell 189 286
+wait 10s
+
+note state 3: the walk into the sawmill
+wheel -4
+pan_to building 5
+wheel 4
+wait 2s
+setup select_own
+rclick building 5
+wait_until figure.$k.job == 44 within 60s
+wait 20s
+note state 4: out of the sawmill
+setup select_own
+rclick cell 195 285
+wait 20s

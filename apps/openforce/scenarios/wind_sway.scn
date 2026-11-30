@@ -1,0 +1,43 @@
+# wind_sway: one wind blows the plants, the water and the clouds (RENDER-01-27). Its direction and
+# speed are the weather's cloud layer (`WeatherCloudLayer("sky_layer_cirrus.msh", 1.2, 0.25, 0.2)`,
+# environment::CLOUD_LAYER): the sea's swell, the cloud drift and the foliage sway all read it.
+#
+# * sway_a/sway_b: the beech at (219, 257) (metal_reflection's tree), 0.6 s of the shared clock
+#   apart: the crown moves, the trunk base does not.
+# * water_a/water_b: 100 s apart, the lake's reflections move with the same wind (sky_clouds
+#   already compares the cloud drift's 100 s step).
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup reveal all
+setup peace
+# Let the load's quest notice fade before the captures.
+wait 6s
+
+# The tree's crown, from the south; the sun from +x lights the leaves.
+view 303.8,26.5,382.0,306.6,32.0,359.8
+clock 30
+wait 2s
+capture sway_a
+clock 30.6
+wait 1s
+capture sway_b
+
+# The lake surface with its far-bank trees and house, 100 s of the same clock apart. (The cloud
+# drift is the existing `sky_clouds` scenario's two captures; the wind's unit test above ties both
+# to the one `environment::wind()`.)
+view 460.6,44.0,362.0,461.0,27.0,306.0
+clock 130
+wait 2s
+capture water_a
+clock 230
+wait 1s
+capture water_b

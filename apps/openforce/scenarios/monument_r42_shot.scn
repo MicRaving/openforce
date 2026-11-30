@@ -1,0 +1,14 @@
+# monument_r42_shot: one cutscene shot that frames the hero monument (40 s into Greyfell's opening),
+# borderless at the monitor's resolution, then the same monument in normal play (hero beside it).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 600s
+
+wait_until cutscene == true within 120s
+wait 40s
+capture cut_monument
+wait_until cutscene == false within 240s
+wait 2s
+capture play_monument

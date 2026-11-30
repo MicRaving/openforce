@@ -1,0 +1,132 @@
+# campaign_revisit: a map keeps its state when the player comes back (CAMPAIGN-01-08/-09).
+#
+# Greyfell -> Liannon through portal 1117, a quicksave and quickload on Liannon, then back to
+# Greyfell through Liannon's portal 1048 (target (470, 338)). What the map owned survives: the
+# worker produced at the monument, the stock, a Greyfell script's quest state and the fog a
+# reveal uncovered. The avatar itself comes from the player carry at the arrival cell.
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+
+# The map's own state: Greyfell runs as platform 63, and nothing has been visited yet.
+expect map.platform == 63
+expect dumps.count == 0
+
+# Claim the human monument and produce a worker through the monument window (RTS-01-05). The
+# fixture stands the hero beside the monument; the claim and the queue are clicks.
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+# Let the worker walk out of the monument and stand.
+wait 4s
+let w = nearest worker
+expect figure.$w.exists == true
+expect figure.$w.owner == 1
+print figure.$w.cell
+capture greyfell_worker
+
+# A reveal the revisit must keep: the whole map uncovered, which a fresh Greyfell would not be.
+setup reveal all
+# The goods are the map's (r63 0b3dcf854, SAVE-01-13): gathered here, they stay here, and the
+# revisit reads them back from Greyfell's own dump.
+setup stock wood 250
+wait 1s
+print minimap.side
+print minimap.explored
+expect minimap.explored == 262144
+# Greyfell's opening set a quest; the same state must be back after the circuit.
+print script.machines
+print script.active
+print script.quest.424
+expect script.quest.424 == 3
+capture greyfell_before_leaving
+
+# Greyfell's portal 1117 (470, 340) leads to Liannon, platform 1, cell (114, 23).
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+capture greyfell_portal
+rclick cell 470 340
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 2s
+expect map.platform == 1
+expect map.stem == "001_liannon"
+expect hero.cell == [114, 23]
+capture liannon_arrival
+# The map left is in the session's dumps (the engine's save\temp dump, kept in memory).
+expect dumps.count == 1
+expect dumps.stems.0 == "000_Greyfell"
+
+# A save on Liannon carries Greyfell's dump too: F7 then F9 returns to Liannon, and Greyfell can
+# still be revisited afterwards (SAVE-01-T8).
+expect script.quest.424 > -1
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 2s
+expect map.stem == "001_liannon"
+expect map.platform == 1
+expect hero.cell == [114, 23]
+expect dumps.count == 2
+capture liannon_reloaded
+
+# Liannon's portal 1048 (112, 23) leads back to Greyfell, platform 63, cell (470, 338).
+setup hero_at 112 22
+wait 1s
+key space
+pan_to cell 112 23
+capture liannon_portal
+rclick cell 112 23
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 2s
+expect map.platform == 63
+expect map.stem == "000_Greyfell"
+expect hero.cell == [470, 338]
+expect hero.dead == false
+capture greyfell_again
+
+# What Greyfell owned is back: the claimed monument, the worker produced before leaving, the
+# stock the player carried and the fog that was uncovered.
+expect rts.claimed >= 1
+expect figure.$w.exists == true
+expect figure.$w.owner == 1
+expect rts.workers >= 1
+print figure.$w.cell
+# The worker stands where it stood before the circuit (printed on the first visit: [188, 287];
+# the first expectation of [189, 287] guessed the stand cell, which the monument's exit walk decides).
+expect figure.$w.cell == [188, 287]
+print rts.stock.wood
+expect rts.stock.wood == 250
+expect minimap.explored == 262144
+# The script host's machines and the quest's state are the ones the map ran before it was left.
+print script.machines
+print script.active
+print script.quest.424
+expect script.machines > 0
+expect script.quest.424 == 3
+# The worker stands where it was left; a fixture brings the hero there for the capture.
+setup hero_at 189 290
+wait 1s
+key space
+wait 1s
+capture greyfell_worker_again

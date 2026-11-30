@@ -1,0 +1,60 @@
+# vis_world_r49_shiel: the Shiel's ground for the owner's B7 ("distorted ground with white
+# semi-transparent covers", RENDER-05-B7, lane vis-world-r49). Not reproduced on round 49: the two
+# causes found earlier are fixed (the snow mask's flat normal, RENDER-05-B8; the fog veil's cliff
+# polygons, FOG-01 fog2-r39). Borderless at the monitor's resolution, Einar's opening scene first
+# (its flights cross the map), then the hero at six places, each held 20 s: if a cover still shows,
+# the place's number is the position the spec asks for.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1200
+set map map/campaign/004_the_shiel.map
+
+wait_until phase == InGame within 300s
+setup peace
+wait_until cutscene == true within 90s
+wait_until cutscene == false within 400s
+setup reveal all
+
+# 1. the arrival, the monument
+setup hero_at 153 418
+wait 1s
+key space
+wait 20s
+capture shiel_1_arrival
+
+# 2.
+setup hero_at 200 380
+wait 1s
+key space
+wait 20s
+capture shiel_2
+
+# 3.
+setup hero_at 250 300
+wait 1s
+key space
+wait 20s
+capture shiel_3
+
+# 4.
+setup hero_at 300 220
+wait 1s
+key space
+wait 20s
+capture shiel_4
+
+# 5.
+setup hero_at 120 300
+wait 1s
+key space
+wait 20s
+capture shiel_5
+
+# 6.
+setup hero_at 350 380
+wait 1s
+key space
+wait 20s
+capture shiel_6

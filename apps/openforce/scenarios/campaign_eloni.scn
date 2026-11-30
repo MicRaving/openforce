@@ -1,0 +1,77 @@
+# campaign_eloni: Liannon's portal 1127 takes the player to Eloni (CAMPAIGN-CHAIN).
+#
+# Liannon stands at (56, 213); its id resolves through GameData table 2053 to platform 2, target
+# (360, 48), and table 2052 to `Campaign\002_eloni`. Before leaving, the map sets a campaign flag
+# and goods; both are the player database and must be read on Eloni. Eloni's p2 scripts then run
+# their opening (quests 26 and 448, p2/n0.lua), and a quicksave on Eloni reloads onto Eloni.
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 900
+set map map/campaign/001_liannon.map
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+expect map.platform == 1
+expect map.stem == "001_liannon"
+
+# The player's carry: a global flag the map scripts use (the helper writes `gf` + the name). The
+# 250 wood are *this* map's (r63 0b3dcf854, SAVE-01-13): the next map must NOT see them.
+setup flag Q16PortalGoblinsDead on
+setup stock wood 250
+wait 1s
+expect script.flags.gfQ16PortalGoblinsDead == 1
+capture liannon_before_leaving
+
+# Right click Liannon's portal 1127; job 102 walks the avatar onto it, and the shell shows the
+# between-maps bar over the frozen world, then builds Eloni.
+setup hero_at 56 212
+wait 1s
+key space
+pan_to cell 56 213
+capture liannon_portal_1127
+rclick cell 56 213
+move px 100 400
+wait_until phase == Loading within 90s
+wait 1f
+expect loading.travel == true
+expect loading.map == "Eloni"
+capture loading_to_eloni
+wait_until phase == InGame within 600s
+wait 3s
+
+# The arrival cell is table 2053's target, not the Eloni portal's own cell (363, 48).
+expect map.platform == 2
+expect map.stem == "002_eloni"
+expect hero.cell == [360, 48]
+expect hero.dead == false
+# Goods stay with the map they were gathered on (r63 0b3dcf854, owner row; the original resets them
+# on a new map): the arrival map's own stock is 0, the old map's 250 did not cross.
+expect rts.stock.wood == 0
+expect script.flags.gfQ16PortalGoblinsDead == 1
+# Eloni's opening: p2/n0.lua begins quest 26 and its subquest 448.
+wait_until script.quest.26 == 3 within 60s
+expect script.quest.448 == 3
+capture eloni_arrival
+key pageup
+wait 1s
+capture eloni_avatar
+
+# A save on Eloni (F7) loads back onto Eloni (F9): the map's own charts and the carried state.
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+capture eloni_reloaded
+expect map.stem == "002_eloni"
+expect map.platform == 2
+expect hero.cell == [360, 48]
+expect hero.dead == false
+expect script.flags.gfQ16PortalGoblinsDead == 1
+# Goods stay with the map they were gathered on (r63 0b3dcf854, owner row; the original resets them
+# on a new map): the arrival map's own stock is 0, the old map's 250 did not cross.
+expect rts.stock.wood == 0
+expect script.quest.26 == 3

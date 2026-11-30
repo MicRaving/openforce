@@ -1,0 +1,59 @@
+# reflect_tilt_r46: the live review of lane reflect-r46 (RENDER-01-33). The water's
+# reflection hands the planar mirror over to the sky cube by the camera's pitch: the low
+# RPG look keeps the approved mirror, tilting toward top-down fades it out across
+# 25..45 degrees so no pop and no double picture reads. Five pitches over the largest
+# lake, then five over the open sea, 22 s per state, a capture at each.
+set covers render
+set windowmode borderless
+set daylight on
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup reveal all
+key space
+wait 1s
+
+# The lake tilt sweep: the target held on the water at (461, 27, 306), the eye due south
+# at 46.4 units, the pitch rising 6, 20, 35, 50, 65 degrees.
+view 460.6,31.9,352.4,461,27,306
+wait 22s
+capture reflect_lake_p06
+view 460.6,43.9,352.4,461,27,306
+wait 22s
+capture reflect_lake_p20
+view 460.6,59.5,352.4,461,27,306
+wait 22s
+capture reflect_lake_p35
+view 460.6,82.3,352.4,461,27,306
+wait 22s
+capture reflect_lake_p50
+view 460.6,126.5,352.4,461,27,306
+wait 22s
+capture reflect_lake_p65
+
+# The sea tilt sweep: the same five pitches over the open sea (the target on the water at
+# (780, 3, 690), the eye due west at 114.3 units).
+view 700,15,608,780,3,690
+wait 22s
+capture reflect_sea_p06
+view 700,44.6,608,780,3,690
+wait 22s
+capture reflect_sea_p20
+view 700,83,608,780,3,690
+wait 22s
+capture reflect_sea_p35
+view 700,139.2,608,780,3,690
+wait 22s
+capture reflect_sea_p50
+view 700,248.2,608,780,3,690
+wait 22s
+capture reflect_sea_p65
+wait 5s

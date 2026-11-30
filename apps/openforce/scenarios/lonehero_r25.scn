@@ -1,0 +1,126 @@
+# lonehero_r25: the free game's home guard answers a lone hero's raid (AI-02-37/-38, owner D8 and
+# A1 of 2026-11-29; ours - the engine's free-game goal has no "raiders near home" arm).
+#
+# A Medium computer seat (owner 2) opens on Coop_08_light's human seat: it claims the monument,
+# builds its huts and fields its garrison. Then the player's hero - a level-25 figure
+# (`setup hero_level`) - stands by the seat's base, and the seat answers with its home guard: the
+# two soldiers nearest the raider walk at it, and only them. The rest of the army keeps mustering
+# at its home point (no whole-army march, AI-02-29).
+#
+# Camera: the RTS camera's own framing (the standard camera's step 2: distance 45, pitch 42
+# degrees, CAM-01-02/-03), pinned with `view` in renderer space (x, y up, z; a cell is 1.4,
+# `std_camera::CELL_SIZE`) so the framing does not drift with `pan_to`'s tolerance. The base view
+# looks at cell (266, 247); the raid view at (267, 246), from 30 units, holds the mustering
+# garrison, the raider and the base in one frame (the projections: the raider at screen (800,345),
+# the muster at (800,664), the monument at (666,551) on a 1600 x 900 window).
+#
+# States are held 20 s each; the fight is shot 5 s after the alarm because the raider - a bare
+# starter-kit avatar with 25 life - falls inside the fight (the after state waits for its death
+# and then 20 s).
+#
+# Fog: `setup reveal all` marks the map **explored**, and explored ground takes the heavy grey
+# explored look (FOG-01's lit level 0x3F) - a capture of ground the player has not *seen* is grey.
+# The drawn fog clears where the player's own sight has been (0xFF) and stays clear for minutes
+# after it leaves (the lit plane's slow decay). So the hero visits the seat's start for a moment
+# before the seat is created, and every state below is drawn from his sight.
+#
+# The seat plays the human race (`setup computer 2 1 ...`) because a scenario-started seat takes
+# the campaign starter kit's board (`SK_ALL` holds human plans only, PLAY-01-07); a dark-race seat
+# of this fixture builds nothing. The rule itself is race-free and is proven for the seat's own
+# production by the headless test
+# `crates/sf-ai/tests/freegame_raid_r71.rs::a_medium_seats_home_guard_answers_a_lone_hero_raiding_its_base`.
+#
+# Review tier (`set windowmode borderless`): the run and its captures are the monitor's own
+# resolution, states of 20 s each. Lanes set OPENFORCE_SCENARIO_WINDOWED=1 beside the gate.
+#   cargo xtask scenarios --only lonehero_r25 --profile dev --review
+set covers rts
+set window 1600 900
+set windowmode borderless
+set autostart on
+set map map/lanfreegame/Coop_08_light.map
+set scripts off
+set speed 3
+set timeout 900s
+
+wait_until phase == InGame within 120s
+# The player's hero is the raider: level 25 from the first frame, and it visits the seat's start so
+# the world's fog there is cleared (see the note above).
+setup hero_at 269 245
+wait 2s
+setup hero_level 25
+setup reveal all
+setup hero_at 300 220
+setup computer 2 1 269 245 medium
+
+# 0. Cell (269,245) is the seat's start point and also a rune stone's own cell. The avatar stands
+# beside the stone, never inside it (spawn25, CAMPAIGN-01-14), and walks off it. (The hero's
+# `hero_at 269 245` above used the same kind of search.)
+view 372.4,45.6,312.4,372.4,15.5,345.8
+expect computer.0.avatar.on_blocked == false
+capture guard_0_spawn
+print computer.0.avatar.cell
+wait_until computer.0.avatar.cell != [268,244] within 60s
+expect computer.0.avatar.no_way == false
+wait 3s
+capture guard_0_walks_off
+print computer.0.avatar
+
+# 1. The seat's base from the RTS camera, before the raid: monument, huts, the garrison.
+view 372.4,45.6,312.4,372.4,15.5,345.8
+wait_until computer.0.monuments >= 1 within 120s
+wait_until computer.0.buildings >= 2 within 240s
+speed 1
+wait 20s
+capture guard_1_base
+print hero
+print near
+
+# The seat's walking soldiers (a tower's archer and a bench worker are no marchers, AI-02-31/-33):
+# four soldiers of the HUD's list hold two walkers. The raid starts only then, so the guard has two.
+speed 3
+wait_until computer.0.soldiers >= 4 within 300s
+speed 1
+
+# 2. The raid: the level-25 hero stands by the seat's base. A closer RTS cut on the same spot,
+#    aimed between the mustering garrison (south of the hut line) and the raider.
+# The raid is over in about 5 sim seconds, so it plays in slow motion: with `--realtime` the
+# states 2 to 4 together stay on screen for 20 s or more (the fixed clock ignores a speed below 1).
+speed 0.25
+setup hero_at 267 251
+view 373.8,35.6,322.1,373.8,15.5,344.4
+capture guard_2_raid
+print hero
+print near
+
+# 3. The seat's walking soldiers see the hero: the home guard is called (its figure ids are in
+# `computer.0.guard_figures`, its cells in `near`).
+wait_until computer.0.guard >= 2 within 120s
+capture guard_3_called
+print computer
+print hero
+print near
+print render.effects.named
+
+# 4. The guard reaches the raider. The hero (a bare starter-kit avatar: 25 life) falls inside the
+#    fight, so the shot is taken while it still stands.
+wait 5s
+capture guard_4_fight
+print hero
+print near
+print render.effects.named
+
+# 5. After the fight: the raider is down, the guard's answer is over and the rest of the army kept
+#    mustering.
+wait_until hero.dead == true within 180s
+speed 1
+wait 20s
+capture guard_5_after
+print hero
+print near
+print computer
+
+# The scripted states are over: the pinned camera lets go (space jumps to the hero), and the
+# window is yours (`handover`, docs/TESTING.md).
+view off
+key space
+handover

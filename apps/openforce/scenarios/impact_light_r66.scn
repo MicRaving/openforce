@@ -1,0 +1,78 @@
+# impact_light_r66 (render-r66 item 1, EFFECT-02-04, a deviation the owner asked for on 11-15):
+# an impact cue that ships no light (the Fire Ball's `FireBall` burst) borrows the light of the
+# data's default world hit (`AreaHit`: reach 15 shrinking to 0 over 2 s, colour fading over
+# 1.5 s, 1 unit up) in the cue's own colours. Base: the hit drew no light, the largest light of
+# the cast was the flight's carried one (reach 7.0, gone before the hit), so at the hit
+# `max_range > 8` read 0.0.
+set covers render
+set window 1920 1080
+set autostart on
+set daylight on
+set hour 23
+set speed 6
+set timeout 900
+set hero_spells 6
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup select_hero
+setup vip
+setup hero_at 178 300
+key space
+wait 2s
+pan_to cell 180 300
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+capture a_before
+let m = nearest hostile
+click hud Command(0)
+expect armed_spell == 6
+click figure $m
+wait 8f
+print render.effects.named
+print render.effects.light_summary
+# The hit's light borrows the data's standard light: reach 3.0 at its peak (faded in over 0.2 s,
+# out over 0.5 s). The old fixed `wait 6f` read the fade-out instead (2.40 at tick 1396, 1.20 at
+# 1398 - the peak was between two samples). A watch of `render.effects.lights` over the cast
+# measured the sequence: the flight's carried light (reach 7.0) until tick 1389, an empty frame at
+# 1390, then the hit's light 1.5 at 1391, 3.0 at 1392-1395 (the peak), 2.4/1.8/1.2/0.6 to 1400.
+# So walk the sequence instead of sampling it: the flight's 7 would satisfy a bare `> 2.5`, so wait
+# for it to end first, then for the hit's full reach.
+wait_until render.effects.light_summary.max_range > 5 within 2s
+wait_until render.effects.light_summary.max_range < 4 within 2s
+wait_until render.effects.light_summary.max_range > 2.5 within 2s
+print render.effects.named
+print render.effects.light_summary
+expect render.effects.light_summary.max_channel > 0.3
+# b1 is the hit's peak itself (the polls left the run on that frame); b2..b5 walk its fade-out.
+capture b1
+wait 5f
+print render.effects.named
+print render.effects.light_summary
+capture b2
+# The hit has landed (the goblin is hurt, the hit's sparks draw). Base 00207321: count 0,
+# max_range 0.0 (the flight's light is gone, the hit ships none). Since O2-9 the hit (kind 3, one
+# target) borrows the data's standard light, reach 3 (r66 expected the area light's > 8); O5-39:
+# the O2-9 cut drew it at reach 1.7 and colour 0.17 here - whole now.
+wait 5f
+print render.effects.named
+print render.effects.light_summary
+capture b3
+wait 5f
+print render.effects.named
+print render.effects.light_summary
+capture b4
+wait 10f
+print render.effects.named
+print render.effects.light_summary
+capture b5
+wait 3s
+capture d_after

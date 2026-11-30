@@ -1,0 +1,43 @@
+# bars_r43: the other fills built like the level bar (owner finding r43): the HUD's experience
+# fill under the portrait at several levels, and the monument's production bar.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup xp 0
+wait 10f
+capture hud_000
+setup xp 2
+wait 10f
+capture hud_small
+setup xp 15
+wait 10f
+capture hud_half
+setup xp 24
+wait 10f
+capture hud_high
+
+# The production bar of the monument's queue.
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait 2s
+capture queue_a
+wait 3s
+capture queue_b
+wait 4s
+capture queue_c

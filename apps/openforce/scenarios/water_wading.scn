@@ -1,0 +1,83 @@
+# water_wading: footstep splashes and small waves from figures walking in water
+# (water3-r32, RENDER-01-15).
+#
+# The owner's round-33 finding: a figure wading across water sends a small wave per footstep
+# (the walk cycle's 1.4 cells - a plant every half cycle), not only the entry splash and the
+# smooth wake. The hero crosses the pond north of Greyfell's monument; the camera sits low over
+# the water on the path, so the rings read. The entry splash (the app's own hook, RENDER-01-15)
+# plays as the hero steps in.
+#
+# The water's clock is stepped by hand instead of running the day: every `clock` step of 0.2 s
+# (under the disturbances' 0.25 s clamp, so the read speed is the true one) runs the wave
+# simulation's 12 steps and advances the stride by the travel actually drawn - a footstep lands
+# every ~0.7 s of walk - and freezes until the next step. That keeps every pose and every
+# capture byte-stable (`--twice`), which a running day does not: its animation clock is the
+# wall's (apps/openforce `animation_seconds`).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup hero_at 184 276
+key space
+weather clear
+wait 1s
+setup reveal all
+
+# Low over the water on the wading path (cells 184,276 -> 182,268; renderer space is cells
+# x 1.4), looking north along it.
+view 247.0,6.0,394.0,256.0,2.0,377.0
+
+# Order the hero across the pond, then step the water's clock through the wade. The hero walks
+# on the sim's own clock while the water holds; each step lets the rings spread a beat.
+pan_to cell 183 272
+rclick cell 182 268
+clock 40.0
+wait 2f
+capture wade_0
+clock 40.2
+wait 2f
+capture wade_1
+clock 40.4
+wait 2f
+capture wade_2
+clock 40.6
+wait 2f
+capture wade_3
+clock 40.8
+wait 2f
+capture wade_4
+clock 41.0
+wait 2f
+capture wade_5
+clock 41.2
+wait 2f
+capture wade_6
+clock 41.4
+wait 2f
+capture wade_7
+clock 41.6
+wait 2f
+capture wade_8
+clock 41.8
+wait 2f
+capture wade_9
+clock 42.0
+wait 2f
+capture wade_10
+clock 42.2
+wait 2f
+capture wade_11
+clock 42.4
+wait 2f
+capture wade_12
+clock 42.6
+wait 2f
+capture wade_13

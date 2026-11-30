@@ -1,0 +1,23 @@
+# small_r48_shots: the debug screenshot chords (INPUT-02-KEYS, Shift+F12 and Ctrl+P) write the
+# window's picture as a PNG to `screenshots\openforce-<ms>.png` next to the settings file (ours; the
+# original's chords only logged). The harness gives each run its own settings file under
+# target\scenario-runs, so the test never writes into Documents\OpenForce.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+keydown shift
+key f12
+keyup shift
+wait 3s
+keydown ctrl
+key p
+keyup ctrl
+wait 3s

@@ -1,0 +1,38 @@
+# hdr_r51: the HDR output review (RENDER-02-13, lane hdr-r51). The scene draws linear and the
+# present pass writes it at the paper white (200 nits by default, `render.hdr_paper_white_nits`),
+# with a shoulder up to the display's own peak - **no bloom**. The UI and the movies sit at the
+# paper white, so only the world's highlights go above it.
+#
+# This is a review/demo scenario, not a golden one: borderless at the monitor's resolution, the
+# wall clock, and twenty seconds on each state so the look can be judged live. Run it through
+# `preview-hdr-r51-r51.bat` with OPENFORCE_HDR=on; the run log's first line names the surface
+# the window opened (`... (HDR, scRGB extended linear), paper white 200 nits, peak N nits`) or
+# says it fell back to SDR. A machine without an HDR surface shows the SDR picture.
+set covers render
+set windowmode borderless
+set intro off
+set autostart on
+set map map/campaign/001_liannon.map
+set scripts off
+set speed 2
+set timeout 900
+
+wait_until phase == InGame within 300s
+setup select_hero
+
+# 1. Daylight: the sun's side of a house and the ground - the paper white against the highlights.
+hour 10
+wait 20s
+capture hdr_day
+
+# 2. Night: the moon, the stars and the lit windows - what sits *below* the paper white.
+hour 22
+wait 20s
+capture hdr_night
+
+# 3. The UI over the night scene: menus and the HUD are drawn at the paper white, not above it.
+key escape
+wait 20s
+capture hdr_menu
+key escape
+wait 2s

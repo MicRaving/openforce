@@ -1,0 +1,47 @@
+# hurt_orc_leafshade_visual3: an orc of Leafshade (unit 362) below 26 % life walks by order across open ground;
+# the clip is the library's walk (the orc registers no retreat movie, FIG-JOB-T10) and the frames are the
+# owner's look at it (O2-1). Ten frames, four ticks apart, a fixed close camera over the path.
+set covers sim,render
+set window 1280 720
+set autostart on
+set map map/campaign/003_leafshade.map
+set speed 1
+set timeout 600s
+
+wait_until phase == InGame within 300s
+wait 3s
+setup peace
+setup reveal all
+setup hero_at 60 150
+setup spawn 362 100 142 1 1
+let o = nearest ally
+setup damage figure $o 1000
+print figure.$o
+expect figure.$o.life < @figure.$o.life_max
+pan_to figure $o
+click figure $o
+rclick cell 100 134
+wait_until figure.$o.clip == Retreat within 10s
+print figure.$o
+expect figure.$o.clip == Retreat
+wait 4t
+capture f01
+wait 4t
+capture f02
+wait 4t
+capture f03
+wait 4t
+capture f04
+wait 4t
+capture f05
+wait 4t
+capture f06
+wait 4t
+capture f07
+wait 4t
+capture f08
+wait 4t
+capture f09
+wait 4t
+capture f10
+

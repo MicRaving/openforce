@@ -1,0 +1,84 @@
+# rally_r61: the rally point exists for monuments only (UNIMPLEMENTED item 20). The original's
+# rule, read from the engine: the rally test (0x006B99A0, also the cursor's 0x00A37920 and the
+# mouse behaviour's 0x00A39410) accepts a cell only whose building's record kind is 0x301 or
+# 0x303..=0x309, and refuses the 0x301 bindstone in its second check - so the kinds that take a
+# rally point are exactly the seven race monuments 0x303..=0x309. The exit cell it writes has
+# exactly two writers (the claim's default 0x006B9D30 and the rally command 0x006BB250), so no
+# other production building of the original has a rally point at all. This run proves our side
+# follows it: a player's farm takes no rally point, the bindstone refuses the click with the
+# refusal line, and the monument's own rally still works (scenario `rts_rally` holds the full walk).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The map's roaming monsters stay away: this scenario tests the rally rule, not a fight.
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+wait 1s
+expect rts.monument != null
+expect rts.exit.0 == 188
+expect rts.exit.1 == 287
+expect rts.rally_flag_count == 1
+capture 01_monument_default
+
+# A production building of the player's - the grain farm, kind 12, after its small headquarters
+# (2029 DependentBuildingID 2, as in `rts_farming`) - placed complete beside the monument.
+# Selecting it opens the building's window, and a right click on the ground sets no rally point:
+# the farm's record kind is outside 0x303..=0x309, so the original's tool never arms and the
+# behaviour's target test refuses it.
+setup building 2 204 288 complete
+wait 1s
+setup building 12 204 288 complete
+wait 2s
+pan_to cell 211 280
+click building 12
+wait 10f
+expect rts.building != null
+expect rts.monument == null
+rclick cell 205 288
+wait 2f
+# The farm's selection took the monument's flag away (nothing selected holds one) and the right
+# click laid no new one: the monument's exit cell is still the claim's default.
+click monument
+wait 1s
+expect rts.monument != null
+expect rts.exit.0 == 188
+expect rts.exit.1 == 287
+expect rts.rally_flag_count == 1
+capture 02_farm_took_no_rally
+
+# A bindstone (0x301) is refused by the test's second check even though it is a monument: claim
+# the Shadowpass stone at (187, 293), select it (its window is the monument's), and the right
+# click on the ground comes back with the refusal line and the exit cell stands.
+setup clear cell 187 293
+pan_to cell 187 293
+rclick cell 187 293
+wait_until bind.count == 2 within 240s
+click cell 187 293
+wait 10f
+expect rts.monument != null
+# The bindstone keeps no exit cell, so it flies no rally flag (RTS-01-43).
+expect rts.rally_flag_count == 0
+# (190, 296) draws no refusal line: the pointer picks the stone or a figure there, not the ground (measured); (183, 291) is clear ground.
+rclick cell 183 291
+wait 2f
+expect ui.notice contains "No rally point there"
+click monument
+wait 1s
+expect rts.exit.0 == 188
+expect rts.exit.1 == 287
+capture 03_bindstone_refused

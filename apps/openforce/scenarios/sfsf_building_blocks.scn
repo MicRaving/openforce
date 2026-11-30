@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# sfsf_building_blocks: an SFSF building JSON becomes a real multi-cell footprint.
+# The fixture's beast-hut equivalent blocks x 68..72, y 247..251 at anchor (70,254): the
+# centre_y offset puts the solid polygon north of the anchor. A hero walking south must route
+# around it. The vanilla hut drawn at the same anchor is only a visual proxy; all blocking and
+# placement assertions below read the mod's building 215.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_sfsf12
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup hero_at 66 248
+key space
+wait 1s
+pan_to cell 67 257
+rclick cell 68 267
+wait 500ms
+capture walking
+
+setup building 215 70 254 complete
+wait 2f
+expect rts.placed.215 >= 1
+# Solid outline cells, and the non-solid field/anchor cells around them.
+expect blocked.68.247.68.247.cells == [[68,247]]
+expect blocked.72.251.72.251.cells == [[72,251]]
+expect blocked.70.254.70.254.cells == []
+expect blocked.67.247.67.247.cells == []
+print buildings
+print blocked.67.246.73.255
+# Art proxy only: building 215 has no shipped mesh in this data-only fixture.
+setup scenery_building 4 70 254
+key space
+capture placed
+print hero
+expect hero.on_blocked == false
+wait 1s
+key space
+capture around_1
+print hero
+expect hero.on_blocked == false
+wait 1s
+key space
+capture around_2
+print hero
+expect hero.on_blocked == false
+wait_until hero.cell == [68, 267] within 40s
+expect hero.on_blocked == false
+key space
+capture arrived

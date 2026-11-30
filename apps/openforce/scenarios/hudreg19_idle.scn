@@ -1,0 +1,22 @@
+# hudreg19_idle: item 9 - in idle play on Eloni (a still camera, nothing selected, peace) the HUD
+# repaints zones only when something in them changes. The owner's session log showed `hl_zone`
+# 40-90 ms on nearly every frame: a zone key that changed every frame, or a base picture of the
+# minimap made again on every frame.
+set covers perf,ui
+set window 1920 1080
+set speed 1
+set timeout 400
+set save_fixture target/perf2-fixture
+
+wait_until phase == MainMenu within 120s
+load udo~002_eloni
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+key space
+wait 4s
+print hud.repaints
+wait 12s
+print hud.repaints
+expect hud.repaints.full <= 3
+expect hud.repaints.minimap_bases <= 4

@@ -1,0 +1,67 @@
+# freegame_avatars (NET-04, UI-01-66): the free game's avatar choice.
+#
+# The hero-choice page (`cntChooseChar`, the pre-load screen's "predefined" button on a free game)
+# lists the multiplayer heroes `PDM_01..10` and, beside them, the character saves the player can
+# join with - each hero's newest save with its last stats (level, experience, the seven
+# attributes) on the picked line - and a Create button (`0x1975` "New Character") that opens the
+# creation screen and comes back (UI-01-66). A picked imported character is the stage's hero and
+# starts with that save's sheet, experience, purse and bag (the same import a solo start applies,
+# FREEGAME-01-03), and it travels as the character-save blob in a LAN lobby's hero card (NET-04).
+#
+# Captures: 01_hero_choice (the predefined heroes and the imported ones below them),
+# 02_create (the creation screen the Create button opened), 03_back (the page after Back),
+# 04_setup_imported (the pick goes on to the map list), 05_stage_imported (the stage with the
+# imported hero's name and last stats), 06_ingame (the game started on that save).
+set covers ui
+set window 1280 720
+set scripts off
+set timeout 900
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == PreGame within 30s
+wait_until saveload.count >= 1 within 60s
+# The free game's predefined-avatar button opens the hero-choice page first.
+click button PredefinedCharacter
+wait_until phase == FreeGame within 60s
+wait 1s
+print lobby.heroes
+capture 01_hero_choice
+
+# Create: the creation screen, and Back returns to the free-game screen.
+click button CreateHero
+wait_until phase == CharCreate within 15s
+wait 1s
+capture 02_create
+key Escape
+wait_until phase == FreeGame within 30s
+wait 1s
+capture 03_back
+
+# The first character save (index 10: the first entry after the ten predefined pictures) is the
+# hero; the page was opened first, so the pick goes on to the map list.
+click button PickHero(10)
+wait 1s
+print lobby.hero_imported
+print lobby.hero_template
+capture 04_setup_imported
+
+# The map list's Coop_02_light row, Accept, then the stage: the imported hero's name and stats.
+click canvas 450 275
+wait 1s
+click canvas 925 699
+wait 1s
+capture 05_stage_imported
+
+# Start: the game's hero is that character save (its experience, purse and bag came with it).
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect hero.exists == true
+expect hero.xp > 0
+print hero.level
+print hero.xp
+print hero.copper
+wait 2s
+capture 06_ingame

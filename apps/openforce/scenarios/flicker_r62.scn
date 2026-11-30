@@ -1,0 +1,47 @@
+# flicker_r62 (world-r62): the owner's `texture_flicker` / `buildingflicker` close-up. The orc
+# town's overlapping buildings at close zoom over several frames 3 apart; no building part may
+# swap between frames (depth fighting of the terrain-late order or a doubled draw). The runs
+# with and without `OPENFORCE_TERRAIN_LATE=0` are compared outside the harness.
+set covers render
+set windowmode borderless
+set window 3840 2160
+set autostart on
+set speed 12
+set timeout 400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+setup hero_at 181 156
+key space
+wait 1s
+pan_to cell 181 156
+wheel 3
+wait 2s
+capture fa
+wait 3f
+capture fb
+wait 3f
+capture fc
+wait 3f
+capture fd
+wait 3f
+capture fe
+
+# The human Forge (kind 75) - the owner's `texture_flicker.png` wall/thatch close-up.
+setup scenery_building 75 190 284
+setup hero_at 190 290
+key space
+wait 1s
+pan_to cell 190 285
+wheel 3
+wait 2s
+capture ga
+wait 3f
+capture gb
+wait 3f
+capture gc
+wait 3f
+capture gd
+print scene.hidden_objects
+expect scene.duplicate_buildings == 0

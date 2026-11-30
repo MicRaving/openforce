@@ -1,0 +1,31 @@
+# texfmt_r41: the "HD textures" row of the options dialog (ASSETS-02-CURATED): the Graphics page
+# shows it, the drop-down opens, choosing Off is accepted. Captures only; no sim assertion.
+# (Round 46 moved the row from the Enhancements tab to the Graphics page's row 4 and reordered
+# the tabs Interface, Graphics, Game, Sound, Net, Controls, Enhancements - settings-r46, 8d699257.)
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 1
+wait 3f
+capture hd_textures_row
+click options row 5
+wait 3f
+capture hd_textures_row_open
+click options entry 1
+wait 3f
+capture hd_textures_row_off
+click options accept
+wait 5f

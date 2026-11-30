@@ -1,0 +1,52 @@
+# anim_r38: the live review of the round-37 animation findings A1-A7 (anim-r38). Run realtime
+# through preview-anim-r38.bat: borderless fullscreen, one state at a time, each held 25-30 s.
+# No captures; this file is for watching.
+#
+#   A3/A2  1. the hero walks and runs a long straight line: the walk clip plays at the authored
+#             ground speed (the stance foot stands still on the ground; walkcycle is a speed) and
+#             moves smoothly (30 poses a second near, 15 beyond 280 units).
+#   A7     2. a goblin (unit 161) four cells from the hero, inside its aggression range, is
+#             ordered onto: the goblin answers with its own war walk.
+#   A1     3. the Greyfell messenger's unit (1148) spawned beside the hero at his authored size
+#             (scale 1.0; it was 0.8 from the creature row's race).
+#   A4/A5  4. the Liannon gate opens (static open mesh + the GateLargeOpen door leaf), then closes
+#             again (CloseFx) - no mesh rotation of the frame.
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+wait 3s
+
+# 1. Walk and run: right-click far cells one after the other.
+setup select_hero
+rclick cell 69 262
+wait 12s
+key space
+rclick cell 69 252
+wait 12s
+key space
+
+# 2. The goblin four cells north of the hero.
+setup spawn 161 69 256 0
+wait 2s
+rclick cell 69 256
+wait 30s
+
+# 3. The messenger's unit beside the hero.
+setup spawn 1148 66 252 0
+wait 25s
+
+# 4. The Liannon gate opens, then closes.
+setup vip
+setup hero_at 461 308
+wait 3s
+setup flag GreyfellLiannonGateOpen on
+wait 20s
+setup flag GreyfellLiannonGateOpen off
+wait 20s

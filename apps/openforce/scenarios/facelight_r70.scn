@@ -1,0 +1,67 @@
+# facelight_r70: the modelled head is lit like the body (FACE-02-37; owner 11-18: "substantially
+# too bright light" on the new faces). The wulfgar veteran (figure 44) seen 0.9 m in front of his
+# face, the same camera for both heads: the shipped head, then the modelled one (the script hook
+# `setup face_head 44 on`), by day and at night in the Modern light (Lighting Moderate/High; the
+# original's light, Lighting Simple, draws no head asset). The captures are compared by the mean skin
+# luminance of the face against the shipped face and the chain mail below it
+# (target\facelight-r70\measure.py). Base (61d72a83): the modelled face's skin reads 1.48x the
+# shipped face's by day; with FACE-02-37 about 1.05x.
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 12
+set speed 4
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup facial full
+setup hero_at 68 154
+wait 2s
+key space
+wait 2s
+click hero
+setup face_view 44 0.9
+wait 4s
+
+# Modern light, day.
+capture shipped_day
+setup face_head 44 on
+wait_until settings_game.face.live.shown contains 44 within 20s
+wait 4s
+capture head_day
+setup face_head 44 off
+wait_until settings_game.face.live.shown_count == 0 within 20s
+wait 2s
+
+# The original's light (Lighting Simple) draws no head asset (FACE-02-36, `play/face.rs`): the
+# shipped face shows, and nothing is asked of a modelled head there.
+classic light
+wait 2s
+setup face_head 44 on
+wait 4s
+expect settings_game.face.live.shown_count == 0
+capture shipped_day_classic
+setup face_head 44 off
+classic off
+wait 2s
+
+# Modern light, night.
+hour 23
+wait 3s
+capture shipped_night
+setup face_head 44 on
+wait_until settings_game.face.live.shown contains 44 within 20s
+wait 4s
+capture head_night
+setup face_head 44 off
+hour 12

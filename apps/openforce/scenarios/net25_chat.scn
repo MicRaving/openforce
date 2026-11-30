@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net25_chat (NET-02): two windows play one lane game over real UDP, and the in-game chat and the
+# player list travel between them. The host makes the lobby (The_Pit, seats 3 and 4 closed so it
+# is a 1v1), the joiner joins, both ready, the host presses Start. Once the session runs, Enter
+# opens the chat line (INPUT-02-06, the engine's CUiChat), the host types a line and sends it, and
+# the joiner must read it; the joiner says one back and the host must read that. `L` shows the
+# player list on both sides. Both print the start hash, the chat and the roster; the two worlds'
+# hashes agree at the start and after the chat.
+set covers ui
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_joiner_scenario net25_chat_join
+set mp_port 25433
+set mp_map The_Pit
+set timeout 420s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+# A 1v1: seats 3 and 4 closed (the screen's boxes are 0-based: Seat(2) and Seat(3)), the host in
+# team 1; the joiner takes team 2 on its own seat.
+click button Box(Seat(2))
+click button Pick(Seat(2),2)
+click button Box(Seat(3))
+click button Pick(Seat(3),2)
+click button Box(Team(0))
+click button Pick(Team(0),1)
+wait_until mp.joined >= 2 within 180s
+wait_until mp.waiting == "" within 90s
+print mp.table
+key enter
+wait_until mp.session.on == true within 240s
+expect mp.session.me == 1
+wait_until mp.session.tick >= 64 within 120s
+print mp.session.start
+print mp.session.tick
+expect mp.session.start != ""
+# The host's own line: Enter opens the chat, the text is typed, Enter sends it.
+key enter
+wait 2f
+expect ui.chat_open == true
+text hello from the host
+key enter
+wait 2f
+expect ui.chat_open == false
+# The joiner's answer arrives over the session; the host reads it.
+wait_until mp.session.chat contains "2: hello from the joiner" within 60s
+print mp.session.chat
+print mp.session.hud_chat
+# `L`: the player list, one row per player, the local player's first.
+key l
+wait 2f
+expect ui.player_list == true
+print mp.session.players
+print mp.session.hud_players
+expect mp.session.hud_players.len == 2
+capture net25_chat_host
+# The worlds still agree after the chat (it is no sim state).
+wait_until mp.session.tick >= 240 within 120s
+print mp.session.digest.240
+expect mp.session.desync == 0
+expect errors.total == 0
+wait_until mp.session.joiner_exit != -99 within 120s
+expect mp.session.joiner_exit == 0

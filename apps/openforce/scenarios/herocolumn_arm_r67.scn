@@ -1,0 +1,42 @@
+# herocolumn_arm_r67 (WP-11, audit r63 B.md): a quick-bar hero-column cell holding a TARGETED spell
+# arms the cast tool for that hero (UI-01-73). heroui_r39 now covers only the self spell, which
+# casts at once (SPELL-01-29) and never arms; nothing else checked the targeted half. Pain (14) is
+# an offensive spell that needs a target. Fails on a build where the column click does not arm
+# (armed_spell would read null, armed_caster null).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+
+setup hero_at 190 297
+setup vip
+setup memorise 14 19 1
+setup spawn 1402 196 301 1 1
+let h1 = nearest ally
+setup party 0 figure $h1 14 19 1
+setup peace
+key space
+wait 1s
+setup select_hero
+wait 1s
+print heroes.quick
+expect armed_spell == null
+click hud quickhero1_0
+wait 10f
+print armed_spell
+print armed_caster
+expect armed_spell == 14
+expect armed_caster == @heroes.summoned.0
+capture hero_column_armed
+# Escape disarms (the cast tool is the cursor's, not a menu).
+key escape
+wait 5f
+expect armed_spell == null
+expect armed_caster == null

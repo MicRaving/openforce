@@ -1,0 +1,107 @@
+# voices_r70_attack: the attack-order voice (SOUND-01-MODS, docs/PARITY.md "Mod voices").
+#
+# Three cases in one run, the switches still off for the first two:
+#  1. the avatar alone ordered to attack says nothing (the engine's gate, SOUND-01-MSG);
+#  2. a worker ordered to attack in the same situation stays silent - the engine's 106 has no
+#     clip for its set, and the mod's 103 sits behind the switch (this is the base's behaviour,
+#     and what a run with the switch off must keep doing);
+#  3. with AttackVoices on, the same worker answers with the mod's message 103, its worker
+#     category (3), its race (1) and its take.
+set covers sim,ui,audio
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+wait 1s
+expect settings_game.attack_voices == false
+expect settings_game.scout_voices == false
+expect sound.voices.len == 0
+
+# Claim the monument and produce one worker: the player's own unit, selected and ordered.
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 2s
+let w = nearest worker
+speed 1
+
+# (1) The avatar alone: the original is SILENT. The attack clicks (0x00A39AF0 and its siblings) speak
+# only when the selection's representative is not the avatar alone (SOUND-01-MSG, the speaker pick
+# 0x00A29DD0). This case used to expect the avatar's 106 (_0106_00_1_1_03); that expectation
+# protected invented behaviour and is changed openly (lead review, voice14-final).
+setup spawn 1002 196 300 0
+wait 1s
+click hud Avatar
+pan_to nearest hostile
+wait 1s
+rclick nearest hostile
+wait 3s
+print sound.voices
+print sound.voice_messages
+# The silence asked about is the order's acknowledgement: 106 (the engine's attack line), 103 (the
+# mod voices' order line) and 101 (a selection's line). Message 204 may speak here: it is the
+# alert for a blow on the player's monument (SOUND-01-MSG, UI-main event 0x31; RTS-01-67), which
+# the spawned beetle's raid causes, not the click.
+expect sound.voice_messages lacks 106
+expect sound.voice_messages lacks 103
+expect sound.voice_messages lacks 101
+
+# (2) The worker, the switch still off: no line.
+setup spawn 1002 190 296 0
+wait 1s
+pan_to figure $w
+wait 1s
+click figure $w
+expect figure.$w.selected == true
+pan_to nearest hostile
+wait 1s
+rclick nearest hostile
+wait 2s
+# The worker's selection answers (message 101, O5-46) and the monument alert 204 may land here, so
+# the count is not pinned; what must not appear is the worker's 103 (checked at the end).
+
+# (3) The Game page, rows 12 and 13: both mod voices on. Then the worker answers its order with
+# message 103, worker category 3, race 1, take 2 (the worker is figure 7).
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 12
+wait 3f
+click options entry 1
+wait 3f
+click options row 13
+wait 3f
+click options entry 1
+wait 3f
+click options accept
+wait 5f
+expect settings_game.attack_voices == true
+expect settings_game.scout_voices == true
+
+setup spawn 1002 186 302 0
+wait 1s
+pan_to figure $w
+wait 1s
+click figure $w
+expect figure.$w.selected == true
+pan_to nearest hostile
+wait 1s
+rclick nearest hostile
+wait_until sound.played contains speech_message:a_0103_01_0_3_02 within 10s
+print sound.voices
+print sound.played
+expect sound.played contains speech_message:a_0103_01_0_3_02

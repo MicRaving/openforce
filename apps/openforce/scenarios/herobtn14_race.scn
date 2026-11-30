@@ -1,0 +1,29 @@
+# herobtn14_race: the race monument's row uses the same blocked-picture rule as the hero monument's
+# places (owner row 11-26, UI-01-121): a unit plan the player cannot afford is its own picture at
+# half colour (the button's disabled brightness -50, 0x00A4AEE0 / 0x0091D5F0 state 5), the
+# worker's cue stays bright. Greyfell's human monument at (194, 293), claimed the player's way -
+# the reference row the hero monument's hero buttons must look like.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+wait 1s
+setup hero_at 190 297
+setup peace
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+# The worker's cue is usable, the army units of the plan board cost food the player has not got.
+expect rts.commands.0.enabled == true
+expect rts.commands.1.enabled == false
+wait 2s
+capture race_row

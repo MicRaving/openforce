@@ -1,0 +1,32 @@
+# decal_frames_r48: the ground's "decal frames" (round 48, the owner's report) - the hard
+# cell-sized rectangles and the diagonal streaks on Greyfell's start path. Two causes, both in the
+# terrain shader: the pair blend's line broken in round 46 (a tile's own mix lost, the minor ground
+# took whole cells) and the edge cut that framed every edge cell of a path (RENDER-02 borders,
+# MAP-01-T2 round 48). Compare with Screenshots/start_original.png and orig_ground.png: round
+# cobbles, a soft ragged path edge, no rectangles.
+# Borderless at the monitor's size (a review, not a golden); each view held 25 s to be judged.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup peace
+weather clear
+# 1. The start view (start_original.png's own spot): the path from the shrine's steps.
+wait 5s
+capture start_path
+wait 20s
+
+# 2. The lawn and the path beside it, closer (look2-r47's spot): the edge tiles' ragged cut.
+setup hero_at 205 285
+pan_to hero
+wheel -3
+wait 5s
+capture lawn_path
+wait 20s

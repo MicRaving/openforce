@@ -1,0 +1,101 @@
+# weather_r44: the golden-size stills of lane weather-r44 (RENDER-04 section 12, RENDER-09-06/07/08):
+# the wind schedule's three states, the rain on the ground, the wet and the drying ground, the
+# snow and its melt, and a lava map that never rains. Windowed at 1280x720 with the pinned clock,
+# so the captures compare run for run (`--twice`). The live review is weather_r44_live.scn
+# (preview-weather-r44.bat live).
+set covers render
+set windowmode windowed
+set window 1280 720
+set daylight on
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+view 448.0,32.0,364.0,483.0,27.6,362.0
+
+# The wind schedule's three states (pinned for the stills).
+wind_schedule 0.45 0
+wait 3s
+capture r44_calm
+wind_schedule 1.2 0
+wait 3s
+capture r44_moderate
+wind_schedule 1.0 1.0
+wait 3s
+capture r44_gust
+wind_schedule off
+
+# The rain: falling (its ramp settled), then the wet ground, then drying.
+weather storm
+wait 16s
+capture r44_rain_falling
+speed 4
+wait 40s
+speed 1
+wait 2s
+capture r44_rain_wet
+weather clear
+speed 6
+wait 40s
+speed 1
+wait 2s
+capture r44_rain_drying
+
+# Snow on Icegate Marsh: the flakes, the settled cover, the melt.
+set map map map/campaign/006_icegate_marsh.map
+wait_until map.stem != 000_Greyfell within 180s
+# The new map's world is built before its scene is on the GPU, and the loading screen holds the
+# sim back until then (PERF-01-SCENE-47): `map.stem` changes at the build, so the opening
+# cutscene's wait below would spend its own frame budget on a still-paused world. Wait for the
+# game itself first (the same wait `terrain_r46` and `campaign_portal` use).
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather snow
+wait 14s
+capture r44_snow_falling
+speed 6
+wait 30s
+speed 1
+wait 2s
+capture r44_snow_settled
+weather clear
+speed 6
+wait 60s
+speed 1
+wait 2s
+capture r44_snow_melt
+
+# The Rift: a rain ask plays an overcast (its cells are 0.176 lava).
+set map map map/campaign/019_the_rift.map
+wait_until map.stem != 006_icegate_marsh within 180s
+wait_until phase == InGame within 600s
+speed 12
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather rain
+wait 16s
+capture r44_lava_rain
+weather snow
+wait 16s
+capture r44_lava_snow

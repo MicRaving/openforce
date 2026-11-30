@@ -1,0 +1,29 @@
+# hd_r41_off: the HD texture switch off, the baseline of the pair (upscale-r41, Graphic.HdTextures).
+# Pair: hd_r41_off.scn / hd_r41_on.scn share every step but the first `set hdtextures` line and the capture
+# name. The switch is read when a texture loads, so it is set before the map loads, and each run
+# is a fresh process: the two captures differ only where an upscaled copy was drawn.
+# The copies come from the curated folder: OPENFORCE_GAMEDATA (the run's environment).
+set covers render
+set hdtextures off
+set window 1280 720
+set hour 10
+set wallclock off
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+
+# The lake view of classic_r40 (trees and the shore are in frame).
+view 448.0,32.0,364.0,483.0,27.6,362.0
+wait 12s
+capture hd_r41_off

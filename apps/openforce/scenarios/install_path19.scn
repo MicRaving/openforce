@@ -1,0 +1,30 @@
+# install_path19: the install path of a packed install (`cargo xtask scenarios --packed`). The
+# scenario runs with SPELLFORCE_INSTALL only (no SPELLFORCE_CORPUS), so the art, sound and video
+# readers take the path a player's install takes: the campaign's opening cutscene decodes from
+# `videos.ofpak` (there is no loose `videos/` and no `.bik` at all), and the sound cues resolve
+# from `base.ofpak` (the original's PAKs packed; there is no `pak/` folder either). The owner's
+# 2026-11-24 install failed exactly here: every cue read `pak\sf2.pak` and found nothing.
+set covers audio,smoke
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 600
+
+# The opening cutscene: a converted pair inside videos.ofpak, paced from its .meta sidecar.
+wait_until cutscene == true within 180s
+expect cutscene == true
+wait 2s
+capture cutscene
+
+speed 12
+wait_until cutscene == false within 300s
+speed 2
+wait 10s
+
+# The sound system over the install: the stream library (script/SndTracks.lua, inside the paks),
+# the ambience categories (SndEnvSounds.lua) and the cues. `sound.missing` names every cue the
+# install could not serve - it must be empty.
+print sound
+print music
+expect sound.missing == []
+expect sound.played != []

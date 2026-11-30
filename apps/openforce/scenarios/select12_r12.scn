@@ -1,0 +1,102 @@
+# select12 (polish12, owner 2026-11-25, INPUT-01-35): the selection rows in the real window.
+# (d) A click at the VISIBLE centre of a building (the middle of the screen rectangle its drawn
+#     body covers - `building_body`, not its anchor cell) and at a unit's body selects it, at the
+#     default pitch and top-down. Buildings are hit by their drawn mesh exactly, units by their
+#     silhouette with the original's small grace.
+# (a) A thin rectangle swept across a unit's body (3 px tall, off the body's middle) selects it.
+# (b) A rectangle over the avatar and its summoned skeleton takes the avatar only.
+# (c) K on a selected group leaves no dead figure in the selection or the portrait groups.
+set covers input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+setup peace
+setup reveal all
+setup hero_at 168 229
+setup building 2 173 229 complete
+setup mana 4000
+setup memorise 31
+setup spawn 475 166 226 1 3
+wait 2s
+let u = nearest ally
+pan_to building
+wait 1s
+
+# (d) default pitch: the building's visible centre, then a unit.
+click building_body
+wait 1s
+expect rts.building != null
+capture 01_default_building_centre
+click figure $u
+wait 1s
+expect selection.len == 1
+capture 02_default_unit_centre
+
+# (d) top-down (the farthest zoom step, pitch -70).
+wheel -1
+wait 1s
+pan_to building
+wait 1s
+click building_body
+wait 1s
+expect rts.building != null
+capture 03_topdown_building_centre
+click figure $u
+wait 1s
+expect selection.len == 1
+capture 04_topdown_unit_centre
+
+# (a) a fast, thin rectangle across the unit (the pointer takes the corner before the press).
+click px 900 300
+wait 2f
+expect selection.len == 0
+move figure $u at -70 -9
+down left
+move figure $u at 70 -6
+up left
+wait 5f
+expect selection.len == 1
+capture 05_thin_rectangle_selected
+
+# (b) the summoned skeleton stays out of a rectangle that holds it.
+pan_to hero
+wait 1s
+setup select_hero
+wait 1s
+click hud Command(0)
+wait_until summons.len == 1 within 60s
+let s = summon 0
+pan_to hero
+wait 1s
+move hero at -150 -120
+down left
+move hero at 150 120
+up left
+wait 5f
+expect figure.$s.selected == false
+expect hero.selected == true
+expect selection.len == 2
+capture 06_rectangle_skips_the_summon
+
+# (c) K destroys the selected figures; none stays selected.
+click px 900 300
+wait 2f
+move figure $u at -90 -90
+down left
+move figure $u at 90 90
+up left
+wait 5f
+expect selection.len >= 2
+key k
+wait 4s
+pan_to hero
+wait 1s
+expect selection.len <= 1
+capture 07_after_k

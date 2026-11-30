@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# anim19 probe (ANIM-FPS): the hero walks to and fro on Greyfell in real time; run with
+# OPENFORCE_ANIM_PROBE=<csv> and --realtime.
+set covers render
+set window 1280 720
+set wallclock on
+set autostart on
+set speed 6
+set timeout 600
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+setup peace
+setup reveal all
+setup hero_at 190 297
+key space
+pan_to cell 192 295
+rclick cell 196 291
+wait 12s
+rclick cell 190 297
+wait 12s
+rclick cell 196 291
+wait 12s

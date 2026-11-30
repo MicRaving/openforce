@@ -1,0 +1,43 @@
+# dialog_start_r64: a conversation starts on its own first line (the owner saw stale subtitles
+# repeat several times before the right track began). A first talk (the Greyfell cave, an object
+# talk) is left through its "ESC Exit" row, then the captain's talk starts: the turns the window
+# shows begin with the captain's own first line, and the line text that shows is not the cave's.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 4
+wait 1s
+setup reveal all
+key space
+wait 2s
+
+setup hero_at 170 224
+pan_to cell 163 223
+wait 2s
+rclick cell 163 223
+wait_until ui.dialog == true within 60s
+wait 3s
+print ui
+click canvas 680 628
+wait 2s
+expect ui.dialog == false
+
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 3f
+print ui
+wait_until ui.dialog_speaker == npc within 20s
+print ui
+wait 2s
+print ui
+expect ui.dialog_turns contains captain001

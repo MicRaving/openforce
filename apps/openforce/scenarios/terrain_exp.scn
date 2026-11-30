@@ -1,0 +1,23 @@
+# terrain_exp: the round-46 kill-switch captures at the owner's framing: the start hill from
+# the standard camera zoomed out (the rock slopes at the sides show the columnar smears).
+# Run once per switch setting; the capture is `start`.
+set covers render
+set hdtextures on
+set window 1600 900
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup peace
+setup reveal all
+weather clear
+clock 30
+pan_to cell 69 267
+wheel -4
+wait 1s
+capture start

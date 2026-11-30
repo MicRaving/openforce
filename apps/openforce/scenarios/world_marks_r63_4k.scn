@@ -1,0 +1,41 @@
+# world_marks_r63 (world-r63, 4K proof pass): the hovered lootable corpse takes the chest's ring (r63 item 2,
+# UNIMPLEMENTED "corpse looting must look and behave exactly like chests: the circle"): green
+# when the hero may open it now, red when not, sized from the body; the glow is the draw-time
+# Loot effect. Fight, kill, hover, capture.
+set covers render
+set window 3840 2160
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+expect monsters_alive > 0
+let m = nearest lootable
+setup hero_beside figure $m
+setup one_hit figure $m
+key space
+wait 1s
+rclick figure $m
+wait_until figure.$m.dead == true within 90s
+wait_until figure.$m.has_loot == true within 10s
+expect corpse_count >= 1
+# The hero steps off the corpse (the hover pick takes the nearest figure, and the hero
+# standing on it would win the pixel).
+rclick frac 0.3 0.55
+wait 3s
+# The pointer on the corpse: the chest's ring under it.
+move figure $m
+wait 1s
+capture 01_corpse_hover
+# The pointer away: no ring.
+move frac 0.5 0.5
+wait 1s
+capture 02_corpse_clear

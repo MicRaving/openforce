@@ -1,0 +1,54 @@
+# windows_r66_slotmove (windows-r66 item 1): a carried backpack item dropped on another cell of its
+# page moves there; dropped on an occupied cell the two swap (UI-01-115; the move rule is the
+# owner's, the engine's 0x1F8C handler 0x0062AA90 was not confirmed as the move).
+# Fixture: two equipment items, sorted so their slots are 0 and 1.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup give 4410 1
+setup give 625 1
+key i
+wait 1s
+expect ui.inventory == true
+click charwin sort
+wait 20f
+print ui.bag_order
+expect ui.bag_order.0.1 == 0
+expect ui.bag_order.1.1 == 1
+
+# The item of cell 0 onto the empty cell 5: its slot becomes 5 (the base leaves it at 0).
+click charwin bag 0
+wait 10f
+click charwin bag 5
+wait 10f
+print ui.bag_order
+expect ui.carried == null
+expect ui.bag_order.0.1 == 1
+expect ui.bag_order.1.1 == 5
+expect ui.bag_order.1.2 == 625
+capture moved_to_empty
+
+# The item of cell 5 onto the occupied cell 1: the two swap places.
+click charwin bag 5
+wait 10f
+click charwin bag 1
+wait 10f
+print ui.bag_order
+expect ui.carried == null
+expect ui.bag_order.0.1 == 1
+expect ui.bag_order.1.1 == 5
+expect ui.bag_order.0.2 == 625
+expect ui.bag_order.1.2 == 4410
+capture swapped

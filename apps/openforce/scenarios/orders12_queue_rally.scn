@@ -1,0 +1,97 @@
+# orders12_queue_rally (polish12/orders12, owner rows 2026-11-25): (a) two shift-queued plans of
+# the global build menu stand as greyed-out ghosts (player only, render only) until a worker takes
+# the job; the first ghost is then replaced by the real site. (b) The rally flag on a character
+# (the hero) is always on - no setting - and the flag follows it.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 700
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+# One worker and goods for several huts; the worker is busy on a first hut, so the three plans wait.
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+setup stock wood 900
+setup stock stone 900
+click hud BuildMenu
+wait 10f
+click buildmenu 4
+wait 10f
+click site 4
+wait 1s
+expect rts.crews.4 >= 1
+# The hut holds the only worker: two shift-queued plans wait as ghosts.
+click hud BuildMenu
+wait 10f
+click buildmenu 13
+wait 10f
+keydown shift
+click site 13
+wait 10f
+click site 13
+keyup shift
+wait 1s
+expect rts.build_queue.len == 2
+expect rts.plan_ghosts == 2
+capture ghosts_two
+
+# A right click takes back the last queued plan, its ghost with it; the next one the other
+# (RTS-01-104, owner 11-26; until then one right click cleared the queue).
+rclick cell 194 293
+wait 10f
+expect rts.build_queue.len == 1
+expect rts.plan_ghosts == 1
+rclick cell 194 293
+wait 10f
+expect rts.build_queue.len == 0
+expect rts.plan_ghosts == 0
+
+# A second worker comes out while one plan waits: it takes the job and the ghost is replaced by
+# the real site (the plan leaves the queue, a tower site stands).
+click monument
+click rts QueueWorker
+click hud BuildMenu
+wait 10f
+click buildmenu 13
+wait 10f
+keydown shift
+click site 13
+keyup shift
+wait 10f
+capture ghost_waiting
+wait_until rts.workers >= 2 within 240s
+wait_until rts.build_queue.len == 0 within 60s
+wait 10f
+expect rts.placed.13 >= 1
+expect rts.plan_ghosts == 0
+capture first_site_appears
+rclick cell 194 293
+wait 10f
+
+
+# (b) The rally flag on the hero: with the monument selected, the right click on the hero.
+setup hero_at 199 297
+wait 1s
+click monument
+wait 3f
+rclick hero
+wait 2s
+print rts.exit
+expect rts.exit.0 >= 196
+expect rts.exit.0 <= 202
+expect rts.exit.1 >= 294
+expect rts.exit.1 <= 300
+capture flag_on_hero

@@ -1,0 +1,39 @@
+# apps/editor/scenarios/hub25_restore.scn - a reopened project returns to its tab and item.
+#
+# UX-22's selection restore: while a project is open the editor keeps the tab and the selected
+# item in the project file's `session` object with every Save. Opening a shipped game script and
+# saving, then closing and reopening the project, must come back to the Scripts tab with that
+# script open - the state the file holds, not a fresh default.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only hub25_restore --profile dev
+# Reference: golden/hub25_restore/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 300s
+
+newproject:Hub Restore,@work/project,blank
+saveproject
+scripts:open=@install/script/UiLoadSave.lua
+wait 1s
+capture selected
+expect tab == Scripts
+expect script.file == UiLoadSave.lua
+saveproject
+wait 1s
+expect session.tab == scripts
+expect session.selection contains script:
+expect session.selection contains UiLoadSave.lua
+probe session.selection
+
+# Close the editor's hold on the project: the start page, then open the file again.
+start
+open:@work/project/hub-restore.sfedit
+confirm
+wait 5s
+capture reopened
+expect tab == Scripts
+expect project.name == Hub Restore
+expect script.file == UiLoadSave.lua
+expect session.tab == scripts
+expect session.selection contains UiLoadSave.lua
+probe status

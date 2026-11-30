@@ -1,0 +1,36 @@
+# predefined_r47: the predefined-hero panel (owner round-47 addition, item 12): the campaign
+# start's "Predefined Character" opens the engine's cntPredefinedChar (the three shipped pds_*
+# heroes as 78 x 79 buttons over the right panel, the picked hero's sheet under them); Accept
+# starts the campaign on the picked template.
+#
+# The pre-game list's rows come from the install's own `save\` (the shipped avatars) and this run's
+# save root; a scenario run reads no folder of the machine's own (WP-11), so the row the wait below
+# counts is the same on every machine.
+set covers ui,smoke
+set window 1280 720
+set speed 6
+set timeout 900
+
+# The lists read this run's own save root and the install's shipped saves, never a folder of the
+# machine's own (WP-11): `saves.machine` is null when the shell was given no read folders.
+print saves
+expect saves.machine == false
+
+wait_until phase == MainMenu within 120s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+wait_until pregame.rows >= 1 within 30s
+print pregame.list
+print pregame.rows
+click button PredefinedCharacter
+wait_until phase == CharCreate within 15s
+wait 1s
+capture predefined_panel
+# Pick the fighter (pds_02) and accept.
+click button PickPredefined(1)
+wait 5f
+capture predefined_picked
+click button Accept
+wait_until phase == InGame within 300s
+wait 3s
+capture started

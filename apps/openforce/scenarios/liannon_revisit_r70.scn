@@ -1,0 +1,147 @@
+# liannon_revisit_r70: a map left through a portal and reached again keeps what happened on it,
+# in memory and in a save (CAMPAIGN-01-08/-09, SAVE-01-T8, SAVE-01-T10). The owner's 11-18 row:
+# "I opened the gate in Liannon, went to Eloni, returned to Liannon, and the destroyed houses
+# returned and the gate was closed."
+# Liannon: the Torfeste gate n3132 (66,203) opens on its own condition (the player flag
+# QuestGetToEloniSolved) and the orc camp hut (kind 115, building 1 at 156,210) is burnt down.
+# Then portal 1127 (56,213) to Eloni, portal 1140 (363,48) back to Liannon (57,212): the gate is
+# open (kind 2024, the open leaf, the doorway free) and the hut gone. Then a save ON Liannon after
+# the return and its load (base 7e09d7f3: the save after a travel is written by the fresh writer,
+# which laid only the players' buildings over the map's list - every burnt NPC hut came back:
+# `building_kinds.115` reads 5 after the load, not 4). Then Eloni again, a save/load there, and
+# the return once more.
+set covers campaign,save,render
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 152,212
+set speed 4
+set timeout 1500
+
+wait_until phase == InGame within 180s
+wait 3s
+setup select_hero
+setup peace
+setup reveal all
+expect map.stem == "001_liannon"
+expect object.66.203.kind == 2013
+expect building_at.156.210.kind == 115
+expect building_kinds.115 == 5
+
+# The gate opens on its script's condition.
+setup player_flag QuestGetToEloniSolved on
+wait 8s
+expect object.66.203.kind == 2024
+expect route.62.208.69.200.open == true
+
+# The hut burns down (the hero's attack on a nearly destroyed hut).
+setup building_damage 115 99
+setup order_attack 1 building 115 at 156 210 figures hero
+wait_until rts.fallen_count >= 1 within 200s
+wait 10s
+expect building_kinds.115 == 4
+view 82.4,24,294.2,92.4,18,284.2
+wait 1s
+capture 01_liannon_gate_open
+view 208.4,30,304,218.4,18,294
+wait 1s
+capture 02_liannon_hut_gone
+
+# To Eloni and back.
+setup hero_at 56 212
+wait 1s
+key space
+pan_to cell 56 213
+wait 1s
+rclick cell 56 213
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.stem == "002_eloni"
+setup peace
+setup hero_at 362 48
+wait 1s
+key space
+pan_to cell 363 48
+wait 1s
+rclick cell 363 48
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 5s
+setup peace
+setup reveal all
+expect map.stem == "001_liannon"
+print script_fx
+expect object.66.203.kind == 2024
+expect route.62.208.69.200.open == true
+expect building_kinds.115 == 4
+expect script_fx.0.npc == 3132
+expect script_fx.0.name == "GateSmallOpen"
+view 82.4,24,294.2,92.4,18,284.2
+wait 1s
+capture 03_revisit_gate_open
+view 208.4,30,304,218.4,18,294
+wait 1s
+capture 04_revisit_hut_gone
+
+# A save on the revisited map and its load: the burnt hut stays burnt, the gate open.
+quicksave
+load quick
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+expect map.stem == "001_liannon"
+print building_kinds
+expect building_kinds.115 == 4
+expect object.66.203.kind == 2024
+expect route.62.208.69.200.open == true
+expect script_fx.0.name == "GateSmallOpen"
+view 208.4,30,304,218.4,18,294
+wait 1s
+capture 05_load_hut_gone
+
+# Over again, with a save made on Eloni and loaded before the return.
+setup hero_at 56 212
+wait 1s
+key space
+pan_to cell 56 213
+wait 1s
+rclick cell 56 213
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.stem == "002_eloni"
+setup peace
+quicksave
+load quick
+wait_until phase == InGame within 600s
+wait 3s
+expect map.stem == "002_eloni"
+expect dumps.count >= 1
+setup peace
+setup hero_at 362 48
+wait 1s
+key space
+pan_to cell 363 48
+wait 1s
+rclick cell 363 48
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 5s
+setup peace
+setup reveal all
+expect map.stem == "001_liannon"
+expect object.66.203.kind == 2024
+expect route.62.208.69.200.open == true
+expect building_kinds.115 == 4
+expect script_fx.0.name == "GateSmallOpen"
+view 82.4,24,294.2,92.4,18,284.2
+wait 1s
+capture 06_after_load_gate_open
+view 208.4,30,304,218.4,18,294
+wait 1s
+capture 07_after_load_hut_gone

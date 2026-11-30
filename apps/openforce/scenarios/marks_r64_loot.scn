@@ -1,0 +1,51 @@
+# marks_r64_loot (marks-r64): only the right click loots. A left click on a lootable corpse
+# opens nothing and does not walk the hero to it; the right click on the same corpse opens the
+# loot window. The base's `select_at` took the left click as a loot order (the window opened
+# within seconds: `ui.loot == true` where this scenario expects false). Fixture and kill are
+# corpse_hover_r63c's.
+set covers sim,ui
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 900s
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+setup select_hero
+# The fixture monster sits at one life: without peace it attacks the hero while the click is
+# being pressed and the hero's retaliation kills it before the release, so the click would loot
+# the corpse instead of ordering the attack (TST-03's fixture, round 25).
+setup peace
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+expect monsters_alive > 0
+let m = nearest lootable
+setup hero_beside figure $m
+setup one_hit figure $m
+key space
+wait 1s
+rclick figure $m
+wait_until figure.$m.dead == true within 90s
+wait_until figure.$m.has_loot == true within 10s
+wait 2s
+
+# The first right click was the attack order (INPUT-01-03..07), so no loot window is open yet; Escape would open the game menu, whose veil takes the later clicks.
+expect ui.loot == false
+wait 2s
+
+# The left click: nothing opens, the corpse is not selected.
+click figure $m
+wait 6s
+expect ui.loot == false
+expect figure.$m.has_loot == true
+capture 01_after_left_click
+
+# The right click loots.
+rclick figure $m
+wait_until ui.loot == true within 30s
+expect ui.loot_items > 0
+capture 02_after_right_click

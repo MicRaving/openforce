@@ -1,0 +1,80 @@
+# workers_cross: the player's workers walk through each other's paths without standing on one
+# another (PATH-01-T5). The hero claims the human monument and the monument makes four workers,
+# all with clicks; a fixture then sends each worker to the cell mirrored through the group's
+# centre, so every path crosses every other in the middle. Walkers in each other's way wait, swap
+# cells or step aside as the engine does; at no point do two of the player's figures share a cell
+# (`rts.overlaps`), and all arrive.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# A fixture stands the hero beside the monument (the long walk is rts_claim_walk's).
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+click monument
+expect rts.monument != null
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+wait_until rts.workers >= 4 within 300s
+wait 3s
+expect rts.overlaps == 0
+
+# Ctrl + a click on the human worker icon selects **every** available worker of the race (the
+# owner's round-35 finding); a plain click would only add the next one.
+keydown ctrl
+click group 5
+keyup ctrl
+wait 1s
+# Only the workers standing idle are "available" (one may still be walking out of the monument);
+# the headless test `ctrl_click_selects_every_available_worker_of_the_race` proves that every
+# available worker is taken, and the click takes more than the plain one.
+expect selection.len >= 2
+capture worker_ctrl_select
+
+key space
+capture workers_out
+
+# The crossing (fixture: the orders; everything after is the sim and the window).
+setup cross
+speed 1
+wait 500ms
+capture crossing_1
+expect rts.overlaps == 0
+wait 500ms
+expect rts.overlaps == 0
+wait 500ms
+capture crossing_2
+expect rts.overlaps == 0
+wait 500ms
+expect rts.overlaps == 0
+wait 500ms
+capture crossing_3
+expect rts.overlaps == 0
+wait 500ms
+expect rts.overlaps == 0
+wait 500ms
+capture crossing_4
+expect rts.overlaps == 0
+wait 1s
+expect rts.overlaps == 0
+wait 1s
+expect rts.overlaps == 0
+speed 4
+wait_until rts.walking == 0 within 60s
+expect rts.overlaps == 0
+capture crossed

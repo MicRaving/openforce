@@ -1,0 +1,17 @@
+# hud_r64_portrait: a portrait frames by the figure's class (r64 hud item 1; 0x00A33A10: the fixed
+# window 0x00A33120 only for hero-class figures, 0x007D8790: the window is picked by the figure's
+# own female bit). On the base the probe has no selection_classes (reads null).
+set covers ui,hud
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+wait 1s
+print ui.selection_classes
+expect ui.selection_classes contains [true, false]
+capture avatar_portrait

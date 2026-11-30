@@ -1,0 +1,58 @@
+# addon_bone_temple: the Shadow of the Phoenix's finale in the window (CUTSCENE-01-14). The
+# Bone Temple's intro chain runs on its own (IntroBone begins at once; n11183 despawns and sets
+# g_P213_BelialErscheint ~t874; Belial n11190 spawns on his poll). The carry flag
+# g_nP201_PhoenixSteinSpieler is what the GdsBase one-time events set on platforms 201/202 and
+# what carries through the chain (walk-r37 proved the carry headless; the SotP session here is
+# real, so the fixture writes only the same variable the event writes). The strike fixture then
+# kills Belial - the extro's condition is Belial at or below 19 % or dead - and the ExtroBone
+# cutscene runs to its CGdsEndGame: the slot's extro (extro3) plays and the menu returns.
+# This is the window capture CUTSCENE-01-14 leaves open.
+set covers campaign,ui
+set window 1280 720
+set intro on
+set timeout 1500
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 10s
+click button ImportCharacter
+wait_until pregame.import == true within 10s
+wait 1s
+# The import panel (r49): the first listed avatar is chosen, its Accept (canvas 936,705) imports it.
+click px 1168 660
+
+# The slot's intro movie (intro3); any key skips it.
+wait_until phase == Video within 30s
+key space
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == P213_The_Bone_Temple
+
+# The carry flag, as the GdsBase event on P201 writes it (PlayerHasItem 2814, the Phoenix Stone).
+
+# The Bone Temple. The review run's map change keeps the SotP slot, so the finale's extro is
+# the slot's extro3.
+set map map/campaign3/P213_The_Bone_Temple.map
+wait_until map.stem == P213_The_Bone_Temple within 240s
+wait_until phase == InGame within 120s
+speed 12
+
+# The intro chain: wait out the opening scene, then Belial's spawn.
+wait_until cutscene == false within 240s
+wait_until npc.11190.exists == true within 300s
+wait 1s
+capture belial_spawned
+setup flag g_nP201_PhoenixSteinSpieler on
+setup strike_npc 11190
+
+# The extro chain: ExtroBone begins on Belial dead + the two flags, runs its scripted scene
+# and ends with CGdsEndGame - the slot's extro (extro3) plays.
+wait_until phase == Video within 300s
+speed 1
+wait 8w
+capture extro3_bone_temple
+key space
+wait_until phase == MainMenu within 60s
+expect phase == MainMenu
+capture menu_after_extro3
+

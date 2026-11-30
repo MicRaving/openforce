@@ -1,0 +1,63 @@
+# avatarjump20_rt_review: the owner's RPG walk in the close-up camera on the wall clock (`--realtime`),
+# borderless fullscreen at the monitor's resolution, walked and looked around with the mouse: the
+# owner's row "in RPG walk the avatar is sometimes glitch-teleported a bit left or right". The
+# probe samples the drawn body once a tick, so a tick-to-tick jump (the defect) would count in
+# `hero.drawn_jumps` (> 0.6 cells, or more than 1.75x the walk curve's own move); the frames
+# between ticks are the motion curve's own interpolation. Review run: it is not in the gate's
+# suite (borderless = review tier); play it with
+#   target\release\openforce.exe run --scenario avatarjump20_rt_review --realtime --no-audio
+set covers input,sim
+set windowmode borderless
+set speed 1
+set timeout 900
+set save_fixture target/avatarjump20-save/owner_mike
+
+wait_until phase == MainMenu within 120s
+load Mike~002_eloni
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+key space
+wait 1s
+# The standard zoom steps, then the refused closest one hands over to the close-up.
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+expect camera.third_person == true
+# The long free lane at x = 282 (cells 82..159 free), walked south with the mouse turning the view.
+setup hero_at 282 85
+wait 1s
+capture rt_lane_start
+keydown w
+wait 2s
+drag right frac 0.50 0.5 to frac 0.53 0.5
+wait 2s
+drag right frac 0.53 0.5 to frac 0.49 0.5
+wait 2s
+drag right frac 0.49 0.5 to frac 0.52 0.5
+wait 3s
+keyup w
+wait 2s
+print hero.pull
+print hero.drawn_step_max
+capture rt_lane_stop
+# A longer look across while the key is held (the view follows the mouse), then the key comes up.
+drag right frac 0.5 0.5 to frac 0.62 0.5
+wait 1s
+keydown w
+wait 3s
+drag right frac 0.62 0.5 to frac 0.40 0.5
+wait 3s
+keyup w
+wait 2s
+print hero.pull
+print hero.drawn_step_max
+print hero.drawn_jumps
+capture rt_lane_second
+expect hero.on_blocked == false
+expect hero.drawn_jumps == 0

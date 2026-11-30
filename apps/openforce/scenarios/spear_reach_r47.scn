@@ -1,0 +1,39 @@
+# spear_reach_r47: the owner's round-47 finding - figures "attack from too short a distance".
+# The blow's reach is the melee weapon block's own band (0x006B3050/0x0075E0D4, COMBAT-01-10),
+# not a constant 1..1. Unit 2013 carries item 2748 (range 1..2): ordered onto a monster six cells
+# away it walks only to the second cell and strikes from there, where a 1..1 blade walks beside.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+setup spawn 2013 188 294 1
+setup spawn 1002 188 286 0
+let u = nearest ally
+print figure.$u
+pan_to cell 188 290
+wait 2s
+click figure $u
+expect selection.len == 1
+# The attackers' race is neutral to the target (RTS-01's relation test, 0x006FE7B9), so a plain click
+# is refused and walks, as in the original (INPUT-01, 0x00A3A880): Alt orders the attack.
+keydown alt
+rclick cell 188 286
+keyup alt
+speed 1
+wait_until figure.$u.job == 40 within 40s
+print figure.$u
+capture spear_reach
+wait 2s
+print figure.$u

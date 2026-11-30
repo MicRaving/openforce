@@ -1,0 +1,75 @@
+# aispell25_area (round 25, lane aispell25, SCR-04): an AI caster picks its **area** spell on a
+# group of enemies.
+#
+# The engine's area arm (0x0075C5C1 at 0x75CAC0, its scoring label 0x0075CB4F) scores an area line
+# once, at a goal cell, only when its list holds **more than four** entries, at weight 10 divided
+# by that count. Unit 948 carries AreaPain (spell 200, line 0x1C = 28: `Eng_spell_IsAoeSpell`
+# 0x0072AC90 names it, `Eng_spell_IsCombatAbility` 0x0072AFB0 does not, and its cast type is 1/5 -
+# a map position), mana 50, radius `Params[1]` = 13, damage `Params[0]` = 18.
+#
+# The fixture: five goblins of the player's side (unit 783, owner 1) in one row on the Greyfell lawn
+# at (190,297), and the caster (owner 2) three cells off at (196,300). It sees five enemies, so the
+# area arm runs and orders AreaPain at the nearest one's cell on its first check; the pulse hits
+# all five at once (the run's spell notes: `radius ... value 13` and five `damage ... value 18`
+# lines in one tick). The caster is left unhurt: the goblins do not survive to answer.
+#
+# The captures use a pinned camera (`view`, renderer space: cell * 1.4, y up), 40 units above the
+# ground, 30 cells back, on the group's row. The sim runs at speed 0.1 so the pulse and its dead
+# are two frames, not one. The spawn slots below are the run's own (`setup` prints them): the five
+# goblins [7, 14, 15, 16, 18] and the caster [24]; the guards `unit`/`owner` fail loudly if a map
+# change moves them.
+set covers rts,ai
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+wait 2s
+# The avatar out of the way - a VIP is left alone by the AI's check, so it joins no fight and is no
+# target (0x0075AECF's VIP arm).
+setup hero_at 200 305
+setup vip
+wait 1s
+setup reveal 0
+pan_to hero
+# The standard RTS distance the wave review measured (40 units above the ground, 30 cells back),
+# aimed at the group's row (cell (192,297) * 1.4).
+view 268.8,60.0,373.8,268.8,20.0,415.8
+speed 0.1
+wait 500ms
+setup spawn 783 190 297 1 5
+wait 500ms
+# The five goblins, standing (the group the area arm needs: more than four).
+expect figure.7.unit == 783
+expect figure.14.unit == 783
+expect figure.15.unit == 783
+expect figure.16.unit == 783
+expect figure.18.unit == 783
+expect figure.7.dead == false
+expect figure.14.dead == false
+expect figure.15.dead == false
+expect figure.16.dead == false
+expect figure.18.dead == false
+capture area_group
+setup spawn 948 196 300 2 1
+expect figure.24.unit == 948
+expect figure.24.owner == 2
+expect figure.24.dead == false
+wait 500ms
+capture area_cast
+wait 2s
+capture area_pulse
+wait 6s
+capture area_hit
+print figure.24
+# The one cast killed all five; the caster stands unhurt.
+expect figure.7.dead == true
+expect figure.14.dead == true
+expect figure.15.dead == true
+expect figure.16.dead == true
+expect figure.18.dead == true
+expect figure.24.dead == false

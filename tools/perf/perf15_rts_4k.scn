@@ -1,0 +1,26 @@
+# perf15_rts_4k (perf15, OWNER-5): RTS with 60 figures selected and walking at 4k, on the retail Eloni
+# save (perf4k_rts_o5's fixture: target/perf2-fixture, run with --save-dir under target/). Group orders by the
+# real right click keep the dots, the marks and the selection busy. A rig, not a test. First 10 s warm-up.
+set window 3840 2160
+set speed 1
+set timeout 1800
+set save_fixture target/perf2-fixture
+
+wait_until phase == MainMenu within 120s
+load udo~002_eloni
+wait_until phase == InGame within 600s
+wait 5s
+setup peace
+key space
+wait 2s
+setup select_own
+wait 1s
+rclick cell 294 166
+wait 12s
+rclick cell 272 150
+wait 12s
+rclick cell 288 172
+wait 12s
+rclick cell 270 164
+wait 12s
+capture perf15_rts

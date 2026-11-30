@@ -1,0 +1,54 @@
+# markers_r48: the figure marker boxes and the selection ring in the window (markers-r48).
+# With `art off` the live scene falls back to the marker boxes, exactly the box the offscreen
+# corpus frame pins (`live_corpus::a_greyfell_frame_shows_terrain_and_the_hero`): the hero's box
+# is the highlight yellow (`HIGHLIGHT_COLOUR`), every other figure's its owner colour. Both must
+# read as their own colour, not as lit terrain. The selected hero also shows the marks overlay's
+# selection ring (UI-01-40/55), so the capture before and after a selection change shows both.
+# Fixtures: peace, the hero and one bowman beside the Greyfell start monument; the pointer parked
+# on the HUD so no tooltip covers the boxes. `setup select_own` picks the bowman, so the hero is
+# unselected there and selected after the click on it.
+set covers input,ui
+set window 1280 720
+set art off
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+setup peace
+setup hero_at 190 297
+setup spawn 1402 186 300 1 1
+key space
+wait 1s
+
+pan_to cell 190 297
+wait 10f
+move px 640 700
+wait 10f
+
+# The bowman selected, the hero not: the hero's box is the highlight yellow, the bowman's its
+# owner colour, and no ring around the hero.
+setup select_own
+wait 1s
+expect selection.len == 1
+expect hero.selected == false
+capture markers_unselected
+
+# The hero selected: the same boxes, and its selection ring is drawn around its feet.
+click hero
+wait 10f
+expect hero.selected == true
+move px 640 700
+wait 10f
+capture markers_selected
+
+# Off again: the ring goes, the boxes stay.
+setup select_own
+wait 1s
+expect hero.selected == false
+move px 640 700
+wait 10f
+capture markers_deselected

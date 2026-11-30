@@ -1,0 +1,21 @@
+# menus2_r41_freegame: the free game from the main menu with the intro setting on (round 41's
+# question: where the campaign movie came from). The free game plays no campaign movie
+# (`GameType::intro_stem()` is None for FreeGame), so the start goes from the menu to the loading
+# screen and the world. The phase is sampled at the waits, so this checks the route, not every frame.
+set covers ui
+set window 1280 720
+set intro on
+set scripts off
+set timeout 300
+set speed 4
+set map map/lanfreegame/Coop_01_rpg.map
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == Loading within 20s
+expect phase != Video
+capture freegame_loading
+wait_until phase == InGame within 240s
+expect map.stem == Coop_01_rpg
+wait 2s
+capture freegame_hud

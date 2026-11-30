@@ -1,0 +1,91 @@
+# polish12_hud12 (owner rows 2026-11-25, lane hud12): the HUD rows on Liannon, one scenario.
+#  (a) the hero monument's summon buttons: a place whose hero can be summoned is not grey;
+#  (b) the inventory's spell memory row: the right click on a memorised spell removes it;
+#  (c) the unclaimed monument's claim button has no black frame;
+#  (d) the bottom-left portrait of a troll titan;
+#  (e) the M key rings the selected monument on the minimap;
+#  (f) the global build menu has one button per race (and shows that race's plans).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup peace
+key space
+wait 1s
+
+# (b) the spell memory row.
+print memory
+click hud Inventory
+wait 10f
+click charwin page spellbook
+wait 10f
+capture memory_before
+click right charwin memory 0
+wait 10f
+print memory
+expect memory.0 == 0
+capture memory_after
+click hud Inventory
+wait 10f
+
+# (c) the unclaimed hero monument's claim buttons, far and near, with a rune on the board.
+setup rune 776
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+setup hero_at 131 145
+wait 1s
+pan_to cell 131 124
+click cell 131 124
+wait 10f
+capture claim_unclaimed
+
+# (a) the claimed monument: the hero is summonable, not grey.
+setup hero_at 131 131
+wait 1s
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+click cell 131 124
+wait 10f
+expect rts.claim_enabled == true
+capture summon_places
+click rts SummonHero(0)
+wait 5f
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+pan_to cell 131 124
+click cell 131 124
+wait 10f
+capture summon_places_out
+
+# (e) M selects the monument and rings it on the minimap.
+key m
+wait 1s
+print minimap.alerts
+capture monument_signal
+
+# (d) a troll titan selected alone.
+setup hero_at 150 135
+setup spawn 1098 152 135 1 1
+let u = nearest ally
+pan_to cell 152 135
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+capture troll_titan_portrait

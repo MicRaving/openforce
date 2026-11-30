@@ -1,0 +1,56 @@
+set covers ui
+# lang_r60_dialog (lang-r60, LANG-01): a dialog in two text languages in the same run. The captain
+# speaks in English (the install's language); the Game page's Text language row is switched to
+# German through the real dialog; the same dialog (the captain again) then shows the German
+# text at once, with no restart. The speech language stays the install's.
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 700
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 4
+wait 1s
+
+setup select_hero
+setup reveal all
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 15f
+capture 01_english
+key escape
+wait 1s
+expect ui.dialog == false
+
+# German text, through the game menu's options page: Game page, Text language row, German.
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 0
+wait 3f
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Language.Text == 0
+click options accept
+wait 5f
+expect options.open == false
+expect settings_file.Language.Text == 0
+
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 15f
+capture 02_german
+key escape
+wait 1s
+expect ui.dialog == false

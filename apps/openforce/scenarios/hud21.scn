@@ -1,0 +1,88 @@
+# hud21 (polish21 wave 2, owner 2026-11-26): the top bar's portraits and the plan row on the
+# owner's six-race save (MicRaving~027_sharrowdale, recipe owner_sixrace).
+# (a) The avatar button: a click selects the avatar and leaves the view; the next click, with the
+#     avatar the whole selection, centres the view on it (ours, as the hero buttons, UI-01-79).
+# (b) UI-01-139a: a selected hero's button has no lasting frame; only a held button changes (the
+#     engine's pressed state, 0x0091D5F0), with the `_selected` face while its figure is selected.
+# (c) UI-01-139b: the plan row belongs to a selection with a plain worker in it (0x0099F550).
+set covers ui,input
+set window 1280 720
+set speed 1
+set timeout 900
+set save_fixture target/races12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+
+# (c) the hero alone has no plan row.
+setup select_hero
+wait 1s
+expect rts.row.plans == []
+capture 01_hero_no_plan_row
+
+# (a) the avatar button, with the view 40 cells from the avatar.
+setup select_nearby 8
+wait 1s
+expect selection.len == 9
+hold left 1.5s
+wait 1s
+expect camera.hero_cells > 10
+click hud Avatar
+wait 10f
+expect selection.len == 1
+expect hero.selected == true
+expect camera.hero_cells > 10
+capture 02_avatar_selected_view_stays
+click hud Avatar
+wait 20f
+expect camera.hero_cells <= 3
+capture 03_avatar_second_click_centres
+
+# (b) the hero buttons and the held faces.
+click heroslot 0
+wait 10f
+expect selection.len == 1
+capture 04_hero_selected_no_frame
+move heroslot 0
+down left
+wait 4f
+capture 05_selected_hero_held
+up left
+wait 10f
+move heroslot 1
+down left
+wait 4f
+capture 06_unselected_hero_held
+up left
+wait 10f
+expect selection.len == 1
+# The avatar is not selected now: held, its face is the plain one.
+move hud Avatar
+down left
+wait 4f
+capture 07_unselected_avatar_held
+up left
+wait 10f
+# Its release selected it: held again, the face is `_selected`.
+down left
+wait 4f
+capture 08_selected_avatar_held
+up left
+wait 10f
+# A worker-race button (the dark elves', the first shown of the top right).
+click px 640 300
+wait 2f
+expect selection.len == 0
+click canvas 773 52
+wait 10f
+expect selection.len == 1
+expect rts.row.plans != []
+capture 09_worker_picked_plan_row
+down left
+wait 4f
+capture 10_worker_button_held
+up left
+wait 10f

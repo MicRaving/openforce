@@ -1,0 +1,52 @@
+# metal_reflection: the data-first metal label and its reflection (RENDER-01-24/25).
+#
+# A knight in polished plate (unit 1077, whose chest is `figure_hero_male_chest_plate_knight_silver`)
+# and a guard with a two-handed flamberge (unit 478, `equipment_weapon_flamberge`,
+# `WeaponMaterial` 5 Metal) stand in the open, then at the foot of a tree. The close views show
+# the plate and the blade pick up the sky; the leather and cloth parts beside them do not.
+#
+# The site is the open flat field south-west of Greyfell (raw height 2300 = 23.0 over
+# (216..236, 260)); the sun comes from +x at the start hour, so the tree at (219, 257) throws its
+# shadow west over the shade pair.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup reveal all
+setup peace
+
+# In the sun, well west of the tree's shadow: the guard first, the knight second.
+setup spawn 478 222 260 1
+setup spawn 1077 223 260 1
+# In the shade, at the foot of the tree at (219, 257).
+setup spawn 478 217 257 1
+setup spawn 1077 218 257 1
+wait 3s
+
+# Weapon close-up: the guard's flamberge (west of the knight in the spawn), from the north.
+view 310.8,24.9,361.4,310.8,24.1,364.0
+clock 30
+wait 2s
+capture weapon_sun
+# Armour close-up: the knight's plate chest, from the south-east so the guard does not block it.
+view 314.0,24.9,361.4,312.2,24.2,364.0
+wait 1s
+capture armour_sun
+
+# The shade pair at the foot of the tree at (219, 257): the same two looks in its shadow.
+view 303.8,24.9,357.4,303.8,24.1,359.8
+clock 32
+wait 2s
+capture weapon_shade
+view 307.4,24.9,357.4,305.2,24.2,359.8
+wait 1s
+capture armour_shade
+
+

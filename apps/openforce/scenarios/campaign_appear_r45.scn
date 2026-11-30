@@ -1,0 +1,18 @@
+# campaign_appear_r45 (uiperf-r45, item 3): how long the Campaign click takes to show the pre-game
+# screen. Review scenario (no golden): the time is read from the steps' `ms` in log.json, the
+# click step to the `wait_until phase == PreGame` step. Run it cold (first run after a reboot or
+# a cleared cache) and warm (a second run).
+set covers ui
+set window 1280 720
+set intro off
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+# Let the worker finish the boot warm-up, as menu_click_latency does.
+wait 4s
+wait 5f
+
+# The click that opens the campaign screen; the next step waits until it is shown.
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 30s
+wait 5f

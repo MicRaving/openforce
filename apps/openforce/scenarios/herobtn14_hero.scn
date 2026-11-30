@@ -1,0 +1,67 @@
+# herobtn14_hero: a blocked hero place shows a darker version of its own art (owner row 11-26,
+# UI-01-121). A picture button's disabled look is its picture coloured by the button's disabled
+# brightness - the command row (0x009DF550) and every `<Ctrl>btnMonument%u` (0x00A4AEE0) set -50,
+# so half colour (0x0091D5F0 state 5) - never a veil. The hero monument's places are those same
+# monument buttons, so a place whose hero is already out (0x00A4FBB0) shows the hero's face at
+# half colour under the row's disabled face.
+#
+# Liannon's hero monument at (131, 124) with two hero runes on the board (764 Warrior Ishtar,
+# 752 Mage Shindar as in hud_r70_monument): both places are summonable and bright, then place 0's
+# hero is summoned and its place turns the darker one while place 1 stays bright.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 700
+
+wait_until phase == InGame within 400s
+setup select_hero
+wait 2s
+# Three hero places open with the avatar's level (the board's open places, as hud_r70_monument:
+# a high-level rune is refused onto a board of a low-level avatar).
+setup hero_level 30
+wait 1s
+setup rune 764
+setup rune 752
+key space
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+click right charwin bag 1
+wait 10f
+expect heroes.board.0 == 825
+expect heroes.board.1 == 813
+click hud Inventory
+wait 10f
+
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+click cell 131 124
+wait 30f
+# Both heroes can be summoned: both places show their face at its own colour.
+expect rts.commands.0.enabled == true
+expect rts.commands.1.enabled == true
+# The first place without a rune is the rune board's door (0x00A4EDD0, hint 0x11DA).
+expect rts.commands.2.action == "OpenRuneboard"
+capture places_available
+
+# The first hero out: its place is blocked and turns the darker version of the same face.
+click rts SummonHero(0)
+wait 5f
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+pan_to cell 131 124
+click cell 131 124
+wait 30f
+expect rts.commands.0.enabled == false
+expect rts.commands.1.enabled == true
+capture place_blocked

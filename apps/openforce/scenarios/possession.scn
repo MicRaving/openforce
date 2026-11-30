@@ -1,0 +1,93 @@
+# possession: a monument and a runestone change hands (RTS-01-33), and the possession indicators
+# follow the real ownership state. The claim validator (0x006B8D60) tests only the avatar's
+# distance and the enemies near the slot — never the slot's owner — so a slot another clan holds
+# is taken outright (the transfer 0x006A1700). The taken monument's economy is the player's: its
+# production runs for the new owner. A claimed bindstone lands on the taker's bind-point list
+# while the loser keeps their recorded points (the list is historical, CAMPAIGN-01-13). The
+# indicators: a claimed monument's banners are tinted by the owner (they re-tint on a take,
+# RENDER-01-26), and the selected slot's command art shows the claim art for a free stone, the
+# bind art for one of the player's, and nothing for another clan's.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+# ---- The enemy clan holds the human monument and the runestone beside it ----
+setup claim 1718 for 2
+setup claim 1721 for 2
+wait 10f
+expect rts.slots.0.owner == 2
+expect rts.slots.3.owner == 2
+expect bind.others.0.count == 1
+expect rts.monument_banners == 2
+capture enemy_holds
+
+# ---- The player takes the monument by hand (the claim walk, then the take) ----
+setup hero_at 191 296
+key space
+wait 5f
+# A right click on a stone another clan holds, with the avatar selected, is the monument attack (RTS-01-48, 709d5cf2c); the take is the click with nobody to fight with selected, so the stone is selected first.
+pan_to cell 194 293
+click monument
+wait 5f
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+wait 10f
+expect rts.slots.0.owner == 1
+expect rts.monument_banners == 2
+capture monument_taken
+# The monument's own window opens for its new owner (the full command row).
+click monument
+wait 10f
+expect rts.buttons >= 1
+capture monument_mine
+# Its economy is the player's now: a queued worker is produced for the player.
+setup queue 1718 1
+expect rts.queue >= 1
+wait_until rts.workers >= 1 within 240s
+capture monument_produces
+
+# ---- The player takes the runestone: the stone changes hands and becomes a travel point ----
+setup hero_at 188 291
+key space
+wait 5f
+rclick cell 187 293
+wait_until rts.claimed >= 2 within 240s
+wait 10f
+expect rts.slots.3.owner == 1
+expect bind.count == 2
+expect bind.others.0.count == 1
+# The hero steps clear, so the click selects the stone and not the figure over it.
+setup hero_at 181 291
+key space
+wait 5f
+# The claimed runestone's command art is the bind art (the possession indicator).
+click cell 187 293
+wait 10f
+expect rts.claim_icon == "BindPoint"
+capture runestone_mine
+
+# ---- The enemy takes the stone back: the player's travel list keeps the point ----
+setup claim 1721 for 2
+wait 10f
+expect rts.slots.3.owner == 2
+expect bind.count == 2
+expect bind.others.0.count == 1
+# Another clan's stone offers the window's claim button, with the bindstone's claim art (RTS-01-50: the claim never tests the owner, so a held stone is taken back from its window), and not the bind art.
+click cell 187 293
+wait 10f
+expect rts.claim_icon == "ClaimBindstone"
+capture runestone_theirs
+print rts

@@ -1,0 +1,68 @@
+# dialog_r44: the dialog window and camera (round 44, DIALOG-01-19/-20).
+# 1. The captain's dialog: two speakers alternate (NPC, hero, NPC ...); the speaker's name sits in the
+#    window's label row, the busts have no black backdrop.
+# 2. The Greyfell cave (n4879, a scripted map object): the dialog opens, its begin step has no
+#    answers (P63/n4879.lua variant 2), so the window ends itself after the line (DIALOG-01-23)
+#    and the window, the dialog camera and the control all come back.
+set covers ui,input,camera
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 4
+wait 1s
+
+# 1. The captain.
+setup select_hero
+setup reveal all
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 15f
+print dialog_camera
+# Round 25 (UIG-19): each end of the shot stands at its own figure's head bone - the eye over
+# the hero's, the aim at the captain's (the same bone the engine's builder reads,
+# 0x007E9BA0 -> 0x0086E120 node 3 / the mode getter 0x007E6630).
+expect dialog_camera.head_hero > 1.6
+expect dialog_camera.head_hero < 1.9
+expect dialog_camera.head_talker > 1.6
+expect dialog_camera.head_talker < 1.9
+expect dialog_camera.aim_height == @dialog_camera.aim_head
+capture 01_npc_speaks
+wait_until ui.dialog_speaker == hero within 30s
+wait 5f
+print dialog_camera
+# The countershot cuts to the hero: its aim now stands at the hero's head.
+expect dialog_camera.side == Talker
+expect dialog_camera.aim_height == @dialog_camera.head_hero
+capture 02_hero_speaks
+key escape
+wait 1s
+expect ui.dialog == false
+
+# 2. The cave.
+setup hero_at 170 224
+pan_to cell 163 223
+wait 10f
+rclick cell 163 223
+wait_until ui.dialog == true within 60s
+wait 10f
+print dialog_camera
+capture 03_cave_open
+# The cave's begin step has no answers: the window ends by itself after the line (DIALOG-01-23).
+wait_until ui.dialog == false within 30s
+print dialog_camera
+expect ui.dialog == false
+capture 04_cave_exited
+# Control is back: the avatar walks when ordered.
+print hero
+rclick cell 168 224
+wait 3s
+print hero
+capture 05_walking_after

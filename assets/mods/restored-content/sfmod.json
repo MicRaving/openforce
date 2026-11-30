@@ -1,0 +1,23 @@
+{
+  "id": "restored-content",
+  "name": "Restored original content",
+  "version": "0.1.0",
+  "author": "OpenForce",
+  "licence": "GPL-3.0-or-later",
+  "description": "Switches on parts of the original's own scripts that the shipped data leaves unreachable. Every layer is a separate option, off by default; with all of them off the campaign is the original byte for byte. See docs/MODS.md 4a and docs/spec/RESTORE-01.md.",
+  "options": [
+    {
+      "key": "fixed-flags",
+      "label": "Close misspelled script flags (Shadow Sword obelisks)",
+      "kind": "bool",
+      "default": 0
+    }
+  ],
+  "addons": [
+    {
+      "option": "fixed-flags",
+      "platform": 111,
+      "script": "script/p111/restore_flag_aliases.lua"
+    }
+  ]
+}

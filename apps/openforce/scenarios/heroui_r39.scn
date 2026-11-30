@@ -1,0 +1,158 @@
+# heroui_r39: the summoned hero in the UI (UI-01-69, -73, -78, HERO-01-11/12). The set-up is
+# hero_summon's (rune 776 on the board, the hero monument of Liannon, the summon). Then: the hero's tooltip
+# names it by its record (not "Figure N"), the quick bar's hero column shows its memory and a click on
+# a cell arms the hero as caster, and the inventory window shows and dresses the SELECTED character,
+# its worn set staying equal to the figure (World::equip_character).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+# (no fixture: the avatar may be fought)
+setup rune 776
+key space
+wait 1s
+
+# The rune onto the board.
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+capture runeboard_with_hero
+click hud Inventory
+wait 10f
+
+# The avatar claims the hero monument.
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+wait 1s
+click cell 131 124
+wait 10f
+capture hero_monument_panel
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+expect heroes.summoned.0 != 0
+# The hero monument's Summoning state: the claim banners plus the materialize effect.
+expect rts.monument_banners >= 2
+expect rts.monument_clip == Summoning
+capture summoning
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+pan_to cell 131 124
+capture hero_out
+
+
+# --- Item 1: the hero's tooltip and detail view carry its record's name.
+let h = nearest runehero
+pan_to figure $h
+move figure $h
+wait 20f
+move figure $h
+wait 20f
+capture hero_tooltip
+print ui.world_tip
+expect ui.world_tip != null
+click figure $h
+wait 10f
+capture hero_selected
+
+# --- Item 3: the quick bar's hero column. The bar shows the avatar's list while the avatar is
+# selected, and the summoned hero's memory in its own column.
+setup select_hero
+wait 10f
+print heroes.quick
+capture quick_bar_hero_column
+setup mana_for figure $h 50
+click hud quickhero1_0
+wait 10f
+print armed_spell
+print armed_caster
+# SPELL-01-29 (r62 a5227bed): the column's spell (item 3207, spell 1584) is a self spell - the
+# click casts it on the hero at once and the cast tool never arms, so armed_caster stays null
+# and Escape would open the game menu (no disarm step here).
+expect armed_caster == null
+# The cast runs the creature's 10 s cast time; the mana leaves the hero's pool at its end
+# (the casters probe: caster 1 is the summoned hero).
+speed 20
+wait_until casters.1.mana < 50 within 300s
+speed 4
+capture quick_hero_armed
+expect armed_caster == null
+
+# --- Item 2: the inventory shows and dresses the selected character.
+click figure $h
+wait 10f
+setup give 625 1
+click hud Inventory
+wait 10f
+click charwin page equipment
+wait 10f
+expect ui.inventory_subject == @heroes.summoned.0
+capture inventory_hero_before
+# The two-click pick-up (UI-01-102, r63 3363de0f; the given item takes its page's lowest free slot, 0, UI-01-182): the first left click attaches the item to
+# the mouse, the second drops it on the doll.
+click charwin bag 0
+wait 10f
+click charwin doll 0
+wait 10f
+capture inventory_hero_dressed
+print heroes.characters
+# The hero wears it and its stored set (DB 0x7DA) is the figure's; the avatar's set is untouched.
+expect heroes.characters.1.worn.0 == 625
+expect heroes.characters.1.stored.0 == 625
+expect heroes.characters.0.worn.0 == 0
+
+# Taking it off again: a click on the worn slot picks it up, the drop into the bag puts it back.
+click charwin doll 0
+wait 10f
+click charwin bag 0
+wait 10f
+capture inventory_hero_undressed
+expect heroes.characters.1.worn.0 == 0
+expect heroes.characters.1.stored.0 == 0
+click hud Inventory
+wait 10f
+
+# --- UI-01-79: the HUD's hero quick-select button (place 0), a click selects the hero, a second
+# click centres on it; the inventory's character buttons switch the window's character.
+setup select_hero
+wait 10f
+capture hud_hero_button
+move heroslot 0
+wait 20f
+move heroslot 0
+wait 20f
+capture hud_hero_button_tooltip
+expect ui.world_tip == null
+click heroslot 0
+wait 10f
+expect selected == @heroes.summoned.0
+capture hud_hero_selected
+click hud Inventory
+wait 10f
+click charwin page equipment
+wait 10f
+expect ui.inventory_subject == @heroes.summoned.0
+capture inventory_character_buttons
+click charwin char 0
+wait 10f
+expect ui.inventory_subject == @hero.slot
+capture inventory_avatar_again
+click charwin char 1
+wait 10f
+expect ui.inventory_subject == @heroes.summoned.0
+click hud Inventory
+wait 10f

@@ -1,0 +1,35 @@
+# light_night: the light review's moonlit view (RENDER-02). The monument's valley at 22:00: the
+# moon carries the direct light (the shadow map follows it), the Bindstone's light is the scene's
+# point light, and the sky disc and stars fill the top. It runs twice (old and new lighting); the
+# Modern night keeps a fuller moon (RENDER-02's measured numbers).
+# borderless fullscreen at the monitor's resolution (the review rule; the owner judges live)
+set retired an early night still; light_r36_night holds the night states with the later light
+set covers render
+set windowmode borderless
+set autostart on
+set hour 22
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+pan_to cell 69 267
+wheel 4
+wait 20s
+capture night_monument
+# The sky above the meadow: the camera stands above the monument's valley and looks along +x,
+# where the moon (35.6 degrees at 22:00) stands, so the disc and the stars are clear of the
+# monument's ring (the framing of night_lights, shade-r27).
+view 60,60,300,260,203,300
+wait 20s
+capture night_sky
+# The town's south gates and the obelisk (cells 390..392, 225..254: world 546, 315..356, the
+# ground there 61.8 over the datum): the map's own night lights. The gates' torch effects draw
+# their flames and shipped no light atom, so the standing flames' pool carries the plaza now
+# (round 33), and the moonlit walls around them hold their shape. 20 s dwell.
+view 524,76,316,549,63,340
+wait 20s
+capture night_gate

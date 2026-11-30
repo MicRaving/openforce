@@ -1,0 +1,79 @@
+# rally_r70_droppoint (r70 rally-r70; owner-requested, beyond the original, docs/PARITY.md): the
+# delivery cell of a building's workers is lit while the building is placed and when it is
+# selected (idea from the DropPoint mod). Display only; `Game.DropPoint`, default ON. The probe's
+# `settings_game.drop_cells` lists the lit cells (x, y, colour). The woodcutter's hut (kind 4) has
+# no sawmill in reach here, so one cell (yellow) is lit; with the switch off nothing is lit.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+setup stock wood 200
+setup stock stone 200
+click figure $w
+expect settings_game.drop_point == true
+expect settings_game.drop_cells.len == 0
+
+# Choosing the plan lights the delivery cell of the building under the pointer.
+click rts Place(4)
+expect rts.placing == 4
+move site 4
+wait 10f
+expect settings_game.drop_cells.len == 1
+expect settings_game.drop_cells.0.2 == "Neutral"
+capture placing_dropcell
+
+# A placed, complete hut is lit while it is selected.
+click site 4
+wait 1s
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 1
+speed 20
+wait_until rts.complete.4 >= 1 within 400s
+speed 6
+pan_to building 4
+wait 10f
+expect settings_game.drop_cells.len == 0
+click building 4
+wait 10f
+expect rts.building != null
+expect settings_game.drop_cells.len == 1
+capture selected_dropcell
+
+# Switched off in the options dialog, nothing is lit.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 10
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Game.DropPoint == 0
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.drop_point == false
+expect settings_game.drop_cells.len == 0
+capture switched_off

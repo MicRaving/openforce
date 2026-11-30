@@ -1,0 +1,21 @@
+# uifix11_chord (lane uifix11-final, FEATURE-007): Ctrl+Shift+L writes SHORTCUTS.TXT (the original's
+# debug chord 0x0058EFC0 -> 0x00595580) next to the run's settings file. Review run, no captures
+# to compare; look at the file.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+keydown ctrl
+keydown shift
+key l
+keyup shift
+keyup ctrl
+wait 1s
+capture after_chord

@@ -1,0 +1,65 @@
+# figanim_r44_stills: the figure lane's stills (a review capture, not a golden). Six figure kinds
+# (a human soldier, a human mage, a dwarf, an elf, an orc, a troll) stand, walk and fight on the
+# open road, with the cloth off and on: the legs must draw in every state (r44 item 1).
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup vip
+weather clear
+setup hero_at 301 197
+key space
+wait 2s
+wheel 1
+wait 500ms
+
+# Six figures of the player's side in a row.
+setup spawn 475 297 201 1
+setup spawn 483 299 201 1
+setup spawn 396 301 201 1
+setup spawn 454 303 201 1
+setup spawn 362 305 201 1
+setup spawn 440 307 201 1
+wait 3s
+
+cloth off
+wait 2s
+capture stand_cloth_off
+cloth on
+wait 3s
+capture stand_cloth_on
+
+# Walking: all six to a cell to the north.
+setup select_own
+rclick cell 302 190
+wait 2s
+capture walk_cloth_on_a
+wait 1s
+capture walk_cloth_on_b
+cloth off
+wait 500ms
+capture walk_cloth_off
+wait 6s
+
+# Fighting: goblins from the north.
+cloth on
+setup spawn 161 296 184 0
+setup spawn 161 298 184 0
+setup spawn 161 300 184 0
+setup spawn 161 304 184 0
+setup spawn 161 306 184 0
+setup spawn 161 308 184 0
+wait 3s
+capture fight_cloth_on_a
+wait 1s
+capture fight_cloth_on_b
+cloth off
+wait 500ms
+capture fight_cloth_off

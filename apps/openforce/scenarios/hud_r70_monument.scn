@@ -1,0 +1,98 @@
+# hud_r70_monument: a claimed hero monument's places with the owner's heroes (UI-01-120). The
+# board and gear are those of the owner's original Sharrowdale save (DB.sav chunk 0x07E3 slot 1,
+# EquipChar 0x07DA): Warrior Ishtar (rune 764) in Hemet of the Guard + Amra's Chestplate, Mage
+# Shindar (752) in the horned Obsidian Mask of the Mages + Iridian Chestplate, Priest Adhira (759)
+# in Monk Cap + Everwhite Silk Robe.
+# Each place is a `<Ctrl>btnMonument%u` button (0x00A4AEE0) wearing the row's
+# `ui_btn_bottom_buttons_*` face over its picture. A hero's face is the quick-select portrait
+# (0x007DF350): a 128-texel atlas cell (0x007DEED0, level 9 / 4) drawn filtered, its window fixed
+# at 1.69 +- 0.3 (1.495 for a woman, the record's sex byte) - headgear above it is cut, as the
+# original cuts Ishtar's plume. A place whose hero is out takes the disabled face, no veil
+# (0x0091D5F0 state 5): the r69 veil turned the summoned, dark-masked Shindar almost black.
+# Base (ca210946): `rts.commands.0.portrait` reads 42 (the r69 render size; now 128).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 700
+
+wait_until phase == InGame within 400s
+setup select_hero
+wait 2s
+# Three hero places open with the avatar's level (the board's open places).
+setup hero_level 30
+wait 1s
+setup rune 764
+setup rune 752
+setup rune 759
+key space
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+click right charwin bag 1
+wait 10f
+click right charwin bag 2
+wait 10f
+expect heroes.board.0 == 825
+expect heroes.board.1 == 813
+expect heroes.board.2 == 820
+# The owner's gear, worn by the waiting heroes through their character buttons.
+setup give 614
+setup give 3507
+setup give 622
+setup give 570
+setup give 618
+setup give 3352
+wait 5f
+click charwin page equipment
+wait 10f
+click charwin char 1
+wait 10f
+click right charwin bag 7
+wait 10f
+click right charwin bag 8
+wait 10f
+click charwin char 2
+wait 10f
+click right charwin bag 9
+wait 10f
+click right charwin bag 10
+wait 10f
+click charwin char 3
+wait 10f
+click right charwin bag 11
+wait 10f
+click right charwin bag 12
+wait 10f
+capture dressed
+click hud Inventory
+wait 10f
+
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+click cell 131 124
+wait 30f
+expect rts.commands.0.enabled == true
+expect rts.commands.1.enabled == true
+expect rts.commands.3.action == "OpenRuneboard"
+expect rts.commands.0.portrait == 128
+capture places_waiting
+
+click rts SummonHero(1)
+wait 5f
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+pan_to cell 131 124
+click cell 131 124
+wait 30f
+expect rts.commands.1.enabled == false
+capture place_out

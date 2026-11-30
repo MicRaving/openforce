@@ -1,0 +1,29 @@
+# weather25_plants: the plant density at the settings file's AdornMode 0 (decorative objects
+# off, 0x00875330). The same camera and clock as weather25_probe's hill_clear, which plays at
+# the default AdornMode 3 (the shipped config.lua): the pair shows the two settings (RND-10).
+set covers render
+set windowmode windowed
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 6
+set timeout 900
+set config apps/openforce/scenarios/fixtures/weather25/adorn0.cfg.txt
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+# The fixture's AdornMode 0 is in effect: the ground foliage is off (RND-10).
+expect settings_game.adorn_mode == 0
+
+view 460.6,44.0,362.0,461.0,27.0,306.0
+clock 30
+wait 20s
+capture plants_off

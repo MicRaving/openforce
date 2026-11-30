@@ -1,0 +1,23 @@
+# apps/editor/scenarios/spells_view.scn - open a project and show the Spells view.
+#
+# The first thing a modder does with an effect: find the spell line whose cue to change. This
+# proves the project is written, the Spells rail view opens, and the shipped spell lines load from
+# the game folder (the list, the level rows and the inspector draw from them).
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only spells_view --profile dev
+# Reference: golden/spells_view/ (PENDING until somebody looks at the capture).
+
+set window 1280 800
+set timeout 180s
+
+newproject:Editorproof Spells,@work/project,blank
+tab:Spells
+wait 5s
+capture spells_view
+
+expect tab == Spells
+expect project.open == yes
+expect project.dirty == no
+expect project.saved == yes
+expect spells.loaded == yes
+probe status

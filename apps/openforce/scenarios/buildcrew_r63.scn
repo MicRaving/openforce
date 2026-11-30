@@ -1,0 +1,79 @@
+set covers rts
+# buildcrew_r63 (lane build-r64, owner row "Global build menu", 11-14): the menu's placement takes
+# every **idle** worker, not one. The crew was capped at the building's 2029 `MaxWorkers` through
+# `builder_count`'s `max_workers.max(1)` (apps/openforce/src/play/rtsplay.rs); that column is the
+# **permanent** crew of a *finished* building and is 0 for 136 of the 207 kinds - the crossbow
+# tower (13) and every headquarters among them - so the belt capped a menu placement at exactly
+# one worker for most buildings: the owner's "still one per building". The original caps nothing
+# for an unfinished site (RTS-01-37: 0x006FBE11 sends job 17 to every worker of the player's
+# selection), so the crew is **every idle worker**.
+#
+# The owner's exact case: a kind whose `MaxWorkers` is 0. Four workers are produced at the claimed
+# monument and parked a few cells east, so they are idle and their cells stay out of the tower's
+# footprint (the site search needs a free plot near the monument). The hero is the selection (the
+# global menu needs none), so the crew can only be the idle workers. The tower placed from the
+# menu must take all four; the capped build read **1**.
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+setup stock wood 5000
+setup stock stone 5000
+setup stock food 5000
+setup stock iron 5000
+
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 2 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 3 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 4 within 300s
+capture four_workers
+
+# Park the four idle workers a few cells east, so the tower's plot near the monument is free.
+setup select_own
+pan_to cell 208 297
+rclick cell 208 297
+wait 10s
+setup select_hero
+
+# The owner's clicks: the global build menu, the crossbow tower's plan (kind 13, 2029
+# `MaxWorkers` 0), a left click on the ground. The base (before this lane) read rts.crews.13 == 1
+# here: `max_workers.max(1)` allowed exactly one builder.
+click hud BuildMenu
+wait 1s
+click buildmenu 13
+wait 10f
+click site 13
+wait 1s
+print rts.buildings
+print rts.crews
+print rts.placing
+expect rts.placing == null
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.13 >= 1
+expect rts.crews.13 == 4
+capture tower_all_idle
+
+# The crew raises it (RTS-01-11); the continuous top-up (a worker that goes idle later joins the
+# unfinished site) is pinned headlessly in `build_crew::a_worker_that_idles_later_joins_the_site`.
+speed 20
+wait_until rts.complete.13 >= 1 within 600s
+speed 6
+capture tower_done

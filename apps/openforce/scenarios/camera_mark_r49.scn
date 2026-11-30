@@ -1,0 +1,31 @@
+# camera_mark_r49: the minimap's camera view mark (the north-facing trapezoid pair, UI-01-47) in the
+# window at the owner's screenshot size (2000 x 1106, like Screenshots/start_original.png), with the
+# whole map revealed so the mark reads on lit terrain. Three states: looking north, turned by the
+# rotate key, and turned further. The mark is at its minimum size on Greyfell.
+set covers ui
+set retired evidence only: a one-off look at the camera mark, no golden
+set window 2000 1106
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup reveal all
+key space
+wait 1s
+move px 1000 600
+wait 1s
+capture mark_north
+hold q 1s
+wait 500ms
+print camera
+capture mark_turned
+hold q 2s
+wait 500ms
+print camera
+capture mark_turned_more
+

@@ -1,0 +1,140 @@
+# fx25_review: the round-25 render review (RND-01, RND-02, RND-04, DOC-11) - live, borderless,
+# real time, one state at a time, each held 25 s or more so the motion is judgeable:
+#
+#   1. a sword trail - the hero wields a flaming sword (item 3772, its effect `WeaponFireSword`
+#      carries a `GlobalTrail`) and fights: the flame streams behind the blade instead of
+#      sticking to it (EFFECT-01-21, RND-01);
+#   2. a shock wave in grass and rain - Shockwave (spell 1280, line 126, `AreaStrike::Shock`)
+#      with its `Params[4]`-cell blast pushing the plants and the rain outward (RENDER-04 §4,
+#      RND-02; `render.gushes` counts the blasts);
+#   3. a monument's banners in the wind - the Greyfell monument claimed and watched up close in a
+#      gale: the two banners answer the same wind as the trees (RENDER-04, RND-04);
+#   4. a burning building sinking - a hut damaged past a quarter burns, then falls by its own
+#      building window's button: the flame keeps burning and drops with the sinking body
+#      (DOC-11);
+#   5. a lake - the largest lake of Greyfell from the south shore, the ripples travelling the
+#      engine's way (RENDER-08-CLASSIC rule 9: `0.15 * cos(phi - t)`).
+#
+# Run it with the built copy:
+#   target\review\openforce-fx25.exe run --scenario fx25_review --realtime --no-audio
+set covers render
+set window 1280 720
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1200s
+# The shock wave's spell (Shockwave: spell 1280, line 126) in the bar's first slot.
+set hero_spells 1280
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+speed 1
+setup reveal all
+setup select_hero
+setup peace
+setup vip
+setup mana 4000
+wait 3s
+
+# ---------------------------------------------------------------- 1. the sword trail (RND-01)
+# The flaming sword (item 3772: `AttachEffect(3772, "WeaponFireSword", {0,0,0.2})`,
+# `object_equipment_init.lua`) in the right hand; four goblins to swing at. The camera close,
+# from above the hero's shoulder.
+setup equip 1 3772
+setup hero_at 178 300
+setup spawn 783 178 297 0 4
+wait 2s
+key space
+wait 1s
+wheel 1
+wait 1s
+pan_to cell 178 298
+wait 2s
+rclick nearest hostile
+wait 30s
+capture sword_trail
+
+# ---------------------------------------------------------------- 2. the shock wave (RND-02)
+# Rain over the same patch of grass, then Shockwave cast at the goblins' cell: the blast's
+# radius is the spell's own `Params[4]` = 10 cells, so the plants and the rain around the
+# caster are pushed outward over the wind's gush linger.
+weather rain
+setup spawn 783 181 301 0 3
+setup hero_at 178 300
+setup stop
+wait 6s
+key space
+wait 1s
+wheel 1
+wait 1s
+pan_to cell 180 300
+wait 2s
+capture shock_before
+# The first bar cell casts Shockwave at the cell (the cast's 1.28 s wind-up, then the strike).
+click hud Command(0)
+click cell 181 301
+wait 3s
+# The gush the blast pushed (`wind::gush_count`; it lingers 2.2 s after the renderer stamps its
+# birth) - logged for the run's record; the live check is the plants' and the rain's reaction.
+print render.gushes
+capture shock_blasts
+# A second cast, once the recast has run out, for the live look.
+wait 4s
+setup stop
+click hud Command(0)
+click cell 182 302
+wait 20s
+
+# ---------------------------------------------------------------- 3. the banners in the wind (RND-04)
+# The Greyfell monument, claimed the player's way (stand beside it, right click), watched up
+# close in a gale: its two banners answer the wind like the trees.
+weather clear
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+wind 90 25 0.6
+wait 2s
+pan_to monument
+wait 2s
+wheel 1
+wait 1s
+capture banners_calm
+wait 25s
+capture banners_gale
+
+# ---------------------------------------------------------------- 4. the burning house (DOC-11)
+# A hut of the player's at the monument: damaged past a quarter (it burns), then destroyed with
+# the building window's own button - the flame burns on at full power while the body sinks over
+# the 60-tick window.
+setup building 4 194 300 complete
+wait 2s
+setup building_damage 4 30
+wait 3s
+capture house_burning
+expect render.effects.named contains BuildingFire
+setup select_building 4
+wait 10f
+click rts DestroyBuilding
+wait 2s
+capture house_confirm
+click rts Confirm(OK)
+wait 1s
+capture house_falling
+# The flame still burns while the body sinks (DOC-11).
+expect render.effects.named contains BuildingFire
+wait 3s
+capture house_sinking
+wait 20s
+
+# ---------------------------------------------------------------- 5. the lake
+# The largest lake of Greyfell from its south shore (the water_reflection camera).
+view 460.6,44.0,362.0,461.0,27.0,306.0
+wait 2s
+capture lake
+wait 25s
+capture lake_ripples

@@ -1,0 +1,101 @@
+# options_r46: the options dialog after round 46, in the window: the new page order (Interface,
+# Graphics, Game, Sound, Net, Controls, Enhancements), the seven tabs, the Interface page's
+# health-bars row (ours) and its four levels, the Graphics page without the filtering row, and an
+# open drop-down drawn as a plain semi-transparent black list (no frame art). Every page is
+# captured; the health-bars level is changed through the real dialog and the file keeps it.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+# The scenario's own settings file starts empty: the default level is today's rule (when hurt).
+expect settings_game.health_bars_level == "when_hurt"
+expect hero.exists == true
+
+# The game menu, then the settings page.
+key escape
+wait 5f
+expect options.open == true
+expect options.page == 0
+click options menu 0
+wait 3f
+expect options.page == 1
+
+# Interface (ours): the health bars first.
+click options mode 2
+wait 3f
+expect options.mode == 2
+expect options.value.Graphic.HealthBars == 1
+capture options_interface
+
+# The health bars' list: a plain black list, no frame art. The pointer goes to the row first and
+# rests there a frame, so the list's entries are laid out under it (the list is drawn from the
+# pointer's hover, and a press in the same frame the list opens finds no entry yet). Then the
+# pointer leaves the list, so the capture shows the list itself and not a lit entry.
+move options row 4
+wait 3f
+click options row 4
+wait 3f
+expect options.open_row == 4
+move px 980 700
+wait 3f
+capture options_health_list
+click options entry 0
+wait 3f
+expect options.value.Graphic.HealthBars == 0
+capture options_health_always
+
+# Graphics: the engine's Video rows without the filtering row, then the picture rows.
+click options mode 1
+wait 3f
+expect options.mode == 1
+capture options_graphics
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+move px 980 700
+wait 3f
+capture options_graphics_list
+key escape
+wait 3f
+expect options.open_row == null
+
+# General, Game, Controls, Mods (r70: the tabs are General, Graphics, Game, Controls, Mods).
+click options mode 0
+expect options.mode == 0
+capture options_general
+click options mode 2
+expect options.mode == 2
+capture options_game
+# The staggered group-order planning (ours, PERF-01-STAGGER-18, owner 11-24): the Game page's
+# last row, off by default - off is the original's rule (every figure plans in its order's
+# tick). The click turns it on and off again; the row keeps its place when the page is drawn.
+expect options.value.Game.OrderStagger == 0
+click options row 9
+wait 3f
+expect options.value.Game.OrderStagger == 1
+click options row 9
+wait 3f
+expect options.value.Game.OrderStagger == 0
+click options mode 3
+expect options.mode == 3
+capture options_controls
+click options mode 4
+expect options.mode == 4
+capture options_mods
+
+# Accept: the file keeps the level.
+click options accept
+wait 5f
+expect options.open == false
+expect settings_file.Graphic.HealthBars == 0
+expect settings_file.Game.OrderStagger == 0
+expect settings_game.order_stagger == false
+expect settings_game.health_bars_level == "always"

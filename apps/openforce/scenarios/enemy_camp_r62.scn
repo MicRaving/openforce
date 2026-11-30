@@ -1,0 +1,34 @@
+set covers sim
+# enemy_camp_r62 (game-r62, WP-r62 owner row "Enemy AI aggression"): the nearest hostile monster
+# camp fights back - the hero stands beside the camp with one point of life taken off every blow
+# answer, the monsters reach their attack jobs (40 melee / 74 shot / 39 hunt) and a caster among
+# them resolves a spell (job 43 or 7 in the camp's figures, the spells log grows). The hero is
+# pinned with full life so the fight lasts long enough to see both.
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 150 250
+key space
+setup reveal all
+let m = nearest monster
+print figure.$m
+setup hero_beside figure $m
+key space
+wait 2s
+capture camp_before
+
+speed 12
+# The camp wakes: within two minutes someone of the camp is fighting (job 40, 74 or 39).
+wait 60s
+print figure.$m
+capture camp_fight
+
+speed 6

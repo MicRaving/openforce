@@ -1,0 +1,27 @@
+# menu_clicks (perf2-r39): presses and releases on the main menu's buttons, for the partial
+# repaint's self-check (`OPENFORCE_MENU_VERIFY=1`) and the click latency (`OPENFORCE_PROFILE=1`).
+set window 1920 1080
+set timeout 240
+
+wait_until phase == MainMenu within 90s
+move button FreeGame
+wait 5f
+down left
+wait 5f
+move button Multiplayer
+wait 5f
+up left
+wait 5f
+click button Multiplayer
+wait 10f
+click button StartCampaign
+wait_until phase == CharCreate within 15s
+wait 10f
+click button Back
+wait_until phase == MainMenu within 15s
+wait 10f
+click button StartCampaign
+wait_until phase == CharCreate within 15s
+wait 10f
+click button HeadNext
+wait 10f

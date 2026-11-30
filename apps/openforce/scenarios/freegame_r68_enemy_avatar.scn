@@ -1,0 +1,49 @@
+# freegame_r68_enemy_avatar (freegame-r68 item 1): a free game's computer avatar is drawn as the
+# hero it plays, not with the human's look. The human here is female; the computer seat (owner 2)
+# plays pdm_01 (Nordmann: male, head 8, the whole-body "FakeChest MPAvatar" kit). Before r68
+# every avatar was dressed with the human's creation look, so the seat's avatar stood on the
+# female rig in its male kit - the owner's Screenshots\enemy_avatar.png: arms out in the bind
+# pose, the axe at arm's length. Now the renderer dresses an avatar from its own figure record
+# (head word +180 and the creation flag 0x800, FIG-STAT-T4).
+#
+# Proof: `figure.63.animset` - the computer avatar (slot 63 on Coop_02_light; owner and kind
+# checked first) plays the male hero library. On the base it reads "figure_hero_female".
+# The lobby has no named targets yet (the scenario harness is not this lane's), so its clicks
+# are freegame_setup's (Coop_02_light, Accept, Start at 1280x720).
+set covers ui,rts
+set window 1280 720
+set scripts off
+set timeout 900
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+click button Female
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 275
+wait 1s
+click canvas 925 699
+wait 1s
+# A coop map's seats are closed by default (owner decision 2026-11-20): open seat 1 as the
+# computer player whose avatar this scenario looks at.
+click canvas 860 225
+wait 1s
+click canvas 860 254
+wait 1s
+expect lobby.slots.1 == Computer
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect computer.0.owner == 2
+speed 1
+setup vip
+wait 2s
+expect figure.63.owner == 2
+expect figure.63.kind == 10
+expect figure.63.animset == "figure_hero_male"

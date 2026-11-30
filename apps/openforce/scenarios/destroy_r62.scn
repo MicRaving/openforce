@@ -1,0 +1,66 @@
+# destroy_r62 (world-r62): the owner's `desctruction_smudge` - the fall's effect is one smear
+# today (the data's Destroy: 40 smoke particles flung along +x, object_effect_tests.lua
+# "Building Build/Destroy"). Captures the fall of one tower every 0.5 s plus the ground after,
+# so the effect and the ground decal's fate are visible frame by frame.
+set covers rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup select_hero
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+# ---- the squad and the tower ----
+setup spawn 750 205 282 1 12
+setup select_own
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 3 200 288 complete for 2
+wait 10f
+setup building 32 191 279 complete for 2
+wait 10f
+wait 4s
+setup select_own
+setup building_damage 32 99
+setup select_own
+pan_to building 32
+setup order_attack 1 building 32
+speed 1
+wait_until rts.fallen_count >= 1 within 300s
+view 267,60,404,267,23.5,391
+capture fall_00
+wait 0.5s
+capture fall_01
+wait 0.5s
+capture fall_02
+wait 0.5s
+capture fall_03
+wait 0.5s
+capture fall_04
+wait 0.5s
+capture fall_05
+wait 0.5s
+capture fall_06
+wait 0.5s
+capture fall_07
+wait 0.5s
+capture fall_08
+wait 2s
+capture fall_rest
+wait 6s
+capture fall_late
+speed 6
+print rts

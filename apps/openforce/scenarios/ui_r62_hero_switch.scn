@@ -1,0 +1,58 @@
+# ui_r62_hero_switch: the inventory's character buttons switch whose equipment the window
+# shows (the owner's round-62 row "other heroes cannot be selected to equip them", UI-01-79).
+# The hero_summon flow puts a rune on the board and summons its hero; the inventory's
+# character button 1 then selects that hero and the equipment page follows the selection.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+# The rune onto the board (the hero_summon flow).
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+# The avatar claims the hero monument and summons the hero.
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+wait 1s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+# The inventory on the equipment page: the avatar is the subject while it is the selection
+# (the selection may be empty after the walk; the window falls back to the avatar).
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page equipment
+wait 1s
+print ui.inventory_subject
+print selection.0
+# The summoned hero's character button: select it, the window follows the selection.
+click charwin char 1
+wait 1s
+expect selection.len == 1
+print ui.inventory_subject
+expect ui.inventory_subject == @selection.0
+capture hero_equipment_shown

@@ -1,0 +1,334 @@
+OpenForce - third-party notices
+================================
+
+OpenForce itself is free software under the GNU General Public License v3.0 or later (LICENSE).
+This file lists the third-party material a release ships with, and the licences of the Rust crates
+OpenForce is built from. No SpellForce game data is distributed with OpenForce: the game reads the
+player's own installation.
+
+
+SpellForce Script Framework (SFSF)
+----------------------------------
+
+OpenForce adapts rules - and, in a few files, code - from SFSF (SpellForce Script Framework), which
+is licensed GPL-3.0. Every file that adapts SFSF code carries a header naming the SFSF file and
+what was taken from it (AGENTS.md, rule "Licence"); reading a format or a struct layout is not
+adapting code. The files that adapt SFSF code today are the spell handlers in
+`crates/sf-game/src/spells/` (damage, kinds, magic, illusion, families, mod), four files that follow
+SFSF's hook and API structure (`crates/sf-game/src/script_events.rs`, `crates/sf-scriptapi/src/sfsf/mod.rs`,
+`apps/sfkit/src/sfsf_port.rs`, `crates/sf-mod/src/campaign.rs`; `docs/ATTRIBUTION.md`) and the fourteen Lua
+twins of SFSF example mods in `crates/sf-scriptapi/tests/sfsf_*.rs`; `docs/spec/SFSF-COMPAT.md`
+section 8 says how every file that mentions SFSF is classed. SFSF itself is not shipped with OpenForce - it is part of the owner's reference tree
+- and, since SFSF is GPL-3.0 and OpenForce is GPL-3.0-or-later, the combined work stays under the
+GPL.
+
+
+Lucide editor icons
+--------------------
+
+The editor embeds `apps/editor/assets/fonts/openforce-icons.ttf`, a 66-glyph subset built from
+the official Lucide 1.77.0 font release: 51 Lucide icons and 15 original OpenForce SpellForce
+glyphs. The subset, source paths, release URL and SHA-256 are recorded in
+`apps/editor/assets/fonts/README.md`; the complete upstream licence is kept beside it as
+`LICENSE-Lucide.txt`.
+
+    Lucide, Copyright (c) 2026 Lucide Icons and Contributors
+    https://github.com/lucide-icons/lucide
+
+    ISC License
+
+    Permission to use, copy, modify, and/or distribute this software for any
+    purpose with or without fee is hereby granted, provided that the above
+    copyright notice and this permission notice appear in all copies.
+
+    THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+    WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+    MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+    ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+    WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+    ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+    OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+Some Lucide icons derive from Feather and carry the following notice:
+
+    The MIT License (MIT)
+
+    Copyright (c) 2013-present Cole Bemis
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+The fifteen original SpellForce glyphs are OpenForce project work under GPL-3.0-or-later.
+
+
+ICT-FaceKit (face template data)
+--------------------------------
+
+`ict-facekit.ofpak`, shipped beside `openforce-setup`, holds the files of the ICT-FaceKit
+"FaceXModel" template that the face fitter reads (`generic_neutral_mesh.obj`, the 100 identity
+and the 53 expression `.obj` files, `vertex_indices.json`), unchanged, with the project's
+LICENSE and CREDITS.md. The setup uses them to fit the modelled speaking heads of the
+characters; they are unpacked for that step only and removed afterwards. The heads the setup
+writes are derived from this template.
+
+    ICT-FaceKit Light, (c) 2020 USC Institute for Creative Technologies
+    https://github.com/ICT-VGL/ICT-FaceKit
+
+    MIT License
+
+    Copyright (c) 2020 USC Institute for Creative Technologies
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+The credits of the project (core contributors and internships) are in its CREDITS.md, packed in
+`ict-facekit.ofpak` with the licence.
+
+
+Real-ESRGAN (the texture upscaler)
+----------------------------------
+
+The Windows package carries `tools/realesrgan/` (`realesrgan-ncnn-vulkan.exe`, its two ncnn models
+`realesrgan-x4plus` and `realesrgan-x4plus-anime`, Microsoft's Visual C++ OpenMP runtime
+`vcomp140.dll` the executable links, and this licence as `LICENSE.txt`). `cargo xtask package` and
+the release workflow fetch it from the pinned release (the URL and its SHA-256 are in
+`xtask/src/package.rs`), unpack it and lay it out; the setup copies it into the player's game folder,
+where `assets.convert` runs it for the HD texture upscale (and falls back to its own CPU Lanczos
+filter when the tool is missing or no Vulkan device answers). The binary is never committed.
+
+    Real-ESRGAN, (c) 2021 Xintao Wang
+    https://github.com/xinntao/Real-ESRGAN (release v0.2.5.0)
+
+    The models are derived from the Real-ESRGAN and BasicSR projects
+    (https://github.com/XPixelGroup/BasicSR, Apache-2.0) and are run through ncnn
+    (https://github.com/Tencent/ncnn, BSD-3-Clause).
+
+    BSD 3-Clause License
+
+    Copyright (c) 2021, Xintao Wang
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice, this
+       list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright notice,
+       this list of conditions and the following disclaimer in the documentation
+       and/or other materials provided with the distribution.
+
+    3. Neither the name of the copyright holder nor the names of its
+       contributors may be used to endorse or promote products derived from
+       this software without specific prior written permission.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+    AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+    OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+`vcomp140.dll` is part of Microsoft's Visual C++ Redistributable, redistributed under its own
+licence (Microsoft Visual Studio 2015-2022 redistributable terms); it is shipped unmodified beside
+the executable that links it.
+
+
+The Rust crates
+---------------
+
+OpenForce is built from 487 third-party Rust crates. The list below is generated from
+`cargo metadata --format-version 1 --locked` on 2026-11-19 and groups the crates by the licence
+expression their manifest states (a crate's own file and copyright notice carry the full text; the
+exact versions are in `Cargo.lock`). It includes the crates that only development, test and
+tooling builds use. Crates listed under a choice of licences ("A OR B") are used under one of
+them.
+
+## (Apache-2.0 OR MIT) AND BSD-3-Clause
+   encoding_rs
+
+## (MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0
+   epaint_default_fonts
+
+## (MIT OR Apache-2.0) AND Unicode-3.0
+   unicode-ident, unicode-properties
+
+## 0BSD OR MIT OR Apache-2.0
+   adler2
+
+## Apache-2.0
+   ab_glyph, ab_glyph_rasterizer, clang-sys, codespan-reporting, cpal, gethostname, gl_generator,
+   glutin_wgl_sys, khronos_api, lzma-rust, oboe, oboe-sys, owned_ttf_parser, sevenz-rust, spirv,
+   unicode-general-category, winit
+
+## Apache-2.0 AND ISC
+   ring
+
+## Apache-2.0 AND MIT
+   dpi
+
+## Apache-2.0 OR GPL-2.0-only
+   self_cell
+
+## Apache-2.0 OR ISC OR MIT
+   rustls
+
+## Apache-2.0 OR MIT
+   atomic-waker, autocfg, bit-set, bit-vec, color, concurrent-queue, equivalent, fearless_simd,
+   glifo, idna_adapter, indexmap, kurbo, linebender_resource_handle, multiversion_no_op,
+   nohash-hasher, nt-time, peniko, pin-project, pin-project-internal, pin-project-lite, polling,
+   portable-atomic, portable-atomic-util, rustc-hash, simd_cesu8, utf_types, utf8_iter,
+   utf8parse, uuid, vello_common, vello_cpu, zeroize
+
+## Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
+   linux-raw-sys, rustix, wasi, wasip2, wit-bindgen
+
+## Apache-2.0/MIT
+   alsa, cesu8, cexpr, pollster, rustc-hash
+
+## BSD-2-Clause
+   arrayref, openh264, openh264-sys2, rav1d
+
+## BSD-2-Clause OR Apache-2.0 OR MIT
+   zerocopy, zerocopy-derive
+
+## BSD-2-Clause OR MIT OR Apache-2.0
+   mach2
+
+## BSD-3-Clause
+   bindgen, ogg, subtle, tiny-skia, tiny-skia-path, zstd, zstd-safe, zstd-sys
+
+## BSD-3-Clause OR Apache-2.0
+   moxcms, pxfm
+
+## BSD-3-Clause OR MIT OR Apache-2.0
+   num_enum, num_enum_derive
+
+## BSL-1.0
+   clipboard-win, error-code
+
+## CC0-1.0
+   to_method
+
+## CDLA-Permissive-2.0
+   webpki-roots
+
+## ISC
+   audiopus_sys, libloading, rustls-webpki, untrusted
+
+## MIT
+   alsa-sys, android-properties, block2, bytes, calloop, calloop-wayland-source, cfg_aliases,
+   combine, coreaudio-sys, crunchy, dispatch, dlib, extended, fax, generic-array, harfrust,
+   ispc_rt, libm, libredox, nom, objc-sys, objc2, objc2-app-kit, objc2-cloud-kit, objc2-contacts,
+   objc2-core-data, objc2-core-image, objc2-core-location, objc2-encode, objc2-foundation,
+   objc2-link-presentation, objc2-metal, objc2-quartz-core, objc2-symbols, objc2-ui-kit,
+   objc2-uniform-type-identifiers, objc2-user-notifications, orbclient, ordered-float, quick-xml,
+   raw-cpuid, redox_syscall, rfd, sctk-adwaita, simd-adler32, slab, smithay-client-toolkit,
+   smithay-clipboard, strict-num, strsim, strum, strum_macros, synstructure, tiff, tokio,
+   tracing, tracing-core, wayland-backend, wayland-client, wayland-csd-frame, wayland-cursor,
+   wayland-protocols, wayland-protocols-experimental, wayland-protocols-misc,
+   wayland-protocols-plasma, wayland-protocols-wlr, wayland-scanner, wayland-sys, winnow, x11-dl,
+   xcursor, xkbcommon-dl, xml-rs, zmij
+
+## MIT OR Apache-2.0
+   accesskit, ahash, allocator-api2, android_system_properties, android-activity, anstream,
+   anstyle, anstyle-parse, anstyle-query, anstyle-wincon, arboard, arrayvec,
+   as-raw-xcb-connection, ash, base64, bitflags, block-buffer, bumpalo, cc, cfg-if, chrono, clap,
+   clap_builder, clap_derive, clap_lex, cmake, colorchoice, core-foundation, core-foundation-sys,
+   core-graphics, core-graphics-types, cpufeatures, crc, crc-catalog, crc32fast, crossbeam-deque,
+   crossbeam-epoch, crossbeam-utils, crypto-common, dasp_sample, deranged, digest, displaydoc,
+   document-features, ecolor, egui, egui-wgpu, egui-winit, either, emath, epaint, errno, euclid,
+   fdeflate, find-msvc-tools, flate2, font-types, form_urlencoded, futures-core, futures-task,
+   futures-util, getrandom, glob, gpu-allocator, half, hashbrown, heck, hermit-abi, idna, image,
+   is_terminal_polyfill, itertools, itoa, jni, jni-macros, jni-sys, jni-sys-macros, jobserver,
+   js-sys, lazy_static, libc, litrs, lock_api, log, memmap2, naga, naga-types, nasm-rs, ndk,
+   ndk-context, ndk-sys, num_cpus, num-conv, num-derive, num-traits, once_cell,
+   once_cell_polyfill, parking_lot, parking_lot_core, paste, percent-encoding, pkg-config, png,
+   polycool, powerfmt, presser, proc-macro-crate, proc-macro2, profiling, quote, range-alloc,
+   raw-window-metal, rayon, rayon-core, read-fonts, regex, regex-automata, regex-syntax,
+   renderdoc-sys, rustc_version, rustls-pki-types, rustversion, scopeguard, semver, serde,
+   serde_core, serde_derive, serde_json, sha2, shlex, simdutf8, skrifa, smallvec, smol_str,
+   stable_deref_trait, static_assertions, syn, texture2ddecoder, thiserror, thiserror-impl, time,
+   time-core, time-macros, toml_datetime, toml_edit, toml_parser, ttf-parser, typenum,
+   unicode-segmentation, unicode-width, ureq, url, wasm-bindgen, wasm-bindgen-futures,
+   wasm-bindgen-macro, wasm-bindgen-macro-support, wasm-bindgen-shared, web-sys, web-time, weezl,
+   wgpu, wgpu-core, wgpu-core-deps-apple, wgpu-core-deps-emscripten,
+   wgpu-core-deps-windows-linux-android, wgpu-hal, wgpu-naga-bridge, wgpu-types, windows,
+   windows_aarch64_gnullvm, windows_aarch64_msvc, windows_i686_gnu, windows_i686_gnullvm,
+   windows_i686_msvc, windows_x86_64_gnu, windows_x86_64_gnullvm, windows_x86_64_msvc,
+   windows-collections, windows-core, windows-future, windows-implement, windows-interface,
+   windows-link, windows-numerics, windows-result, windows-strings, windows-sys, windows-targets,
+   windows-threading, x11rb, x11rb-protocol
+
+## MIT OR Apache-2.0 OR LGPL-2.1-or-later
+   r-efi
+
+## MIT OR Apache-2.0 OR Zlib
+   cursor-icon, glow, raw-window-handle, xkeysym, zune-core, zune-jpeg
+
+## MIT OR Zlib OR Apache-2.0
+   miniz_oxide
+
+## MIT/Apache-2.0
+   assert_matches, atomig, atomig-macro, bit-set, bit-vec, bitflags, core_detect, coreaudio-rs,
+   downcast-rs, filetime, filetime_creation, foreign-types, foreign-types-macros,
+   foreign-types-shared, guillotiere, intel_tex_2, jni, khronos-egl, minimal-lexical, opus,
+   plain, quick-error, scoped-tls, type-map, version_check
+
+## MPL-2.0
+   symphonia, symphonia-bundle-flac, symphonia-bundle-mp3, symphonia-codec-aac,
+   symphonia-codec-adpcm, symphonia-codec-pcm, symphonia-codec-vorbis, symphonia-core,
+   symphonia-format-ogg, symphonia-format-riff, symphonia-metadata, symphonia-utils-xiph
+
+## Unicode-3.0
+   icu_collections, icu_locale_core, icu_normalizer, icu_normalizer_data, icu_properties,
+   icu_properties_data, icu_provider, litemap, potential_utf, tinystr, writeable, yoke,
+   yoke-derive, zerofrom, zerofrom-derive, zerotrie, zerovec, zerovec-derive
+
+## Unlicense OR MIT
+   aho-corasick, byteorder, byteorder-lite, memchr, termcolor, winapi-util
+
+## Unlicense/MIT
+   same-file, walkdir
+
+## Zlib
+   foldhash, slotmap, zlib-rs
+
+## Zlib OR Apache-2.0 OR MIT
+   bytemuck, bytemuck_derive, dispatch2, objc2-app-kit, objc2-core-foundation,
+   objc2-core-graphics, objc2-io-surface, objc2-metal, objc2-quartz-core, objc2-ui-kit,
+   objc2-uniform-type-identifiers, safe_arch, wide

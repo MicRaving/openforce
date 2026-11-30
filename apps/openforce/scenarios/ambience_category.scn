@@ -1,0 +1,29 @@
+# ambience_category: the world-ambience placement (`SOUND-01-9`) on real campaign maps. The probe
+# `sound.ambience_category` is the `SndEnvSounds.lua` category the ground under most land cells
+# carries - the same chain the wind loop uses and the placement the env one-shots would use - and
+# `sound.ambience_rows` is how many `AttachSound` rows that category has ready. Greyfell (the
+# campaign start) and Liannon, in one take. Printed, not asserted: the point is the value, which
+# the run log records. `set map map PATH` starts the new map as its own run; the wait is on the
+# world, not on a cutscene (Liannon has none).
+set covers audio
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+print sound.ambience_category
+print sound.ambience_rows
+print sound.ambience_weights
+
+set map map map/campaign/001_liannon.map
+wait_until map.stem != 000_Greyfell within 240s
+wait 12s
+print sound.ambience_category
+print sound.ambience_rows
+print sound.ambience_weights

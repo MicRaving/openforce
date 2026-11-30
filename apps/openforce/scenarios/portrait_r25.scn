@@ -1,0 +1,119 @@
+# portrait_r25: the two round-25 UI items that show in the window.
+# 1. UIG-18: the detail portrait plays the figure's own drawn movie, so a fighting unit's
+#    portrait takes the combat pose (the engine's detail view runs the world figure's per-frame
+#    movie update, 0x007D8B00 -> 0x007DC050; UI-01-34b). The probe `ui.portrait` reads the clip
+#    the picture was last posed in.
+# 2. UIG-20: the quick bar's hotkeys reach every cell - the avatar column's ten rows (Alt +
+#    Numpad 1..0) and the five hero columns' three cells each (the modifier layer names the
+#    hero, the digit its row).
+# Base: the portrait stays in its idle clip while the hero swings, and rows 6..10 and the hero
+# columns have no key, so both waits/expects fail.
+set covers sim,ui,input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+# No roamer interrupts the checks; the hero's own attack orders still run.
+setup peace
+
+# --- UIG-20, the avatar column's tenth row. Ten memorised spells, Pain (14, hostile) last.
+setup memorise 19 1 19 1 19 1 19 1 19 14
+setup mana 4000
+wait 10f
+# Alt+Numpad 0 presses the quick bar's tenth cell: a hostile spell takes the cast tool.
+keydown alt
+key numpad0
+keyup alt
+wait 3f
+expect armed_spell == 14
+expect armed_caster == null
+capture hotkey_row10
+key escape
+expect armed_spell == null
+
+# --- UIG-20, the hero columns 2..6. Two party heroes: place 4 (HUD column 6, numpad row) and
+# place 0 (HUD column 2, digit row) - the farther one is remembered first so `nearest ally`
+# names each spawn once, the heal first, Pain second.
+setup hero_at 193 299
+setup spawn 1402 196 303 1 1
+let h5 = nearest ally
+setup party 4 figure $h5 14 19
+setup spawn 1402 190 300 1 1
+let h1 = nearest ally
+setup party 0 figure $h1 19 14
+setup select_hero
+wait 10f
+# Ctrl+Alt+2: hero 1's second cell (Pain) arms with that hero as the caster.
+keydown ctrl
+keydown alt
+key 2
+keyup alt
+keyup ctrl
+wait 3f
+expect armed_spell == 14
+print armed_caster
+expect armed_caster != null
+expect armed_caster != @hero.slot
+capture hotkey_hero1
+key escape
+expect armed_spell == null
+# Shift+Alt+Numpad 1: hero 5's first cell (Pain).
+keydown shift
+keydown alt
+key numpad1
+keyup alt
+keyup shift
+wait 3f
+expect armed_spell == 14
+print armed_caster
+expect armed_caster != null
+expect armed_caster != @hero.slot
+capture hotkey_hero5
+key escape
+expect armed_spell == null
+
+# --- UIG-18, the portrait in combat. A weak monster beside the hero; the hero attacks it.
+setup spawn 1202 200 300 0 1
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+speed 1
+wait 20f
+expect ui.portrait.clip != Attack
+expect ui.portrait.figure == @hero.slot
+capture portrait_idle
+print ui.portrait
+# The engine's portrait camera is a fixed window in model space (0x00A33120): the rows the
+# picture shows are the same whatever the figure draws, and the engine never re-centres on a
+# bone (UI-01-241). The idle's head sits in the picture's top fifth.
+expect ui.portrait.shown.0 == 1.323
+expect ui.portrait.shown.1 == 1.997
+expect ui.portrait.ink_share < 0.2
+rclick figure $m
+# The swing's own job (40, FIG-JOB-T4) is what the portrait draws while the hero fights.
+wait_until ui.portrait.clip == Attack within 30s
+capture portrait_attack
+print ui.portrait
+# The attack's crouch moves the figure DOWN inside the same frame - the head lands about a third
+# of the way down - and the camera does not follow it: a portrait that re-framed on the posed
+# head (or zoomed out to the whole body) would keep the ink's top in the top fifth.
+expect ui.portrait.shown.0 == 1.323
+expect ui.portrait.shown.1 == 1.997
+expect ui.portrait.ink_share > 0.2
+expect ui.portrait.ink_share < 0.6
+# End the fight and check the portrait comes back to the idle.
+setup one_hit figure $m
+wait_until figure.$m.dead == true within 90s
+wait_until ui.portrait.clip != Attack within 10s
+capture portrait_idle_after
+
+# The scripted checks are over: the window is yours (`handover`, docs/TESTING.md). The harness
+# ends the run here (OPENFORCE_HANDOVER=end).
+handover

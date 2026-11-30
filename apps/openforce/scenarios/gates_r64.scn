@@ -1,0 +1,31 @@
+# gates_r64: what the scene DRAWS on a gate's cell (the owner's "gates render in their open
+# state"). gates_r47_greyfell asserts the sim's kind; this one reads the scene's object nodes
+# (`drawn.X.Y`: every node of the cell with the kind it carries and whether it is shown) so the
+# draw is held to the sim: exactly one node shown, of the sim's kind, closed and then open.
+# Greyfell's Liannon gate (461,320): closed 2114, open 2014. (F7/F9 are left out: the scenario
+# harness' quicksave wrote no file in this run - see target/render3-r64/forensics.md.)
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+wait 2s
+setup reveal all
+setup hero_at 470 330
+view 600,90,390,645,55,448
+wait 3s
+
+# A fresh map: the closed gate is the one node drawn.
+expect object.461.320.kind == 2114
+expect drawn.461.320.visible == [2114]
+capture 01_fresh_closed
+
+# The script opens it: the closed node goes, the open one is the one shown.
+setup flag GreyfellLiannonGateOpen on
+wait 8s
+expect object.461.320.kind == 2014
+expect drawn.461.320.visible == [2014]
+capture 02_opened

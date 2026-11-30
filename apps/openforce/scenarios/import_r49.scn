@@ -1,0 +1,31 @@
+# import_r49 (ui-r49, J5): the Shadow of the Phoenix pre-game screen's Import Character button
+# opens the engine's own import panel (`<>m_pCntImportChar`, `CUiMenuPreLoad` Init 0x009FAE50) - a
+# list of the base campaign's saved avatars - instead of routing to the creation screen (the old
+# behaviour). The panel's own rectangles are the engine's; the app fills the list.
+set covers ui
+set window 1280 720
+set intro off
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+capture menu
+
+# The Shadow of the Phoenix's pre-game screen (campaign slot 2): its first button is Import
+# Character (UI-01-84).
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 20s
+wait 20f
+capture pregame_sotp
+
+# Import Character opens the import panel, not the creation screen.
+click button ImportCharacter
+wait 20f
+expect phase == PreGame
+wait_until pregame.import == true within 10s
+capture import_panel
+
+# Back closes the panel and leaves the pre-game screen up.
+click button Back
+wait 20f
+expect pregame.import == false
+capture import_closed

@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-pack"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+# The archive's per-entry compression: zstd at a fast level for the entries that compress,
+# stored verbatim for the ones that do not (a KTX2 is already zstd inside). The same binding
+# `sf-image` uses for the KTX2 supercompression, so the workspace carries one zstd.
+zstd = "0.14.3"
+# The ZIP reader (`src/zip.rs`): mod packs and the pinned tool download are deflated archives.
+flate2 = "1"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

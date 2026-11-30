@@ -1,0 +1,35 @@
+# perf_orders_o25: the windowed game's cost of a group order on Eloni (owner row O2-5, "unit
+# commands freeze the game for seconds"). 59 own figures are selected and sent with the real
+# right click to cells around the hero; the "slow frame" lines of the run's stderr (update >= 100
+# ms, with the phases named) are the measurement, not a golden image.
+set covers perf
+set window 1280 720
+set autostart on
+set map map/campaign/002_eloni.map
+set speed 1
+set timeout 900
+
+wait_until phase == InGame within 240s
+wait 3s
+setup peace
+setup reveal all
+setup hero_at 300 160
+wait 1s
+key space
+wait 2s
+setup spawn 1402 300 164 1 30
+setup spawn 1377 304 164 1 28
+wait 3s
+setup select_own
+wait 1s
+rclick cell 312 168
+wait 6s
+rclick cell 290 150
+wait 6s
+rclick cell 308 156
+wait 6s
+rclick cell 292 168
+wait 6s
+setup select_own
+rclick cell 300 172
+wait 6s

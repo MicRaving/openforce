@@ -1,0 +1,37 @@
+set covers sim,ui
+# scrollloot_r62 (game-r62, WP-r62 owner row "Spell scrolls as loot"): kill a lootable monster,
+# open its loot window, hover the first row (the tooltip names it) and take everything; the
+# inventory then holds the taken scroll and its tooltip names it. Evidence for the placeholder's
+# name/icon display and the take-time replacement (LOOT-01-11).
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+let m = nearest lootable
+setup hero_beside figure $m
+setup one_hit figure $m
+key space
+rclick figure $m
+wait_until figure.$m.dead == true within 90s
+wait_until figure.$m.has_loot == true within 10s
+rclick figure $m
+wait_until ui.loot == true within 30s
+capture loot_window
+move loot slot 0
+wait 1s
+capture loot_tooltip
+click loot all
+wait 1s
+key i
+wait 1s
+capture inventory
+print ui.loot_items

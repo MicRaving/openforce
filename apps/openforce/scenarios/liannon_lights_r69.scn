@@ -1,0 +1,44 @@
+# liannon_lights_r69 (liannonfx-r69 item 1, RENDER-02-18): Liannon's world lights at night - a human
+# headquarters' lanterns (`BuildingLightHuman`, 0.7/0.4/0.0, reach 3.1) and the orc camp's chests
+# (`LootTreasure`, 0.8/0.5/0.2). The owner's 11-17 regression: "torch lights (green, near ground)
+# are back" - r68 (9be435aa) left the `Radiosity` halo out of every world light, so each light read
+# as a bare yellow-green pool on the grass with nothing at its source. The halo draws again and
+# adds as the original's screen value (colour x alpha), the faint glow at the source the data
+# gives, not the linear-add disc the owner rejected on 11-16.
+# Expect: world_halos >= 4 (the probe is absent on the base 6fa4a697, which drew no halo for a world\n# light: the expect reads null and fails). The chests' halos: item1_camp_pair.png in the lane's target.
+set covers render
+set window 1920 1080
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 140,135
+set hour 23
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 180s
+wait 5s
+setup select_hero
+setup peace
+setup reveal all
+key space
+wait 1s
+setup building 2 146 140 complete
+wait 10f
+setup building 1 146 140 complete
+wait 10f
+setup building 32 152 136 complete
+wait 5s
+pan_to cell 148 139
+wait 3s
+clock 40
+wait 2f
+capture 01_lanterns
+wheel 3
+wait 3s
+clock 40
+wait 2f
+capture 02_lanterns_close
+print render.effects.lights
+print render.effects.world_halos
+expect render.effects.named contains "BuildingLightHuman"
+expect render.effects.world_halos >= 4

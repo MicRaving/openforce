@@ -1,0 +1,69 @@
+set covers ui
+# fonts19 (LANG-01): accented text in a running game, in French then Spanish (dialog, HUD).
+# Text language row entries: 0 German, 1 English, 2 French, 3 Spanish.
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 700
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 4
+wait 1s
+
+setup select_hero
+setup reveal all
+setup hero_at 68 154
+key space
+wait 2s
+
+# French, through the game menu's options page.
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 0
+wait 3f
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 2
+wait 3f
+expect options.value.Language.Text == 2
+click options accept
+wait 5f
+expect options.open == false
+capture 01_hud_french
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 15f
+capture 02_dialog_french
+key escape
+wait 1s
+expect ui.dialog == false
+
+# Spanish.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 0
+wait 3f
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 3
+wait 3f
+expect options.value.Language.Text == 3
+click options accept
+wait 5f
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 15f
+capture 03_dialog_spanish
+key escape
+wait 1s

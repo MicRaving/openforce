@@ -1,0 +1,51 @@
+# menu_equal_r61: every transition of the in-game dialog (confirm boxes, the settings page, the
+# save and load windows) leaves exactly the pixels a full repaint leaves (item 37, menu_broken.png).
+# `set hud_verify on` runs the HUD's and the dialog layer's self-checks: they compare each kept
+# picture with a fresh one and count the pixels that differ (probe hud.mismatches).
+set covers ui
+set hud_verify on
+set window 1920 1080
+set autostart on
+set timeout 900
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+wait 1s
+expect hud.verify == true
+key escape
+wait 5f
+expect options.open == true
+capture equal_menu
+click options menu 3
+wait 8f
+expect options.confirming == true
+capture equal_confirm_main
+click options cancel
+wait 8f
+expect options.confirming == false
+click options menu 4
+wait 8f
+expect options.confirming == true
+capture equal_confirm_leave
+click options cancel
+wait 8f
+click options menu 0
+wait 8f
+click options mode 1
+wait 8f
+click options mode 0
+wait 8f
+click options back
+wait 8f
+capture equal_back
+click options menu 1
+wait 20f
+capture equal_save
+key escape
+wait 10f
+capture equal_after_save
+key escape
+wait 10f
+expect hud.mismatches == 0

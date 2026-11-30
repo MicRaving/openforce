@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_rejoin_join2: the rejoiner of mp_rejoin (started by the host once the first joiner's process
+# ended; the same name). It walks the free-game screen's own controls to the running game, is
+# taken for its seat back (the host's Welcome names a start tick), receives the world, loads the
+# same bytes as everyone, controls owner 2 again and plays on to tick 480 with the host's hashes.
+set covers ui
+set retired a child scenario: the run of mp_rejoin starts it and it cannot play alone
+set window 1280 720
+set mp_controls on
+set mp_port 25423
+set timeout 900s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 30s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.rejoin == true within 60s
+print mp.notice
+wait_until mp.session.on == true within 300s
+expect mp.session.me == 2
+expect mp.session.epoch == 1
+expect mp.session.hero_owner == 2
+print mp.session.tick
+print mp.session.figures
+wait 3s
+rclick cell 176 440
+wait_until mp.session.tick >= 480 within 600000s
+print mp.session.tick
+print mp.session.hashed
+print mp.session.digest.480
+print mp.session.figures
+print mp.session.waited
+print mp.session.stale
+print mp.session.stats
+expect mp.session.desync == 0
+expect errors.total == 0
+capture mp_rejoin_join2
+# Linger so the host gets this peer's last hashes and acks.
+wait 3s

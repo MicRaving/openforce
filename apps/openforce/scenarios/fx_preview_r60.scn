@@ -1,0 +1,49 @@
+# fx_preview_r60: LIVE review of the building fire (fx-r60), borderless at the monitor's resolution.
+# A forge burns at 30 %, 60 % and 90 % damage, 20 s each (BuildingFire at the building's destroy
+# bones, power = the damage percent, flames rise on the world's vertical), then the same forge at
+# night, then a town hall burning. Motion cannot be judged from stills: watch the flames flicker.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup peace
+weather clear
+setup reveal all
+
+setup hero_at 190 280
+setup building 75 196 296 complete
+setup building 2 176 276 complete
+wait 2s
+key space
+hour 10
+wait 4s
+setup work 75
+wait 6s
+setup building_damage 75 30
+wait 20s
+setup building_damage 75 30
+wait 20s
+setup building_damage 75 30
+wait 20s
+hour 22
+wait 20s
+hour 10
+setup building_damage 2 60
+wait 20s
+hour off
+
+# Greyfell has no campfire or torch prop; its torches are the town gates' (GateTorch, cells 390..392 x 225..254; the view is light_night's): night, 20 s.
+hour 22
+wait 2s
+view 524,76,316,549,63,340
+wait 12s
+capture gate_night
+wait 8s
+hour off

@@ -1,0 +1,36 @@
+# chest_glow_r63c (world-r63c): a chest's LootTreasure shimmer is the corpses' rule
+# (LOOT-01-10): it glows while the chest holds something, all the time - not only while its
+# loot window is open, and not only once the window has copied the items. Greyfell's chest 0
+# (132,260): `chests.0.glow` reads the production predicate the render pass filters the
+# shimmer with (`looting::glowing_chests`), so an expect here fails without the rule.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 60s
+key escape
+wait_until cutscene == false within 120s
+setup follow on
+wait 2s
+setup reveal all
+wait 60s
+expect chests.len == 7
+# Unopened, window never opened: the glow is on (the first cut showed nothing here).
+expect chests.0.glow == true
+setup hero_at 132 263
+wait_until cutscene == false within 120s
+wait 2s
+pan_to cell 132 260
+wheel 4
+wait 1s
+expect chests.0.glow == true
+capture glowing_chest
+setup empty_chest 132 260
+wait 2s
+expect chests.0.open == true
+# Emptied: the glow is gone, like a corpse whose loot is taken.
+expect chests.0.glow == false
+capture emptied_chest

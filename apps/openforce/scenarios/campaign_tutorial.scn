@@ -1,0 +1,161 @@
+# campaign_tutorial: the prologue (PP-1c) — its start, its client states and the opening's chain.
+#
+# "Skip Prologue" unchecked starts `map/campaign/tutorial.map` as platform 78 (`script/P78`) with
+# the `figure_templates/ft_tutorial.des` hero: Tahira's sheet, worn items, `[Ability<n>]` slots and
+# `[Plans]` board (UI-01-41). The map's own intro cutscene plays; the chain that follows is
+# `n3358.lua`, a script on a map object (script id 3358, chunk 0x1D at (208,248)) — `script.states`
+# names it `_NPC_3358` and its state is the chain's step.
+#
+# The whole run is the player's own: the avatar is walked and clicked, never placed (no `setup
+# hero_at`). Every step asserts the script's own transition (`script.states._NPC_3358`), not a
+# forced world state.
+#
+# A step only fires on the client conditions of SCRIPT-02-05, and its first step's text starts
+# once the previous one held:
+#
+#   step 1  IsGlobalFlagTrue(TutorialIntroCutSceneIsOver)  the intro cutscene's own end
+#   step 2  CGdsIsNpcSelected(Avatar)          the map start selects the avatar (owner 11-06)
+#   step 3  (the map's own bindstone trigger)  a walk within ten cells of the soul stone
+#   step 4  CGdsIsMonumentSelected(183,443,1)  a click on the soul stone
+#   step 5  IsMonumentInUse(183,442,1)         the claim (the right click on it)
+#   step 6  (the map's third-person trigger)   a walk within ten cells of (205,419)
+#   step 7  Negated(CGdsIsIsoView)             the wheel into the follower view
+#   step 8  (the map's end trigger)            within ten cells of (270,423), walked in the follower view
+#   step 9  CGdsIsIsoView                      the wheel back to the isometric view
+#
+# Every step also needs a text on screen (`CGdsIsInfoTextActive`); the shell holds a script's
+# `SetInfoText` until a script clears or replaces it, as the engine does.
+#
+# **Open (this lane's residue):** the prologue's remaining sections (the goblin, the shield, the
+# equipment page, the ability points, Berserk, the minotaur, the fire elemental, the hero monument
+# and Joshua's extro) need the map's own fight and loot; they are the owner's playthrough. The
+# map's exit portal (chunk 0x23 at (144,196), id 1168, table 2053 -> platform 63) is only
+# reachable after those sections open the road north (gates 3305/3306/3307 and 3331..3335), so this
+# run cannot walk to it from the opening — it is not faked with a placement (see PLAY-01's tutorial
+# note). The portal's own row and cell are still asserted at the start.
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 6
+set timeout 1200
+
+# The prologue starts in the window: the tutorial map, platform 78.
+wait_until phase == InGame within 300s
+# Let the loading screen's fade finish and the scene settle before the first capture: the frame
+# right after `InGame` still carries the loading transition, which is not reproducible (the
+# `--twice` check).
+wait 3s
+expect map.platform == 78
+expect map.stem == "tutorial"
+# The exit portals are the data's (chunk 0x23, table 2053 -> platform 63).
+expect portals.0.cell == [144, 196]
+expect portals.0.id == 1168
+expect portals.1.cell == [295, 109]
+expect portals.1.id == 1169
+capture 01_prologue_start
+
+# The map's opening cutscene (n0_CutsceneTutIntro) runs on its own; its end sets
+# TutorialIntroCutSceneIsOver, which starts the chain, and its first step waits for the
+# avatar to be selected.
+wait_until cutscene == true within 120s
+# The first camera program (`CameraTutIntroI`) is the shot; its spline's first eye is
+# (208.7, 580.7, 59.6). It must be the view on its first frame, not the standard camera.
+wait_until camera.scripted == true within 60s
+wait 1f
+expect camera.scripted == true
+expect camera.eye.0 >= 190
+expect camera.eye.0 <= 225
+expect camera.eye.1 >= 560
+expect camera.eye.1 <= 600
+expect camera.eye.2 >= 50
+expect camera.eye.2 <= 70
+wait 4s
+capture 02_prologue_intro
+speed 12
+wait_until cutscene == false within 480s
+speed 6
+capture 03_prologue_after_intro
+expect script.flags.gfTutorialIntroCutSceneIsOver == 1
+expect script.quest.473 == 3
+
+# Step 2: the avatar selected (IsNpcSelected(Avatar)). The original selects the avatar when a
+# map starts (owner finding 11-06; INPUT-01-22's "unselected map start" was wrong), so the intro's
+# end already holds the condition and the chain moves straight to the step's text - no click is
+# needed, and the detail view (bottom left) shows the bust. That is the proof here.
+expect selection.len == 1
+expect hero.selected == true
+wait 3s
+capture 04_avatar_selected
+wait_until script.states._NPC_3358 contains "Tutorial\u00232" within 60s
+# The prologue's hero is the template's Tahira; her name reaches the HUD and the dialog speaker.
+expect hero.name == "Tahira"
+
+# Step 3: walk east to the soul stone. The chain's step-2 flow opened the first stone gate
+# (OpenDoor3276) and the change frees its doorway, so the walk crosses it — the prologue's own
+# instruction, and the round-33 fix's proof in the window.
+pan_to cell 183 443
+rclick cell 176 436
+wait_until script.flags.gfPlayerInRangeBindstone == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u00233" within 60s
+capture 05_at_the_soul_stone
+expect objects.157_426 == 2162
+
+# Step 4: select the stone (IsMonumentSelected(183,443,1)).
+key space
+wait 1s
+pan_to cell 183 443
+click cell 183 443
+wait_until script.states._NPC_3358 contains "Tutorial\u00234" within 60s
+wait 1s
+capture 06_stone_selected
+
+# Step 5: claim it with the hero's right click (IsMonumentInUse(183,442,1)).
+rclick cell 183 443
+wait_until rts.claimed >= 1 within 120s
+wait_until script.states._NPC_3358 contains "Tutorial\u00235" within 60s
+wait 1s
+capture 07_stone_claimed
+
+# Step 6: walk east through the second opened gate (OpenDoor3277) to the third-person stretch's
+# start (205,419) within ten cells. The stone click cleared the selection, so the player selects
+# the avatar again (a click), as the original's own selection does.
+key space
+wait 1s
+click hero
+pan_to cell 205 419
+rclick cell 205 419
+wait_until script.flags.gfPlayerInRange3rdPersonArea == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u00236" within 60s
+wait 1s
+capture 08_third_person_area
+expect objects.193_424 == 2162
+
+# Step 7: the wheel into the follower view (Negated(IsIsoView)).
+key space
+wait 1s
+wheel 1
+wheel 1
+wheel 1
+wait_until camera.third_person == true within 60s
+wait_until script.states._NPC_3358 contains "Tutorial\u00237" within 60s
+wait 1s
+capture 09_third_person
+
+# Step 8: follow the path east in the follower view (the prologue's own "Folgen Sie in der
+# Verfolgerperspektive dem Weg nach Osten") to the end area (270,423) within ten cells. The
+# controls are the isometric ones here too (TutInfo030: "identisch mit der isometrischen
+# Ansicht"), so the player clicks the ground; the avatar walks. No placement.
+pan_to cell 270 423
+rclick cell 262 423
+wait_until script.flags.gfPlayerInRange3rdPersonEndArea == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u00238" within 60s
+wait 1s
+capture 10_third_person_end
+
+# Step 9: the wheel back to the isometric view (IsIsoView).
+wheel -1
+wait_until camera.third_person == false within 60s
+wait_until script.states._NPC_3358 contains "Tutorial\u00239" within 60s
+wait 1s
+capture 11_iso_again

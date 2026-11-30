@@ -1,0 +1,107 @@
+# apps/editor/scenarios/look25_faction_wizard.scn - the four-step faction wizard (EDT-04).
+#
+# The wizard a modder walks to make a faction: Template (the cards), Identity (name, colour,
+# crest), Kit (what the copy takes), Review (the ids the creation will write) — then Create. The
+# blank kit is the minimal one: a small headquarters, one worker rune with its creature and three
+# start buildings.
+#
+# After creating, the run copies one building and one unit from the game into the race (the add
+# libraries beside the graph and the roster, one History step each), and prepares the
+# try-on-a-skirmish-map copy: the free-game map whose human seat carries this faction's label.
+# The game is not started here (`trywrite`): the editor scenario runner plays one window, and the
+# launch line is reported in the lane's report.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only look25_faction_wizard --profile dev
+# Reference: golden/look25_faction_wizard/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 360s
+
+newproject:Wizard,@work/project,blank
+faction:load=@install
+wait 2s
+# The Kit step of a copy: the choices a modder has, and one of them taken away.
+faction:wizard=1:Ashen Kin:kit
+wait 1s
+capture wizard_kit_copy
+expect faction.kit contains research yes
+faction:kit=research
+wait 1s
+capture wizard_kit_research
+expect faction.kit contains research no
+
+# The same dialog from the start, with the blank kit.
+faction:wizard=blank
+wait 1s
+capture wizard_template
+expect faction.wizard == Template
+
+faction:wizard-step=Identity
+faction:wizard-name=Ashen Kin
+faction:wizard-look=#3d9c99
+faction:wizard-crest=shield
+wait 1s
+capture wizard_identity
+expect faction.wizard == Identity
+
+faction:wizard-step=Kit
+wait 1s
+capture wizard_kit
+expect faction.wizard == Kit
+expect faction.kit contains units yes
+
+faction:wizard-step=Review
+wait 2s
+capture wizard_review
+expect faction.wizard == Review
+probe faction.plan
+expect faction.plan contains checks
+faction:wizard-create
+wait 4s
+capture wizard_created
+expect faction.wizard == closed
+expect faction.score == 7 / 12
+probe faction.race
+probe history.last
+faction:tab=look
+wait 1s
+expect faction.look == #3d9c99
+expect faction.crest == shield
+
+# The add libraries: one building and one unit of the game copied into the race.
+faction:tab=buildings
+wait 1s
+capture buildings_before
+faction:add=building
+wait 2s
+capture buildings_added
+expect faction.added > 0
+probe history.last
+faction:add=unit
+wait 2s
+capture units_added
+expect faction.added > 0
+probe history.last
+
+# Try on a skirmish map: pick a shipped free-game map and write the faction's copy. The one Save
+# runs first (the editor's Play does the same): the game reads the mod folder, so the faction's
+# tables must be on disk for the seat's label lookup.
+saveproject
+wait 2s
+faction:tryopen
+wait 1s
+faction:trystem=Coop_02_light
+wait 2s
+capture try_dialog
+expect faction.try.open == yes
+expect faction.try.maps == 85
+expect faction.try.pick == Coop_02_light
+faction:trywrite
+wait 2s
+capture try_written
+expect faction.try.pick == Coop_02_light
+expect faction.try.file == yes
+probe faction.try
+expect history.lastowner == faction
+probe status
+

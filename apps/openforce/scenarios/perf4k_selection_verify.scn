@@ -1,0 +1,38 @@
+# perf4k_selection_verify (OWNER-5, PERF-01-70): a new selection repaints the detail view and the
+# command panel, not the whole HUD picture. The retail Eloni save, the selection changed over and
+# over (the hero, the whole army, one, three and ten figures); the HUD's self-check
+# (`set hud_verify on`) compares every partial repaint with a full one and counts the pixels that
+# differ.
+set covers perf,ui
+set window 1280 720
+set speed 1
+set timeout 900
+set hud_verify on
+set save_fixture target/perf2-fixture
+
+wait_until phase == MainMenu within 120s
+load udo~002_eloni
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+key space
+wait 1s
+setup select_own
+wait 1s
+setup select_hero
+wait 1s
+setup select_nearby 1
+wait 1s
+setup select_nearby 3
+wait 1s
+setup select_nearby 10
+wait 1s
+setup select_own
+wait 1s
+setup select_nearby 1
+wait 1s
+setup select_hero
+wait 1s
+setup select_nearby 3
+wait 2s
+expect hud.mismatches == 0

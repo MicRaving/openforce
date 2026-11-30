@@ -1,0 +1,46 @@
+# windows_r66_unsummoned (windows-r66, owner 11-15): a hero rune on the board, the hero never summoned.
+# Its character button stays usable in the inventory (0x009BF5D0) and its 3-D view is built from the
+# character record's worn items and rebuilt when an item goes on.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+setup rune 776
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+setup give 625 1
+click charwin page equipment
+wait 2s
+expect ui.char_buttons == 2
+capture avatar_selected
+click charwin char 1
+wait 3s
+wait_until ui.inventory_picture_shown == true within 10s
+print ui.inventory_worn
+capture hero_selected
+# A given item takes the lowest free cell of its own page, as a looted or bought one does (the
+# engine's add 0x0064F1C0, UI-01-182): the first cell of the page, not slot 7 of the whole bag.
+click charwin bag 0
+wait 10f
+click charwin doll 0
+wait 10f
+wait_until ui.inventory_picture_shown == true within 10s
+print ui.inventory_worn
+expect ui.inventory_worn.0 == 625
+capture hero_dressed
+click charwin char 0
+wait 3s
+capture avatar_again
+

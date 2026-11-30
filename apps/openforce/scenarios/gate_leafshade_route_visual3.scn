@@ -1,0 +1,26 @@
+# gate_leafshade_route_visual3: the doorway of Leafshade's gate before and after it opens.
+set covers render,script
+set window 1280 720
+set autostart on
+set map map/campaign/003_leafshade.map
+set speed 1
+set timeout 900s
+wait_until phase == InGame within 300s
+wait 4s
+setup peace
+print route.445.246.455.238.open
+print route.445.238.455.246.open
+print route.443.242.457.242.open
+print route.450.235.450.249.open
+print route.447.248.453.236.open
+print route.453.248.447.236.open
+setup flag Q18EinarToPortalFinal on
+wait 6s
+print object.450.242
+print route.445.246.455.238.open
+print route.445.238.455.246.open
+print route.443.242.457.242.open
+print route.450.235.450.249.open
+print route.447.248.453.236.open
+print route.453.248.447.236.open
+

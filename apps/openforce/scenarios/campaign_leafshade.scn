@@ -1,0 +1,78 @@
+# campaign_leafshade: Eloni's portal 1141 takes the player to Leafshade (CAMPAIGN-CHAIN).
+#
+# The portal stands at (442, 427) in Eloni; table 2053 names platform 4 and the arrival cell
+# (91, 142), table 2052 `Campaign\003_leafshade`. The map runs its own p4 scripts, keeps the
+# carried flag (the goods stay on Eloni, r63), and plays the lookout-goblin scene when a player
+# figure comes within 8 of (171, 214) (CUTSCENE-01-13). A quicksave on Leafshade reloads onto
+# Leafshade.
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 900
+set map map/campaign/002_eloni.map
+
+wait_until phase == InGame within 180s
+wait 2s
+expect map.platform == 2
+expect map.stem == "002_eloni"
+setup flag Q16PortalGoblinsDead on
+setup stock wood 210
+wait 1s
+expect script.flags.gfQ16PortalGoblinsDead == 1
+
+# Eloni's portal 1141 (442, 427) leads to Leafshade, platform 4, cell (91, 142).
+setup hero_at 442 426
+wait 1s
+key space
+pan_to cell 442 427
+capture eloni_portal_1141
+rclick cell 442 427
+move px 100 400
+wait_until phase == Loading within 90s
+wait 1f
+expect loading.travel == true
+expect loading.map == "Leafshade"
+capture loading_to_leafshade
+wait_until phase == InGame within 600s
+wait 3s
+
+expect map.platform == 4
+expect map.stem == "003_leafshade"
+expect hero.cell == [91, 142]
+expect hero.dead == false
+# Goods stay with the map they were gathered on (r63 0b3dcf854, owner row; the original resets them
+# on a new map): the arrival map's own stock is 0, the old map's 210 did not cross.
+expect rts.stock.wood == 0
+expect script.flags.gfQ16PortalGoblinsDead == 1
+wait_until script.quest.18 == 3 within 60s
+expect script.quest.449 == 3
+capture leafshade_arrival
+
+# The map's lookout-goblin scene: a player figure within 8 of (171, 214). The fixture moves the
+# hero there; the scene, its lines and its camera flights are the shipped script's.
+setup hero_at 171 213
+wait 1s
+key space
+wait_until cutscene == true within 90s
+wait 2s
+capture leafshade_lookout
+wait_until cutscene == false within 180s
+setup select_hero
+wait 1s
+expect hero.exists == true
+
+# A save on Leafshade reloads onto it (the scripts' machines and the carried database).
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+capture leafshade_reloaded
+expect map.stem == "003_leafshade"
+expect map.platform == 4
+expect hero.dead == false
+expect script.flags.gfQ16PortalGoblinsDead == 1
+# Goods stay with the map they were gathered on (r63 0b3dcf854, owner row; the original resets them
+# on a new map): the arrival map's own stock is 0, the old map's 210 did not cross.
+expect rts.stock.wood == 0

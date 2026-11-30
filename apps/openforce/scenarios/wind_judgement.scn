@@ -1,0 +1,54 @@
+# wind_judgement: one single take to judge the motion character end to end (RENDER-04). One
+# camera, no cuts, no pans, three minutes: the wind ramps from a breath to a gale and back,
+# the gust field's crests crossing the grove the whole time, and one spell gush at the gale's
+# peak. Run realtime through preview-wind.bat (borderless fullscreen).
+#
+# The ramp: 4 u/s (a breath) -> 8 -> 12 -> 17 -> 22 (the storm kind's speed) -> 30 (the cap)
+# -> one gush -> back down to 4. Each step holds long enough to read the species' response
+# against its neighbour's (the fir stiff, the dead trees still, the young birches... on
+# Greyfell the grove is fir and beech-less: the contrast here is size - the large fir against
+# the small fir against the blades at the shore).
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 6
+set timeout 400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup reveal all
+setup peace
+wait 6s
+
+# The one camera: the golden wind_sway's view over the grove, held the whole run.
+view 303.8,26.5,382.0,306.6,32.0,359.8
+
+# A breath: barely there, the leaves tick.
+wind 90 4
+wait 30s
+# A light wind: the crowns swing on their periods.
+wind 90 8
+wait 30s
+# A freshening breeze: the gust crests read.
+wind 90 12
+wait 30s
+# A strong wind: the crowns lean into the gusts.
+wind 90 17
+wait 30s
+# The storm kind's own speed: the whole grove works.
+wind 135 22 0.7
+wait 30s
+# The cap, gustiness high: the storm.
+wind 135 30 0.8
+wait 25s
+# One gush at the gale's peak, at the fir's trunk from the west.
+gush 217,257 8 2.2
+wait 30s
+# And down again: the grove settles within a breath's span.
+wind 90 4
+wait 25s

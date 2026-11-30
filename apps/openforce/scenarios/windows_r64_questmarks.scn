@@ -1,0 +1,25 @@
+# windows_r64_questmarks: the quest book's step markers (0x009C7750 prefixes U+208A for a solved
+# step, U+208B for the others; Screenshots/questbook_original.png shows the two circles). The
+# detail view's rows carry their marker: expect ui.quest_markers (the rows led by a marker cell).
+set covers ui
+set windowmode borderless
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 2s
+click hud Inventory
+wait 1s
+click charwin page questbook
+wait 1s
+click canvas 400 174
+wait 1s
+expect ui.quest_chosen != null
+capture quest_detail_markers

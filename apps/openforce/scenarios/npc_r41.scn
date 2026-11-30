@@ -1,0 +1,85 @@
+# npc_r41: three owner findings of round 41.
+#  1. A female NPC is drawn with the female body and head (the creature row's FEMALE flag, 2005
+#     Flags bit 0; before the fix every NPC fell back to the male meshes). Units 627 (plate
+#     knight), 630 (robe) and 628 (leather) are female creatures.
+#  2. A neutral figure that fought and finds no enemy walks back to its post (0x0075AECF ->
+#     0x007607A7 -> 0x006F471A, docs/spec/FIG-JOB.md "the way back to the routine").
+#  3. A portal trip with the cloak on: the pan to the arch and the veil over the load.
+set covers sim,render
+set window 1280 720
+set autostart on
+set cloak on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup hero_at 75 249
+setup reveal all
+key space
+wait 1s
+
+# --- 1. Female NPCs ---------------------------------------------------------------------
+setup spawn 627 78 249 0
+setup spawn 630 79 251 0
+setup spawn 628 77 252 0
+wait 2s
+print figure.7
+setup hero_beside figure 14 at 4
+key space
+pan_to cell 78 250
+wheel 6
+wait 3s
+capture female_npcs
+
+# --- 2. A neutral is attacked and goes back to its post ----------------------------------
+
+# The leather-clad woman (unit 628, slot 15) stands at her post. A wolf-like monster (unit 1002)
+# comes within her reach with one life left; she fights it, and when it is dead she has no enemy
+# left and walks back to her post.
+print figure.15
+setup spawn 1002 82 252 0
+setup one_hit figure 16
+speed 1
+setup hero_beside figure 15 at 5
+wait 3s
+print figure.15
+print figure.16
+capture neutral_fighting
+wait 3s
+print figure.15
+print figure.16
+wait 8s
+print figure.15
+wait 8s
+print figure.15
+expect figure.15.cell == [77, 252]
+capture neutral_back
+
+# --- 3. A portal trip with the cloak on --------------------------------------------------
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+move px 100 400
+speed 1
+wait_until cloak == "pan" within 60s
+wait 6f
+capture portal_pan
+wait_until cloak == "freeze" within 60s
+expect phase == Loading
+expect loading.map == "Liannon"
+wait 2f
+capture portal_veil
+wait_until phase == InGame within 600s
+expect map.platform == 1
+wait_until cloak == "" within 120s
+wait 2s
+capture portal_arrived
+expect map.stem == "001_liannon"
+

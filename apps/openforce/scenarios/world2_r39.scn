@@ -1,0 +1,31 @@
+# world2_r39: the live review of H1 (the gates' door leaves keep their texture resolution) and I6
+# (more ground plants, the engine's highest AdornMode). Run realtime through preview-world2-r39.bat:
+# borderless fullscreen, each state held 25 s. No captures; this file is for watching.
+#
+#   I6  1. Greyfell's monument and its surroundings: bushes, scrub, ferns, grass bunches and flowers
+#          at AdornMode 3 (strength 100).
+#   H1  2. the Liannon town gate (1024 texel atlas) opens, then the Farlorn gate: the door leaves are
+#          crisp, not a 128 texel copy.
+# (The tutorial's stone gate in the opening cutscene: `preview-world2-r39.bat gate`.)
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+wait 3s
+
+# 1. The monument's plants.
+setup select_hero
+wait 25s
+
+# 2. The Liannon town gate opens (object 2114 -> 2014 at (461,320)).
+setup vip
+setup hero_at 461 308
+wait 3s
+setup flag GreyfellLiannonGateOpen on
+wait 25s

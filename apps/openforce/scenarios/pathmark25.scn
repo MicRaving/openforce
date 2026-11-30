@@ -1,0 +1,98 @@
+# pathmark25: a Shift mark clicked again leaves the walk list, and its flag goes with it
+# (round 25, lane uimarks25; INPUT-01-21, UI P3 / UIG-02).
+#
+# The engine's select tool keeps the clicked cells in the mark list: 0x00A3BC30 looks the cell up
+# (0x00A3BED0) and erases it when it is already there (0x00A3BF20), so the list never holds a cell
+# twice and a mark can be clicked away; the list holds ten cells at most (0x28 bytes). The
+# selection pass draws a `Rally` flag at every cell of a selected figure's walk list (0x007A81D0,
+# RTS-01-43), so the flags follow the shortened list.
+#
+# Each round stands the hero down and puts him back at the start before the clicks: a capture can
+# take seconds of wall time and the sim keeps walking, so the three marks are laid down right
+# before the assert and the capture that shows them.
+set covers render,rts
+set window 1280 720
+set hour 10
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup peace
+weather clear
+key space
+pan_to cell 72 255
+speed 0.1
+wait 1s
+
+# Round A: three Shift right clicks, three marks, three flags.
+setup stop
+setup hero_at 75 249
+wait 2f
+expect hero.queued == 0
+expect rts.rally_flag_count == 0
+move px 980 160
+wait 3f
+capture no_marks
+keydown shift
+rclick cell 70 254
+wait 100ms
+rclick cell 73 259
+wait 100ms
+rclick cell 78 258
+keyup shift
+wait 3f
+print hero
+expect hero.queued == 2
+expect rts.rally_flag_count == 3
+move px 980 160
+capture three_marks
+
+# Round B: a Shift click on a cell that already carries a mark removes that mark instead of
+# appending a second one - the middle cell's flag goes, the queue keeps its last leg.
+setup stop
+setup hero_at 75 249
+wait 2f
+keydown shift
+rclick cell 70 254
+wait 100ms
+rclick cell 73 259
+wait 100ms
+rclick cell 78 258
+wait 100ms
+rclick cell 73 259
+keyup shift
+wait 3f
+print hero
+expect hero.queued == 1
+expect rts.rally_flag_count == 2
+move px 980 160
+capture middle_removed
+
+# Round C: the leg in force is part of the list too (0x007A81D0 reads the whole vector), so
+# clicking its cell again stands the figure down where it is and the legs behind it stay queued -
+# the shortened list is re-sent (0x006FD2A8 cancels first), so the first remaining mark starts at
+# once and the other keeps its flag.
+setup stop
+setup hero_at 75 249
+wait 2f
+keydown shift
+rclick cell 70 254
+wait 100ms
+rclick cell 73 259
+wait 100ms
+rclick cell 78 258
+wait 100ms
+rclick cell 70 254
+keyup shift
+wait 3f
+print hero
+expect hero.queued == 1
+expect rts.rally_flag_count == 2
+move px 980 160
+capture first_removed

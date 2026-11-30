@@ -1,0 +1,53 @@
+# world3_r40_night: the bindstone's effect at night (J13, RENDER-02-11 section 10.3). The
+# Bindstone effect is one wandering purple step light, 4 units up with a reach of 4 - its ground
+# pool is its own sphere cut by the ground, which is empty at that height, so the stone glows and
+# the ground stays dark. Then the stone claimed and producing: `BindstoneActive` on top of the
+# light (white smoke, the eye beams the data ships invisible). The developer menu's fog switch is
+# off, so the stone stands revealed in the moonlight with no veil over it.
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 22
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup hero_at 190 297
+print bindstone
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+key space
+wait 1s
+pan_to cell 187 293
+wheel 3
+wait 6s
+clock 40
+wait 2f
+capture j13_stone_unclaimed
+clock 41.7
+wait 2f
+capture j13_stone_unclaimed_b
+wait 2s
+setup claim 1721 for 1
+setup queue 1721 1
+wait 6s
+print bindstone
+clock 44
+wait 2f
+capture j13_stone_claimed
+clock 45.7
+wait 2f
+capture j13_stone_claimed_b

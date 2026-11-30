@@ -1,0 +1,72 @@
+# face_headload_r68: modelled heads load only for dialogs, cutscenes and script requests
+# (FACE-02-36, the owner's 2026-11-17 rule). On Greyfell, with facial animation full:
+#   1. after the intro cutscene the avatar stands beside the wulfgar veteran (figure 44, a head
+#      in the game folder's faces/heads): no figure shows a modelled head - the basic face;
+#   2. the dialog with him: his headed model (and the avatar's, when its head has one) loads off
+#      the game thread and is swapped on with the mouth at rest - the modelled head;
+#   3. the dialog ends: both go back to their own models - the basic face again;
+#   4. the script hook's scenario twin (`setup face_head 44`) shows his head outside a dialog,
+#      and `off` releases it; the second request loads nothing new (the kept drawing).
+# Base (7e329207): `settings_game.face.live` does not exist, so every expect on it fails (the
+# old build attached every head at model load and showed it within 8 m).
+# Fixtures: the intro is sped through, peace, the map revealed, the hero beside the veteran.
+set covers render,ui
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+print settings_game.face.live
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup facial full
+setup hero_at 68 154
+wait 2s
+key space
+wait 2s
+click hero
+setup face_view 44 0.9
+wait 4s
+
+# 1. Before the dialog: the basic face, no figure on a headed model.
+expect settings_game.face.live.shown_count == 0
+expect settings_game.face.live.wanted.len == 0
+capture 01_before_basic
+
+# 2. The dialog: the veteran (and the avatar) are wanted and swapped onto their heads.
+rclick figure 44
+wait_until ui.dialog == true within 20s
+expect settings_game.face.live.wanted contains 44
+wait_until settings_game.face.live.shown contains 44 within 20s
+print settings_game.face.live
+wait 3s
+capture 02_dialog_head
+
+# 3. The dialog ends (the veteran's one answer taken): back to the basic face.
+wait_until ui.answers.len == 1 within 60s
+key 1
+wait_until ui.dialog == false within 90s
+wait_until settings_game.face.live.shown_count == 0 within 10s
+expect settings_game.face.live.swaps_out >= 1
+print settings_game.face.live
+wait 3s
+capture 03_after_basic
+
+# 4. A script's request (the scenario twin of SFSF.Face.ModelledHead) outside a dialog.
+setup face_head 44 on
+wait_until settings_game.face.live.shown contains 44 within 10s
+print settings_game.face.live
+wait 2s
+capture 04_requested_head
+setup face_head 44 off
+wait_until settings_game.face.live.shown_count == 0 within 10s
+print settings_game.face.live
+setup face_view off

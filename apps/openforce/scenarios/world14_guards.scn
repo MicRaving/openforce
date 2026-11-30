@@ -1,0 +1,36 @@
+# world14_guards: where Greyfell's patrol guards (clan 24, Nomadic over x 390..460, y 160..318) walk
+# after a long time in play (O5-3, world14-final). A review scenario, not a golden capture: the
+# hero stands inside the city and the camera looks at the north wall, the middle and the south.
+set retired world14 review capture (O5-3), not a golden scenario
+set covers ai
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 8
+setup vip
+setup hero_at 420 230
+wait 1s
+key space
+wait 2s
+
+# North wall: the strip between the wall (y about 162) and the open land beyond it.
+pan_to cell 420 215
+pan_to cell 420 195
+pan_to cell 420 175
+capture north_a
+wait 60s
+pan_to cell 420 170
+capture north_b
+wait 60s
+pan_to cell 420 170
+capture north_c
+pan_to cell 420 235
+capture middle_c
+pan_to cell 420 300
+capture south_c
+

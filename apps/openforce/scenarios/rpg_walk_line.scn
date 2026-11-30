@@ -1,0 +1,75 @@
+# rpg_walk_line: the close-up walk follows the camera's forward exactly (CAM-01-14, ours).
+# W issues an ordinary walk order through the step check, and the cell path is aimed along the
+# walk's own line (sampled from where the hero stands on it, not from its rounded cell); the
+# drawn body is that line's projection of the walk's drawn point, so the hero travels exactly
+# along the view. `hero.off_line` is the frame's drawn hero's distance from that line in cells.
+# The view is turned off the close-up's starting north first (an axis-aligned walk would prove
+# nothing) and the hero walks the open ground towards the plaza. Round 33 (CAM-01-14): where the
+# line meets the meadow's edge the walk steers around the obstacle and draws the sim's own curve
+# while it does (`hero.evading`, `off_line` -1), and the line rule holds again on the leg that
+# resumes along the view - so the line is asserted on the un-steered walk either side of it.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+# The north end of the valley; the walk runs up the open meadow.
+setup hero_at 75 249
+setup vip
+key space
+wait 1s
+# The standard zoom steps, then the refused closest one hands over to the close-up.
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+print camera
+expect camera.third_person == true
+# Turn the view off the close-up's starting axis with a right-button look drag (an axis-aligned
+# walk would prove nothing).
+drag right frac 0.5 0.5 to frac 0.91 0.5
+wait 500ms
+print camera
+# The pointer off the world, so no hover ring or tooltip is drawn over the walk.
+move frac 0.85 0.15
+wait 500ms
+capture rpg_line_start
+speed 1
+keydown w
+wait 200ms
+print hero
+expect hero.evading == false
+expect hero.off_line >= 0
+expect hero.off_line < 0.01
+expect hero.on_blocked == false
+capture rpg_line_mid1
+# The steer, when the line's edge is reached, ends the moment the view's line is open again
+# (at once when the walk never steered): the line rule holds on the leg that carries on.
+wait_until hero.evading == false within 60s
+print hero
+expect hero.off_line >= 0
+expect hero.off_line < 0.01
+expect hero.on_blocked == false
+capture rpg_line_mid2
+wait 200ms
+wait_until hero.evading == false within 60s
+print hero
+expect hero.off_line >= 0
+expect hero.off_line < 0.01
+expect hero.on_blocked == false
+capture rpg_line_mid3
+keyup w
+wait 1s
+print hero
+expect hero.on_blocked == false
+capture rpg_line_stop

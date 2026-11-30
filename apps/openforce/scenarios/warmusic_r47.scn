@@ -1,0 +1,45 @@
+# warmusic_r47: the war music follows the script's six SndSetCombatStatus tables, not any
+# contact. The owner's round-47 finding: "war music starts regularly without a fight". Two
+# figures of different owners far from the avatar fight each other (two figures, no avatar
+# involved): below the script's thresholds, so no fight track. When the avatar itself is
+# attacked, the EnemyAvatar table is filled and the Combat track starts
+# (SndSystemInit.lua 425-472; 0x005BD680 counts a figure only with GOT_AGGRO, and an entry
+# with a non-zero hate word; r47).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+# Two figures of different owners, 50 cells from the avatar (the monster side cannot see the
+# hero): the owner test makes them enemies without any avatar in the fight.
+setup spawn 750 140 300 1
+setup spawn 750 141 300 2
+let w = nearest ally
+print figure.$w
+speed 1
+wait_until figure.$w.job == 40 within 40s
+print music
+print figure.$w
+capture lone_fight
+expect music.fight == null
+expect music.fight_track == null
+
+# A fresh monster beside the avatar attacks it: an enemy of the avatar is fighting now.
+speed 3
+setup spawn 1002 192 297 0
+wait_until music.fight != null within 40s
+print music
+expect music.fight == combat
+capture avatar_fight
+wait 4s
+print music

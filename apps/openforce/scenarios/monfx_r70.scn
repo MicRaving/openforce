@@ -1,0 +1,49 @@
+# monfx_r70 (monfx-r70, the owner's 11-18 row "Hero monuments are lacking their flame and eye glow
+# animation", Screenshots/heromonument.png): a held monument shows the claim's own effect record.
+# The claim 0x006B9D30 fires kGdEffectMonumentClaimed (0x15) with no length from the special to
+# itself; the register's row for the hero monument (0x309) is `HeroMonumentClaimed`: six
+# `MonumentFire`s on the braziers and the statues' eye StarBursts (object_effect_monument.lua
+# 174-203). Liannon's hero monument, claimed the player's way, by night and by day.
+# Base ca210946: the named effects after the claim lack HeroMonumentClaimed (the record was
+# never drawn), so `expect render.effects.named contains HeroMonumentClaimed` fails.
+set covers render
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set daylight on
+set hour 22
+set speed 4
+set timeout 600
+
+wait_until phase == InGame within 400s
+setup select_hero
+setup peace
+wait 2s
+key space
+wait 1s
+pan_to cell 131 124
+print render.effects.named
+capture n_unclaimed
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+pan_to cell 131 134
+wheel 3
+wait 2s
+print camera
+print render.effects.named
+expect render.effects.named contains HeroMonumentClaimed
+capture n_claimed
+# A close capture camera (renderer space: x, height, y; the standard camera stops at the map's
+# north edge here): from the monument's front, the braziers and the statues' heads in view.
+view 184,22,157,184,13,176
+wait 2f
+capture n_close
+clock 41.7
+wait 2f
+capture n_close_b
+hour 12
+wait 2f
+capture d_close

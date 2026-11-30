@@ -1,0 +1,83 @@
+# rts_claim_walk: from the start of Greyfell, with clicks only, the hero walks to the human
+# monument (194, 293) and claims it. No fixtures.
+#
+# The road east passes two scripted cutscenes, as in the original: Dark Rohen (n2994, the avatar
+# within 20 of him) and Randolf I (n3112, the avatar within 10 of (134, 246)). Each begins with
+# `Stop{Avatar}` (GdsCameraHelper `CreateCutScene`), so the walk ends there and the player clicks
+# the monument again. Randolf II (PlayOnlyOnce = FALSE) stops the avatar near (162, 256) again and
+# again until the player holds the casket (item 3197) from the traitor's corpse: the player loots
+# it after the Rohen cutscene, as the quest "Search the corpse of the traitor" asks.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+key space
+pan_to cell 194 293
+capture monument_in_view
+rclick cell 194 293
+
+# Dark Rohen's cutscene stops the walk; the hero lives through it (a VIP is not fought on).
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+expect hero.dead == false
+expect rts.claimed == 0
+
+# The traitor's corpse lies beside the hero: loot the casket.
+key space
+wait 1s
+# The traitor (NPC 2916, unit 1148) is figure 14 of Greyfell.
+# The traitor is wounded and retreats; the avatar stands its ground (COMBAT-01-33, mode 0), so the player attacks him by hand and the corpse is there when he dies.
+setup select_hero
+rclick figure 14
+wait_until figure.14.dead == true within 120s
+# His death starts the Randolf I cutscene (n3112, FigureDead 2916); the corpse is clicked after it.
+wait_until cutscene == true within 30s
+wait_until cutscene == false within 240s
+key space
+wait 1s
+expect figure.14.has_loot == true
+# The wolves of the traitor's pack stand by the corpse and an enemy within 13 forbids looting
+# (LOOT-01). They are taken out through the engine's script vanish (a fixture: on the fixed clock
+# the pack stays where it is, while a played session fights it).
+setup clear figure 14
+# Space above took the strongest hostile in view (the manual's Tab/Space rule); the fixture's
+# vanish then emptied the selection, so the avatar is selected again for the loot and the claim.
+setup select_hero
+# After the fight the hero stands beyond the corpse's loot reach (LOOT-01-17, 8 steps): the right click below walks it there and the loot opens on arrival (LOOT-01-20, O5-28).
+key space
+wait 10f
+rclick figure 14
+wait_until ui.loot == true within 30s
+expect hero.selected == true
+capture casket
+click loot all
+wait 1s
+# The casket was the corpse's only item: the window closed with the take, and the hero is still
+# the selection (a further click on the window's old place would be a ground click).
+expect hero.selected == true
+# The cutscene that follows the take on this road is Randolf I (n3112, PlayOnlyOnce), which the traitor's death starts and which was waited out above; Randolf II needs a player without the casket (n3112_CutsceneRandolfII), so none starts now.
+key space
+wait 1s
+
+# That was the last cutscene on the road (before r66 this walk's wait caught the casket's
+# Randolf II cutscene, which is now waited out above): nothing is claimed yet.
+expect rts.claimed == 0
+
+# The last click reaches the monument: the hero claims it on arrival.
+pan_to cell 194 293
+# A click on a free stone out of reach is only a walk order now (UI-01-123, 571e15d43): the hero walks there, and the second click, in reach, takes it.
+rclick cell 194 293
+wait 3s
+wait_until hero.job == 42 within 240s
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 120s
+expect hero.dead == false
+capture claimed

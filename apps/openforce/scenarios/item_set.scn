@@ -1,0 +1,24 @@
+# item_set: three pieces of an item set arm its effect (ITEM-01-6); the hero's set byte shows it.
+# Set 6 (items 3781, 3782, 3783) is "Efficient magic": spells cost 20 % less mana.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.set_bonus == 0
+setup wear 1 3781
+setup wear 0 3782
+expect hero.set_bonus == 0
+setup wear 2 3783
+expect hero.set_bonus == 6
+key i
+wait 1s
+capture three_pieces

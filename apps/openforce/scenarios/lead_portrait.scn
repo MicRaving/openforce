@@ -1,0 +1,14 @@
+# lead_portrait: the hero portrait after a Greyfell autostart (streaming on/off check).
+set covers render
+set hdtextures on
+set window 1600 900
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+capture portrait

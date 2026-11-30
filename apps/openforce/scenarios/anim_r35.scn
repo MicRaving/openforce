@@ -1,0 +1,79 @@
+# anim_r35: the live review of the round-35 animation findings. Run realtime through
+# preview-anim.bat: borderless fullscreen at the monitor's resolution, one state at a time, each
+# held 20-30 s so the motion is judgeable. No captures (the golden runs keep their fixed window
+# size; this file is for watching, not for comparing pixels).
+#
+# The states:
+#   1. the opening cutscene - every figure is posed before its first drawn frame (no T-poses);
+#   2. idle - the standing hero;
+#   3. the RPG close-up walk (W held) - the run clip's rate is the ground the drawing covers over
+#      the shipped cycle (FIG-JOB-T8: the clock 0x007D9BD0, SetWalkCycleDistance 0x0086B9C0, the
+#      model scale 0x007DA4B0), not a fixed fraction of the clip;
+#   4. W released - the avatar stands down at once and eases into the idle (no lingering walk);
+#   5. an attack order - the approach (the run clip at the ground it covers) and the
+#      approach/attack transitions.
+set retired the round-35 live animation review (no captures, no checks), superseded by anim_r36
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 6
+set timeout 900s
+
+# 1. The opening cutscene: the figures are posed before the first frame (round 33's one-shot
+#    pass plus the round-35 spawn pose). Hold it so a T-pose would be visible.
+wait_until cutscene == true within 120s
+wait 25s
+
+# 2. Idle: the standing hero (the idle loop, the low-life variant aside).
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+setup vip
+setup hero_at 301 201
+key space
+wait 20s
+
+# 3. The RPG close-up walk: zoom to the close-up (the standard mode refuses the closest step and
+#    hands over, CAM-01-14), face north down the long open road, hold W.
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 500ms
+drag right frac 0.10 0.5 to frac 0.59 0.5
+wait 500ms
+move frac 0.85 0.15
+wait 500ms
+keydown w
+wait 25s
+keyup w
+
+# 4. W released: the avatar stands down at once (the round-35 fix) and the walk clip eases into
+#    the idle; nothing should keep walking or hold the walk pose.
+wait 20s
+
+# 5. The attack approach: stand the hero six cells from a monster and order the attack; watch the
+#    run up and the transition into the blow, then the fight.
+# The close-up camera looks along the walk line (north), and the fixture stands the hero north of
+# the monster, so the monster would be behind the camera (off screen: the round-36 failure).
+# Zoom back out to the RTS view, which looks at the hero from above, before ordering the attack.
+wheel -1
+wait 300ms
+wheel -1
+wait 300ms
+wheel -1
+wait 300ms
+wheel -1
+wait 500ms
+let m = nearest lootable
+setup hero_beside figure $m at 6
+key space
+wait 2s
+rclick figure $m
+wait 30s

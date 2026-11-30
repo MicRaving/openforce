@@ -1,0 +1,75 @@
+# voices_r70_scout: the ScoutVoices mod's line (SOUND-01-MODS, docs/PARITY.md "Mod voices"):
+# a unit an enemy scout reports says its spotted line (message 105 of the engine's speech bank,
+# `sound/speech/messages/a_0105_<set>_<variant>_<category>_<take>`).
+#
+# The two switches live on the Game page of the settings dialog (rows 12 and 13) and are off by
+# default; here they are switched on through the dialog, so the base build (no rows, no voices)
+# fails at `expect settings_game.scout_voices == true` and at the voice itself.
+set covers sim,ui,audio
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup hero_at 190 297
+wait 1s
+# Both switches start off: nothing was said and nothing can be said yet.
+expect settings_game.scout_voices == false
+expect settings_game.attack_voices == false
+expect sound.voices.len == 0
+
+# The Game page: rows 12 and 13 are the mod voices. Entry 1 of an Off/On row is On.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 12
+wait 3f
+click options entry 1
+wait 3f
+click options row 13
+wait 3f
+click options entry 1
+wait 3f
+capture voice_rows
+expect options.value.Game.ScoutVoices == 1
+expect options.value.Game.AttackVoices == 1
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.scout_voices == true
+expect settings_game.attack_voices == true
+expect settings_file.Game.ScoutVoices == 1
+expect settings_file.Game.AttackVoices == 1
+
+# An enemy scout sees the hero (the hero is the nearest own unit, well inside the 28 tiles the
+# mod allows). Its report of the player's figure makes the spotted unit speak: message 105, the
+# player's own bank (set 0 = the avatar), the male variant, category 1, take 3 (figure 167).
+setup spawn 1002 189 297 0
+let m = nearest hostile
+setup scout figure $m
+speed 1
+wait_until sound.voices.len > 0 within 20s
+print sound.voices
+print sound.played
+capture scouted_voice
+expect sound.voices.len == 1
+expect sound.voices.0.2 == "a_0105_00_1_1_03"
+# The clip really reached the sound system (the speech bank's message file, not a UI sample).
+expect sound.played contains speech_message:a_0105_00_1_1_03
+
+# The sim's report list changes only when the scout's look does, so the run records exactly the
+# one line for the one detection; the per-figure quiet time itself (the mod's QuietSeconds 15) is
+# held by `the_quiet_time_holds_per_figure`.
+speed 3
+wait 3s
+expect sound.voices.len == 1
+print sound.voices

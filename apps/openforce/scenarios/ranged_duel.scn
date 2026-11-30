@@ -1,0 +1,55 @@
+# ranged_duel: monsters with bows use the same shot chain (COMBAT-01-09/-10). The hero, armed with
+# the hunters' bow (item 1402), shoots a monster archer (unit 1997, a level 3 bowman of race 114 with a
+# bow of range 2..10) eight cells away; the archer's battle check scores the shot against the blow, finds
+# the hero in its reach and answers with arrows of its own. Both sides' arrows are effect records
+# (fx.arrows) and both shooters stand and aim (job 71) instead of closing in.
+# Fixtures: the bow into the hero's second hand and the archer created on the lawn beside the monument.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup bow 1402
+setup spawn 1997 185 294 0
+key space
+wait 1s
+let m = nearest hostile
+print figure.$m
+capture before_duel
+
+# The archer's tooltip lists its weapons by hand: the blow and the bow, each with its own damage,
+# cycle (the bow's includes the recovery) and range (COMBAT-01-13, UI-01-50).
+move figure $m
+wait 1s
+expect ui.world_tip_body contains "Left hand"
+capture archer_tip
+
+# The hero shoots first; the archer is provoked and shoots back.
+rclick figure $m
+wait_until figure.$m.job == 71 within 40s
+capture archer_aims
+speed 0.1
+wait_until fx.arrows >= 1 within 60s
+capture arrow_a
+wait 1s
+capture arrow_b
+speed 3
+wait_until fx.shots >= 4 within 90s
+# The shooters kept their distance: neither of them is in the blow.
+expect hero.job != 40
+capture exchange
+wait_until figure.$m.dead == true within 200s
+capture archer_down
+expect hero.life > 0

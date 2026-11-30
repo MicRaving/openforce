@@ -1,0 +1,44 @@
+# figanim_r44_shine: the shine-through reach (r44 item 4). Three own soldiers each behind a house
+# (the camera looks from the south): the one at the camera's focus shows its tint, the one 14
+# cells north a weaker one, the one 28 cells north none; then the focus moves north.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 190 290
+setup building 75 190 292 complete
+setup spawn 475 190 297 1
+setup building 75 190 278 complete
+setup spawn 475 190 283 1
+setup building 75 190 264 complete
+setup spawn 475 190 269 1
+key space
+wait 2s
+pan_to cell 190 295
+wait 1s
+capture shine_focus_south
+pan_to cell 190 281
+wait 1s
+capture shine_focus_middle
+pan_to cell 190 267
+wait 1s
+capture shine_focus_north
+
+# Close zoom on the nearest figure: the tint at the focus.
+pan_to cell 190 295
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+capture shine_close_near
+
+

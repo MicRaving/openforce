@@ -1,0 +1,39 @@
+# hurt_flee_real_r68: the owner's "hurt goblins never flee in real play". A real fight, no fixture on the
+# goblin's life or counter: three of the player's melee units (777) attack one goblin (635, race 100,
+# RetreatOnDamage 30) with a real attack order and real blows. Below 15 % life the goblin rolls its
+# RetreatOnDamage and falls back (AI-01-20, 0x00762726): job 38 with the RETREATING flag. Headless twin:
+# crates/sf-game/tests/hero_spells_r68.rs hurt_goblins_fall_back_in_real_fights (16 of 16 flee).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup vip
+setup hero_at 301 197
+setup spawn 635 306 201 0
+let m = nearest hostile
+print figure.$m
+setup spawn 777 301 201 1 3
+key space
+wheel 3
+wait 1s
+setup select_nearby 3
+wait 1s
+# The attackers' race is neutral to the target (RTS-01's relation test, 0x006FE7B9), so a plain click
+# is refused and walks, as in the original (INPUT-01, 0x00A3A880): Alt orders the attack.
+keydown alt
+rclick figure $m
+keyup alt
+print figure.$m
+wait_until figure.$m.job == 38 within 120s
+print figure.$m
+expect figure.$m.job == 38
+expect figure.$m.life < 12
+capture goblin_falls_back

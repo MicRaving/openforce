@@ -1,0 +1,30 @@
+# weather25_far100: the object fade distance at the settings row's top end (100, RND-09), the A/B
+# of `weather25_far`: the same script, camera and clock, so every pixel that differs is an object
+# the shipped 53 stops drawing past 106 units and this run still draws out to 200. Windowed at
+# 1280x720, the golden size.
+set retired owner decision 2026-11-29 (docs/PARITY.md): OpenForce keeps its own fade, the engine's ObjectFadeDistance gate is not reproduced (weather25r)
+set covers render
+set windowmode windowed
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 6
+set timeout 600
+set config apps/openforce/scenarios/fixtures/weather25/objectfade100.cfg.txt
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+expect settings_game.object_fade == 100
+
+view 480.0,45.0,420.0,300.0,10.0,300.0
+clock 30
+wait 20s
+capture far_100

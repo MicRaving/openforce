@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# vfx12_review (vfx12, LIVE review; AGENTS.md "a review slice for anything animated"): the three
+# effects of vfx12_effects, played in real time at the monitor's resolution, each state held 20 s.
+#   1. workers materialising at the monument (kGdEffectWorkerAppears 8 -> `MaterializeInMonument`,
+#      20 ticks; 0x006BEC60). Three workers are queued so the swirl, the fade-in and the walk-out
+#      repeat inside the hold.
+#   2. a melee fight against a BLACK-blooded race (skeleton, race `Flags` bit 6 clear): the spray
+#      is `BloodBlack` 2006 (0x007D9660).
+#   3. a melee fight against a RED-blooded race: `BloodRed` 2002 - the monster given race 122 (Race
+#      Basilisk, a row whose `Flags` carries bit 6), where state 2's skeleton sprays black.
+# EFFECT-02-08/-09. The mindbreaker's kind-32 orb (EFFECT-02-10) is reviewed in its own live
+# scenario, `eye14_review` (the orb on the tower's `Shoot` bone).
+# Run REAL TIME: copy target\release\openforce.exe to a unique name and
+#   <copy> run --scenario vfx12_review --realtime
+set covers render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup vip
+setup reveal all
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+wait 1s
+click monument
+wheel 6
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+note state 1: three workers materialising at the monument (20 s)
+wait 20s
+
+# The two fights back at the hero (the mindbreaker's orb has its own state in `eye14_review`).
+wheel -6
+pan_to cell 187 299
+wheel 6
+setup spawn 161 187 299 0 1
+let bad = nearest hostile
+setup race figure $bad 114
+wait 1s
+setup hero_at 187 299
+setup select_hero
+rclick figure $bad
+note state 2: a skeleton's black blood in a melee fight (20 s)
+wait 20s
+setup clear figure $bad
+
+setup vip off
+setup hero_at 190 297
+wait 1s
+wheel -6
+pan_to cell 187 299
+wheel 6
+setup spawn 161 187 299 0 1
+let good = nearest hostile
+setup race figure $good 122
+wait 1s
+setup hero_at 187 299
+setup select_hero
+rclick figure $good
+note state 3: a red-blooded monster's spray in a melee fight (20 s)
+wait 20s
+setup stop
+wait 2s

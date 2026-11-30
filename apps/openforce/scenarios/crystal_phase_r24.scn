@@ -1,0 +1,99 @@
+# crystal_phase_r24: a building's sub-object crystals keep their phase through a save and a
+# load (moving21's open item, RENDER-01-47). The crystals' `Rotation{}` runs on the world effect
+# clock - the sim tick and the frame's fraction (engine 0x007D70C0 / 0x007D75E0), saved in chunk
+# 0x09 - and their instance begins at 0 (0x0086FBD0), so the phase is the saved tick's: a load
+# shows the same turn at the same tick and goes on turning from there.
+#
+# A live review (borderless at the monitor's size, wall clock, each state held 20 s or more):
+#   1. a complete temple of light (17) on Greyfell, its crystal turning in the pavilion;
+#   2. the same temple after a quicksave and a quickload: still at its turn, and a quarter of a
+#      second later a quarter of its one-second loop on.
+# The probe `render.effects.subparts` prints the crystal's drawn turn in degrees and the tick;
+# `render.effects.clock` (in `print render.effects`) is the effect clock the frame ran at, which
+# after the load is the saved tick plus the frame's fraction, never 0.
+# Run real time: copy target\release\openforce.exe to a unique name and
+#   <copy> run --scenario crystal_phase_r24 --realtime
+set covers render,save
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 60s
+key escape
+wait_until cutscene == false within 120s
+setup reveal all
+setup stop
+
+# The temple of light (17) at (178,291): a 1.65-unit crystal 2 up and 2.5 along -y of the
+# building's frame, one turn a second. The camera holds the pavilion from the south-east.
+setup building 17 176 300 complete
+wait 2s
+expect render.effects.named contains Temple
+view 258.2,29.0,400.1,249.2,24.5,409.1
+wait 1s
+note state 1: the temple crystal turning, before the save
+print tick
+print render.effects.subparts
+capture 01_temple_before
+wait 20s
+print render.effects.subparts
+wait 0.25s
+capture 02_temple_before_quarter
+print render.effects.subparts
+print tick
+print render.effects.subparts
+
+quicksave
+wait 1s
+load quick
+wait_until phase == InGame within 600s
+setup reveal all
+setup stop
+wait 2s
+note state 2: the same crystal after the load - the save's phase, and still turning
+print tick
+print render.effects.subparts
+print render.effects.clock
+capture 03_temple_after_load
+wait 20s
+print render.effects.subparts
+wait 0.25s
+capture 04_temple_after_load_quarter
+print render.effects.subparts
+
+# The Soulforger's black fountain (166) at (186,300), its crystal 2 over the mouth: the same
+# save/load across a building of another row.
+setup building 166 186 300 complete
+wait 2s
+expect render.effects.named contains SoulforgerCrystal
+view 263.6,29.5,414.8,257.6,26.8,422.8
+wait 1s
+note state 3: the Soulforger's crystal, before the save
+print render.effects.subparts
+capture 05_soulforger_before
+wait 20s
+quicksave
+wait 1s
+load quick
+wait_until phase == InGame within 600s
+setup reveal all
+setup stop
+wait 2s
+note state 4: the Soulforger's crystal after the load
+print tick
+print render.effects.subparts
+capture 06_soulforger_after_load
+wait 20s
+print render.effects.subparts
+wait 0.25s
+capture 07_soulforger_after_load_quarter
+print render.effects.subparts
+
+# The scripted states are over: the game camera goes where the pinned camera looked, and the
+# window is yours (`handover`, docs/TESTING.md).
+view off
+pan_to cell 184 302
+handover

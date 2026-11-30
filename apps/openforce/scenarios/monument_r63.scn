@@ -1,0 +1,32 @@
+# monument_r63: the hero monument's summon buttons grey only where the rune board holds no hero
+# (r63, item 18). The engine's button test reads the place's record and needs its template id
+# (0x00A4D740); a hero already summoned or a full queue is answered by the summon itself, not by a
+# grey button (0x006261B0's failure message 0x1F51).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The Greyfell monument, claimed the player's way: stand beside it and right click it.
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+
+# Place 0 carries the avatar's own rune: its hero can be summoned, so it is not grey.
+expect rts.commands.0.enabled == true
+# The other places are empty at the campaign start: grey.
+expect rts.commands.1.enabled == false
+capture hero_monument_slots

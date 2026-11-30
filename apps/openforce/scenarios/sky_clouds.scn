@@ -1,0 +1,24 @@
+# sky_clouds: the cloud layer moves and its shadow sweeps the meadow (RENDER-01-11, -16). Two
+# captures 100 s of cloud clock apart: the same landscape, the shadows in a new place. The
+# scenario's `clock` step pins the water/cloud clock so the two pictures compare.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup hero_at 69 267
+key space
+wait 1s
+pan_to cell 80 255
+clock 30
+wait 1s
+capture clouds_a
+clock 130
+wait 1s
+capture clouds_b

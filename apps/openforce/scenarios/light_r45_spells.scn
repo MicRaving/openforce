@@ -1,0 +1,56 @@
+# light_r45_spells: spells light their surroundings at night (light-r45 item 1). A Fire Ball at a
+# goblin and an Area Healing on the hero, hour 23, captured in flight and at the hit.
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 23
+set speed 6
+set timeout 900
+set hero_spells 6,45
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup select_hero
+setup vip
+setup hero_at 178 300
+key space
+wait 2s
+pan_to cell 180 300
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+capture a_before
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(0)
+expect armed_spell == 6
+click figure $m
+wait 8f
+capture b_fireball_flight
+wait 6f
+capture b_fireball_flight2
+wait 1s
+capture b_fireball_hit
+wait 3s
+capture b_fireball_after
+setup mana 4000
+# (QUICKSPELL-01-03: the pointer still rests on the goblin, so the bar would cast at once;
+# leave the figure so the slot arms the cast tool for the hero.)
+move frac 0.5 0.15
+click hud Command(1)
+expect armed_spell == 45
+click hero
+wait 5f
+capture c_heal_start
+wait 1s
+capture c_heal_mid
+wait 3s
+capture c_heal_end
+

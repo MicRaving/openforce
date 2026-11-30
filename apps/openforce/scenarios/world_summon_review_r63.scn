@@ -1,0 +1,27 @@
+# world_summon_review_r63 (world-r63): the summoning burst live (item 7): the data's Summon
+# fountain re-firing over the summoning window, borderless, held 25 s.
+set covers render
+set windowmode borderless
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+expect rts.monument_clip == Summoning
+wheel 2
+wait 25s

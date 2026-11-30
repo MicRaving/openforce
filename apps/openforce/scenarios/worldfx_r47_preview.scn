@@ -1,0 +1,76 @@
+# worldfx_r47_preview (preview-worldfx-r47.bat), borderless, 20 s+ per state: the lane's world
+# effects for the owner's eye.
+#
+#   1. the bindstone: the data's one purple light on the stone, then the bind - the engine's
+#      MonumentBind burst (the pale-yellow stars) plays once and the stone goes back to its one
+#      light (RENDER-02-LIGHTING 10.3);
+#   2. the shine-through: figure pairs - the own green, the neutral yellow, the enemy red -
+#      each front figure hiding the back one's lower body (RENDER-02-LIGHTING 10.4);
+#   3. the hover rings: a building under the pointer takes the thin ring, a figure keeps its
+#      own (UI-01, worldfx-r47);
+#   4. an injured building's wide health bar while a goblin chops the forge (UI-01).
+set covers render
+set windowmode borderless
+set autostart on
+set daylight on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+
+# 1. The bindstone at (187,293), unclaimed, then the bind.
+setup hero_at 190 297
+key space
+wait 2s
+pan_to cell 187 293
+wheel 3
+# night: the stone's one light
+hour 22
+wait 20s
+setup claim 1721 for 1
+wait 8s
+# the burst is over: the stone back at its one light
+wait 20s
+
+# 2. The shine-through pairs.
+setup hero_at 190 290
+setup spawn 475 190 297 1
+setup spawn 475 190 295 1
+setup spawn 475 190 283 0
+setup spawn 475 190 281 0
+setup spawn 161 190 293 2
+setup spawn 161 190 291 2
+key space
+wait 2s
+pan_to cell 190 295
+wheel 2
+wheel 2
+wheel 2
+# the own pair, close: the hidden parts take the green
+wait 25s
+pan_to cell 190 283
+wait 25s
+
+# 3. The hover rings: the forge and a figure under the pointer.
+setup building 75 190 284 complete
+pan_to cell 190 287
+wheel -2
+wheel -2
+wheel -2
+wheel 1
+wheel 1
+wait 5s
+move cell 190 284
+wait 25s
+move cell 190 297
+wait 25s
+
+# 4. The goblin chops the forge: the wide health bar, and the burn when its life is low.
+setup spawn 161 191 290 2
+setup order_attack 2 building 75
+wait 40s

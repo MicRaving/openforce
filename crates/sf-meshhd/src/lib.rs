@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! sf-meshhd — the pure-Rust HD-model pipeline (`docs/spec/ASSETS-03-HDMESH.md`).
+//!
+//! It turns a shipped `.msb` (plus its `.bor`/`.bsi` when it is skinned) into a refined,
+//! glTF 2.0 binary [`sf_assets::gltf::HdMesh`] with **32-bit indices**, skinned to the ORIGINAL
+//! skeleton. It replaces the Blender/FBX script `game_data/mwe_enhanced.py`; the reasons are
+//! ASSETS-03-1 in the spec (boundary corners rounded by the crease curve, a uniform rescale by a
+//! signed volume that open shells do not have, a broken rigged FBX round trip, and the original
+//! engine's `u16` limit, none of which applies here).
+//!
+//! # The pipeline, in order
+//!
+//! 1. [`topology::CornerMesh::from_submesh`] — weld the submesh by position, keep UVs and the
+//!    source normals per corner (`ASSETS-03-2`), resolve the skin through the `.bsi` to
+//!    skeleton indices (`ASSETS-03-5`).
+//! 2. The scheme of the category: [`loop_::subdivide`] (Loop with crease and corner rules,
+//!    `ASSETS-03-3`) for buildings and nature, [`pn::refine`] (PN triangles on the source
+//!    normals, interpolating, `ASSETS-03-3b`) for figures; UVs linear per face (`ASSETS-03-4`).
+//! 3. [`normals::corner_normals`] — one normal per corner, averaged within a smooth cluster
+//!    (`ASSETS-03-6`).
+//! 4. [`hd::build`] — choose the level from the triangle budget (`ASSETS-03-7`) and pack the
+//!    result into the glTF vertex layout.
+//!
+//! Writing the file itself is [`sf_assets::gltf::write_glb`]; this crate never touches disk.
+
+pub mod hd;
+pub mod loop_;
+pub mod normals;
+pub mod pn;
+#[cfg(test)]
+mod testmesh;
+pub mod topology;
+
+pub use hd::{
+    build, figure_segments_within, Category, HdOptions, HdStats, Scheme, FIGURE_SEGMENTS_DEFAULT,
+    FIGURE_SEGMENTS_HIGH,
+};
+pub use loop_::{subdivide, SubdivOptions};
+pub use normals::{corner_normals, DEFAULT_SPLIT_ANGLE_DEG};
+pub use pn::{ControlNormals, Patch};
+pub use topology::{blend_influences, CornerMesh, Skin4, DEFAULT_WELD_EPSILON};
+
+/// The pipeline's version, stamped into the conversion manifest so a rerun skips a model whose
+/// source and tool version are unchanged (`ASSETS-r41.md`). **Bump the revision whenever the
+/// output of [`build`] changes**, or a rerun keeps stale models.
+pub const TOOL_VERSION: &str = "sf-meshhd 10";

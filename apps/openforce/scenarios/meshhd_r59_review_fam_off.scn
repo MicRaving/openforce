@@ -1,0 +1,50 @@
+# meshhd_r59_review_fam_off: live review of the per-family HD models (lane meshhd-r59), hdmodels off. Part 1: the hero from behind between conifer trunks (figure smoothing, round trunks and branches), then a rock and a stone well base (rocks not blobby, straight stone stays straight); 20 s each.
+# Borderless at the monitor's resolution; the preamble and the station order are the captured ones (the camera depends on them), only the holds are longer.
+# Needs OPENFORCE_GAMEDATA with models_hd. Review scenario: no golden references.
+set covers render
+set windowmode borderless
+set hdmodels off
+set hour 10
+set wallclock off
+set autostart on
+set speed 3
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup reveal all
+
+setup hero_at 300 300
+key space
+wheel -40
+wait 2s
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wait 20s
+
+setup hero_at 190 291
+key space
+wheel -40
+wait 2s
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wheel 6
+wait 500ms
+wait 20s
+
+

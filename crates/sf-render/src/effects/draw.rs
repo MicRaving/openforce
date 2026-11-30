@@ -1,0 +1,2389 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Drawing what the evaluation emits: the effect meshes loaded once, each frame's billboards
+//! and meshes turned into one vertex stream, and a pass of it after the scene's translucent
+//! submeshes (EFFECT-01-11).
+//!
+//! * A **billboard** is its mesh turned to the camera: the mesh's two widest axes (x and z for the
+//!   shipped quads, which span -1..1) become the screen's right and up, scaled by the particle
+//!   frame's x and z axis lengths. Billboards are self-lit (the scripts set
+//!   `kDrwIlluminationNone`).
+//! * A **mesh** is its triangles in the particle frame; a **decal** its quad laid flat (the
+//!   quad's x and z become the ground's x and y) a little above the frame. Both are drawn unlit
+//!   here (draft).
+//! * Colours multiply the texture. The blend is the mesh material's, unless the scripts gave the
+//!   mesh a render mode (`DrwMeshChangeRenderMode`); an opaque material takes the script's fade
+//!   as alpha but writes depth (OBJECT-01-13).
+//! * The pass tests depth; only solid (opaque-material) parts write it. Alpha-blended quads go
+//!   back to front, additive ones in any order.
+//!
+//! Textures live in array textures by size tier ([`TIER_SIDES`]): a texture takes the smallest tier
+//! whose side holds it (a particle sprite is 64 or 128 texels, a gate's atlas 1024), so a
+//! world mesh an effect draws (a gate's door leaf, a town gate, an obelisk) keeps the resolution
+//! its mesh was authored for instead of the old single 128-texel layer (RENDER-05-H1).
+
+use super::eval::{Draw, Emitted};
+use super::library::EffectLibrary;
+use super::movie::Frame;
+use crate::art::Art;
+use crate::camera::Camera;
+use crate::error::R;
+use crate::math::{Mat4, Vec3};
+use crate::scene::{Blend, Material, Mesh};
+use crate::std_camera::to_render;
+use sf_assets::MsbDocument;
+use std::collections::BTreeMap;
+
+/// The side, in texels, of each size tier's layers. Tier 0 is the particle sprites' 128.
+pub const TIER_SIDES: [u32; 4] = [128, 256, 512, 1024];
+/// The most layers one tier holds.
+const MAX_LAYERS: usize = 256;
+/// A layer reference is `tier * LAYER_STRIDE + index in the tier` (a vertex carries it as a float).
+const LAYER_STRIDE: u32 = 1024;
+
+/// The tier a texture of this size takes: the smallest side that holds its longer edge (the
+/// largest for anything above 512).
+fn tier_of(width: u32, height: u32) -> usize {
+    let edge = width.max(height);
+    TIER_SIDES
+        .iter()
+        .position(|&side| edge <= side)
+        .unwrap_or(TIER_SIDES.len() - 1)
+}
+/// How far a decal floats above the ground.
+const DECAL_LIFT: f32 = 0.03;
+/// How far past a piece's sphere the view test still keeps it, world units: the decal lift, the
+/// rounding of a script's own extents, and the billboard's roll inside its plane.
+const CULL_SLACK: f32 = 1.0;
+
+/// One drawable part of an effect mesh: its triangles (game space) and its look.
+#[derive(Clone, Debug)]
+struct Part {
+    positions: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    indices: Vec<u32>,
+    layer: u32,
+    blend: Blend,
+    opacity: f32,
+    /// A colour the look multiplies the script's by (ours: the portal's caustic plane is a
+    /// water caustic texture, grey as shipped; a cool tint reads as a gateway, EFFECT-01's look
+    /// being free under D19).
+    tint: [f32; 3],
+}
+
+/// An effect mesh: its parts and, for billboards, the plane it lies in.
+#[derive(Clone, Debug)]
+struct FxMesh {
+    parts: Vec<Part>,
+    /// The two axes the mesh spreads widest along (the billboard plane: right, up).
+    plane: (usize, usize),
+    /// The farthest vertex from the frame's origin, in mesh units: bounds the mesh's sphere.
+    radius: f32,
+    /// The farthest billboard point from its centre per unit of width or height (the plane's
+    /// two axes as a length): bounds a billboard's sphere.
+    plane_radius: f32,
+}
+
+/// A mesh listing: `(blend, opacity, layer)` per part and the billboard plane's size.
+pub type MeshInfo = (Vec<(Blend, f32, u32)>, [f32; 2]);
+
+/// The effect meshes and their texture layers.
+#[derive(Clone, Debug, Default)]
+pub struct EffectArt {
+    meshes: BTreeMap<String, FxMesh>,
+    /// RGBA8 layers by size tier, each tier's layers `TIER_SIDES[tier]` square. Tier 0 layer 0 is
+    /// the white fallback for a part with no texture.
+    pub tiers: [Vec<Vec<u8>>; TIER_SIDES.len()],
+    /// Meshes that did not load.
+    pub missing: Vec<String>,
+}
+
+impl EffectArt {
+    /// Load every mesh an element of `lib` names (`mesh/<name>.msb`) and its textures.
+    pub fn load(art: &Art, lib: &EffectLibrary) -> EffectArt {
+        let mut out = EffectArt {
+            tiers: [
+                vec![vec![255u8; (TIER_SIDES[0] * TIER_SIDES[0] * 4) as usize]],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            ],
+            ..EffectArt::default()
+        };
+        let mut layer_of: BTreeMap<String, u32> = BTreeMap::new();
+        let names: std::collections::BTreeSet<String> = (0..lib.objects.len())
+            .flat_map(|o| lib.meshes_of(o))
+            .collect();
+        // A streaming load keeps no texture bytes (PERF-01-RAM): the layers' textures are read
+        // ahead of the loop, on the art's readers, as the map's own textures are.
+        if art.streaming() {
+            let mut textures: Vec<String> = Vec::new();
+            for name in &names {
+                textures.extend(mesh_texture_names(art, name));
+            }
+            art.prefetch_textures(textures);
+        }
+        for name in names {
+            match out.load_mesh(art, lib, &name, &mut layer_of) {
+                Some(mesh) => {
+                    out.meshes.insert(name, mesh);
+                }
+                None => out.missing.push(name),
+            }
+        }
+        out
+    }
+
+    fn load_mesh(
+        &mut self,
+        art: &Art,
+        lib: &EffectLibrary,
+        name: &str,
+        layer_of: &mut BTreeMap<String, u32>,
+    ) -> Option<FxMesh> {
+        // The compiled mesh when the install ships one, else the Krass `.msh` source (seven of
+        // the shipped effect meshes ship only the source: the portal's `effect_caustic`, the
+        // lantern glows, the swamp sphere, the player decal and the rune ring 02).
+        let (mesh, msb, msh) = if let Some(bytes) = art.read(&format!("mesh/{name}.msb")) {
+            let doc = MsbDocument::parse(&bytes).ok()?;
+            let (mesh, _) = Mesh::from_msb(&doc, name.to_string(), None);
+            (mesh, Some(doc), None)
+        } else {
+            let bytes = art.read(&format!("mesh/{name}.msh"))?;
+            let doc = sf_assets::MshDocument::parse(&bytes).ok()?;
+            let mesh = Mesh::from_msh(&doc, name.to_string());
+            (mesh, None, Some(doc))
+        };
+        let override_blend = lib.render_mode(name).map(Blend::from_mode);
+        let msh_materials = msh.as_ref().map(sf_assets::MshDocument::materials);
+        let mut parts = Vec::new();
+        for (s, sm) in mesh.submeshes.iter().enumerate() {
+            let block = msb.as_ref().and_then(|d| d.submeshes.get(s));
+            let raw = block.map_or(&[][..], |b| &b.material_raw[..]);
+            let material = Material::from_block(None, None, raw);
+            let texture = block.and_then(|b| b.material_texture_name()).or_else(|| {
+                msh_materials
+                    .as_ref()
+                    .and_then(|list| list.get(sm.material))
+                    .and_then(|m| m.maps.iter().find_map(|map| map.bitmap.clone()))
+            });
+            let layer = texture
+                .and_then(|t| self.layer(art, &t, layer_of))
+                .unwrap_or(0);
+            let range = sm.first_index..sm.first_index + sm.index_count;
+            let indices: Vec<u32> = mesh.indices.get(range).unwrap_or(&[]).to_vec();
+            let used: Vec<usize> = {
+                let mut v: Vec<usize> = indices.iter().map(|i| *i as usize).collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            };
+            let remap: BTreeMap<usize, u32> = used
+                .iter()
+                .enumerate()
+                .map(|(n, i)| (*i, n as u32))
+                .collect();
+            let verts: Vec<&crate::scene::Vertex> =
+                used.iter().filter_map(|i| mesh.vertices.get(*i)).collect();
+            if verts.len() != used.len() {
+                continue;
+            }
+            // A `.msh` material states its blend in the text (`TrancparencyType`); the effect
+            // meshes that ship only the source are all `SRCALPHA_INVSRCALPHA`. Three of them are
+            // light maps rather than pictures (the portal's caustic plane, the two lantern
+            // glows): drawn as written they are a flat grey wall, so they are added instead
+            // (ours; EFFECT-01's look is free under D19).
+            let blend = match name {
+                "effect_caustic" | "effect_light_blend1" | "effect_light_blend2" => Blend::Additive,
+                _ if msb.is_some() => material.blend,
+                _ => Blend::Alpha,
+            };
+            parts.push(Part {
+                positions: verts.iter().map(|v| v.position).collect(),
+                uvs: verts.iter().map(|v| v.uv).collect(),
+                indices: indices
+                    .iter()
+                    .filter_map(|i| remap.get(&(*i as usize)).copied())
+                    .collect(),
+                layer,
+                blend: override_blend.unwrap_or(blend),
+                opacity: material.base_color[3],
+                tint: match name {
+                    "effect_caustic" => [0.55, 0.75, 1.0],
+                    _ => [1.0, 1.0, 1.0],
+                },
+            });
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in parts.iter().flat_map(|p| p.positions.iter()) {
+            for k in 0..3 {
+                if let (Some(l), Some(h), Some(v)) = (lo.get_mut(k), hi.get_mut(k), p.get(k)) {
+                    *l = l.min(*v);
+                    *h = h.max(*v);
+                }
+            }
+        }
+        let extent = |k: usize| hi.get(k).zip(lo.get(k)).map_or(0.0, |(h, l)| h - l);
+        let mut axes = [0usize, 1, 2];
+        axes.sort_by(|a, b| extent(*b).total_cmp(&extent(*a)));
+        let (mut a, mut b) = (axes[0], axes[1]);
+        // The billboard's up is the mesh's z when z is one of the plane's axes.
+        if a == 2 {
+            std::mem::swap(&mut a, &mut b);
+        }
+        let radius = parts
+            .iter()
+            .flat_map(|p| p.positions.iter())
+            .fold(0.0f32, |m, p| {
+                m.max((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt())
+            });
+        let plane_radius = parts
+            .iter()
+            .flat_map(|p| p.positions.iter())
+            .fold(0.0f32, |m, p| {
+                let (pa, pb) = (
+                    p.get(a).copied().unwrap_or(0.0),
+                    p.get(b).copied().unwrap_or(0.0),
+                );
+                m.max((pa * pa + pb * pb).sqrt())
+            });
+        Some(FxMesh {
+            parts,
+            plane: (a, b),
+            // The sphere bounds the view test reads ([`EffectBatch::build`]): the farthest vertex
+            // from the frame's origin, and the farthest billboard point per unit of width or
+            // height (a vertex `p` shows at `right * p[a] * width + up * p[b] * height`, and
+            // right and up are unit vectors, so `hypot(p[a], p[b])` is its reach).
+            radius,
+            plane_radius,
+        })
+    }
+
+    fn layer(
+        &mut self,
+        art: &Art,
+        texture: &str,
+        layer_of: &mut BTreeMap<String, u32>,
+    ) -> Option<u32> {
+        if let Some(l) = layer_of.get(texture) {
+            return Some(*l);
+        }
+        let data = art.decoded_texture(texture)?;
+        let tier = tier_of(data.width, data.height);
+        let held = self.tiers.get_mut(tier)?;
+        if held.len() >= MAX_LAYERS {
+            return None;
+        }
+        let texels = data.texels().ok()?;
+        let side = TIER_SIDES.get(tier).copied()?;
+        let layer = tier as u32 * LAYER_STRIDE + held.len() as u32;
+        held.push(resample(&texels, data.width, data.height, side));
+        layer_of.insert(texture.to_string(), layer);
+        Some(layer)
+    }
+
+    /// How many texture layers the art holds, over all tiers.
+    pub fn layer_count(&self) -> usize {
+        self.tiers.iter().map(Vec::len).sum()
+    }
+}
+
+/// The textures the effect mesh `name` names, read off its blocks without building it (the
+/// streaming load's read-ahead, PERF-01-RAM): its `.msb`'s material blocks, else its `.msh`'s.
+fn mesh_texture_names(art: &Art, name: &str) -> Vec<String> {
+    if let Some(bytes) = art.read(&format!("mesh/{name}.msb")) {
+        if let Ok(doc) = MsbDocument::parse(&bytes) {
+            return doc
+                .submeshes
+                .iter()
+                .filter_map(|b| b.material_texture_name())
+                .collect();
+        }
+    }
+    let Some(bytes) = art.read(&format!("mesh/{name}.msh")) else {
+        return Vec::new();
+    };
+    let Ok(doc) = sf_assets::MshDocument::parse(&bytes) else {
+        return Vec::new();
+    };
+    doc.materials()
+        .iter()
+        .flat_map(|m| m.maps.iter().filter_map(|map| map.bitmap.clone()))
+        .collect()
+}
+
+impl EffectArt {
+    /// How many meshes loaded.
+    pub fn mesh_count(&self) -> usize {
+        self.meshes.len()
+    }
+
+    /// Whether `mesh` loaded.
+    /// What a loaded effect mesh looks like: each part's blend mode, opacity and layer, and the
+    /// billboard plane's width and height (a listing for the coverage tests).
+    pub fn mesh_info(&self, mesh: &str) -> Option<MeshInfo> {
+        let m = self.meshes.get(mesh)?;
+        let extent = |k: usize| {
+            let values = m
+                .parts
+                .iter()
+                .flat_map(|p| p.positions.iter())
+                .filter_map(|p| p.get(k));
+            let hi = values.clone().fold(f32::MIN, |a, v| a.max(*v));
+            let lo = values.fold(f32::MAX, |a, v| a.min(*v));
+            hi - lo
+        };
+        let parts = m
+            .parts
+            .iter()
+            .map(|p| (p.blend, p.opacity, p.layer))
+            .collect();
+        Some((parts, [extent(m.plane.0), extent(m.plane.1)]))
+    }
+
+    pub fn has_mesh(&self, mesh: &str) -> bool {
+        self.meshes.contains_key(mesh)
+    }
+}
+
+/// A box-filtered resample of an RGBA8 image to `side`².
+fn resample(rgba: &[u8], width: u32, height: u32, side: u32) -> Vec<u8> {
+    let (w, h, s) = (width.max(1) as usize, height.max(1) as usize, side as usize);
+    let mut out = vec![0u8; s * s * 4];
+    for y in 0..s {
+        let (y0, y1) = (y * h / s, ((y + 1) * h / s).max(y * h / s + 1).min(h));
+        for x in 0..s {
+            let (x0, x1) = (x * w / s, ((x + 1) * w / s).max(x * w / s + 1).min(w));
+            let mut acc = [0u32; 4];
+            let mut n = 0u32;
+            for yy in y0..y1 {
+                for xx in x0..x1 {
+                    let at = (yy * w + xx) * 4;
+                    if let Some(px) = rgba.get(at..at + 4) {
+                        for (a, p) in acc.iter_mut().zip(px) {
+                            *a += u32::from(*p);
+                        }
+                        n += 1;
+                    }
+                }
+            }
+            let at = (y * s + x) * 4;
+            if let (Some(dst), true) = (out.get_mut(at..at + 4), n > 0) {
+                for (d, a) in dst.iter_mut().zip(acc) {
+                    *d = (a / n) as u8;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// One vertex of the effect stream (render space).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FxVertex {
+    pub position: [f32; 3],
+    pub uv: [f32; 2],
+    pub colour: [f32; 4],
+    pub layer: f32,
+}
+
+const FX_VERTEX_BYTES: u64 = std::mem::size_of::<FxVertex>() as u64;
+
+thread_local! {
+    /// The batch builder's shared vertex arena, kept between builds (cpuframe-r46):
+    /// a fight's batch used to allocate one heap Vec per piece, hundreds per frame.
+    static PIECE_ARENA: std::cell::RefCell<Vec<FxVertex>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A frame's effect geometry: triangles by blend, in draw order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EffectBatch {
+    pub vertices: Vec<FxVertex>,
+    /// `(blend, first vertex, vertex count)`.
+    pub runs: Vec<(Blend, u32, u32)>,
+    /// How many of the first `runs` are drawn under the water ([`Emitted::under_water`]),
+    /// before the water surface ([`EffectRenderer::draw_under_water`]).
+    pub under_water_runs: usize,
+    /// The effect lights this frame, in renderer space (the nearest few; EFFECT-01-01).
+    pub lights: Vec<EffectLight>,
+}
+
+/// A light an effect puts in the scene: its centre (renderer space), its reach and its colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectLight {
+    pub pos: [f32; 3],
+    pub range: f32,
+    /// Encoded rgb, alpha unused (the fade is already in the rgb).
+    pub colour: [f32; 4],
+}
+
+/// How much farther a world light (a building's lantern, a torch, the monument's fire: the
+/// scene's own effects, [`Emitted::world_light`]) reaches in the Modern light with its point
+/// lights on (O5-40, ours, the owner's modernisation; FX-01-4): the data's lantern reaches 3.1
+/// units, a pool round its own wall; a real lantern lights the ground and the figures a few
+/// metres off. The Classic and Original light keep the data's reach.
+pub const MODERN_WORLD_LIGHT_REACH: f32 = 2.2;
+
+/// The world lights' reach factor this frame: [`MODERN_WORLD_LIGHT_REACH`] in the Modern light
+/// with its point lights on, else 1.
+fn world_light_reach() -> f32 {
+    let modern = crate::lighting::lighting_mode() == crate::lighting::LightingMode::Modern
+        && crate::quality::modern_point_lights();
+    if modern {
+        MODERN_WORLD_LIGHT_REACH
+    } else {
+        1.0
+    }
+}
+
+/// How many effect lights the scene's shaders take (the frame uniform's 8 slots; the Modern
+/// light's review ran 4 filled, but a night view's own torches already overflowed 4 and pushed
+/// visible lights out — round 33 fills the slots the uniform carries).
+pub const MAX_EFFECT_LIGHTS: usize = 16;
+
+impl EffectBatch {
+    pub fn is_empty(&self) -> bool {
+        self.vertices.is_empty()
+    }
+
+    /// Build the batch of everything `emitted` holds, seen by `camera` with the viewport's
+    /// `aspect` (width / height).
+    pub fn build(
+        art: &EffectArt,
+        emitted: &[Emitted<'_>],
+        camera: &Camera,
+        aspect: f32,
+    ) -> EffectBatch {
+        let forward = (camera.target - camera.eye).normalize_or(Vec3::new(0.0, 0.0, 1.0));
+        let right = camera
+            .up
+            .cross(forward)
+            .normalize_or(Vec3::new(1.0, 0.0, 0.0));
+        let up = forward.cross(right).normalize_or(Vec3::Y);
+        let view_heading = camera_heading(forward, up);
+        // The view's six clip planes: a piece whose sphere stands entirely outside them cannot
+        // light a pixel (the GPU would clip every triangle), so it is not built at all. The
+        // planes come from the camera the batch is drawn with ([`crate::gpu`]'s cull reads the
+        // same ones). The lights below are kept whatever the geometry's visibility: a light
+        // still lights the ground the camera sees.
+        let planes = crate::gpu::frustum_planes(&camera.view_projection(aspect));
+        // (blend, sort depth, vertex range in the arena) - the triangles land in one
+        // shared arena instead of a heap Vec per piece (cpuframe-r46): a fight's batch
+        // was hundreds of small allocations per frame, and the sort moved them all.
+        let mut arena = PIECE_ARENA.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+        arena.clear();
+        let mut pieces: Vec<(Blend, f32, u32, u32, bool)> = Vec::new();
+        for e in emitted {
+            let under = e.under_water;
+            for d in &e.draws {
+                // Every adding part adds in gamma space (EFFECT-02-06): the world lights'
+                // halos (RENDER-02-18) and the bindstone are no longer special.
+                match d {
+                    Draw::Billboard {
+                        centre,
+                        width,
+                        height,
+                        colour,
+                        mesh,
+                        heading,
+                    } => {
+                        let Some(m) = art.meshes.get(*mesh) else {
+                            continue;
+                        };
+                        if *width <= 0.0 && *height <= 0.0 || colour[3] <= 0.0 {
+                            continue;
+                        }
+                        let c = to_render(Vec3::from_array(*centre));
+                        let depth = (c - camera.eye).dot(forward);
+                        // The billboard's sphere: its centre, its widest extent times the
+                        // mesh's own reach in the plane, and the slack.
+                        let reach = m.plane_radius * width.abs().max(height.abs()) + CULL_SLACK;
+                        if !crate::gpu::sphere_inside(&planes, c, reach) {
+                            continue;
+                        }
+                        let (a, b) = m.plane;
+                        let (across, along) =
+                            rolled(right, up, *heading - view_heading, *width, *height);
+                        for part in &m.parts {
+                            let (start, count) =
+                                billboard_part(part, (a, b), c, across, along, *colour, &mut arena);
+                            pieces.push((part.blend, depth, start, count, under));
+                        }
+                    }
+                    Draw::Mesh {
+                        frame,
+                        colour,
+                        mesh,
+                    }
+                    | Draw::Decal {
+                        frame,
+                        colour,
+                        mesh,
+                    } => {
+                        let Some(m) = art.meshes.get(*mesh) else {
+                            continue;
+                        };
+                        if colour[3] <= 0.0 {
+                            continue;
+                        }
+                        let decal = matches!(d, Draw::Decal { .. });
+                        let c = to_render(Vec3::from_array(frame.pos));
+                        let depth = (c - camera.eye).dot(forward);
+                        // The mesh's sphere: the frame's origin, the mesh's own reach times the
+                        // frame's largest axis scale (the frame may scale its vertices).
+                        let scale = frame
+                            .axis_length(0)
+                            .max(frame.axis_length(1))
+                            .max(frame.axis_length(2));
+                        if !crate::gpu::sphere_inside(&planes, c, m.radius * scale + CULL_SLACK) {
+                            continue;
+                        }
+                        for part in &m.parts {
+                            let (start, count) = mesh_part(part, frame, decal, *colour, &mut arena);
+                            pieces.push((part.blend, depth, start, count, under));
+                        }
+                    }
+                }
+            }
+        }
+        // Order-independent blends first, then the alpha blends back to front.
+        let order = |b: Blend| match b {
+            Blend::Additive | Blend::AddOne | Blend::DestAdd => 0,
+            _ => 1,
+        };
+        // The pieces under the water come first (they are drawn before the water surface).
+        pieces.sort_by(|x, y| {
+            y.4.cmp(&x.4)
+                .then(order(x.0).cmp(&order(y.0)))
+                .then(if order(x.0) == 1 {
+                    y.1.total_cmp(&x.1)
+                } else {
+                    x.0.mode().cmp(&y.0.mode())
+                })
+        });
+        let mut out = EffectBatch {
+            vertices: Vec::with_capacity(arena.len()),
+            ..EffectBatch::default()
+        };
+        for (blend, _, start, count, under) in pieces {
+            let first = out.vertices.len() as u32;
+            if count == 0 {
+                continue;
+            }
+            let range = start as usize..start as usize + count as usize;
+            let tri = arena.get(range).unwrap_or_default();
+            out.vertices.extend_from_slice(tri);
+            // A run never spans the under-water / over-water boundary.
+            let joins = under || out.runs.len() > out.under_water_runs;
+            match out.runs.last_mut() {
+                Some(run) if joins && run.0 == blend && run.1 + run.2 == first => run.2 += count,
+                _ => out.runs.push((blend, first, count)),
+            }
+            if under {
+                out.under_water_runs = out.runs.len();
+            }
+        }
+        arena.clear();
+        PIECE_ARENA.with(|cell| {
+            if let Ok(mut pooled) = cell.try_borrow_mut() {
+                std::mem::swap(&mut *pooled, &mut arena);
+            }
+        });
+        // The spells' lights, nearest the eye first (`MAX_EFFECT_LIGHTS`).
+        let world_reach = world_light_reach();
+        for e in emitted {
+            // A world light (a building's lantern, a torch: the scene's own effects) reaches
+            // farther in the Modern light (O5-40, [`MODERN_WORLD_LIGHT_REACH`]).
+            let reach = if e.world_light { world_reach } else { 1.0 };
+            for light in &e.lights {
+                if light.range <= 0.0 || light.colour[3] <= 0.0 {
+                    continue;
+                }
+                let p = to_render(Vec3::from_array(light.pos));
+                out.lights.push(EffectLight {
+                    pos: p.to_array(),
+                    range: light.range * reach,
+                    colour: light.colour,
+                });
+            }
+        }
+        // The view test (ours, round 33): a light off the camera's view used to take a slot
+        // from a visible one — the eye-distance sort alone kept the nearest few, whatever they
+        // lit, so panning the camera made lights pop out. Keep a light when its sphere (its
+        // centre, its own reach) can touch the view pyramid: the clip window widened by the
+        // reach, and the half-widths at the light's depth widened the same way.
+        let tan_v = (camera.fov_y_radians() * 0.5).tan();
+        let tan_h = tan_v * aspect;
+        out.lights.retain(|light| {
+            let v = Vec3::from_array(light.pos) - camera.eye;
+            let depth = v.dot(forward);
+            if depth + light.range < camera.near || depth - light.range > camera.far {
+                return false;
+            }
+            let half_w = tan_h * depth.max(0.0) + light.range;
+            let half_h = tan_v * depth.max(0.0) + light.range;
+            v.dot(right).abs() <= half_w && v.dot(up).abs() <= half_h
+        });
+        // The slots the scene's shaders take: the strongest lights for the eye's neighbourhood
+        // (ours, RENDER-02: the light an effect carries grows with its colour and its own
+        // reach, so a spell's pool beats a faint sparkle's, not the reverse; ties break on the
+        // position, so the same set sorts the same way each frame).
+        let strength = |light: &EffectLight| {
+            let [r, g, b, _] = light.colour;
+            crate::math::luminance([r, g, b])
+        };
+        out.lights.sort_by(|a, b| {
+            let da = (Vec3::from_array(a.pos) - camera.eye).length();
+            let db = (Vec3::from_array(b.pos) - camera.eye).length();
+            let sa = da * da / (strength(a) * a.range).max(1e-3);
+            let sb = db * db / (strength(b) * b.range).max(1e-3);
+            sa.total_cmp(&sb)
+                .then(a.pos[0].total_cmp(&b.pos[0]))
+                .then(a.pos[2].total_cmp(&b.pos[2]))
+        });
+        // A light object inside a movie reaches the same point once per particle: keep one.
+        out.lights.dedup_by(|a, b| {
+            let d = Vec3::from_array(a.pos) - Vec3::from_array(b.pos);
+            d.length() < 0.1 && a.range.to_bits() == b.range.to_bits()
+        });
+        out.lights.truncate(MAX_EFFECT_LIGHTS);
+        out
+    }
+}
+
+/// The colour a script gives, made linear for the sRGB target (the alpha stays).
+fn linear(c: [f32; 4], opacity: f32) -> [f32; 4] {
+    let l = |v: f32| v.max(0.0).powf(crate::math::DISPLAY_GAMMA);
+    [l(c[0]), l(c[1]), l(c[2]), (c[3] * opacity).clamp(0.0, 1.0)]
+}
+
+/// The camera's heading in the effects' convention ([`super::movie::Frame::heading`]): the turn of
+/// its view direction in the ground plane, counter-clockwise from north (game space, z up; the
+/// renderer's space is x, height, y). A view straight down takes the screen's up instead.
+fn camera_heading(forward: Vec3, up: Vec3) -> f32 {
+    let ground = |v: Vec3| (v.x, v.z);
+    let (x, y) = ground(forward);
+    let (x, y) = if x * x + y * y > 1e-8 {
+        (x, y)
+    } else {
+        ground(up)
+    };
+    (-x).atan2(y)
+}
+
+/// A billboard's two edge vectors, rolled in the view plane by `roll` radians (EFFECT-01-06b:
+/// 0x0093EC00 turns the quad by the difference between the frame's heading and the camera's;
+/// positive turns the width towards the screen's up, as a counter-clockwise turn of the ground seen
+/// from above does).
+fn rolled(right: Vec3, up: Vec3, roll: f32, width: f32, height: f32) -> (Vec3, Vec3) {
+    if !roll.is_finite() || roll == 0.0 {
+        return (right.scale(width), up.scale(height));
+    }
+    let (s, c) = roll.sin_cos();
+    let across = right.scale(c) + up.scale(s);
+    let along = up.scale(c) - right.scale(s);
+    (across.scale(width), along.scale(height))
+}
+
+/// Whether a part adds light: the material modes `Additive` (`SRCALPHA, ONE`) and `ONE_ONE`
+/// (RENDER-01-03, 0x00AFA610). The original adds them into its gamma-encoded 8-bit target;
+/// ours adds them the same way ([`gamma_add`], EFFECT-02-06), so their vertices carry the
+/// script's colour as it is, not made linear.
+pub fn is_gamma_add(blend: Blend) -> bool {
+    matches!(blend, Blend::Additive | Blend::AddOne)
+}
+
+/// A part's colour: the script's, times the look's tint. An adding part
+/// ([`is_gamma_add`]) keeps it as a screen value (the shader adds it in gamma space); every
+/// other part is made linear for the linear target.
+fn part_colour(part: &Part, colour: [f32; 4]) -> [f32; 4] {
+    let tinted = [
+        colour[0] * part.tint[0],
+        colour[1] * part.tint[1],
+        colour[2] * part.tint[2],
+        colour[3],
+    ];
+    if is_gamma_add(part.blend) {
+        let a = (tinted[3] * part.opacity).clamp(0.0, 1.0);
+        return [tinted[0], tinted[1], tinted[2], a];
+    }
+    linear(tinted, part.opacity)
+}
+
+/// The sRGB transfer of an 8-bit screen value `g` (0..1) to linear light: what our sRGB
+/// target stores for the byte the original's target would hold.
+pub fn screen_to_linear(g: f32) -> f32 {
+    let g = g.clamp(0.0, 1.0);
+    if g <= 0.04045 {
+        g / 12.92
+    } else {
+        ((g + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The screen value (0..1) of linear light `l` (clamped to the 8-bit range).
+pub fn linear_to_screen(l: f32) -> f32 {
+    let l = l.clamp(0.0, 1.0);
+    if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// The original's add (EFFECT-02-06): `add` (the summed screen values of the adding parts,
+/// `texel x colour x alpha`) added to the screen value of the linear picture `dst`, clipped at
+/// white as an 8-bit target clips, and taken back to linear. A pixel already above white (the
+/// HDR target) keeps its value: the add never darkens. The composite shader computes the same.
+pub fn gamma_add(dst: [f32; 3], add: [f32; 3]) -> [f32; 3] {
+    let mut out = [0.0; 3];
+    for ((o, d), a) in out.iter_mut().zip(dst).zip(add) {
+        let screen = (linear_to_screen(d) + a.max(0.0)).min(1.0);
+        *o = screen_to_linear(screen).max(d);
+    }
+    out
+}
+
+fn billboard_part(
+    part: &Part,
+    (a, b): (usize, usize),
+    at: Vec3,
+    right: Vec3,
+    up: Vec3,
+    colour: [f32; 4],
+    out: &mut Vec<FxVertex>,
+) -> (u32, u32) {
+    let start = out.len() as u32;
+    let colour = part_colour(part, colour);
+    for i in &part.indices {
+        let p = part.positions.get(*i as usize).copied();
+        let uv = part.uvs.get(*i as usize).copied();
+        let (Some(p), Some(uv)) = (p, uv) else {
+            continue;
+        };
+        let (Some(pa), Some(pb)) = (p.get(a), p.get(b)) else {
+            continue;
+        };
+        let w = at + right.scale(*pa) + up.scale(*pb);
+        out.push(FxVertex {
+            position: w.to_array(),
+            uv,
+            colour,
+            layer: part.layer as f32,
+        });
+    }
+    (start, out.len() as u32 - start)
+}
+
+/// A mesh's triangles in `frame`. A decal's quad (drawn upright in x and z like a billboard) is
+/// laid flat first: its x and z become the ground's x and y.
+/// The scene's light on an effect mesh that is a solid world object (RENDER-02-11, ours): the
+/// stone gates' door leaves, walls, palisades and portal frames are effect meshes, and the
+/// effect pass draws them with their script colour only, flat grey beside the lit pylon. A
+/// part drawn opaque or alpha-blended (not a particle's additive/multiplicative modes) takes the
+/// objects' own vertex light - `min(ambient + directed * max(n.L, 0), cap) * gain`, toned by the
+/// frame's exponent - per triangle. The renderer sets it each frame ([`set_solid_light`]);
+/// without it (headless, before the first frame) the mesh keeps its script colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolidLight {
+    pub ambient: [f32; 3],
+    pub directed: [f32; 3],
+    /// Towards the sun, render axes (y up).
+    pub sun_dir: [f32; 3],
+    /// The object light's cap (1 in the Original light).
+    pub cap: f32,
+    /// The doubling gain (`lighting::OBJECT_GAIN` in the Original light).
+    pub gain: f32,
+    /// The tone exponent (2.2 Original, the Modern light's own).
+    pub exponent: f32,
+}
+
+static SOLID_LIGHT: std::sync::RwLock<Option<SolidLight>> = std::sync::RwLock::new(None);
+
+/// The light the effect pass gives solid effect meshes (the renderer's frame light).
+pub fn set_solid_light(light: Option<SolidLight>) {
+    if let Ok(mut slot) = SOLID_LIGHT.write() {
+        *slot = light;
+    }
+}
+
+fn solid_light() -> Option<SolidLight> {
+    SOLID_LIGHT.read().ok().and_then(|l| *l)
+}
+
+/// Whether a part is a solid surface the scene lights (not a particle's glow).
+fn is_solid(blend: Blend) -> bool {
+    matches!(blend, Blend::Opaque | Blend::Alpha)
+}
+
+/// The vertex light of a face with render-space normal `n`.
+fn face_light(light: &SolidLight, n: Vec3) -> [f32; 3] {
+    let facing = n
+        .dot(Vec3::from_array(light.sun_dir).normalize_or(Vec3::Y))
+        .max(0.0);
+    let mut out = [0.0; 3];
+    for (k, o) in out.iter_mut().enumerate() {
+        let a = light.ambient.get(k).copied().unwrap_or(0.0);
+        let d = light.directed.get(k).copied().unwrap_or(0.0);
+        *o = ((a + d * facing).min(light.cap) * light.gain)
+            .max(0.0)
+            .powf(light.exponent);
+    }
+    out
+}
+
+fn mesh_part(
+    part: &Part,
+    frame: &Frame,
+    decal: bool,
+    colour: [f32; 4],
+    out: &mut Vec<FxVertex>,
+) -> (u32, u32) {
+    let start = out.len();
+    let colour = part_colour(part, colour);
+    mesh_part_unlit(part, frame, decal, colour, out);
+    if decal || !is_solid(part.blend) {
+        return part_range(start, out.len());
+    }
+    let Some(light) = solid_light() else {
+        return part_range(start, out.len());
+    };
+    let Some(slice) = out.get_mut(start..) else {
+        return part_range(start, out.len());
+    };
+    for tri in slice.chunks_mut(3) {
+        let [a, b, c] = tri else {
+            continue;
+        };
+        let (pa, pb, pc) = (
+            Vec3::from_array(a.position),
+            Vec3::from_array(b.position),
+            Vec3::from_array(c.position),
+        );
+        let n = (pb - pa).cross(pc - pa).normalize_or(Vec3::Y);
+        // A door leaf is seen from both sides: the face towards the sun takes the light.
+        let n = if n.dot(Vec3::from_array(light.sun_dir)) < 0.0 && n.y.abs() < 0.2 {
+            n.scale(-1.0)
+        } else {
+            n
+        };
+        let lit = face_light(&light, n);
+        for v in [a, b, c] {
+            for (k, l) in lit.iter().enumerate() {
+                if let Some(ch) = v.colour.get_mut(k) {
+                    *ch *= l;
+                }
+            }
+        }
+    }
+    part_range(start, out.len())
+}
+
+/// The `(start, count)` a part builder returns, in vertex counts.
+fn part_range(start: usize, len: usize) -> (u32, u32) {
+    (start as u32, len.saturating_sub(start) as u32)
+}
+
+fn mesh_part_unlit(
+    part: &Part,
+    frame: &Frame,
+    decal: bool,
+    colour: [f32; 4],
+    out: &mut Vec<FxVertex>,
+) {
+    for i in &part.indices {
+        let p = part.positions.get(*i as usize).copied();
+        let uv = part.uvs.get(*i as usize).copied();
+        let (Some(p), Some(uv)) = (p, uv) else {
+            continue;
+        };
+        let local = if decal { [p[0], p[2], p[1]] } else { p };
+        let mut w = frame.point(local);
+        if decal {
+            w[2] += DECAL_LIFT;
+        }
+        out.push(FxVertex {
+            position: to_render(Vec3::from_array(w)).to_array(),
+            uv,
+            colour,
+            layer: part.layer as f32,
+        });
+    }
+}
+
+// ---- the GPU side -----------------------------------------------------------------------
+
+const FX_WGSL: &str = r#"
+struct Uniform { view_proj: mat4x4<f32> };
+@group(0) @binding(0) var<uniform> u: Uniform;
+@group(0) @binding(1) var layers0: texture_2d_array<f32>;
+@group(0) @binding(2) var layers1: texture_2d_array<f32>;
+@group(0) @binding(3) var layers2: texture_2d_array<f32>;
+@group(0) @binding(4) var layers3: texture_2d_array<f32>;
+@group(0) @binding(5) var layer_sampler: sampler;
+
+struct VsIn {
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) colour: vec4<f32>,
+    @location(3) layer: f32,
+};
+
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) colour: vec4<f32>,
+    @location(2) @interpolate(flat) layer: i32,
+};
+
+@vertex
+fn vs_fx(in: VsIn) -> VsOut {
+    var out: VsOut;
+    out.clip = u.view_proj * vec4<f32>(in.position, 1.0);
+    out.uv = in.uv;
+    out.colour = in.colour;
+    out.layer = i32(in.layer + 0.5);
+    return out;
+}
+
+fn texel(in: VsOut) -> vec4<f32> {
+    // The tier picks the array; the gradients are taken before the branch so the mip level is
+    // the one a plain sample would choose.
+    let tier = in.layer / 1024;
+    let index = in.layer % 1024;
+    let dx = dpdx(in.uv);
+    let dy = dpdy(in.uv);
+    var t: vec4<f32>;
+    if (tier == 0) {
+        t = textureSampleGrad(layers0, layer_sampler, in.uv, index, dx, dy);
+    } else if (tier == 1) {
+        t = textureSampleGrad(layers1, layer_sampler, in.uv, index, dx, dy);
+    } else if (tier == 2) {
+        t = textureSampleGrad(layers2, layer_sampler, in.uv, index, dx, dy);
+    } else {
+        t = textureSampleGrad(layers3, layer_sampler, in.uv, index, dx, dy);
+    }
+    return t;
+}
+
+@fragment
+fn fs_fx(in: VsOut) -> @location(0) vec4<f32> {
+    let c = texel(in) * in.colour;
+    if (c.a <= 0.002) {
+        discard;
+    }
+    return c;
+}
+
+fn screen_to_linear(g: vec3<f32>) -> vec3<f32> {
+    let s = clamp(g, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(pow((s + 0.055) / 1.055, vec3<f32>(2.4)), s / 12.92, s <= vec3<f32>(0.04045));
+}
+
+// The adding parts' screen value: the texel (bound unconverted, as the original's target
+// takes it) times the colour, times the alpha for `SRCALPHA, ONE` (EFFECT-02-06).
+fn screen_add(in: VsOut, by_alpha: bool) -> vec3<f32> {
+    let t = texel(in);
+    let a = t.a * in.colour.a;
+    if (a <= 0.002) {
+        discard;
+    }
+    var s = t.rgb * in.colour.rgb;
+    if (by_alpha) {
+        s = s * a;
+    }
+    return s;
+}
+
+// Drawn inside the scene pass (under the water, or single-sampled): the screen value over
+// black, added in linear light - exact over a dark ground (EFFECT-02-06's fallback).
+@fragment
+fn fs_screen_add(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(screen_to_linear(screen_add(in, true)), 0.0);
+}
+
+@fragment
+fn fs_screen_one(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(screen_to_linear(screen_add(in, false)), 0.0);
+}
+
+// The gamma-space accumulation (EFFECT-02-06): the screen values summed into the add target,
+// weighted by the share of the pixel's depth samples the piece lies in front of (the scene
+// pass's depth test, done here because the add target has one sample).
+@group(1) @binding(0) var scene_depth: texture_depth_multisampled_2d;
+
+fn coverage(p: vec4<f32>) -> f32 {
+    let xy = vec2<i32>(p.xy);
+    let n = textureNumSamples(scene_depth);
+    var inside = 0.0;
+    for (var i = 0u; i < n; i = i + 1u) {
+        if (p.z <= textureLoad(scene_depth, xy, i32(i))) {
+            inside = inside + 1.0;
+        }
+    }
+    return inside / f32(max(n, 1u));
+}
+
+@fragment
+fn fs_glow_add(in: VsOut) -> @location(0) vec4<f32> {
+    let s = screen_add(in, true);
+    let k = coverage(in.clip);
+    if (k <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(s * k, 0.0);
+}
+
+@fragment
+fn fs_glow_one(in: VsOut) -> @location(0) vec4<f32> {
+    let s = screen_add(in, false);
+    let k = coverage(in.clip);
+    if (k <= 0.0) {
+        discard;
+    }
+    return vec4<f32>(s * k, 0.0);
+}
+"#;
+
+/// The composite of the gamma-space add (EFFECT-02-06): per sample of the scene,
+/// `max(D, linear(min(screen(D) + A, 1))) - D`, added to the resolved picture. The same as
+/// [`gamma_add`].
+const COMPOSE_WGSL: &str = r#"
+@group(0) @binding(0) var scene: texture_multisampled_2d<f32>;
+@group(0) @binding(1) var added: texture_2d<f32>;
+
+@vertex
+fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((i << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(i & 2u) * 2.0 - 1.0;
+    return vec4<f32>(x, y, 0.0, 1.0);
+}
+
+fn screen_to_linear(g: vec3<f32>) -> vec3<f32> {
+    let s = clamp(g, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(pow((s + 0.055) / 1.055, vec3<f32>(2.4)), s / 12.92, s <= vec3<f32>(0.04045));
+}
+
+fn linear_to_screen(l: vec3<f32>) -> vec3<f32> {
+    let s = clamp(l, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(1.055 * pow(s, vec3<f32>(1.0 / 2.4)) - 0.055, s * 12.92, s <= vec3<f32>(0.0031308));
+}
+
+@fragment
+fn fs_compose(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let xy = vec2<i32>(p.xy);
+    let a = textureLoad(added, xy, 0).rgb;
+    let n = textureNumSamples(scene);
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < n; i = i + 1u) {
+        let d = max(textureLoad(scene, xy, i32(i)).rgb, vec3<f32>(0.0));
+        let o = screen_to_linear(min(linear_to_screen(d) + a, vec3<f32>(1.0)));
+        sum = sum + max(o, d) - d;
+    }
+    return vec4<f32>(sum / f32(max(n, 1u)), 0.0);
+}
+"#;
+
+/// The add target's format: 8 bits a channel, as the original's target (the sum clips at 1,
+/// where the screen clips anyway).
+const ADD_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// The `One, One` blend of the adding draws (the alpha is left as it is).
+fn add_blend() -> wgpu::BlendState {
+    let one = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    };
+    wgpu::BlendState {
+        color: one,
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    }
+}
+
+/// The screen bounds `(x, y, width, height)` of `vertices` under `view_proj` in a
+/// `width x height` frame; the whole frame when one lies behind the eye. `None` when nothing
+/// falls on the frame.
+fn screen_bounds(
+    vertices: &[FxVertex],
+    view_proj: &Mat4,
+    (width, height): (u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    if width == 0 || height == 0 || vertices.is_empty() {
+        return None;
+    }
+    let m = view_proj.to_arrays();
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for v in vertices {
+        let [x, y, z] = v.position;
+        let row = |r: usize| -> f32 {
+            m.iter()
+                .zip([x, y, z, 1.0])
+                .map(|(column, p)| column.get(r).copied().unwrap_or(0.0) * p)
+                .sum()
+        };
+        let w = row(3);
+        if w <= 1e-4 {
+            return Some((0, 0, width, height));
+        }
+        let (sx, sy) = (row(0) / w, row(1) / w);
+        lo = [lo[0].min(sx), lo[1].min(sy)];
+        hi = [hi[0].max(sx), hi[1].max(sy)];
+    }
+    // Clip space to pixels (y down), a pixel's margin for the filtering.
+    let px = |c: f32| ((c * 0.5 + 0.5) * width as f32).clamp(0.0, width as f32);
+    let py = |c: f32| ((0.5 - c * 0.5) * height as f32).clamp(0.0, height as f32);
+    let x0 = (px(lo[0]) - 1.0).max(0.0).floor() as u32;
+    let x1 = (px(hi[0]) + 1.0).min(width as f32).ceil() as u32;
+    let y0 = (py(hi[1]) - 1.0).max(0.0).floor() as u32;
+    let y1 = (py(lo[1]) + 1.0).min(height as f32).ceil() as u32;
+    (x1 > x0 && y1 > y0).then(|| (x0, y0, x1 - x0, y1 - y0))
+}
+
+/// The effect pass's GPU state: the pipelines by blend, the layers, the stream.
+pub struct EffectRenderer {
+    pipelines: BTreeMap<u8, wgpu::RenderPipeline>,
+    bind_group: wgpu::BindGroup,
+    /// The same layers bound unconverted (`Rgba8Unorm` views): the adding parts take the
+    /// texels as screen values (EFFECT-02-06).
+    raw_bind_group: wgpu::BindGroup,
+    /// The gamma-space add of the adding parts over the water (multisampled frames only):
+    /// the accumulation pipelines by blend, the composite, their layouts.
+    add: Option<AddPass>,
+    /// The view-projection of the last [`EffectRenderer::prepare`] (the composite's bounds).
+    view_proj: std::sync::Mutex<Mat4>,
+    uniform: wgpu::Buffer,
+    stream: std::sync::Mutex<(wgpu::Buffer, u64)>,
+    batch: std::sync::Mutex<EffectBatch>,
+    _layers: Vec<wgpu::Texture>,
+}
+
+/// The gamma-space add's GPU state (EFFECT-02-06).
+struct AddPass {
+    /// `Additive` and `ONE_ONE` accumulation pipelines by blend mode.
+    pipelines: BTreeMap<u8, wgpu::RenderPipeline>,
+    depth_layout: wgpu::BindGroupLayout,
+    compose: wgpu::RenderPipeline,
+    compose_layout: wgpu::BindGroupLayout,
+    /// The add target, kept per frame size.
+    target: std::sync::Mutex<Option<((u32, u32), wgpu::TextureView)>>,
+}
+
+impl EffectRenderer {
+    /// Upload the layers and build the pipelines for the scene pass's target.
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        art: &EffectArt,
+        format: wgpu::TextureFormat,
+        samples: u32,
+    ) -> R<EffectRenderer> {
+        let upload = |tier: usize, layers: &Vec<Vec<u8>>| {
+            let side = TIER_SIDES.get(tier).copied().unwrap_or(TIER_SIDES[0]);
+            let levels = side.ilog2() + 1;
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("sf-render effect layers"),
+                size: wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: layers.len().max(1) as u32,
+                },
+                mip_level_count: levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
+            });
+            for (z, layer) in layers.iter().enumerate() {
+                let mut chain = vec![(side, side, layer.clone())];
+                chain.extend(crate::texprep::mip_chain(layer, side, side));
+                for (level, (w, h, data)) in chain.iter().enumerate().take(levels as usize) {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &texture,
+                            mip_level: level as u32,
+                            origin: wgpu::Origin3d {
+                                x: 0,
+                                y: 0,
+                                z: z as u32,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        data,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(w * 4),
+                            rows_per_image: Some(*h),
+                        },
+                        wgpu::Extent3d {
+                            width: *w,
+                            height: *h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+            }
+            let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                ..Default::default()
+            });
+            let raw = texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                ..Default::default()
+            });
+            (texture, (view, raw))
+        };
+        let no_layers: Vec<Vec<u8>> = Vec::new();
+        let [(t0, v0), (t1, v1), (t2, v2), (t3, v3)] =
+            std::array::from_fn(|tier| upload(tier, art.tiers.get(tier).unwrap_or(&no_layers)));
+        let textures = vec![t0, t1, t2, t3];
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sf-render effect sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: crate::gpu::ANISOTROPY,
+            ..Default::default()
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sf-render effect uniform"),
+            size: 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sf-render effect layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let group = |views: [&wgpu::TextureView; 4], label: &str| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(views[0]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(views[1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(views[2]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(views[3]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                ],
+            })
+        };
+        let bind_group = group([&v0.0, &v1.0, &v2.0, &v3.0], "sf-render effect bind group");
+        let raw_bind_group = group(
+            [&v0.1, &v1.1, &v2.1, &v3.1],
+            "sf-render effect bind group (screen values)",
+        );
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sf-render effect shader"),
+            source: wgpu::ShaderSource::Wgsl(FX_WGSL.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sf-render effect pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let vertex_attributes = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32
+        ];
+        let vertex_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: FX_VERTEX_BYTES,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &vertex_attributes,
+        })];
+        // One pipeline per blend; the adding blends draw their screen value (`fs_screen_*`,
+        // `One, One`) - in this pass they are the under-water pieces and, single-sampled, all.
+        let mut pipelines = BTreeMap::new();
+        for blend in Blend::ALL {
+            let (entry, blend_state) = match blend {
+                Blend::Additive => ("fs_screen_add", add_blend()),
+                Blend::AddOne => ("fs_screen_one", add_blend()),
+                // A solid part still takes the script's fade as alpha, so it blends like an
+                // alpha part; what makes it solid is the depth write below (OBJECT-01-13).
+                Blend::Opaque => ("fs_fx", crate::gpu::blend_state(Blend::Alpha)),
+                other => ("fs_fx", crate::gpu::blend_state(other)),
+            };
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("sf-render effect pipeline"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_fx"),
+                    compilation_options: Default::default(),
+                    buffers: &vertex_buffers,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(blend_state),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    // A solid mesh (a gate's door leaf, a wall) is a z-buffered body: its own
+                    // faces hide each other by depth, not by the order of its triangles.
+                    depth_write_enabled: Some(blend == Blend::Opaque),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            });
+            pipelines.insert(blend.mode(), pipeline);
+        }
+        let add =
+            (samples > 1).then(|| AddPass::new(device, &shader, &layout, &vertex_buffers, format));
+        let capacity = 4096u64;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sf-render effect stream"),
+            size: capacity * FX_VERTEX_BYTES,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Ok(EffectRenderer {
+            pipelines,
+            bind_group,
+            raw_bind_group,
+            add,
+            view_proj: std::sync::Mutex::new(Mat4::IDENTITY),
+            uniform,
+            stream: std::sync::Mutex::new((buffer, capacity)),
+            batch: std::sync::Mutex::new(EffectBatch::default()),
+            _layers: textures,
+        })
+    }
+
+    /// The batch the next renders draw.
+    pub fn set_batch(&self, batch: EffectBatch) {
+        if let Ok(mut b) = self.batch.lock() {
+            *b = batch;
+        }
+    }
+
+    /// The effect lights the last batch carries (EFFECT-01-01), for the scene's shaders.
+    pub fn lights(&self) -> Vec<EffectLight> {
+        self.batch
+            .lock()
+            .map(|b| b.lights.clone())
+            .unwrap_or_default()
+    }
+
+    /// Write the view-projection and the stream before the pass.
+    pub fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, view_projection: &Mat4) {
+        queue.write_buffer(
+            &self.uniform,
+            0,
+            bytemuck::cast_slice(&view_projection.to_arrays()),
+        );
+        if let Ok(mut vp) = self.view_proj.lock() {
+            *vp = *view_projection;
+        }
+        let Ok(batch) = self.batch.lock() else {
+            return;
+        };
+        if batch.vertices.is_empty() {
+            return;
+        }
+        let Ok(mut stream) = self.stream.lock() else {
+            return;
+        };
+        let needed = batch.vertices.len() as u64;
+        if needed > stream.1 {
+            let capacity = needed.next_power_of_two();
+            stream.0 = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sf-render effect stream"),
+                size: capacity * FX_VERTEX_BYTES,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            stream.1 = capacity;
+        }
+        queue.write_buffer(&stream.0, 0, bytemuck::cast_slice(&batch.vertices));
+    }
+
+    /// Draw the batch's under-water runs ([`EffectBatch::under_water_runs`]) inside the scene
+    /// pass, before the water surface. Returns the draw count.
+    pub fn draw_under_water(&self, pass: &mut wgpu::RenderPass<'_>) -> u32 {
+        self.draw_runs(pass, true)
+    }
+
+    /// Draw the rest of the batch inside the scene pass - all of it but the adding parts the
+    /// gamma-space add takes ([`EffectRenderer::adds_after_pass`]). Returns the draw count.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>) -> u32 {
+        self.draw_runs(pass, false)
+    }
+
+    /// Whether this frame's adding parts over the water are drawn by
+    /// [`EffectRenderer::encode_add`] after the scene pass (a multisampled frame with any):
+    /// the scene pass then keeps its multisampled colour and depth for it.
+    pub fn adds_after_pass(&self) -> bool {
+        self.add.is_some()
+            && self
+                .batch
+                .lock()
+                .is_ok_and(|b| b.over_water_runs().iter().any(|r| is_gamma_add(r.0)))
+    }
+
+    fn draw_runs(&self, pass: &mut wgpu::RenderPass<'_>, under_water: bool) -> u32 {
+        let (Ok(batch), Ok(stream)) = (self.batch.lock(), self.stream.lock()) else {
+            return 0;
+        };
+        let runs = if under_water {
+            batch.under_water()
+        } else {
+            batch.over_water_runs()
+        };
+        if batch.vertices.is_empty() || runs.is_empty() {
+            return 0;
+        }
+        // Over the water, a multisampled frame adds the adding parts after the pass.
+        let deferred = !under_water && self.add.is_some();
+        pass.set_vertex_buffer(0, stream.0.slice(..));
+        let mut draws = 0;
+        let mut raw: Option<bool> = None;
+        for &(blend, first, count) in runs {
+            let adds = is_gamma_add(blend);
+            if adds && deferred {
+                continue;
+            }
+            let Some(p) = self.pipelines.get(&blend.mode()) else {
+                continue;
+            };
+            if raw != Some(adds) {
+                let group = if adds {
+                    &self.raw_bind_group
+                } else {
+                    &self.bind_group
+                };
+                pass.set_bind_group(0, group, &[]);
+                raw = Some(adds);
+            }
+            pass.set_pipeline(p);
+            pass.draw(first..first + count, 0..1);
+            draws += 1;
+        }
+        draws
+    }
+
+    /// The gamma-space add (EFFECT-02-06), after the scene pass of a multisampled frame: the
+    /// adding parts over the water sum their screen values into the add target (depth-tested
+    /// against `depth`, the pass's multisampled depth), then the composite adds them to the
+    /// screen value of `colour` (the pass's multisampled colour) and writes the difference into
+    /// `resolved` (the picture the pass resolved into), inside the parts' screen bounds.
+    /// Returns the draw count; 0 when nothing adds.
+    pub fn encode_add(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        (colour, depth): (&wgpu::TextureView, &wgpu::TextureView),
+        resolved: &wgpu::TextureView,
+        size: (u32, u32),
+    ) -> u32 {
+        let Some(add) = &self.add else {
+            return 0;
+        };
+        let (Ok(batch), Ok(stream)) = (self.batch.lock(), self.stream.lock()) else {
+            return 0;
+        };
+        let runs: Vec<(Blend, u32, u32)> = batch
+            .over_water_runs()
+            .iter()
+            .copied()
+            .filter(|r| is_gamma_add(r.0))
+            .collect();
+        if runs.is_empty() || batch.vertices.is_empty() {
+            return 0;
+        }
+        let view_proj = self.view_proj.lock().map(|v| *v).unwrap_or_default();
+        let mut bounds: Option<(u32, u32, u32, u32)> = None;
+        for &(_, first, count) in &runs {
+            let range = first as usize..first as usize + count as usize;
+            let Some(b) = screen_bounds(
+                batch.vertices.get(range).unwrap_or_default(),
+                &view_proj,
+                size,
+            ) else {
+                continue;
+            };
+            bounds = Some(match bounds {
+                None => b,
+                Some(a) => {
+                    let (x0, y0) = (a.0.min(b.0), a.1.min(b.1));
+                    let (x1, y1) = ((a.0 + a.2).max(b.0 + b.2), (a.1 + a.3).max(b.1 + b.3));
+                    (x0, y0, x1 - x0, y1 - y0)
+                }
+            });
+        }
+        let Some((x, y, w, h)) = bounds else {
+            return 0;
+        };
+        let target = add.target(device, size);
+        let depth_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sf-render effect add depth"),
+            layout: &add.depth_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(depth),
+            }],
+        });
+        let mut draws = 0;
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("sf-render effect add"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                ..Default::default()
+            });
+            pass.set_scissor_rect(x, y, w, h);
+            pass.set_bind_group(0, &self.raw_bind_group, &[]);
+            pass.set_bind_group(1, &depth_group, &[]);
+            pass.set_vertex_buffer(0, stream.0.slice(..));
+            for &(blend, first, count) in &runs {
+                let Some(p) = add.pipelines.get(&blend.mode()) else {
+                    continue;
+                };
+                pass.set_pipeline(p);
+                pass.draw(first..first + count, 0..1);
+                draws += 1;
+            }
+        }
+        let compose_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sf-render effect add composite"),
+            layout: &add.compose_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(colour),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&target),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sf-render effect add composite"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: resolved,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            ..Default::default()
+        });
+        pass.set_scissor_rect(x, y, w, h);
+        pass.set_pipeline(&add.compose);
+        pass.set_bind_group(0, &compose_group, &[]);
+        pass.draw(0..3, 0..1);
+        draws + 1
+    }
+}
+
+impl EffectBatch {
+    /// The runs drawn before the water surface.
+    fn under_water(&self) -> &[(Blend, u32, u32)] {
+        let split = self.under_water_runs.min(self.runs.len());
+        self.runs.get(..split).unwrap_or_default()
+    }
+
+    /// The runs drawn after the water surface.
+    fn over_water_runs(&self) -> &[(Blend, u32, u32)] {
+        let split = self.under_water_runs.min(self.runs.len());
+        self.runs.get(split..).unwrap_or_default()
+    }
+}
+
+impl AddPass {
+    fn new(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layers: &wgpu::BindGroupLayout,
+        vertex_buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+        format: wgpu::TextureFormat,
+    ) -> AddPass {
+        let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sf-render effect add depth layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: true,
+                },
+                count: None,
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sf-render effect add layout"),
+            bind_group_layouts: &[Some(layers), Some(&depth_layout)],
+            immediate_size: 0,
+        });
+        let mut pipelines = BTreeMap::new();
+        for (blend, entry) in [
+            (Blend::Additive, "fs_glow_add"),
+            (Blend::AddOne, "fs_glow_one"),
+        ] {
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("sf-render effect add pipeline"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_fx"),
+                    compilation_options: Default::default(),
+                    buffers: vertex_buffers,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: ADD_FORMAT,
+                        blend: Some(add_blend()),
+                        write_mask: wgpu::ColorWrites::COLOR,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+            pipelines.insert(blend.mode(), pipeline);
+        }
+        let compose_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sf-render effect add composite layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: true,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let compose_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sf-render effect add composite shader"),
+            source: wgpu::ShaderSource::Wgsl(COMPOSE_WGSL.into()),
+        });
+        let compose_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("sf-render effect add composite pipeline layout"),
+                bind_group_layouts: &[Some(&compose_layout)],
+                immediate_size: 0,
+            });
+        let compose = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sf-render effect add composite"),
+            layout: Some(&compose_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &compose_module,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &compose_module,
+                entry_point: Some("fs_compose"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(add_blend()),
+                    write_mask: wgpu::ColorWrites::COLOR,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        AddPass {
+            pipelines,
+            depth_layout,
+            compose,
+            compose_layout,
+            target: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// The add target for a frame of `size`, made on first use and on a resize.
+    fn target(&self, device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+        let mut slot = match self.target.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some((at, view)) = slot.as_ref() {
+            if *at == size {
+                return view.clone();
+            }
+        }
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("sf-render effect add target"),
+                size: wgpu::Extent3d {
+                    width: size.0.max(1),
+                    height: size.1.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: ADD_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        *slot = Some((size, view.clone()));
+        view
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::effects::eval::LightDraw;
+
+    #[test]
+    fn a_texture_takes_the_smallest_tier_that_holds_it() {
+        assert_eq!(tier_of(64, 64), 0);
+        assert_eq!(tier_of(128, 128), 0);
+        assert_eq!(tier_of(256, 128), 1);
+        assert_eq!(tier_of(512, 512), 2);
+        assert_eq!(tier_of(1024, 1024), 3);
+        assert_eq!(tier_of(2048, 2048), 3);
+    }
+
+    fn quad_mesh() -> FxMesh {
+        FxMesh {
+            parts: vec![Part {
+                positions: vec![
+                    [-1.0, 0.0, -1.0],
+                    [1.0, 0.0, -1.0],
+                    [1.0, 0.0, 1.0],
+                    [-1.0, 0.0, 1.0],
+                ],
+                uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+                indices: vec![0, 1, 2, 0, 2, 3],
+                layer: 0,
+                blend: Blend::Additive,
+                opacity: 1.0,
+                tint: [1.0; 3],
+            }],
+            plane: (0, 2),
+            radius: (2.0f32).sqrt(),
+            plane_radius: (2.0f32).sqrt(),
+        }
+    }
+
+    /// EFFECT-01-06b: a billboard is rolled by its frame's heading less the camera's; a quarter
+    /// turn lays the width along the screen's up. A camera looking north has heading 0.
+    #[test]
+    fn a_billboard_rolls_by_its_heading_less_the_cameras() {
+        let (right, up) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let (a, b) = rolled(right, up, 0.0, 0.2, 2.0);
+        assert_eq!((a, b), (right.scale(0.2), up.scale(2.0)));
+        let (a, b) = rolled(right, up, std::f32::consts::FRAC_PI_2, 0.2, 2.0);
+        assert!((a - up.scale(0.2)).length() < 1e-5, "{a:?}");
+        assert!((b + right.scale(2.0)).length() < 1e-5, "{b:?}");
+        // Renderer space is (x, height, y): a view towards +y (north), tilted down.
+        let north = Vec3::new(0.0, -0.63, 0.77);
+        assert!(camera_heading(north, Vec3::Y).abs() < 1e-6);
+        let west = Vec3::new(-0.77, -0.63, 0.0);
+        assert!((camera_heading(west, Vec3::Y) - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+    }
+
+    /// The view test (perf12): a piece whose sphere stands outside the camera's clip planes is
+    /// not built - the GPU would clip every triangle - while one that reaches into the view, or
+    /// whose mesh is big enough to reach it from outside, is kept (the same vertices as before).
+    #[test]
+    fn a_piece_outside_the_view_is_not_built() {
+        let mut art = EffectArt::default();
+        art.meshes.insert("q".to_string(), quad_mesh());
+        // Eye at the origin looking along render +z, which is game +y (`to_render`).
+        let camera =
+            Camera::look_at(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::Y).with_clip(0.4, 1000.0);
+        let billboard = |centre: [f32; 3], size: f32| Emitted {
+            draws: vec![Draw::Billboard {
+                centre,
+                width: size,
+                height: size,
+                colour: [1.0; 4],
+                mesh: "q",
+                heading: 0.0,
+            }],
+            ..Emitted::default()
+        };
+        let verts = |e: Emitted<'_>| {
+            EffectBatch::build(&art, &[e], &camera, 16.0 / 9.0)
+                .vertices
+                .len()
+        };
+        // In front (game (0, 5, 0) is render (0, 0, 5)): built, six vertices.
+        assert_eq!(verts(billboard([0.0, 5.0, 0.0], 1.0)), 6);
+        // Behind the eye: nothing of it can reach a pixel.
+        assert_eq!(verts(billboard([0.0, -50.0, 0.0], 1.0)), 0);
+        // Far to the side, out of the 45-degree view, and small: dropped.
+        assert_eq!(verts(billboard([80.0, 5.0, 0.0], 1.0)), 0);
+        // The same place, a quad big enough for its edge to reach the view: kept (the test is a
+        // sphere, so it keeps what the GPU would draw part of).
+        assert_eq!(verts(billboard([80.0, 5.0, 0.0], 160.0)), 6);
+        // A mesh piece behind the camera is dropped, one in front kept.
+        let mesh = |at: [f32; 3]| Emitted {
+            draws: vec![Draw::Mesh {
+                frame: Frame::at(at),
+                colour: [1.0; 4],
+                mesh: "q",
+            }],
+            ..Emitted::default()
+        };
+        assert_eq!(verts(mesh([0.0, -50.0, 0.0])), 0);
+        assert_eq!(verts(mesh([0.0, 5.0, 0.0])), 6);
+    }
+
+    /// blend-r70 (EFFECT-02-06, the general rule): an adding part (`Additive`, `ONE_ONE`)
+    /// carries the script's colour as a screen value - tinted, alpha times the opacity - for
+    /// the gamma-space add; an alpha part is made linear as before. The base made every part
+    /// linear except the bindstone's (`gamma_add`), so the MonumentBind diamond's red 0.34
+    /// arrived as 0.34^2.2.
+    #[test]
+    fn an_adding_part_keeps_its_colour_as_a_screen_value() {
+        let mut part = quad_mesh().parts.remove(0);
+        part.opacity = 0.5;
+        let c = [1.0, 0.65, 0.37, 0.68];
+        assert_eq!(part_colour(&part, c), [1.0, 0.65, 0.37, 0.34]);
+        part.blend = Blend::AddOne;
+        assert_eq!(part_colour(&part, c), [1.0, 0.65, 0.37, 0.34]);
+        part.blend = Blend::Alpha;
+        let l = |v: f32| v.powf(crate::math::DISPLAY_GAMMA);
+        let got = part_colour(&part, c);
+        for (g, want) in got.iter().zip([1.0, l(0.65), l(0.37), 0.34]) {
+            assert!((g - want).abs() < 1e-5, "{got:?}");
+        }
+    }
+
+    /// The linear add the base drew: `dst + linear(colour) x alpha`, per part.
+    fn linear_add(dst: [f32; 3], parts: &[[f32; 4]]) -> [f32; 3] {
+        let mut out = dst;
+        for p in parts {
+            for (o, c) in out.iter_mut().zip(p) {
+                *o += c.powf(crate::math::DISPLAY_GAMMA) * p[3];
+            }
+        }
+        out
+    }
+
+    /// The screen value (0..1) of a linear colour.
+    fn screen3(l: [f32; 3]) -> [f32; 3] {
+        l.map(linear_to_screen)
+    }
+
+    /// The summed screen values of `parts` (`colour x alpha`).
+    fn summed(parts: &[[f32; 4]]) -> [f32; 3] {
+        let mut a = [0.0; 3];
+        for p in parts {
+            for (s, c) in a.iter_mut().zip(p) {
+                *s += c * p[3];
+            }
+        }
+        a
+    }
+
+    /// blend-r70 (EFFECT-02-06): the original's add, `screen(dst) + colour x alpha`, clipped at
+    /// white. Over black it is the summed screen values; overlapping fire particles (1, 0.3, 0)
+    /// x 0.3 saturate towards yellow (green rises with the sum once red clips), where the base's
+    /// linear add stayed red; a faint tail reads its own alpha, not alpha^(1/2.4); over a lit
+    /// ground (a day fire) the add is larger than the linear one; an HDR pixel above white
+    /// keeps its value.
+    #[test]
+    fn the_gamma_add_is_the_originals_add_on_the_screen_value() {
+        let black = [0.0; 3];
+        // Over black: the MonumentBind diamond's red 0.34 reads 0.34.
+        let s = screen3(gamma_add(black, [0.34, 0.22, 0.13]));
+        assert!(
+            (s[0] - 0.34).abs() < 1e-4 && (s[2] - 0.13).abs() < 1e-4,
+            "{s:?}"
+        );
+        // Five overlapping fire particles over a dark ground (screen 0.1).
+        let ground = [screen_to_linear(0.1); 3];
+        let fire = [[1.0, 0.3, 0.0, 0.3]; 5];
+        let ours = screen3(gamma_add(ground, summed(&fire)));
+        let base = screen3(linear_add(ground, &fire));
+        assert!(ours[0] > 0.999, "red clips: {ours:?}");
+        assert!((ours[1] - 0.55).abs() < 1e-3, "yellow-orange: {ours:?}");
+        assert!(
+            base[1] < 0.42,
+            "the base's linear add stays red-orange: {base:?}"
+        );
+        // The statue's faint upright ray: alpha 0.02 of white over black.
+        let tail = [[1.0, 1.0, 1.0, 0.02]];
+        let ours = screen3(gamma_add(black, summed(&tail)));
+        let base = screen3(linear_add(black, &tail));
+        assert!((ours[0] - 0.02).abs() < 1e-4, "{ours:?}");
+        assert!(base[0] > 4.0 * ours[0], "the base read {base:?}");
+        // A day fire over a lit ground (screen 0.6): green adds 0.09 on screen, the base's
+        // linear add moved it by under 0.03.
+        let day = [screen_to_linear(0.6); 3];
+        let one = [[1.0, 0.3, 0.0, 0.3]];
+        let ours = screen3(gamma_add(day, summed(&one)));
+        let base = screen3(linear_add(day, &one));
+        assert!((ours[1] - 0.69).abs() < 1e-3, "{ours:?}");
+        assert!(base[1] - 0.6 < 0.03, "{base:?}");
+        // HDR: above white the add leaves the pixel as it is, below it clips at white.
+        let hdr = gamma_add([2.0, 0.5, 0.0], [0.5, 0.9, 0.0]);
+        assert_eq!(hdr[0], 2.0);
+        assert!((hdr[1] - 1.0).abs() < 1e-6, "{hdr:?}");
+        // The two transfers are inverse.
+        for g in [0.0f32, 0.02, 0.04, 0.3, 0.6, 1.0] {
+            assert!((linear_to_screen(screen_to_linear(g)) - g).abs() < 1e-5);
+        }
+    }
+
+    /// blend-r70 (EFFECT-02-06), on the GPU: three overlapping additive quads of (1, 0.3, 0) x
+    /// 0.3 over an alpha-blended grey sheet land on the picture as the original's add -
+    /// `gamma_add(grey, 3 x 0.3 x colour)` - within a rounding step on screen. Needs a
+    /// multisampled adapter (the add's path); single-sampled the fallback adds the screen value
+    /// over black, and the test checks that instead.
+    #[test]
+    fn the_gpu_adds_the_effects_in_gamma_space() {
+        let _gpu = crate::capture::gpu_lock();
+        let Some(context) = crate::gpu::GpuContext::create().unwrap() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let scene = crate::scene::Scene::empty();
+        let mut art = EffectArt::default();
+        // The white layer 0 a loaded art carries (`EffectArt::load`).
+        art.tiers[0] = vec![vec![255u8; (TIER_SIDES[0] * TIER_SIDES[0] * 4) as usize]];
+        art.meshes.insert("q".into(), quad_mesh());
+        let mut sheet = quad_mesh();
+        sheet.parts[0].blend = Blend::Alpha;
+        art.meshes.insert("sheet".into(), sheet);
+        let camera =
+            Camera::look_at(Vec3::new(0.0, 0.0, -10.0), Vec3::ZERO, Vec3::Y).with_clip(0.1, 100.0);
+        let draw = |mesh: &'static str, z: f32, size: f32, colour: [f32; 4]| Draw::Billboard {
+            centre: [0.0, z, 0.0],
+            width: size,
+            height: size,
+            colour,
+            mesh,
+            heading: 0.0,
+        };
+        let grey = draw("sheet", 2.0, 8.0, [0.5, 0.5, 0.5, 1.0]);
+        let fire = [1.0, 0.3, 0.0, 0.3];
+        let render = |draws: Vec<Draw<'static>>| {
+            let mut renderer = crate::gpu::GpuRenderer::new(&context, &scene, format).unwrap();
+            renderer.attach_effects(&context, &art).unwrap();
+            let emitted = vec![Emitted {
+                draws,
+                ..Emitted::default()
+            }];
+            renderer.set_effect_batch(EffectBatch::build(&art, &emitted, &camera, 1.0));
+            renderer.set_camera(camera);
+            let frame = renderer
+                .render_offscreen(&context.device, &context.queue, &scene, 64, 64, format)
+                .unwrap();
+            let at = (32 * 64 + 32) * 4;
+            [0, 1, 2].map(|k| f32::from(frame.rgba8[at + k]) / 255.0)
+        };
+        let under = render(vec![grey.clone()]);
+        let over = render(vec![
+            grey,
+            draw("q", 0.0, 2.0, fire),
+            draw("q", -0.1, 2.0, fire),
+            draw("q", -0.2, 2.0, fire),
+        ]);
+        let multisampled = render_samples(&context, format) > 1;
+        let want = if multisampled {
+            screen3(gamma_add(under.map(screen_to_linear), summed(&[fire; 3])))
+        } else {
+            // Each part adds its own screen value over black, in linear light.
+            let one = summed(&[fire]);
+            let l =
+                |a: f32, s: f32| linear_to_screen(screen_to_linear(a) + 3.0 * screen_to_linear(s));
+            [
+                l(under[0], one[0]),
+                l(under[1], one[1]),
+                l(under[2], one[2]),
+            ]
+        };
+        // A lit ground under the fire (the clear colour, or the sheet over it), not black.
+        assert!(under[1] > 0.2, "the ground under the fire: {under:?}");
+        for (got, want) in over.iter().zip(want) {
+            assert!(
+                (got - want).abs() <= 2.5 / 255.0,
+                "over {under:?}: got {over:?}, want {want:?} (multisampled {multisampled})"
+            );
+        }
+    }
+
+    /// OBJECT-01-13 (owner's stone gate seen from above): a solid effect mesh hides its own far
+    /// faces by depth. The door leaf's top face is the first triangle pair of its file and its
+    /// back face one of the last; with the pass not writing depth the back face's inside was
+    /// drawn over the top ("two slabs with an open gap"). Here the near quad (red) is emitted
+    /// first and the far quad (blue) after it, at the same sort depth: the far one must lose.
+    #[test]
+    fn a_solid_mesh_hides_its_far_face_by_depth_not_by_order() {
+        let _gpu = crate::capture::gpu_lock();
+        let Some(context) = crate::gpu::GpuContext::create().unwrap() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let scene = crate::scene::Scene::empty();
+        let mut art = EffectArt::default();
+        art.tiers[0] = vec![vec![255u8; (TIER_SIDES[0] * TIER_SIDES[0] * 4) as usize]];
+        // A quad in the plane game y = `y` (game z is up; renderer z is game y).
+        let wall = |y: f32| {
+            let mut m = quad_mesh();
+            let part = &mut m.parts[0];
+            part.blend = Blend::Opaque;
+            part.positions = vec![
+                [-1.0, y, -1.0],
+                [1.0, y, -1.0],
+                [1.0, y, 1.0],
+                [-1.0, y, 1.0],
+            ];
+            m
+        };
+        art.meshes.insert("near".into(), wall(-1.0));
+        art.meshes.insert("far".into(), wall(1.0));
+        let camera =
+            Camera::look_at(Vec3::new(0.0, 0.0, -10.0), Vec3::ZERO, Vec3::Y).with_clip(0.1, 100.0);
+        let draw = |mesh: &'static str, colour: [f32; 4]| Draw::Mesh {
+            frame: Frame::at([0.0, 0.0, 0.0]),
+            colour,
+            mesh,
+        };
+        let emitted = vec![Emitted {
+            draws: vec![
+                draw("near", [1.0, 0.0, 0.0, 1.0]),
+                draw("far", [0.0, 0.0, 1.0, 1.0]),
+            ],
+            ..Emitted::default()
+        }];
+        let batch = EffectBatch::build(&art, &emitted, &camera, 1.0);
+        assert!(
+            batch.runs.iter().all(|r| r.0 == Blend::Opaque),
+            "a solid part keeps its own run: {:?}",
+            batch.runs
+        );
+        let mut renderer = crate::gpu::GpuRenderer::new(&context, &scene, format).unwrap();
+        renderer.attach_effects(&context, &art).unwrap();
+        renderer.set_effect_batch(batch);
+        renderer.set_camera(camera);
+        let frame = renderer
+            .render_offscreen(&context.device, &context.queue, &scene, 64, 64, format)
+            .unwrap();
+        let at = (32 * 64 + 32) * 4;
+        let (r, b) = (frame.rgba8[at], frame.rgba8[at + 2]);
+        assert!(r > 128 && b < 64, "the near face shows: r {r}, b {b}");
+    }
+
+    /// The sample count the renderer picks for `format`.
+    fn render_samples(context: &crate::gpu::GpuContext, format: wgpu::TextureFormat) -> u32 {
+        crate::gpu::GpuRenderer::new(context, &crate::scene::Scene::empty(), format)
+            .map_or(1, |r| r.sample_count())
+    }
+
+    /// render-r66: an effect drawn under the water (the fish) comes first in its own runs, so
+    /// the renderer draws it before the water surface and the rest after; a run never spans
+    /// the two. The base had one run for both.
+    #[test]
+    fn the_under_water_effects_come_first_in_their_own_runs() {
+        let mut art = EffectArt::default();
+        art.meshes.insert("q".into(), quad_mesh());
+        let quad = |x: f32| Draw::Billboard {
+            centre: [x, 0.0, 0.0],
+            width: 1.0,
+            height: 1.0,
+            colour: [1.0; 4],
+            mesh: "q",
+            heading: 0.0,
+        };
+        let emitted = vec![
+            Emitted {
+                draws: vec![quad(1.0)],
+                ..Emitted::default()
+            },
+            Emitted {
+                draws: vec![quad(-1.0)],
+                under_water: true,
+                ..Emitted::default()
+            },
+        ];
+        let camera = Camera::look_at(Vec3::new(0.0, 0.0, -10.0), Vec3::ZERO, Vec3::Y);
+        let batch = EffectBatch::build(&art, &emitted, &camera, 1.0);
+        assert_eq!(batch.under_water_runs, 1);
+        assert_eq!(
+            batch.runs,
+            vec![(Blend::Additive, 0, 6), (Blend::Additive, 6, 6)]
+        );
+        // The under-water quad is the first run.
+        let alone = EffectBatch::build(&art, &emitted[1..], &camera, 1.0);
+        assert_eq!(&batch.vertices[..6], &alone.vertices[..]);
+    }
+
+    /// RENDER-02-18 (liannonfx-r69) under blend-r70's general rule: a world light's halo (a draw
+    /// noted in `world_halos`) and the instance's other additive draws carry the same screen
+    /// value colour (the lantern's 0.7 x 0.1 adds 0.07 over black, EFFECT-02-06); before
+    /// blend-r70 only the noted halo did, the rest read 0.245.
+    #[test]
+    fn a_world_lights_halo_adds_like_every_adding_part() {
+        let mut art = EffectArt::default();
+        art.meshes.insert("q".into(), quad_mesh());
+        let quad = |x: f32| Draw::Billboard {
+            centre: [x, 0.0, 0.0],
+            width: 1.0,
+            height: 1.0,
+            colour: [0.7, 0.4, 0.0, 0.1],
+            mesh: "q",
+            heading: 0.0,
+        };
+        let emitted = vec![Emitted {
+            draws: vec![quad(1.0), quad(-1.0)],
+            world_light: true,
+            world_halos: std::iter::once(1..2).collect(),
+            ..Emitted::default()
+        }];
+        let camera = Camera::look_at(Vec3::new(0.0, 0.0, -10.0), Vec3::ZERO, Vec3::Y);
+        let batch = EffectBatch::build(&art, &emitted, &camera, 1.0);
+        for v in &batch.vertices {
+            assert_eq!(v.colour, [0.7, 0.4, 0.0, 0.1]);
+        }
+        let s = gamma_add([0.0; 3], [0.07, 0.04, 0.0]).map(linear_to_screen);
+        assert!((s[0] - 0.07).abs() < 1e-4, "{s:?}");
+    }
+
+    #[test]
+    fn a_billboard_faces_the_camera_at_its_size() {
+        let mut art = EffectArt::default();
+        art.meshes.insert("q".into(), quad_mesh());
+        let emitted = vec![Emitted {
+            draws: vec![Draw::Billboard {
+                centre: [0.0, 0.0, 0.0],
+                width: 2.0,
+                height: 1.0,
+                colour: [1.0; 4],
+                mesh: "q",
+                heading: 0.0,
+            }],
+            tint: None,
+            under_water: false,
+            world_light: false,
+            world_halos: Vec::new(),
+            lights: Vec::new(),
+        }];
+        // Looking along render +z: right is render -x or +x, up is +y.
+        let camera = Camera::look_at(Vec3::new(0.0, 0.0, -10.0), Vec3::ZERO, Vec3::Y);
+        let batch = EffectBatch::build(&art, &emitted, &camera, 1.0);
+        assert_eq!(batch.vertices.len(), 6);
+        assert_eq!(batch.runs, vec![(Blend::Additive, 0, 6)]);
+        let xs: Vec<f32> = batch.vertices.iter().map(|v| v.position[0].abs()).collect();
+        let ys: Vec<f32> = batch.vertices.iter().map(|v| v.position[1].abs()).collect();
+        // The quad spans -1..1: a frame of x length 2 draws it 4 wide.
+        assert!(xs.iter().all(|x| (x - 2.0).abs() < 1e-4), "{xs:?}");
+        assert!(ys.iter().all(|y| (y - 1.0).abs() < 1e-4), "{ys:?}");
+        assert!(batch.vertices.iter().all(|v| v.position[2].abs() < 1e-4));
+    }
+
+    /// The view test (round 33): a light behind the camera used to take its slot by eye
+    /// distance alone, and the light in view dropped out as the camera swung. The near-but-
+    /// behind light loses; the visible one keeps its slot.
+    #[test]
+    fn a_light_off_the_view_loses_its_slot_to_a_visible_one() {
+        let art = EffectArt::default();
+        // Game space (x, y, z up): (0, -20, 2) sits ten units behind a camera at render
+        // (0, 0, -10) looking along +z — nearer than the light in view, so the eye-distance
+        // rule alone kept it; to_render swaps y and z.
+        let emitted = vec![Emitted {
+            draws: Vec::new(),
+            tint: None,
+            under_water: false,
+            world_light: false,
+            world_halos: Vec::new(),
+            lights: vec![
+                LightDraw {
+                    pos: [0.0, -20.0, 2.0],
+                    range: 3.0,
+                    colour: [2.0, 1.0, 1.0, 1.0],
+                },
+                LightDraw {
+                    pos: [0.0, 10.0, 2.0],
+                    range: 3.0,
+                    colour: [2.0, 1.0, 1.0, 1.0],
+                },
+            ],
+        }];
+        let camera = Camera::look_at(
+            Vec3::new(0.0, 0.0, -10.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::Y,
+        );
+        let batch = EffectBatch::build(&art, &emitted, &camera, 1.0);
+        assert_eq!(batch.lights.len(), 1, "{:?}", batch.lights);
+        // The survivor is the light in view (game y +10 -> render z +10, dead ahead).
+        assert!(
+            (batch.lights[0].pos[2] - 10.0).abs() < 1e-4,
+            "{:?}",
+            batch.lights
+        );
+    }
+
+    /// The 8 slots the uniform carries: a night view with more lights than the old four keeps
+    /// the strongest eight instead of dropping the rest.
+    #[test]
+    fn the_light_list_fills_the_uniforms_sixteen_slots() {
+        let art = EffectArt::default();
+        let lights = (0..24)
+            .map(|i| LightDraw {
+                pos: [i as f32 * 0.5, 0.0, 2.0],
+                range: 3.0,
+                colour: [2.0, 1.0, 1.0, 1.0],
+            })
+            .collect();
+        let emitted = vec![Emitted {
+            draws: Vec::new(),
+            tint: None,
+            under_water: false,
+            world_light: false,
+            world_halos: Vec::new(),
+            lights,
+        }];
+        // The camera centred over the row's middle: every light is in view.
+        let camera = Camera::look_at(
+            Vec3::new(5.75, 0.0, -12.0),
+            Vec3::new(5.75, 0.0, 0.0),
+            Vec3::Y,
+        );
+        let batch = EffectBatch::build(&art, &emitted, &camera, 1.0);
+        assert_eq!(batch.lights.len(), MAX_EFFECT_LIGHTS);
+        assert_eq!(MAX_EFFECT_LIGHTS, 16, "the uniform's slot count");
+    }
+}

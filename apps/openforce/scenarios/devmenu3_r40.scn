@@ -1,0 +1,100 @@
+# devmenu3_r40: the developer menu's round-40 rows (OWNER-FINDINGS J2, docs/DEVMENU.md). Review
+# scenario (no golden): look at the captures. The panel is driven by the keyboard (Up/Down choose,
+# Left/Right change, Enter runs), so the pixel positions do not matter; `devmenu.*` states are
+# asserted between the steps.
+#
+# What to look for:
+#   devmenu3_open           - the panel over the HUD, with the FOG and Game speed rows in VISUAL.
+#   devmenu3_fog_row        - "Fog of war (off = reveal all)" chosen, showing "on".
+#   devmenu3_fog_off        - the fog switched off: the map is revealed (no veil, minimap clear).
+#   devmenu3_fog_on         - switched back on: the veil is there again (the grid was restored).
+#   devmenu3_speed_row      - "Game speed" chosen, showing "1x".
+#   devmenu3_speed_2x       - "2x": the sim runs twice as fast from here on.
+#   devmenu3_unit_name      - the "Unit" row shows "NNNN (Name)", e.g. "1161 (Goblin Warrior)".
+#   devmenu3_map_row        - the "Map" row shows "1 (Liannon)".
+#   devmenu3_travel_liannon - the map changed to Liannon, the avatar at its first start point.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+
+# Open the panel. The campaign's fog is on.
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+expect devmenu.open == true
+expect fog.enabled == true
+capture devmenu3_open
+
+# Fog off: walk to "Fog of war" by its label, Left toggles it; close so the tick applies the command.
+devmenu row Fog
+expect devmenu.row contains Fog
+capture devmenu3_fog_row
+key left
+key escape
+wait 2s
+expect devmenu.open == false
+expect fog.enabled == false
+capture devmenu3_fog_off
+
+# Fog on again restores the saved grid.
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Fog
+expect devmenu.row contains Fog
+key right
+key escape
+wait 2s
+expect fog.enabled == true
+capture devmenu3_fog_on
+
+# Game speed: walk to "Game speed", Right to 2x.
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Game speed
+expect devmenu.row contains Game speed
+capture devmenu3_speed_row
+key right
+wait 1s
+capture devmenu3_speed_2x
+key escape
+wait 1s
+
+# The unit row names its unit: walk to "Unit".
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Unit
+expect devmenu.row contains Unit
+capture devmenu3_unit_name
+key escape
+wait 1s
+
+# Travel to Liannon (platform 1): walk to "Map", type the platform, run the travel.
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Map
+expect devmenu.row contains Map
+text 1
+capture devmenu3_map_row
+key down
+key enter
+wait 1s
+key escape
+wait_until map.platform == 1 within 120s
+wait 3s
+capture devmenu3_travel_liannon

@@ -1,0 +1,37 @@
+# campaign_cutscene: the opening cutscene of Kathai (campaign 3, platform 209, the map
+# map/campaign3/P209_Kathai.map). Its platform script sets `g_sP209CutszeneStartBegin` in its
+# first one-time event, and n32470_CutszeneStart begins on it (CUTSCENE-01-01/-04/-05): the
+# letterbox, six camera flights and the speakers' lines. The scene carries no HUD; the capture
+# proves the non-Greyfell map runs the same cutscene machinery.
+set covers render,ui
+set window 1280 720
+set autostart on
+set map map/campaign3/P209_Kathai.map
+set speed 2
+set timeout 500
+# The letterbox and the subtitle lines repaint their own boxes; the self-check compares every
+# partial repaint with a fresh full one (PERF-01-79).
+set hud_verify on
+
+wait_until phase == InGame within 180s
+expect map.platform == 209
+wait_until cutscene == true within 120s
+# The first camera program is the shot (`n32471_CameraStart2`, its spline's first eye is
+# (174.3, 623.8, 52.4)): on its first frame the view is the scene's, not the standard camera.
+wait_until camera.scripted == true within 60s
+wait 1f
+expect camera.scripted == true
+expect camera.eye.0 >= 110
+expect camera.eye.0 <= 200
+expect camera.eye.1 >= 600
+expect camera.eye.1 <= 730
+expect camera.eye.2 >= 45
+expect camera.eye.2 <= 60
+wait 2s
+capture kathai_opening
+expect cutscene == true
+wait_until cutscene == false within 240s
+expect hero.exists == true
+capture kathai_after
+print hud.mismatches
+expect hud.mismatches == 0

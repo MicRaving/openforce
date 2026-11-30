@@ -1,0 +1,57 @@
+# preview_combat_r47: live review of lane combat-r47's player-visible fixes (borderless, monitor
+# resolution, 20 s per state; launched by preview-combat-r47.bat).
+#  1. Auto-attack: a player's unit fights a visible enemy it was not hit by (the area scan
+#     0x0075E491; before it stood still until hit).
+#  2. The blow's reach: unit 2013's spear (item 2748, range 1..2) stops at the second cell and
+#     strikes from there (before it walked beside the target).
+#  3. The injured attack walk: a unit's life drops below 26 % mid-walk; the walk continues at the
+#     Retreat clip without the sim cell or the drawn point jumping (FIG-JOB-T8, r47).
+set covers sim,ui
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup vip
+wait 1s
+
+# 1. Two figures of different owners fight each other on their own, away from the avatar.
+setup hero_at 140 300
+setup spawn 750 141 300 1
+setup spawn 750 142 300 2
+pan_to cell 141 300
+wait 22s
+capture autoattack
+
+# 2. A spear reaches the second cell: order it onto a monster eight cells away.
+setup hero_at 190 297
+setup spawn 2013 188 294 1
+setup spawn 1002 188 286 0
+let u = nearest ally
+pan_to cell 188 290
+wait 2s
+click figure $u
+rclick cell 188 286
+wait 22s
+capture spear_reach
+
+# 3. The injured attack walk: let the run walk play, damage the walker mid-walk and watch the
+#    limp continue at the same stride phase (the animation-time base, FIG-JOB-T8).
+setup hero_at 196 300
+setup spawn 777 196 300 1
+let b = nearest ally
+setup spawn 1002 196 292 0
+pan_to cell 196 296
+wait 2s
+click figure $b
+rclick cell 196 292
+wait 10s
+capture walk_run
+setup damage figure $b 1000
+wait 22s
+capture injured_walk
+print figure.$b

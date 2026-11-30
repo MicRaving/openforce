@@ -1,0 +1,152 @@
+# buildq20_queue_plans: the owner's two build surfaces and his plan board (buildq20, owner
+# 2026-11-26). Route: the owner's own Eloni save (Mike~002_eloni, the save of his 0.1.8 session),
+# the plan board and the worker's row read on it, through a quicksave + in-game load, and after
+# the portal at (363, 48) to Liannon (his route, log 174055).
+#
+# (a) The worker's own row and the global build menu never share a chosen plan (RTS-01-103): a
+#     plan chosen on the row is put away when the menu opens (nothing framed there), and the
+#     menu's own shift click queues in rts.build_queue - it never becomes the row's instant
+#     placement with the selection only.
+# (b) The board's rows (page, slot, item) and the row's plan order are the same on the save, after
+#     a load and on the arrival map: the bar is rebuilt from the plan board's slots, so a
+#     transition that renumbered or reordered them would fail these expects.
+#
+# Fixture: `cargo xtask scenarios` builds `target/fix20-save/owner_eloni` from the file named by
+# `OPENFORCE_OWNER_ELONI`, `target\Mike~002_eloni.sav` or the player's own OpenForce save folder
+# (read only). A machine without the owner's save skips the run (SKIP, not FAIL).
+set covers rts,ui,save
+set window 1280 720
+set speed 6
+set timeout 1800
+set save_fixture target/fix20-save/owner_eloni
+
+wait_until phase == MainMenu within 120s
+load Mike~002_eloni
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+print map.stem
+expect map.stem == 002_eloni
+expect rts.plan_rows == [[26,0,268],[26,1,169],[26,2,280],[26,3,167],[26,4,270],[26,5,272],[26,6,260],[26,7,2929],[26,8,276],[26,9,262],[26,10,264],[26,11,256],[32,0,1260],[32,1,1270],[32,2,1264],[32,3,1272],[38,0,3197],[38,1,2065],[38,2,3178],[38,3,2463]]
+
+# The selected worker's row: its race's board in slot order (12 plans, two pages of eight).
+# A **plain** worker: the shrine worker nearest the avatar is employed at the Ariashrine and has
+# no plan row at all (UI-01-139b: only a plain worker opens the engine's page-2 row).
+let w1 = nearest free_worker
+# The plain worker may stand outside the view the save opens on: scroll to it first.
+pan_to figure $w1
+wait 1s
+click figure $w1
+wait 10f
+expect figure.$w1.selected == true
+expect rts.plans == [16,10,4,9,2,14,8,136,75,13,7,17]
+capture eloni_row
+
+# (a) A plan chosen on the worker's row, then the global menu.
+click rts Place(4)
+wait 10f
+expect rts.placing == 4
+expect rts.build_menu.open == false
+click hud BuildMenu
+wait 10f
+expect rts.build_menu.open == true
+# The row's plan is put away: the menu opens with nothing chosen (no gold frame, no footer line).
+expect rts.build_menu.selected == null
+expect rts.placing == null
+capture menu_after_worker_plan
+
+# The row's plan is gone with the menu up: a shift click on the ground places nothing and queues
+# nothing from the row's mode (before the fix it placed at once with the selection only, which is
+# the owner's "mixed").
+pan_to monument
+wait 1s
+keydown shift
+click site 4
+wait 10f
+keyup shift
+print rts.placed.4
+expect rts.placed.4 < 2
+expect rts.build_queue == []
+expect rts.placing == null
+capture menu_no_row_plan
+
+# The menu's own choice and a shift click on the ground: queued, not placed with the selection.
+click buildmenu 13
+wait 10f
+expect rts.placing == 13
+speed 0.1
+keydown shift
+click site 13
+wait 10f
+keyup shift
+print rts.build_queue
+expect rts.build_queue.len == 1
+expect rts.build_queue.0.kind == 13
+capture menu_queued
+
+# RTS-01-104 (ours, owner 11-26): a right click in the world takes back the LAST queued plan only
+# (its ghost goes with it); the one that empties the queue ends the menu's choice. Escape clears
+# the whole queue. (The cutscene rule is `play::tests::a_cutscene_keeps_the_queued_plans`.) The
+# click is `ground`: open ground outside the open build menu - a hut site does not exist any more
+# (the two queued towers take the free ground near the monument), and a queued-plan cancel needs
+# no building site.
+keydown shift
+click site 13
+keyup shift
+expect rts.build_queue.len == 2
+expect rts.plan_ghosts == 2
+capture queued_two
+rclick ground
+expect rts.build_queue.len == 1
+expect rts.plan_ghosts == 1
+expect rts.placing == 13
+capture right_click_took_the_last
+rclick ground
+expect rts.build_queue == []
+expect rts.plan_ghosts == 0
+expect rts.placing == null
+expect rts.build_menu.open == false
+click hud BuildMenu
+wait 2f
+click buildmenu 13
+keydown shift
+click site 13
+click site 13
+keyup shift
+expect rts.build_queue.len == 2
+key escape
+expect rts.build_queue == []
+speed 6
+wait 1s
+expect rts.plan_ghosts == 0
+expect rts.placing == null
+expect rts.build_menu.open == false
+
+# (b) The board through a quicksave and an in-game load: same rows, same row.
+quicksave
+wait 2s
+load quick
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+print map.stem
+expect rts.plan_rows == [[26,0,268],[26,1,169],[26,2,280],[26,3,167],[26,4,270],[26,5,272],[26,6,260],[26,7,2929],[26,8,276],[26,9,262],[26,10,264],[26,11,256],[32,0,1260],[32,1,1270],[32,2,1264],[32,3,1272],[38,0,3197],[38,1,2065],[38,2,3178],[38,3,2463]]
+expect rts.plans == [16,10,4,9,2,14,8,136,75,13,7,17]
+capture after_load
+
+# (b) The portal at (363, 48) to Liannon: the board and the row must arrive as they were.
+setup hero_at 356 48
+wait 1s
+key space
+pan_to cell 363 48
+rclick cell 363 48
+wait_until phase == Loading within 120s
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+print map.stem
+expect map.stem == 001_liannon
+expect rts.plan_rows == [[26,0,268],[26,1,169],[26,2,280],[26,3,167],[26,4,270],[26,5,272],[26,6,260],[26,7,2929],[26,8,276],[26,9,262],[26,10,264],[26,11,256],[32,0,1260],[32,1,1270],[32,2,1264],[32,3,1272],[38,0,3197],[38,1,2065],[38,2,3178],[38,3,2463]]
+expect rts.plans == [16,10,4,9,2,14,8,136,75,13,7,17]
+key space
+capture after_portal

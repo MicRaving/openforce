@@ -1,0 +1,54 @@
+# water_light_r48: the dynamic lights reach the water (round 48, RENDER-02-08's water half).
+# A night view of the lake with the A/B switch: run once plain and once with
+# `OPENFORCE_WATER_DEBUG=20` (the term off) - the difference is the lights' share of the
+# surface. The second half (a fire ball's light lying on the water during the flight) is not
+# landed: the cast could not be pointed at the lake from the scenario DSL (the goblin on the far
+# bank is out of the party's sight, so nothing there is clickable, and the area spell refuses a
+# cell target). The spell is only armed; the captures below are the night-lake reference the A/B
+# compares.
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set speed 6
+set timeout 900
+set hero_spells 6
+set hour 23
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup peace
+weather clear
+setup reveal all
+key space
+wait 1s
+
+# The hero on the lake's south bank, a goblin on the north bank (the flight would cross the
+# water); the cinematic view over the lake, night.
+setup hero_at 331 262
+setup spawn 783 330 218 0 1
+wait 3s
+view 460.6,38.0,362.0,461.0,27.0,330.0
+wait 2s
+capture a_before
+
+# The cast attempt (the game camera aims it; the cinematic view takes the captures back).
+pan_to cell 330 232
+wheel 1
+wait 2s
+setup mana 4000
+click hud Command(0)
+expect armed_spell == 6
+# No click on the goblin: it stands 44 cells off, beyond the party's sight (`reveal` marks ground
+# explored, it draws no figure), so nothing is there to click - the cast over the water was never
+# landed (the header). The armed spell is put away again.
+key escape
+view 460.6,38.0,362.0,461.0,27.0,330.0
+wait 2f
+capture b_light_on_water
+wait 5f
+capture c_light_mid
+wait 1s
+capture d_fade

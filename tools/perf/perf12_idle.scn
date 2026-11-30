@@ -1,0 +1,21 @@
+# perf12_idle (perf12): the owner's six-race save, idle at 1080p. A rig, not a test (no golden).
+# Run with OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1 OPENFORCE_FRAME_LOG=<path> (and hidden):
+#   openforce run --scenario tools/perf/perf12_idle.scn --save-dir target/perf12-save/run --no-audio
+# Fixed clock, one tick per frame (the harness's tick-heavy worst case). The first 10 s after the
+# load settle the scene; the measured window is the 30 s after them.
+set window 1920 1080
+set speed 1
+set timeout 2400
+set save_fixture target/perf12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 900s
+wait 3s
+setup peace
+setup select_hero
+key space
+wheel -2
+wait 10s
+wait 30s
+capture perf12_idle

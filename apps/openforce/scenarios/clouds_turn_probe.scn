@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# clouds_turn_probe (CLOUD-1, lane clouds14-final): the deck while the view turns. The hero stands
+# in the open meadow, the camera is the third-person close-up (the sky fills the top of the
+# frame), the cloud clock is pinned and the weather is overcast, so the deck is dense. Q is held
+# and the frames of the turn are captured: a deck marched for the previous frame's camera and cut
+# by its depth shows cloud-free ghosts of the trees beside them in the sky. Then the view stands
+# still and two frames are captured, which must agree.
+set covers render
+set window 1280 720
+set autostart on
+set hour 10
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+setup hero_at 69 267
+key space
+wait 1s
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+expect camera.third_person == true
+weather overcast
+wait 25s
+clock 30
+wait 1s
+capture still
+keydown q
+wait 2f
+capture turn_a
+capture turn_b
+capture turn_c
+capture turn_d
+keyup q
+wait 2s
+capture settled_a
+wait 1f
+capture settled_b

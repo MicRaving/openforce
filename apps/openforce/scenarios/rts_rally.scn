@@ -1,0 +1,87 @@
+# rts_rally: the rally point (RTS-01-42, command 0xFD4). After a claim the monument's exit cell
+# is the angle's own (188, 287) [trace T-001]. The original has NO rally button (owner decision,
+# r60): with the monument selected, a right click on the ground sets the rally point
+# (CUiMouseBehaviourSetRallyPoint, 0x00A39A40). A cell in the monument's own walk sector stores it
+# in the slot's exit cell (0x006BB250 -> 0x007557A0), and a produced worker walks there instead of
+# the angle's cell. A right click off the sector is refused ("No rally point there").
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The map's roaming monsters stay away: this scenario tests the rally point, not a fight.
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+expect rts.monument_cell.0 == 194
+# The claim lays the default exit 6 cells out on the side the monument faces away from.
+expect rts.exit.0 == 188
+expect rts.exit.1 == 287
+click monument
+expect rts.monument != null
+# The selected monument shows the rally flag at its exit cell (RTS-01-43, 0x007A81D0).
+wait 1s
+expect rts.rally_flag_count == 1
+expect rts.rally_flags.0.0 == 188
+expect rts.rally_flags.0.1 == 287
+capture default_exit
+
+# No button: the monument window has no rally control, and the right click on the ground sets it.
+expect rts.rally_armed == null
+# The click stores the cell as the slot's exit. The cell is one step beyond the default exit
+# (188, 287), along the same (in-sector) open front.
+rclick cell 187 286
+wait 2f
+expect rts.exit.0 == 187
+expect rts.exit.1 == 286
+# The flag moves to the new rally point.
+wait 1s
+expect rts.rally_flags.0.0 == 187
+expect rts.rally_flags.0.1 == 286
+capture rally_set
+
+# A worker comes out and walks to the rally point, not to the old exit (T-001: the default exit
+# put the worker at (189, 287)).
+click monument
+wait 2f
+click rts QueueWorker
+wait_until rts.workers >= 1 within 30s
+wait 4s
+let w = nearest worker
+print figure.$w.cell
+expect figure.$w.cell.0 >= 186
+expect figure.$w.cell.0 <= 188
+expect figure.$w.cell.1 >= 285
+expect figure.$w.cell.1 <= 287
+capture worker_at_rally
+
+# A right click on a cell off the monument's sector is refused and leaves the exit alone.
+click monument
+wait 2f
+rclick cell 200 300
+wait 2f
+expect rts.exit.0 == 187
+expect rts.exit.1 == 286
+capture refused_off_sector
+
+# The rally point is the slot's exit cell and travels in the save (SAVE-01-T5, RTS-01-42):
+# quicksave, reload, and the exit is still the rally cell (a produced worker would walk there).
+key f7
+wait 0.5s
+expect ui.notice contains "Quicksaved"
+key f9
+wait_until phase == InGame within 600s
+wait 2s
+expect rts.exit.0 == 187
+expect rts.exit.1 == 286

@@ -1,0 +1,92 @@
+# carry19_goods_across_maps: the RTS stock stays with the map it was gathered on (CAMPAIGN-01-12,
+# r63 0b3dcf854; SAVE-01-13 chunk 0x15 per player record). The owner's row: goods gathered on one
+# campaign map must not appear on the next, and a map reached again shows its own again.
+#
+# Greyfell carries 250 wood, 40 stone, 12 iron and 130 food into the portal to Liannon: Liannon's
+# own bar is 0 (its scripts give none). Back through Liannon's portal 1048, Greyfell has its own
+# four amounts again, and Liannon has its own when the portal is taken once more.
+# No capture: the numbers are the HUD's and the assertions are the state (a capture here would
+# need a golden that changes whenever the amounts do).
+set covers campaign,ui,sim
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 8
+
+# The map's own goods on Greyfell (platform 63), the amounts the player gathered there.
+expect map.platform == 63
+setup stock wood 250
+setup stock stone 40
+setup stock iron 12
+setup stock food 130
+wait 1s
+print rts.stock.wood
+expect rts.stock.wood == 250
+expect rts.stock.stone == 40
+expect rts.stock.iron == 12
+expect rts.stock.food == 130
+
+# Greyfell's portal 1117 (470, 340) leads to Liannon, platform 1, cell (114, 23).
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 2s
+print rts.stock.wood
+print rts.stock.stone
+print rts.stock.iron
+print rts.stock.food
+expect map.platform == 1
+expect map.stem == "001_liannon"
+# The stock is the map's: none of Greyfell's four amounts crossed.
+expect rts.stock.wood == 0
+expect rts.stock.stone == 0
+expect rts.stock.iron == 0
+expect rts.stock.food == 0
+
+# Liannon's own goods, then back to Greyfell through Liannon's portal 1048 (112, 23).
+setup stock wood 7
+wait 1s
+expect rts.stock.wood == 7
+setup hero_at 112 22
+wait 1s
+key space
+pan_to cell 112 23
+rclick cell 112 23
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 2s
+print rts.stock.wood
+expect map.platform == 63
+expect map.stem == "000_Greyfell"
+# The revisit reads Greyfell's own dump: its four amounts are back, Liannon's 7 did not cross.
+expect rts.stock.wood == 250
+expect rts.stock.stone == 40
+expect rts.stock.iron == 12
+expect rts.stock.food == 130
+
+# Once more to Liannon: the map's own 7 wood comes back with its dump.
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 2s
+print rts.stock.wood
+expect map.platform == 1
+expect rts.stock.wood == 7
+expect rts.stock.stone == 0

@@ -1,0 +1,38 @@
+# dragbox_r62 (world-r62): the owner's drag-box pre-highlight. While a selection rectangle is
+# dragged, the figures it would take already wear the hover mark (thin ring and bar), the same
+# filter the release applies; the release then selects them.
+set covers render,input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 190 290
+setup spawn 475 190 293 1 2
+setup spawn 475 186 287 1 2
+key space
+wait 2s
+pan_to cell 190 289
+wheel 1
+wait 1s
+
+# Drag a box over the group: the figures inside wear the hover mark while the box is held.
+# The pointer takes the box's first corner before the press, so the press itself is no click
+# on what stands under it (the monument) and the drag runs past the click slack.
+move cell 183 285
+wait 5f
+down left
+move cell 195 297
+wait 10f
+capture 01_drag_marks
+up left
+wait 10f
+expect selection.len >= 5
+capture 02_box_selected

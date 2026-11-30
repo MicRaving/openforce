@@ -1,0 +1,76 @@
+# selection_depth: selection rings stay behind the selected object (UI-01-55, RENDER-01).
+# A selected monument, a deposit and a figure, each at two camera angles: the back arc stays
+# visible where the body is not drawn and is hidden where it is. The rings keep their look and
+# stay over the terrain, decals and grass.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+# Monument angle 1.
+pan_to cell 194 293
+wait 10f
+click monument
+wait 10f
+expect rts.monument != null
+move px 640 700
+wait 10f
+capture monument_ring_front
+
+# Turn the view and capture at once. The camera's frames use the fixed tick while a scenario
+# runs, so the turned view is deterministic; auto-north starts turning it back after the key is
+# released, so the capture follows the hold directly.
+hold e 8s
+expect camera.yaw < -0.6
+capture monument_ring_side
+
+# Reset the view.
+hold q 8s
+wait 20f
+
+# A tree/deposit at two angles: its trunk hides the part of the ring behind it, the back arc
+# beside the trunk stays visible.
+# The nearest tree to the monument stands inside the monument's drawn box, where the click picks the stone (L3-8, 5f534c9db): stand where a tree is clear of it.
+setup hero_at 205 285
+key space
+wait 1s
+pan_to resource tree
+wait 10f
+click resource tree
+wait 10f
+expect rts.object != null
+move px 640 700
+wait 10f
+capture tree_ring
+hold e 8s
+expect camera.yaw < -0.6
+capture tree_ring_side
+hold q 8s
+wait 20f
+
+# A figure at two angles: the ring drawn around the hero's feet, the pointer parked on the HUD
+# so its tooltip does not cover the ring.
+pan_to cell 190 297
+wait 10f
+click hero
+wait 10f
+expect selection.len == 1
+move px 640 700
+wait 10f
+capture figure_ring
+hold e 8s
+expect camera.yaw < -0.6
+capture figure_ring_side
+hold q 8s
+wait 20f

@@ -1,0 +1,130 @@
+# hud21_groups (polish21 wave 2, owner 2026-11-26): the "error portraits" and the detail
+# picture's angle. Nine soldiers of unit 475, which the UiTypes table lacks (0x00975280), gave
+# nine red-cross cells (pointer21's capture; the engine's `ui_oth_dummy`). Ours shows a head crop
+# of each unit's own model, in the cells and on a control-group button (UI-01-139c); K then leaves
+# nobody in the panel. Then the detail view's per-model picture at the view's own angle
+# (0x00A31F30 fed with the view's rectangle, UI-01-139d): the six titans and a hero face.
+set covers ui,input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+setup peace
+setup reveal all
+setup hero_at 168 229
+setup spawn 475 176 229 1 9
+wait 4s
+pan_to figure 7
+wait 2s
+
+# The formation in a rectangle (pointer21's corners).
+move figure 7 at -150 -130
+down left
+move figure 7 at 120 150
+up left
+wait 10f
+expect selection.len == 9
+expect ui.portraits == 9
+capture 01_nine_cells_head_crops
+
+# A control group of them: its button shows a head crop too.
+keydown ctrl
+key 1
+keyup ctrl
+wait 20f
+expect ctrl_groups.0.len == 9
+capture 02_group_button_head_crop
+
+# The group button held.
+click px 640 200
+wait 2f
+move canvas 415 60
+down left
+wait 4f
+capture 03_group_button_held
+up left
+wait 10f
+expect selection.len == 9
+
+# K: the nine die; no cell and no group member stays.
+key k
+wait 3s
+expect selection.len == 0
+expect ui.portraits == 0
+capture 04_after_k
+
+# The detail picture of every race's titan (UI-01-139d): the whole figure in the 166 x 166 view.
+setup hero_at 168 229
+setup spawn 2281 172 226 1 1
+wait 1s
+let t1 = nearest ally
+pan_to figure $t1
+wait 10f
+click figure $t1
+wait 1s
+expect selection.len == 1
+expect ui.detail_eye_pull == 1.2
+capture 05_titan_darkelf_2281
+
+setup spawn 2282 168 228 1 1
+wait 1s
+let t2 = nearest ally
+pan_to figure $t2
+wait 10f
+click figure $t2
+wait 1s
+expect ui.detail_eye_pull == 1.2
+capture 06_titan_dwarf_2282
+
+setup spawn 2283 168 232 1 1
+wait 1s
+let t3 = nearest ally
+pan_to figure $t3
+wait 10f
+click figure $t3
+wait 1s
+expect ui.detail_eye_pull == 1.2
+capture 07_titan_elf_2283
+
+setup spawn 2284 172 232 1 1
+wait 1s
+let t4 = nearest ally
+pan_to figure $t4
+wait 10f
+click figure $t4
+wait 1s
+expect ui.detail_eye_pull == 1.2
+capture 08_titan_human_2284
+
+setup spawn 2285 170 230 1 1
+wait 1s
+let t5 = nearest ally
+pan_to figure $t5
+wait 10f
+click figure $t5
+wait 1s
+expect ui.detail_eye_pull == 1.2
+capture 09_titan_orc_2285
+
+setup spawn 2286 166 230 1 1
+wait 1s
+let t6 = nearest ally
+pan_to figure $t6
+wait 10f
+click figure $t6
+wait 1s
+expect ui.detail_eye_pull == 1.2
+capture 10_titan_troll_2286
+
+# The hero's own portrait keeps the fixed window (0x00A33120): head and shoulders.
+setup select_hero
+wait 1s
+expect selection.len == 1
+expect ui.detail_eye_pull == 0
+capture 11_hero_face_fixed_window

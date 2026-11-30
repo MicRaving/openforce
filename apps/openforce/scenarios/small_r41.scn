@@ -1,0 +1,65 @@
+# small_r41: two round-41 fixes (owner-facing review). Review scenario, no golden: look at the
+# captures.
+#   small_r41_fog_hover   - the pointer on an enemy the fog hides: no tooltip, no label.
+#   small_r41_hero_hover  - the pointer on the avatar (visible): its tooltip shows.
+#   small_r41_item_name   - the dev menu's "Item / rune id" row names the item ("id (Name)"),
+#                           then a name search ("a") picks the first item whose name holds it.
+#   small_r41_spell_name  - the "Spell item id" row names the spell it teaches.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+
+# The campaign's fog is on, and some figures are hidden from the player.
+expect fog.enabled == true
+expect fog.hidden_figures > 0
+
+# A fogged enemy under the pointer: nothing is hovered, no tooltip names it.
+# The subject is placed, not found: a giant spider (unit 750, owner 0) on (74, 218), 47 cells from the avatar and outside its sight, so the fog hides it. The map's own enemies roam (figure 97 left this cell), so the pointer goes to the cell the spider was set on.
+setup spawn 750 74 218 0 1
+pan_to cell 74 218
+wait 5f
+move cell 74 218
+wait 1s
+expect hovered == null
+expect ui.world_tip == null
+capture small_r41_fog_hover
+
+# The avatar is always the player's: its tooltip shows.
+pan_to hero
+move hero
+wait 1s
+expect ui.world_tip != none
+capture small_r41_hero_hover
+
+# The dev menu: the item row names the item; a name search picks the first match.
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Item
+expect devmenu.row contains Item
+text a
+wait 1s
+expect devmenu.value contains "("
+capture small_r41_item_name
+key escape
+wait 1s
+
+# The spell row names the spell its scroll teaches.
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Spell
+expect devmenu.row contains Spell
+expect devmenu.value contains "("
+capture small_r41_spell_name
+key escape
+wait 1s

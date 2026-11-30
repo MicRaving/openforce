@@ -1,0 +1,38 @@
+# firestarter_r68 (effects-r68 item 1, RENDER-02-17): the orc Firestarter (building 71, shooter unit
+# 1167, spell 1597, line 159) shoots a goblin at night. Its attack is the line's resolve
+# WaveFireTower, a fire stream thrown from the source's bone named "Shoot" - the tower's
+# Bip Bone Shoot (only tower skeletons carry it). The base read the name as bone 0 and threw the
+# stream from the shooter's feet inside the tower's base: tower_shot_lift is absent on the base
+# (null), 0 for a shot from the feet; here the Shoot bone's height over the feet (6.6).
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 23
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+setup hero_at 172 278
+setup building 71 182 292 complete
+wait 1s
+pan_to cell 184 293
+wheel 1
+wait 300ms
+wait 1s
+setup spawn 161 187 295 0
+wait_until render.effects.named contains "WaveFireTower" within 30s
+print render.effects.tower_shot_lift
+expect render.effects.tower_shot_lift > 3
+capture firestarter_shot
+wait 1f
+capture firestarter_shot_b
+wait 1f
+capture firestarter_shot_c
+wait 2f
+capture firestarter_shot_d

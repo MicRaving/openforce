@@ -1,0 +1,46 @@
+set covers ui
+# lang_r60_russian (lang-r60 part 2, LANG-01): Russian and Polish text through the language's own
+# font sheets (font_fonttable_ru_ / _pl_, Windows-1251 / 1250 cells): the main menu and the options
+# in each, picked on the Game page's Text language row.
+set window 1280 720
+set timeout 200
+
+wait_until phase == MainMenu within 90s
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 5
+wait 3f
+expect options.value.Language.Text == 5
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+capture menu_russian
+expect settings_file.Language.Text == 5
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 0
+wait 3f
+capture options_russian_game_page
+
+# Polish: the same row, the last entry.
+click options row 0
+wait 3f
+click options entry 6
+wait 3f
+expect options.value.Language.Text == 6
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+capture menu_polish
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 0
+wait 3f
+capture options_polish_game_page

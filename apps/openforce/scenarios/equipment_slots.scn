@@ -1,0 +1,23 @@
+# equipment_slots: a worn equipment slot keeps no grey placeholder behind its item; an empty
+# slot keeps it (owner's seventh playtest). The helmet 625 is worn on slot 0 through the engine's
+# wear fixture (the item's ItemType2 1 is the head slot, UI-01-39).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+setup wear 0 625
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page equipment
+wait 1s
+expect ui.equipment_placeholders.0 == false
+expect ui.equipment_placeholders.6 == true
+capture equipment_slots

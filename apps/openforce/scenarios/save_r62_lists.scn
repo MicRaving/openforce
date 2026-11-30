@@ -1,0 +1,36 @@
+# save_r62_lists: the in-game save and load windows list the savegames of the avatar being played
+# only (save-r62, SAVE-01-L1). The scenario saves under the running hero's name, opens the load
+# window and the save window, and checks that exactly one hero is listed whatever other heroes'
+# saves lie in the folders. The window's rows name the machine's own folders, so no golden.
+set covers save,ui
+set retired evidence only: the list depends on the player's save folders, so no golden
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key f7
+wait 0.5s
+expect ui.notice contains "Quicksaved"
+wait 1s
+
+key f10
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+expect saveload.players == 1
+print saveload.count
+print saveload.players
+capture load_list
+key escape
+wait 1s
+
+key f12
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+expect saveload.players == 1
+capture save_list

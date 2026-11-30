@@ -1,0 +1,25 @@
+# preview_config_r47: the tuning keys, live (lane config-r47, docs/MODS.md 6).
+#
+# Played twice by preview-config-r47.bat: once with --no-tuning (every key at its registry
+# default, the build before round 47) and once with a demo tuning file that widens the zoom table
+# (15/30/45/45 -> 20/40/60/80), lowers the pitches, quickens the easing and the pan, and slows the
+# snow. The difference is the camera: the demo run sits further out, looks flatter and moves
+# sooner after a key press.
+#
+# Borderless at the monitor's resolution; each state is held long enough to judge.
+set windowmode borderless
+set covers render,input,audio
+set autostart on
+set speed 12
+set timeout 600
+wait_until cutscene == false within 300s
+speed 1
+wait 22s
+hold left 3s
+wait 22s
+hold right 3s
+wait 22s
+key q
+wait 22s
+key e
+wait 22s

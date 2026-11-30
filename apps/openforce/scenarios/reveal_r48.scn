@@ -1,0 +1,56 @@
+# reveal_r48: a script fires the map scripts' own `RevealUnExplored` (GdsActions.lua ->
+# `CGdsRevealUnExplored`, the client message 0x1F9C, FOG-01) and the map clears in the real
+# window. This proves the `ScriptOut::Reveal` consumer (r48 figs-r48) that used to be dropped:
+# the app's `route_script_outputs` now calls `GameUi::reveal_around` / `reveal_all`.
+#
+#   before   the hero's own sight only; the camera stands over ground nobody has seen;
+#   ranged   a script fires RevealUnExplored(190, 271, Range 10): a ten-cell disc clears;
+#   all      a script fires RevealUnExplored(190, 297, Range 0): the whole map clears.
+#
+# The cell (190, 271) is 26 cells south of the hero - beyond the sight (20) and its three-cell
+# rim - so it is cloaked before the script fires, the way `fog2_r39_shots` uses it. Every state
+# is pinned at sim ticks and proved with `fog.revision` (a reveal bumps it) and
+# `minimap.explored` (the explored-cell count).
+set covers render
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+setup hero_at 190 297
+wait 30t
+print tick
+print fog.enabled
+print fog.revision
+print minimap.explored
+print fog.lit_cells
+
+# Stand the camera over the cell the script will reveal: cloaked before.
+pan_to cell 190 276
+wait 20t
+print tick
+print minimap.explored
+capture reveal_before
+
+# A. A script fires RevealUnExplored(190, 271, Range = 10) - a ten-cell disc clears.
+setup script_reveal 190 271 10
+wait 20t
+print tick
+print fog.revision
+print minimap.explored
+print fog.lit_cells
+capture reveal_ranged
+expect minimap.explored > 2500
+
+# B. A script fires RevealUnExplored(190, 297, Range = 0) - the whole map clears.
+setup script_reveal 190 297 0
+wait 20t
+print tick
+print fog.revision
+print minimap.explored
+capture reveal_all
+expect minimap.explored > 200000

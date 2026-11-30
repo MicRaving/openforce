@@ -1,0 +1,29 @@
+# light_day: the review's LIVE view (RENDER-02): the sun's sweep in the Modern light over a
+# hillside with long ground shadows, on the sim's own day clock (`set daylight on`; the run is
+# not golden-pinned unless played on the fixed clock). Play it with `--realtime` (the preview
+# launcher does): the wall seconds then move the sun the way the owner sees it live, and the
+# three captures 15 wall seconds apart show the sweep.
+set covers render
+set window 3840 2160
+set autostart on
+set daylight on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup hero_at 75 249
+key space
+wait 1s
+pan_to cell 78 236
+wait 20s
+capture day_morning
+wait 15s
+capture day_midday
+wait 15s
+capture day_afternoon
+wait 15s
+capture day_evening

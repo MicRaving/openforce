@@ -1,0 +1,51 @@
+# hud_r64_loadscreen: the in-game save/load popup (UI-01-64; owner's 11-14 `ingame_load.png`: the
+# value of each info line sat on top of its label and the screenshot frame was empty) and the
+# popup buttons' pressed faces (r64 hud item 6, UI-01-11: `_pressed` while the mouse is down).
+set covers ui,smoke
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+
+# Save under a typed name through the game menu (Escape reads the screenshot frame first).
+key escape
+wait 5f
+click options menu 1
+wait 5f
+text R64Shot
+wait 2f
+click saveload ok
+wait 5f
+expect phase == InGame
+
+key escape
+wait_until options.open == true within 10s
+wait 1s
+click options menu 2
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+click saveload label R64Shot
+wait 5f
+print saveload
+capture load_info
+# The saved screenshot shows for the selected row (base: the popup read an empty frame).
+expect saveload.frame == true
+
+# Pressed: the Delete button shows its _pressed face while the button is down and the pointer is
+# on it; off it the face returns (UI-01-11). On the base the probe has no `pressed` (reads null).
+move saveload delete
+down left
+wait 3f
+expect saveload.pressed == "Delete"
+capture delete_pressed
+move canvas 5 5
+wait 3f
+expect saveload.pressed == null
+up left
+wait 3f

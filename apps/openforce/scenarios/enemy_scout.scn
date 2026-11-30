@@ -1,0 +1,63 @@
+# enemy_scout: an enemy scout that spots the hero, then a fighter that engages (UI-01-54,
+# AI-01-11/-16, AI-01-28). Spotted by a scout: yellow ring on the minimap and the lookout
+# cue (ui_lookout.wav), no fight music. Engage in fight: red ring, the warning cue (ui_alarm.wav)
+# and the fight music. No notice text.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+expect minimap.alerts == 0
+expect music.fight == null
+
+# An enemy scout sees the hero, and so does the hero see it. The hero's own sighting rings first
+# (neutral grey, no cue) and the engine's throttle (UI-01-85, hud-r41) drops a scout report while
+# any ping lies within 31 cells and is younger than 60 s: the scout's yellow ring and its lookout
+# cue are muted for that minute. (Before hud-r41 the report rang yellow and played ui_lookout.wav;
+# the throttle is the engine's rule, read at 0x00A2DF70, so the expectation follows it. The
+# yellow ring itself is proven by the PingLog unit tests; see the lane report's open question.)
+setup spawn 1002 189 297 0
+let m = nearest hostile
+setup scout figure $m
+speed 1
+wait 3s
+wait_until minimap.alerts >= 1 within 10s
+print minimap
+print sound.played
+print music
+capture scouted
+expect minimap.alert_colours contains ebebeb
+expect music.fight == null
+expect ui.notice == ""
+
+# The ring fades after its three seconds.
+wait 4s
+expect minimap.alerts == 0
+
+# A fighter engages the hero. Its own sighting rings first, so the red engagement ring and the
+# alarm cue are throttled the same way (UI-01-85); the fight music is not part of the ping list
+# and starts. Space now selects the strongest enemy in view (INPUT-02), so the hero is selected
+# by its portrait.
+setup spawn 783 191 297 0
+let f = nearest hostile
+setup hero_beside figure $f
+click hud Avatar
+wait 1s
+rclick figure $f
+wait_until music.fight != null within 15s
+print minimap
+print sound.played
+print music
+capture engaged
+expect music.fight == "combat"
+expect ui.notice == ""

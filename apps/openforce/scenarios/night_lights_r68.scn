@@ -1,0 +1,48 @@
+# night_lights_r68 (effects-r68 item 2, RENDER-02-18): at night the chests' and the buildings' lights are
+# light sources on the light map - Greyfell's chest at (166,224) (`LootTreasure`: a Radiosity, warm
+# 0.8/0.5/0.2) and a human headquarters with a tower (`BuildingLightHuman`: a Radiosity, 0.7/0.4/0.0,
+# reach 3.1 at each `light ..` bone). The lights stay (data colour and reach, the light map and the
+# objects' falloff) and their `Radiosity` halo adds as a screen value (liannonfx-r69: world_halos;
+# r68 had left the halo out). On the base the probe is absent (null).
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 23
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup peace
+setup reveal all
+setup hero_at 168 229
+wait 2s
+pan_to cell 166 224
+wheel 1
+wait 2s
+print render.effects.named
+print render.effects.lights
+print render.effects.world_halos
+expect render.effects.named contains "LootTreasure"
+expect render.effects.world_halos > 0
+expect render.effects.light_summary.count >= 1
+capture chest_night
+setup hero_at 190 297
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 32 206 293 complete for 2
+wait 3s
+pan_to cell 202 290
+wait 3s
+print render.effects.lights
+print render.effects.world_halos
+expect render.effects.named contains "BuildingLightHuman"
+expect render.effects.world_halos >= 4
+capture buildings_night

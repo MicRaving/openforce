@@ -1,0 +1,31 @@
+{
+  "id": 214,
+  "race": 111,
+  "name_id": 0,
+  "description_id": 0,
+  "flags": 1,
+  "health": 400,
+  "slot_count": 0,
+  "can_enter": false,
+  "building_required": 0,
+  "center_x": 0,
+  "center_y": -280,
+  "collisions": [
+    {
+      "shadow": true,
+      "points": [
+        { "x": -280, "y": -280 },
+        { "x": 280, "y": -280 },
+        { "x": 280, "y": 280 },
+        { "x": -280, "y": 280 }
+      ]
+    }
+  ],
+  "resources": {
+    "number": 2,
+    "list": [
+      { "type": "wood", "amount": 120 },
+      { "type": "stone", "amount": 80 }
+    ]
+  }
+}

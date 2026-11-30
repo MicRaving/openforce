@@ -1,0 +1,58 @@
+# rts_select_building: a building is selected by a left click on it (its drawn shape, not only
+# its ground cells): the panel shows its name, state and workers and a ring marks it; a click on
+# open ground clears it. The building is put up by clicks as in rts_build_by_hand; a fixture
+# stands the hero beside the monument (the walk there is rts_claim_walk's).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 700
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+rclick resource tree
+speed 20
+wait_until rts.stock.wood >= 40 within 400s
+speed 1
+pan_to cell 194 293
+click figure $w
+click rts Place(4)
+click site 4
+wait 1s
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 1
+speed 20
+wait_until rts.complete.4 >= 1 within 400s
+speed 6
+
+# Select it with a left click on the building.
+pan_to building 4
+wait 10f
+click building 4
+wait 10f
+expect rts.building != null
+expect selection.len == 0
+print rts
+capture building_selected
+
+# A click on open ground clears it.
+click frac 0.1 0.55
+wait 10f
+expect rts.building == null
+capture cleared

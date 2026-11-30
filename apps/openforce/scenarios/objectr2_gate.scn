@@ -1,0 +1,47 @@
+# objectr2_gate (lane objectr2-r48, round 3): the owner's `Screenshots/gatebroken.png` - Greyfell's
+# Liannon town gate (461,320) seen from the south-west, high, as the owner plays it (HD models and
+# HD textures on, the owner's game folder). The gate shut, then the guard's flag opens it: the
+# ChangeObject to the open mesh and the door-leaf effect (OBJECT-01-01: a gate moves by its effect).
+set covers render
+set window 1280 720
+set hdmodels on
+set hdtextures on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+setup follow on
+weather clear
+clock 30
+wait 20t
+setup reveal all
+setup hero_at 455 330
+
+# The owner's framing: high, from the south-west, the gate in the middle.
+view 614,100,404,645,55,448
+wait 30t
+capture g1_gate_shut_wide
+view 628,78,424,645,58,448
+wait 10t
+print script_fx
+capture g2_gate_shut_close
+setup flag GreyfellLiannonGateOpen on
+wait 5t
+capture g3_gate_opening
+wait 10t
+print script_fx
+capture g4_gate_opening2
+wait 30t
+capture g5_gate_open
+view 614,100,404,645,55,448
+wait 10t
+capture g6_gate_open_wide
+print object_angle.461_320
+print objects.461_320
+print object_angle.457_232
+print object_angle.419_158

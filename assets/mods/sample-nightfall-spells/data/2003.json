@@ -1,0 +1,36 @@
+{
+  "rows": [
+    {
+      "key": 9008,
+      "fields": {
+        "ItemID": 9008,
+        "ItemType1": 1,
+        "ItemType2": 12,
+        "StringID": 0,
+        "CreoID": 0,
+        "UnitID": 0,
+        "BuildingID": 0,
+        "Flags": 0,
+        "MerchantPurchasePrice": 0,
+        "MerchantSalesPrice": 0,
+        "SetID": 0
+      }
+    },
+    {
+      "key": 9009,
+      "fields": {
+        "ItemID": 9009,
+        "ItemType1": 1,
+        "ItemType2": 12,
+        "StringID": 0,
+        "CreoID": 0,
+        "UnitID": 0,
+        "BuildingID": 0,
+        "Flags": 0,
+        "MerchantPurchasePrice": 0,
+        "MerchantSalesPrice": 0,
+        "SetID": 0
+      }
+    }
+  ]
+}

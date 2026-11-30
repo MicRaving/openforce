@@ -1,0 +1,34 @@
+# sun_shading: the terrain's baked sun shading follows the sun (RENDER-01-05, M-A L8). The cast
+# shadows are per frame; the *baked* light map's sun plane is re-swept whenever the sun moved
+# `gpu::SWEEP_STEP_DEGREES` (0.05 degrees, about eight ticks of a 22.5-degree game hour), and a
+# sweep of the 256x256 plane takes about 1 ms on the machine's cores, so the ground's shading moves
+# with the sun instead of jumping once a sweep (`lighting`'s
+# `a_sweep_is_fast_and_its_step_moves_few_levels`: 0.9 ms, at most one level per 0.05-degree step;
+# the old 0.5-degree step moved up to seven levels at once). The pair is 10 game minutes apart
+# (100 ticks), 3.75 degrees of sun. The scenario runs the sim's clock (`set daylight on`), so its
+# two captures are not golden pictures: the light map's sweep lands on a frame boundary.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+set daylight on
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup peace
+# A hillside with long ground shadows north of the start valley; the hero watches, out of the way.
+setup hero_at 75 249
+key space
+wait 1s
+pan_to cell 78 236
+wait 1s
+capture sun_before
+# Ten game minutes: 100 ticks.
+speed 1
+wait 10s
+wait 1s
+capture sun_after

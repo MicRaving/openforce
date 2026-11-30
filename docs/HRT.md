@@ -1,0 +1,296 @@
+# HRT — the ready-made high-resolution texture sets as OpenForce packs
+
+**Status: the two packs are built and verified (2026-11-28).** The task of 2026-11-28: turn the
+community **HRT** sets (`..\products\HRT x2` and `HRT x4`, the "High Res Textures" mod) into two
+`.ofpak` packs the renderer mounts, with a per-output record, a comparison and a skip list. The
+packs are build output under `target/hrt24/out/` and are never committed (game data); this file
+records what they are, how they were made, what they buy and what was left out.
+
+`src:` the sets' own readme (`High Res Textures Readme.txt`), `crates/sf-assets/src/
+curated_textures.rs` (the stems and the mask rule), `apps/sfkit/src/assets_convert.rs` (the HD
+texture-pack route), `apps/sfkit/src/pack.rs` (`pack.folder`), `apps/openforce/src/shell/
+hdtextures.rs` (the setting). The conversion rules are in section 3 and the container in
+section 4 of this document.
+
+## 1. The sets
+
+Each set is an unpacked mod folder for the original's loose `texture/` tree, plus upscaled cursors
+and an `Optional/` folder of alternative art. The DDS files are plain DXT1/DXT5 with complete mip
+chains (no cube maps, no DX10 headers, no duplicates and no case collisions).
+
+| | HRT x2 | HRT x4 |
+|---|---|---|
+| files (without the readme) | 4,198 | 4,196 |
+| bytes | 4,841,102,708 | 11,105,925,820 |
+| `texture/*.dds` | 4,165 files, 4,835,399,624 B | 4,163 files, 11,100,222,736 B |
+| `cursor/*.TGA` | 33 files, 5,703,084 B | 33 files, 5,703,084 B |
+| `Optional/` | 461 files, 847,667,768 B (at inventory; see §6) | 461 files, 1,700,160,056 B |
+| formats | DXT1 2,187 / DXT5 1,978 (texture) | DXT1 2,216 / DXT5 1,947 (texture) |
+| dimensions (texture) | 1024² 2,293 · 512² 1,171 · 2048² 554 · 128² 79 · 256² 64 · 64² 2 · 4096² 2 | 2048² 2,427 · 1024² 1,452 · 512² 198 · 256² 83 · 128² 2 · 64² 1 |
+| mip levels | 7–13, every chain complete (0 incomplete) | 7–12, every chain complete (0 incomplete) |
+| cube maps | 0 | 0 |
+| duplicate stems | 0 | 0 |
+
+**Snapshot.** The source folder is not stable while the set is being read: at the first inventory
+(18:33) `Optional/` held 461 files, and at 18:41 the folder changed under the read (the
+`Optional/` trees were removed and one stem, `landscape_island_035_lavarockn`, appeared in the main
+`texture/` folder). The conversion therefore runs from a copy taken at 18:56, and the packs describe
+that copy:
+
+| set | files | bytes | tree SHA-256 (path, size, file hash of every file) |
+|---|---|---|---|
+| x2 | 4,198 | 4,841,102,708 | `1f51dba78e1e79b101f1303ff7a0756336f6a7a9f973bcc2f94faa20733094cc` |
+| x4 | 4,196 | 11,105,925,820 | `202b26478d9e5f06f4291762e459ba285bbc838d038e091a6d2d02fca08d7794` |
+
+The tree hash covers every file under the set except the readme, in sorted relative-path order, as
+`<path>\0<size>\0<sha256>\n`; the per-file list is `target/hrt24/src-{x2,x4}-manifest.json`.
+`Optional/` is inventoried from the 18:33 state (§6) and is not in the packs.
+
+## 2. Mapping onto the install
+
+The rule is the curated folder's own: **a stem is the file name in lower case without extension**
+(`curated_textures::texture_stem`). One stem serves `x.dds`, `x.tga` and the engine's `x_l<level>`
+mip-suffix files alike. The install key recorded per output is the exact `texture/<name>` the
+install's VFS serves (`install_texture_stems`: a `.dds` wins over a `.tga` of the same stem).
+
+* Both sets are **flat** (`texture/<name>`, no sub-folder) and their names are already lower case.
+* **No duplicates**, no case collisions and no two extensions per stem in either set.
+* The install (and the mods it mounts) serves a texture for **4,163** of the x2 set's 4,165 stems
+  and for **all 4,163** x4 stems. The two exceptions are
+  `figure_npc_darkelf_dorkhan_fire_id{1,2}`: they exist in the unpacked corpus but not in the
+  install's VFS, so the HD path has no shipped reference for them (the sheet alpha cap and the
+  cut-out mask read that reference) and they are **not converted** (§6).
+* The x4 set does not carry the two Dorkhan textures; it carries 242 `landscape_island_*` flat base
+  maps (see §5 and §6).
+
+| coverage | count |
+|---|---|
+| install/corpus texture stems | 6,588 |
+| HRT x2 stems that name a texture in the corpus | 4,165 of 4,165 |
+| HRT x2 stems the install's VFS actually serves | 4,163 of 4,165 (the 2 Dorkhan stems exist only in the corpus) |
+| HRT x4 stems that name a texture in the corpus, and are served | 4,163 of 4,163 |
+| stems in the placed HD pack (`textures_hd.ofpak`, 4,666 outputs) | 3,923 shared with each HRT set |
+| placed-pack stems the HRT sets do not hold | 743 |
+| HRT stems the placed pack does not hold | 242 (x2) / 240 (x4) |
+
+The 743 placed-pack-only stems are the classes our own pipeline adds and the mod skipped: 489
+terrain ground levels (`*_l8`), 263 `ui_*`, 75 font sheets, 64 water frames (`wm_*`), 40
+`editor_*`, 11 effects, 11 sky, checkmarks, the cube map, and a handful of singles. That asymmetry
+is why the packs are installed as an **overlay** (§4), not as a replacement.
+
+## 3. Conversion
+
+Two runs of the existing HD texture-pack route (no new converter behaviour, no upscale):
+
+```
+sfkit command call assets.convert --params "{\"gamedata\":\"<out>/x2/gd\",
+  \"install_textures\":false,\"hd\":false,
+  \"pack_source\":\"<stage>/x2\",\"threads\":8,\"force\":true}"
+```
+
+`pack_source` is a flat folder of the set's own DDS files (hard links to the snapshot; the skip
+rules of §6 are applied when the folder is staged). The route is `convert_pack_file` →
+`convert_hd_rgba` → `convert_pixels` (`apps/sfkit/src/assets_convert.rs`), i.e. exactly the rules
+the HD conversion uses:
+
+| rule | what it does here |
+|---|---|
+| **no further upscale** | the output keeps the set's own dimensions (x2 is 2× the shipped texture for 3,456 of 3,534 outputs, 4× for 67, 8× for 10 and 32× for one - the mod's own landscape and tiny-decal upscales; x4: 4× for 3,130 and 2× for 404, the stems the x4 set caps at the x2 size; the sets' own caps are kept) |
+| **encoding** | BC7 sRGB (`vkFormat` 146, the curated settings), one KTX2 |
+| **mips** | the renderer's chain from mip 0, cut at the last whole 4×4 block (2048² → 10 levels, 1024² → 9, 512² → 8, …) |
+| **alpha class** | `AlphaClass::Opaque/CutOut/Sheet/Translucent` in the KTX2, plus the texel verdicts |
+| **sheet cap** | an HD copy of a soft sheet is capped at the shipped maximum alpha (cobwebs stay sheets) |
+| **cut-out mask** | a copy that draws texels the shipped cut-out leaves empty takes the shipped mask (`mask_rule` 1; 1,409 outputs in each set) |
+| **black sheet** | a black-sheet cut-out takes a 1-bit alpha mask (no light rim) |
+| **soft edge / decontam** | the pale upscaler band and the contaminated edge colour are replaced from solid texels; effects are excluded |
+| **normal map** | decided by the texels, not the name; it keeps its data (no colour restoration, no cut-out mask) |
+| **colour** | the set's own picture: the upscaler colour restoration (`restore_source_colour`) is **not** applied, because a ready-made texture pack is the artist's colour |
+| **compression** | each level zstd level 3 inside the KTX2 (supercompression 2) |
+
+The per-output record `textures_hd/manifest.json` carries, for every output: `source` (the install
+key), `shipped_hash` (FNV-1a of the shipped texture), `upscale` (`hrt`), `upscale_settings`
+(`hrt-x2` / `hrt-x4`), `mask_rule` (1), the KTX2 class, dimensions, sizes and PSNR of mip 0 against
+the prepared source. The set identity is written by the staging step (the converter's pack
+route records everything else itself); `hrt-pack.json` beside the record states the set, the source
+tree hash, the exclusions and the rules in one place.
+
+Validation over every output (a check script, no problems found): the record's width/height equal the
+source DDS header, the KTX2 is BC7 sRGB with one face, zstd supercompression, and a full mip chain
+down to 4×4, every `.ktx2` on disk has an entry and every entry a file. Conversion cost: x2
+**1,950 s** (8 threads, 3,534 outputs); x4 **4,167 s** for the resumed 3,390 outputs plus ~420 s for the 144 made before the harness crash (about 76 min in all).
+
+**Quality of the encode** (PSNR of the decoded BC7 mip 0 against the prepared source, drawn texels,
+per output): x2 mean **56.5 dB**, median 57.6, worst **31.6 dB** (`effect_spell_flash01`, a glow
+card whose alpha is the picture); x4 mean **59.6 dB**, median 59.1, worst 38.2. The tail is
+effects and thin foliage, where BC7 spends its bits on the alpha blocks. The picture is the
+set's own; the conversion changes only what §3 lists - the BC7 encoder's loss, the fresh mip chain
+and the HD alpha/mask rules at cut-outs - with no colour restoration and no rescale.
+
+## 4. The packs
+
+| pack | entries | outputs | archive bytes | SHA-256 |
+|---|---|---|---|---|
+| `hrt-x2.ofpak` | 3,536 | 3,534 | 4,264,586,584 | 78b0fb8f49f89d0a727e5b5c1fa28250f972feb75ddd3908cca839139c375885 |
+| `hrt-x4.ofpak` | 3,536 | 3,534 | 10,781,675,763 | 7c0e43cd5f529e0fd7983176415f83c17e5fc3acfe50625396511cb7da829d05 |
+
+Built with `sfkit command call pack.folder` (`apps/sfkit/src/pack.rs`): the folder is
+`textures_hd/` (outputs + record + `hrt-pack.json`), the entries are `textures_hd/<name>`, a
+`.ktx2` is **stored** (it is zstd inside; framing it again saves under 1 % and adds a decode) and
+the JSON record is **zstd level 3**. The archive is written to `<out>.ofpak.tmp`, every entry is
+read back and its size and CRC32 compared (`sf_pack::verify_files`), and only then renamed over
+the output; a failure leaves an existing pack untouched. The index is sorted by name, the payloads
+are in index order and the writer has no clock or environment, so the same inputs produce the same
+bytes.
+
+Layout inside a pack:
+
+```
+textures_hd/<stem>.ktx2     3,534 BC7 outputs
+textures_hd/manifest.json   the per-output record (source, shipped_hash, upscale, upscale_settings, mask_rule)
+textures_hd/hrt-pack.json   the set's provenance: set, source tree hash, exclusions, tool, rules
+```
+
+### Installing
+
+The game's sources read `<gamedata>/patches/*.ofpak` **before** the folder packs
+(`sf_assets::gamedata::source::Sources::for_dir`), in file-name order. So the recommended install
+is one copy into the game folder's `patches/` directory:
+
+```powershell
+New-Item -ItemType Directory -Force "D:\spellforce_reconstruction\OpenForce\patches" | Out-Null
+Copy-Item target\hrt24\hrt-x2.ofpak "D:\spellforce_reconstruction\OpenForce\patches\hrt-x2.ofpak"
+```
+
+or `hrt-x4.ofpak` for the 4× set. The pack overrides 3,534 of the placed pack's 4,666 outputs and
+`textures_hd.ofpak` keeps serving the other 1,132 (743 stems the sets lack - the ground levels,
+fonts, water frames, effects, editor art - and 389 the set has but this conversion skipped: 387 `ui_*`
+and the two Dorkhan stems). The 2× and 4× packs are alternatives: a `patches/` folder holding both mounts
+the later name (`hrt-x4` sorts after `hrt-x2`); copy one.
+
+To use a set **alone**, copy it over the HD pack instead
+(`copy /Y hrt-x2.ofpak "<gamedata>\textures_hd.ofpak"`, keeping the old file under another name);
+the texture then falls back to the shipped one for the 743 stems the set lacks (the terrain ground
+loses its HD level, fonts/water/effects are not affected visually where they read decoded art).
+
+Requirements: `[Graphic] HdTextures = 1` (the default) and no `OPENFORCE_NO_CURATED_TEXTURES` in
+the environment (that switch is for the golden scenarios). Remove the file to uninstall; the game
+falls back to the placed pack and then to the install's own textures. Nothing is written to the
+install.
+
+## 5. x2 against x4
+
+**Totals.** The x4 set is 2.65× the x2 source bytes over the 4,163 common stems (x4 lacks the two
+x2-only stems and caps 13 stems at a smaller size), and the converted packs differ by 2.53.
+
+| | x2 | x4 | x4 / x2 |
+|---|---|---|---|
+| converted outputs | 3,534 | 3,534 | 1.0 |
+| source DDS bytes (converted set) | 3,786,187,360 | 10,049,929,128 | 2.65 |
+| KTX2 bytes (all levels) | 4,264,003,680 | 10,781,093,776 | 2.53 |
+| pack bytes | 4,264,586,584 | 10,781,675,763 | 2.53 |
+| conversion seconds (8/10 threads) | 1,950 | 4,167 + ~420 (resume) | — |
+
+**Per category** (source DDS bytes of the converted set; KTX2 bytes in brackets):
+
+| category | files | x2 source | x2 KTX2 | x4 source | x4 KTX2 |
+|---|---|---|---|---|---|
+| figure | 1,623 / 1,621 | 1,362,337,408 | 1,564,927,216 | 4,325,962,360 | 4,981,768,752 |
+| building | 589 | 1,251,857,280 | 1,440,153,360 | 2,244,519,976 | 2,281,792,576 |
+| nature | 531 | 501,167,744 | 401,740,768 | 1,931,753,088 | 1,443,900,704 |
+| equipment | 373 | 174,248,112 | 272,622,336 | 669,569,040 | 1,087,985,072 |
+| worlditem | 155 | 324,010,752 | 353,392,160 | 532,611,840 | 584,677,968 |
+| landscape (non-island, 64 files) | 64 | 112,905,968 | 172,053,120 | 160,091,888 | 235,529,888 |
+| dloot | 25 | 29,713,360 | 30,577,712 | 93,676,496 | 93,858,208 |
+| effect | 149 | 13,689,952 | 5,527,744 | 54,690,912 | 18,118,880 |
+| the rest (armor, heroes, decals, props, test, sky) | 27 | 16,256,784 | 23,009,264 | 37,053,528 | 53,461,728 |
+
+**A sample of ten textures at their base mip.** Dimensions, levels and bytes only; no pixel claims.
+The shipped column is the install's own texture (`unpacked/texture`), the x2/x4 columns are the
+packs' KTX2s (all levels, zstd inside).
+
+| stem | shipped | x2 | x4 |
+|---|---|---|---|
+| `figure_npc_muscleman_id1` | 512×512, 10 levels, 174,904 B | 1024×1024, 9 levels, 1,349,376 B | 2048×2048, 10 levels, 5,366,288 B |
+| `building_dwarf_truesilver_forge_id2` | 512×512, 10 levels, 174,904 B | 1024×1024, 9 levels, 1,376,848 B | 2048×2048, 10 levels, 5,479,920 B |
+| `nature_prop_skelet_animal3` | 512×512, 10 levels, 174,904 B | 1024×1024, 9 levels, 1,387,136 B | 2048×2048, 10 levels, 5,508,208 B |
+| `equipment_good_stone` | 512×512, 10 levels, 174,904 B | 1024×1024, 9 levels, 1,378,112 B | 2048×2048, 10 levels, 5,461,568 B |
+| `worlditem_ruin_standard5` | 512×512, 10 levels, 174,904 B | 1024×1024, 9 levels, 1,362,560 B | 2048×2048, 10 levels, 5,425,760 B |
+| `landscape_ruin_greenland_column1` | 512×512, 10 levels, 174,904 B | 1024×1024, 9 levels, 1,357,600 B | 2048×2048, 10 levels, 5,400,240 B |
+| `effect_spell_stone` | 256×256, 9 levels, 43,832 B | 512×512, 8 levels, 332,992 B | 1024×1024, 9 levels, 1,315,040 B |
+| `dloot_npc_ogre_normal_id1` | 512×512, 10 levels, 174,904 B | 1024×1024, 9 levels, 1,315,600 B | 2048×2048, 10 levels, 5,185,664 B |
+| `armor_orc_knueppel` | 256×256, 9 levels, 43,832 B | 512×512, 8 levels, 327,504 B | 1024×1024, 9 levels, 1,309,488 B |
+| `hero_male_chest_chain_plate_evil_dark_id1` | 256×256, 9 levels, 43,832 B | 512×512, 8 levels, 296,688 B | 1024×1024, 9 levels, 1,189,920 B |
+
+**Where x4 is not the larger set.** The sets are not a uniform ladder:
+
+* **The landscape is x4 in both sets.** The x2 readme (v1.0) says the landscape was changed to x4;
+  the 242 `landscape_island_*` files are byte-identical between the sets (653,648,176 B), which is
+  why §6 skips them: the ground's HD picture is the `_l8` tier, not these flat base maps.
+* **1,094 stems have the same dimensions in both sets** (385 `ui_*`, 285 landscape, 260 building,
+  86 figure, 67 worlditem, …); 753 of those files are byte-identical and 1,082 have the same size
+  (the rest were re-encoded with a different payload of the same length): the mod capped those at
+  the x2 size so the x4 set would not grow them. The pack keeps each set's own pixels; for these
+  stems x4 buys nothing.
+* **13 stems are smaller in x4 than in x2** (the mod's own cap, e.g.
+  `figure_orc_worker_advanced_cold_id1` 4096² → 2048², `figure_darkelf_necromancer_cold_id3`
+  2048² → 1024², `nature_prop_spider_hideout_decal` 1024² → 128²). X2 is the better picture for
+  those stems; both packs keep what their set carries.
+* **2 stems exist only in x2** (`figure_npc_darkelf_dorkhan_fire_id{1,2}`), and neither is an
+  install texture (§2), so no pack carries them.
+
+**What the extra resolution buys.** Over the ten samples the x4 file is 3.98× the x2 file on average; x4 has the larger side in all ten (they are the 4× stems; the capped ones are not in this sample). Dimensions and level counts from the table
+above: the x4 texture has twice the side, four times the texels and one more mip level; over the whole
+set the x4 KTX2 bytes are 2.53 times the x2. Whether the picture is better is
+the eye on a live scenario (the sets are the original mod's own resampling, not ours).
+
+## 6. The skip list
+
+| what | files / bytes (x2) | why |
+|---|---|---|
+| `Optional/` — "HD Textures - Terrain (upscaled)" | 96 files, 509.3 MiB | a third-party **x2** terrain set from another mod ("HD Textures - Terrain" by Korahan), and 95 of its 96 stems duplicate the default set's landscape; the readme itself says the x2 set already ships the landscape at x4. Not additive: installing it would replace the default art with another mod's colour grading. (The folder was removed from the source tree at 18:41; the numbers are from the 18:33 inventory.) |
+| `Optional/` — "Vanilla upscaled textures" | 365 files, 299.1 MiB | upscales of the **vanilla** figure/equipment art, offered as an alternative to the default set's Goldfinch-derived art. All 365 stems are already in the default set; installing both would make the last one win by name, not by intent. |
+| `ui_*` | 387 files, 395,564,088 B | `sf-ui` draws UI art (backgrounds, buttons, item icons, HUD) through its own loader over `InstallArt`; it never asks `Art::texture`, so the HD tier is never consulted ("UI art, fonts and cursors never go through `Art::texture`"). The entries would be dead weight in the pack. |
+| `landscape_island_*` (flat base maps) | 242 files, 653,648,176 B | these are the flat `texture/landscape_island_<n>_<kind>.dds` maps, read **decoded** by the minimap's `ground_colours` and by `Art::decoded_texture_at`; the terrain's HD picture is the `<ground>_l<N>` level (largest level, `Art::terrain_texture_at`), which the placed HD pack already holds. Converting them would not reach the ground and would add 0.65 GB per pack. The 64 non-island landscape textures (bridges, overhangs, decals, ruins, water plants, props) **are** converted. |
+| `cursor/*.TGA` | 33 files, 5,703,084 B | the cursor is a hardware surface decoded by sf-ui's own path; the HD tier is never asked. The TGAs have no mips and are not KTX2 material. |
+| fonts | 0 in the sets | the mod carries no font sheets; the 75 in the placed HD pack (and the install's 78 `font_*` textures) stay with the placed pack. |
+| cube maps | 0 in the sets | nothing to skip; the install's one cube map (`cube`) keeps its original because the converter refuses a cube map. |
+| `figure_npc_darkelf_dorkhan_fire_id{1,2}` | 2 files, 8,388,904 B | no install texture with that stem (only the unpacked corpus has it): without the shipped reference the sheet cap and the cut-out mask cannot be applied, so the converter reports them unmatched instead of guessing. |
+| anything that duplicates an HD output | 3,534 pack stems | every pack stem is also an output of the placed `textures_hd.ofpak`; the packs **intentionally** override those and are not merged into it. Install as a patch (§4) so the other 1,132 placed outputs keep serving (the 743 stems the set lacks and the 389 this conversion skipped). |
+
+## 7. Verification
+
+* **Every output checked**: dimensions against the source DDS header, KTX2 format (BC7 sRGB),
+  one face, zstd supercompression, full mip chain to 4×4, record ↔ file equality; 0 problems in
+  both sets (`target/hrt24/convert-{x2,x4}-summary.json`).
+* **Every pack entry verified**: `pack.folder` reads each entry back and compares its size and
+  CRC32 before the rename (`sf_pack::verify_files`), and a failed verify deletes the temporary and
+  leaves an existing pack as it was.
+* **Every entry re-read and decoded through our reader**: `sfkit command call pack.measure` opens
+  the sealed pack (`Archive::open`), reads every entry through `Archive::open_reader` - which
+  checks each payload against the record's CRC32 - and parses every KTX2 (`Ktx2Image::parse` +
+  `into_block_image`), cold and warm (`target/hrt24/measure-*.json`). (`verify.package` is the
+  delivery-package check: it requires a `CONTENTS.txt` and is not the archive verifier.)
+* **Mounted in a scratch game folder**: `sf-assets/tests/hrt_pack.rs` hard-links a pack into
+  `<scratch>/patches/`, opens `GamedataDir::at(scratch).sources()` (the game's own mount order),
+  reads `textures_hd/<stem>.ktx2` and checks the KTX2 identifier and the stem listing; a stem the
+  pack does not hold must not resolve. Run with `OPENFORCE_HRT_PACK` and `OPENFORCE_HRT_STEM` set;
+  the installation is never touched.
+
+## 8. Reproducing
+
+1. Snapshot the set (§1): copy it to a work folder; hash every file for the tree hash.
+2. Stage the conversion set: every `texture/*.dds` except `ui_*` and `landscape_island_*` (§6), as
+   a flat folder of hard links.
+3. Convert (§3): `assets.convert` with `pack_source` = the staged folder, `install_textures:false`,
+   `hd:false`. Re-running without `force` resumes (the record's source hash and the tool string
+   decide per output).
+4. Write the set identity into the record: `upscale = "hrt"`, `upscale_settings = "hrt-x2"` /
+   `"hrt-x4"`, append the note `hrt-<set>: the set's own picture at its own size, no further
+   upscale`; write `hrt-pack.json` (the set, the source tree hash, the exclusions, the tool).
+5. Pack (§4): `sfkit command call pack.folder` with `folder` = `<gamedata>/textures_hd`,
+   `as` = `textures_hd`, `out` = the pack path.
+6. Verify (§7): `pack.measure` and the mount test.
+
+The commands use a local build; nothing in the game or the setup changed for these packs except
+the new `pack.folder` command (it is the folder-pack form of the existing `pack.build`, which
+deliberately leaves manifests out).

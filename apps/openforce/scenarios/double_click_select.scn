@@ -1,0 +1,53 @@
+# double_click_select: a double click on a figure selects every figure of its unit within
+# DOUBLE_CLICK_RADIUS (12) steps of it; a same-unit figure farther away stays out. This rule is
+# ours: INPUT-01-12 records no double click in the original's select tool or manual, and the
+# owner asked for it in the eighth playtest. The click itself, the 100-figure cap and the
+# pick-by-screen-proximity rule are INPUT-01-12's.
+# Fixtures: three bowmen (unit 1402) beside the monument and one far away at (215, 315).
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup vip
+setup spawn 1402 186 300 1 3
+setup spawn 1402 215 315 1 1
+key space
+wait 1s
+let a = nearest ally
+print figure.$a
+click figure $a
+wait 10f
+expect selection.len == 1
+capture single_click
+
+# The second click on the same figure takes its unit nearby: the three, not the far one.
+double figure $a
+wait 10f
+expect selection.len == 3
+expect figure.$a.selected == true
+capture double_click_unit
+
+# A plain click elsewhere clears it again (INPUT-01-12), and the double click does not fire across
+# a longer gap: two separate clicks leave one figure each.
+click px 80 450
+wait 1s
+expect selection.len == 0
+click figure $a
+wait 1s
+click figure $a
+wait 10f
+expect selection.len == 1
+capture two_slow_clicks

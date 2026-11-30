@@ -1,0 +1,18 @@
+{
+  "captures": {
+    "charwin_charinfo": "269560d66f562122791ed1be4d5f6d0b",
+    "charwin_equipment": "3199e8755eb18c76d497d04bc020994f",
+    "charwin_plans": "df13b813ec3e81f8e98004d59b7b30c1",
+    "charwin_questbook": "e3cd4d11869e69d2f9815a4a19018217",
+    "charwin_runeboard": "cf8cce67d37f815ce6a7e06076d0a2d9",
+    "charwin_spellbook": "2a8c74bbbf736c46ad75fd986c96296f",
+    "game_menu": "24045ee8edfa5c5c385618d27d18ba8d",
+    "game_settings": "a8430450e8f22d0c7d72199532289645",
+    "hud": "1eb9907f049a16ab5a016a66a9f5cf42"
+  },
+  "note": "native-resolution digests (cargo xtask native); no pixels, no game art",
+  "size": [
+    1920,
+    1080
+  ]
+}

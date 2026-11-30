@@ -1,0 +1,42 @@
+# world_tooltip: hovering a figure in the world shows its tooltip (UI-01-44), not only the
+# portrait. A fixture stands the hero beside a monster; the pointer rests on the monster.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key space
+wait 1s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 3f
+move figure $m
+wait 20f
+move figure $m
+wait 20f
+capture hover_monster
+expect hovered != null
+expect ui.world_tip != null
+
+expect ui.world_tip contains Level
+
+# The hero's own figure and a friendly one answer the same way.
+move hero
+wait 20f
+move hero
+wait 20f
+capture hover_hero
+expect hovered == @hero.slot
+expect ui.world_tip contains Hero
+
+# Off the figure and over the HUD the tip goes.
+move px 640 40
+wait 1s
+expect ui.world_tip == null

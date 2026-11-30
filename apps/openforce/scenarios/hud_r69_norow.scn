@@ -1,0 +1,41 @@
+# hud_r69_norow: a figure with no camera.des row and no fixed window shows nothing in the
+# detail view (0x00A32A10 sets its camera only for a found row; UI-01-119). In the data only the
+# invisible system figures (`system_element_invis`, 34 unit types) are such figures; unit 601 is
+# one. Base (be46b8e6): the probe does not exist (null) and the figure was framed whole.
+# A dwarf militia (its own row) still draws.
+set covers ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 600
+
+wait_until phase == InGame within 400s
+setup select_hero
+setup peace
+wait 2s
+setup spawn 601 133 131 1 1
+let u = nearest ally
+pan_to cell 133 131
+wait 10f
+# Unit 601's body is one transparent triangle (system_element_invis, RENDER-06): there is nothing
+# to click, so the fixture selects it (the spawned unit is the player's only other figure).
+setup select_own
+wait 1s
+expect selection.len == 1
+expect figure.$u.selected == true
+expect ui.detail_empty == true
+capture norow_detail
+
+setup hero_at 128 140
+setup spawn 1035 130 140 1 1
+let d = nearest ally
+pan_to cell 130 140
+wait 10f
+click figure $d
+wait 1s
+expect selection.len == 1
+expect ui.detail_empty == false
+capture militia_detail

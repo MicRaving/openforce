@@ -1,0 +1,61 @@
+# group_tips_r43: the control-group tabs carry their four tooltips (UI-01-75, ext texts 0x99-0x9C):
+# disabled (nothing selected), define (empty slot, a selection), ungroup (the slot is the selection)
+# and reassign (the slot holds another group). The pointer rests on tab 1 / tab 2 in each state.
+# Fixtures: six bowmen (unit 1402) for the player on the lawn beside the monument.
+set covers ui,input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup vip
+setup spawn 1402 186 300 1 6
+key space
+wait 1s
+
+# Nothing selected: the disabled tab's text (0x9C).
+click px 80 450
+wait 5f
+expect selection.len == 0
+move hud GroupDefine0
+wait 20f
+print tip
+expect tip.body contains "At least one unit must be"
+capture tip_disabled
+
+# Six selected, slot 1 empty: define (0x99).
+setup select_own
+expect selection.len == 6
+move hud GroupDefine1
+wait 20f
+print tip
+expect tip.body contains "form a group"
+capture tip_define
+
+# Store them in slot 1; the slot is the selection: ungroup (0x9A).
+click hud GroupDefine0
+wait 10f
+move hud GroupDefine0
+wait 20f
+print tip
+expect tip.body contains "disband a group"
+capture tip_ungroup
+
+# Select the hero alone: slot 1 holds another group: reassign (0x9B).
+click hero
+wait 5f
+move hud GroupDefine0
+wait 20f
+print tip
+expect tip.body contains "automatically be disbanded"
+capture tip_reassign

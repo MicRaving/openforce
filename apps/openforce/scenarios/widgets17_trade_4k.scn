@@ -1,0 +1,89 @@
+# widgets17_trade_4k (widgets17, O5-43, UI-TREE-17): the merchant window: open it, sort, tabs, stacks, buy and sell, close.
+# `trade_merchant.scn` at 4K with the HUD self-check on: every partial repaint is compared with a full one (hud.mismatches).
+# A rig for the windows' repaint cost (OPENFORCE_PROFILE=1) and the 0 px proof, not a golden (no captures).
+set covers perf,ui
+set window 3840 2160
+set timeout 900
+set hud_verify on
+
+set autostart on
+set speed 3
+
+# The opening cutscene runs at high speed.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+# The market is far from the start: a fixture stands the hero beside the first merchant (the walk
+# across the map is not what this scenario checks) with money to spend.
+let m = nearest merchant
+print figure.$m
+setup hero_beside figure $m at 5
+setup copper 2000000
+# Three backpack items out of category order, so the sort button has work to do.
+setup give 4410 1
+setup give 625 1
+setup give 3782 1
+key space
+wait 1s
+expect trade.open == false
+
+# A right click on the merchant opens his window.
+rclick figure $m
+wait_until trade.open == true within 20s
+move canvas 300 250
+wait 4f
+move canvas 420 250
+wait 4f
+move canvas 540 300
+wait 4f
+move canvas 700 320
+wait 4f
+expect trade.goods > 5
+
+# The backpack's sort button sits at the inventory's own place (285, 374); the goods side has
+# no sort in the engine.
+expect ui.bag_sorted == false
+click trade sort
+wait 1s
+expect ui.bag_sorted == true
+
+# The magic tab lists the scrolls; the first one is chosen, a second click adds a piece.
+click trade tab buy 1
+wait 1s
+click trade stack buy 0
+wait 1s
+click trade stack buy 0
+wait 1s
+click trade arrow less
+wait 1s
+print hero.copper
+click trade button
+wait_until trade.deals == 1 within 10s
+expect hero.copper < 2000000
+print trade.bag
+
+# The scroll is in the backpack: sell it back on the backpack side. The hero's spell items sit
+# in the same window (the spell book page) and are not for sale, so the scroll is named by its
+# item id (2107, "Scroll Area Healing Level 7") instead of the first cell.
+click trade tab sell 1
+wait 1s
+click trade stack sell item 2107
+wait 1s
+click trade button
+wait_until trade.deals == 2 within 10s
+print hero.copper
+
+# Escape closes the window; the game stays.
+key escape
+wait 1s
+expect trade.open == false
+expect hero.exists == true
+print hud.mismatches
+expect hud.mismatches == 0

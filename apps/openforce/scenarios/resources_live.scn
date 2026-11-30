@@ -1,0 +1,45 @@
+# resources_live: a worker cuts trees for the player's wood; the trees it cuts down vanish from the
+# drawn world while the game runs (RTS-01-16, RENDER-01-15: the live scene follows the deposits).
+# The setup is rts_basic's: claim the monument, make a worker, send it to a tree.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The map's roaming monsters stay away: this scenario tests the woodcutting and the scene
+# following it, not a fight (`setup peace` is a fixture; the AI's rules are unchanged).
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+
+expect scene.hidden_objects == 0
+pan_to resource tree
+capture tree_before
+rclick resource tree
+speed 20
+wait_until rts.stock.wood >= 40 within 400s
+# It goes on cutting until a tree is down; the scene follows the sim.
+wait_until scene.hidden_objects >= 1 within 600s
+speed 6
+print scene
+capture tree_after

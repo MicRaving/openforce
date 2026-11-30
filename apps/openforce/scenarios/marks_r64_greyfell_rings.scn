@@ -1,0 +1,37 @@
+# marks_r64_greyfell_rings (marks-r64; the owner's two_circles): Greyfell's two orc forges (112
+# at 189,166 turned 15 and at 194,166 turned 349) stand five cells apart, so one selected and
+# the other hovered draw two rings. Each must stand on its own forge: the base's rule (the
+# centre of the body node's lowest vertices, with the draped decal in the node) read 3.23 units
+# off the body here (`ring_probe.lowest_to_body`), and its footprint column hid the selected
+# ring's back half (occluder foot 4.94 > ring 3.5). 1080p captures for the crop pair.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 900s
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 3
+wait 2s
+setup vip
+setup peace
+setup reveal all
+setup hero_at 191 176
+wait 1s
+key space
+pan_to cell 191 167
+wait 1s
+click cell 188 167
+wait 1s
+print rts
+expect rts.ring.kind == 112
+expect rts.ring_probe.to_body < 1.5
+expect rts.ring_probe.to_cells < 0.8
+expect rts.ring_probe.occluder_foot < 3.5
+capture 01_forge_selected
+move cell 194 167
+wait 1s
+capture 02_forge_selected_other_hovered

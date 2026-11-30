@@ -1,0 +1,50 @@
+# options_r41: the options dialog in the game, every tab once: General, Graphics, Game, Controls and
+# Mods (r70 tab order). The rows of the tabs fill two columns; the rows that are ours (the global
+# building menu, HD textures, weather, units behind objects, ragdolls, the classic-look toggles,
+# facial animation, HD models, cloth physics) sit on the Enhancements tab in two columns, so no row
+# overlaps another and no caption is clipped. Each tab is checked by its mode and captured.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+expect hero.exists == true
+
+key escape
+wait 5f
+expect options.open == true
+expect options.page == 0
+click options menu 0
+wait 3f
+expect options.page == 1
+
+# General (languages, input, volumes).
+click options mode 0
+expect options.mode == 0
+capture options_general
+# Graphics (video rows, levels, checkboxes).
+click options mode 1
+expect options.mode == 1
+capture options_graphics
+# Game (rules and HUD).
+click options mode 2
+expect options.mode == 2
+capture options_game
+# Controls (the key bindings).
+click options mode 3
+expect options.mode == 3
+capture options_controls
+# Mods (ours).
+click options mode 4
+expect options.mode == 4
+capture options_mods
+# Back to the graphics tab, to show the tab row keeps its selection state across pages.
+click options mode 1
+expect options.mode == 1
+capture options_graphics_again

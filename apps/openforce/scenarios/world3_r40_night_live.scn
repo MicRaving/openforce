@@ -1,0 +1,37 @@
+# world3_r40_night_live: the bindstone's light and its working state, live at night (J13;
+# preview-world3-r40.bat night). Each state held 25 s: the unclaimed stone's wandering purple
+# sheen (no ground pool), then claimed and producing (BindstoneActive over the light). The
+# developer menu's fog switch is off, so the stone stands in the open.
+set covers render
+set windowmode borderless
+set autostart on
+set daylight on
+set hour 22
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup hero_at 190 297
+print bindstone
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+key space
+wait 1s
+pan_to cell 187 293
+wheel 3
+wait 25s
+setup claim 1721 for 1
+setup queue 1721 1
+wait 25s

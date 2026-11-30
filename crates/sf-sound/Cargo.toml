@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-sound"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[features]
+# The cpal output backend. On by default so the game can make a sound; `--no-default-features`
+# leaves the offline/null backend only and links no platform audio library.
+default = ["device"]
+device = ["dep:cpal"]
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+# Round 47: the mixer's rates and the footstep stride are tuning keys (`docs/MODS.md` 6).
+sf-config = { path = "../sf-config" }
+sf-io = { path = "../sf-io" }
+# Decode, cue resolution, the positional rule and the music-state rules. Its own device layer is
+# not used: the mixer owns the device callback here.
+sf-audio = { path = "../sf-audio", default-features = false }
+# The stream library can be the declarative source (a loose tree) or a retail install's compiled
+# Lua 4.0 chunk (qa-reveal-r48): the chunk runs through sf-lua with a recording host.
+sf-lua = { path = "../sf-lua" }
+# Same version as sf-audio's device layer (decision D7).
+cpal = { version = "0.15", optional = true }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

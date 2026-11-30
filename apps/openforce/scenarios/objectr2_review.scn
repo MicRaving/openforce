@@ -1,0 +1,50 @@
+# objectr2_review: the live review of lane objectr2-r48 (animated objects, HD models ON). Borderless
+# at the monitor's resolution, 24 s per state, so the motion is judged live:
+#   1. the human foodstore's crane, 2. the sawmill's saw, 3. the smelting works' ramp,
+#   4. the poison plant, 5. a chest opened (the lid swings up once and holds).
+# Each moving part must move as a block; the rest of the object must stand.
+set covers render
+set windowmode borderless
+set hdmodels on
+set hdtextures on
+set autostart on
+set speed 1
+set timeout 1500s
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+setup follow on
+weather clear
+clock 30
+wait 2s
+setup reveal all
+
+setup scenery_building 8 193 280 45
+setup scenery_building 5 207 280 30
+setup scenery_building 15 193 294 60
+setup scenery_building 172 207 294 20
+setup hero_at 200 300
+wait 3s
+
+# 1. the crane
+view 278,37,400,270,29,392
+wait 24s
+# 2. the saw
+view 298,37,400,290,29,392
+wait 24s
+# 3. the ramp
+view 262,37,403,270,31,411.6
+wait 24s
+# 4. the poison plant
+view 282,35,404,290,30,412
+wait 24s
+# 5. the chest: shut, then opened
+setup hero_at 130 262
+setup object 132 260 867
+view 182,35.5,359.5,185,32.8,364
+wait 6s
+setup empty_chest 132 260
+wait 24s

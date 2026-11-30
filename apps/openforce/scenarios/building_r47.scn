@@ -1,0 +1,50 @@
+# building_r47: a building's own looped movie (RENDER-01-31). Greyfell places only one animated
+# building (the orc foodstore at 254,162); the harness draws a human sawmill and foodstore of the
+# install's own art beside it, so the saw, the crane and the foodstore's box are framed in the
+# window. Each state is captured three times a second apart.
+set covers render
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 60s
+key escape
+wait_until cutscene == false within 120s
+setup follow on
+wait 2s
+setup reveal all
+setup scenery_building 5 184 287
+setup scenery_building 8 193 280
+wait 2s
+
+# The sawmill's saw (5): the blade and its frame swing.
+setup hero_at 184 291
+wait 3s
+wheel 4
+wait 3s
+capture 01_sawmill_a
+wait 1s
+capture 02_sawmill_b
+wait 1s
+capture 03_sawmill_c
+
+# The foodstore's crane (8).
+setup hero_at 193 284
+wait 3s
+capture 04_crane_a
+wait 1s
+capture 05_crane_b
+wait 1s
+capture 06_crane_c
+
+# Greyfell's own orc foodstore (111 at 254,162): its box.
+setup hero_at 254 166
+wait 3s
+capture 07_orc_foodstore_a
+wait 1s
+capture 08_orc_foodstore_b
+wait 1s
+capture 09_orc_foodstore_c
+print buildings

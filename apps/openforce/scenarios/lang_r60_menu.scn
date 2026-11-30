@@ -1,0 +1,53 @@
+set covers ui
+# lang_r60_menu (lang-r60, LANG-01): the text and speech languages, chosen separately on the
+# options screen's Game page. The text list shows the seven languages of the release, all open:
+# the install carries the Russian and Polish font sheets (font_fonttable_ru_ / _pl_). The speech list greys every language but the install's
+# (no `languages\<tag>\` folder here). Picking German text changes the menu at once.
+set window 1280 720
+set timeout 200
+
+wait_until phase == MainMenu within 90s
+capture menu_english
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 0
+wait 3f
+capture game_page
+# The text row (row 2): the list with its seven languages.
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+expect options.open_row == 0
+move options entry 5
+wait 8f
+capture text_list_open
+# German.
+click options entry 0
+wait 3f
+expect options.value.Language.Text == 0
+# The speech row (row 3): only the install's language is selectable.
+move options row 1
+wait 3f
+click options row 1
+wait 3f
+expect options.open_row == 1
+move options entry 0
+wait 8f
+capture audio_list_greyed_tip
+click options entry 0
+wait 3f
+expect options.value.Language.Audio == 1
+key escape
+wait 3f
+capture game_page_german_pending
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+capture menu_german
+expect settings_file.Language.Text == 0
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+capture options_german

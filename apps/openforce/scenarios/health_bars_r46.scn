@@ -1,0 +1,145 @@
+# health_bars_r46: the HealthBars row (ours, UI-01-43) in the window, one level at a time.
+# Three bowmen of the player's stand beside the hero; the hero selects one of them (a bar over
+# its head) and the other two are left alone (no bar at the default level). The level is changed
+# through the real dialog (Interface page, row 0) and accepted, and the game takes it at once:
+#   always     - every figure's bar, selected or not;
+#   when hurt  - the default: the bar of a figure below its full life, selected or not (a bar at
+#                full life is none: REGRESS hudreg19);
+#   on key     - nothing until the reveal key (Alt) is held, then every figure's bar;
+#   never      - nothing.
+# The captures are taken with the same camera and the same figures, so the bars are the only
+# difference between them.
+set covers ui,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+expect settings_game.health_bars_level == "when_hurt"
+setup select_hero
+setup peace
+setup hero_at 190 297
+setup spawn 1402 186 300 1 3
+key space
+wait 1s
+let a = nearest ally
+print figure.$a
+# One bowman is wounded (life below its maximum) and left unselected: the owner's `When hurt`
+# level draws its bar too. `nearest ally` is the wounded one (it is not the hero).
+setup damage figure $a 40
+expect figure.$a.life < @figure.$a.life_max
+# The hero beside the bowmen, the view on them.
+setup hero_at 190 297
+pan_to figure $a
+wait 1s
+click figure $a
+wait 10f
+expect selection.len == 1
+expect settings_game.health_bars_drawn >= 1
+# The hero and the two other bowmen are at full life: no bar at this level, selected or not.
+expect settings_game.health_bars_full_drawn == 0
+# The default, the owner's rule: the wounded bowman's bar only (selected here as well).
+capture bars_when_hurt
+
+# The dialog: Interface, the health bars, "Always".
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 4
+wait 3f
+expect options.open_row == 4
+click options entry 0
+wait 3f
+expect options.value.Graphic.HealthBars == 0
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.health_bars_level == "always"
+expect settings_file.Graphic.HealthBars == 0
+# At `Always` a selected figure at full life carries its bar too (the hero, here).
+setup select_hero
+wait 3f
+expect settings_game.health_bars_full_drawn >= 1
+click figure $a
+wait 3f
+pan_to figure $a
+wait 1s
+capture bars_always
+
+# "On key": nothing until Alt is held.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 4
+wait 3f
+click options entry 2
+wait 3f
+expect options.value.Graphic.HealthBars == 2
+click options accept
+wait 5f
+expect settings_game.health_bars_level == "on_key"
+pan_to figure $a
+wait 1s
+expect settings_game.health_reveal_held == false
+capture bars_on_key_up
+keydown alt
+wait 3f
+expect settings_game.health_reveal_held == true
+capture bars_on_key_held
+keyup alt
+wait 3f
+expect settings_game.health_reveal_held == false
+
+# "Never": nothing at all.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 4
+wait 3f
+click options entry 3
+wait 3f
+expect options.value.Graphic.HealthBars == 3
+click options accept
+wait 5f
+expect settings_game.health_bars_level == "never"
+pan_to figure $a
+wait 1s
+expect settings_game.health_bars_drawn == 0
+capture bars_never
+
+# "When hurt" again: the default comes back and the file keeps it.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 4
+wait 3f
+click options entry 1
+wait 3f
+click options accept
+wait 5f
+expect settings_game.health_bars_level == "when_hurt"
+expect settings_file.Graphic.HealthBars == 1
+pan_to figure $a
+wait 1s
+capture bars_when_hurt_again
+
+# A restart reads the file again: the level is kept (the file, not a run's memory).
+setup reload_settings
+expect settings_game.health_bars_level == "when_hurt"

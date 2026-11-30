@@ -1,0 +1,68 @@
+# custom_r41: the main menu's Custom Campaigns button (MOD-02-16) opens the list of the SFSF-format
+# campaigns found on disk (MOD-02-17); its first row is selected; PLAY (Start) opens the campaign's
+# pre-game screen, where the hero is chosen (MOD-02-12, ours for the custom start); the manifest's
+# intro plays after the hero (ours); the campaign's start map loads (MOD-02-21).
+# The fixture folder holds `greyfell_demo.json`, which starts on the shipped Greyfell map (the
+# install's own map, resolved through the corpus), names the fixture starter kit
+# `figure_template\starterkit\sk_greyfell_demo.des` (two plans, one rune; MOD-02-23) and the
+# shipped Order intro (`videos\intro`). The broken manifests beside it are listed on the list screen
+# as not registered, with their reasons (the foot of the list).
+set covers ui,campaign
+set window 1280 720
+set campaigns crates/sf-mod/tests/fixtures/campaigns
+set intro on
+set timeout 600
+
+wait_until phase == MainMenu within 90s
+move button CustomCampaigns
+wait 10f
+capture custom_menu
+click button CustomCampaigns
+# The list is built on the warmer (menus-r40 J6): wait for the screen, not a fixed count of frames.
+wait_until custom_list == true within 30s
+expect phase == MainMenu
+# The list: the registered campaign's row, and the broken manifests with their reasons at the foot.
+capture custom_list
+click button Select(0)
+wait 10f
+capture custom_details
+# Back returns to the main menu, and the screen opens again from its button.
+click button Back
+wait 10f
+expect phase == MainMenu
+capture custom_back
+click button CustomCampaigns
+wait_until custom_list == true within 30s
+click button Select(0)
+wait 5f
+# PLAY: the campaign's pre-game screen (the hero step), not the map. Its starter kit and intro are
+# read from the campaign's overlay first (MOD-02-23; `kit` is `overlay` when the file is the campaign's).
+click button Start
+wait_until phase == PreGame within 30s
+expect custom.kit == "overlay"
+expect custom.intro == "intro"
+expect custom.kit_plans == 2
+capture custom_pregame
+
+# The hero step: a new character opens the creation screen; its Accept plays the campaign's intro.
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+capture custom_creation
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+
+# The manifest's intro movie (videos\intro.bik); any key skips it.
+wait_until phase == Video within 30s
+wait 2s
+capture custom_intro
+key space
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 240s
+
+# The campaign's first map, its kit applied, its saves in their own folder.
+wait 2s
+expect map.stem == "000_Greyfell"
+expect custom.kit == "overlay"
+expect custom.kit_plans == 2
+capture custom_greyfell

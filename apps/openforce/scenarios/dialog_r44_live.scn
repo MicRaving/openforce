@@ -1,0 +1,64 @@
+# dialog_r44_live: the review run of lane dialog-r44 (borderless, real time).
+# The captain's conversation cannot be repeated, so the two camera states use two talks:
+#   A. the Greyfell cave (an object talk) with the original's camera: one still shot over the
+#      hero's shoulder, held 20 s, then exited by its "ESC Exit" row (DIALOG-01-20).
+#   B. the captain with the Enhancements option "Dialog countershot camera" on: the camera
+#      glides to the other shoulder when the hero speaks and back when the captain does; the
+#      end of the conversation is held 20 s, then Escape.
+# With the option off, the captain's shot is the same still shot as A (probe: dialog_r44).
+set covers ui,input,camera
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup reveal all
+key space
+wait 2s
+
+# A. The cave, original camera.
+dialogcam off
+setup hero_at 170 224
+pan_to cell 163 223
+wait 2s
+rclick cell 163 223
+wait_until ui.dialog == true within 60s
+wait 20s
+print dialog_camera
+capture a_cave_original
+click canvas 680 628
+wait 2s
+expect ui.dialog == false
+wait 20s
+
+# B. The captain, countershot camera.
+dialogcam on
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.dialog_speaker == npc within 20s
+expect dialog_camera.side == Hero
+wait_until ui.dialog_speaker == hero within 60s
+wait_until dialog_camera.side == Talker within 5s
+wait 15f
+capture b_hero_speaks
+wait_until ui.dialog_speaker == npc within 60s
+wait_until dialog_camera.side == Hero within 5s
+wait 15f
+capture b_captain_speaks
+wait_until ui.answers.len == 1 within 90s
+print dialog_camera
+wait 20s
+capture b_end
+key escape
+wait 3s
+expect ui.dialog == false
+wait 20s

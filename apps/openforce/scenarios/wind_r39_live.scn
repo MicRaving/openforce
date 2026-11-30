@@ -1,0 +1,89 @@
+# wind_r39_live: the live review of round 39's wind finding I7 (RENDER-04 section 9). Run realtime
+# through preview-wind-r39.bat (borderless fullscreen, the wall clock drives the plants and the
+# water). Each state is held 20-40 s so the motion can be judged; nothing pans.
+#
+# What to look for, part by part:
+#   BANK  - Greyfell's lake bank, the firs and the dead tree. CALM: the crowns hardly stir (a
+#           trace of idle motion), the lake is a mirror. BREEZE: every fir leans downwind and
+#           breathes, the crests of the gusts walk across the grove WITH the wind, the leaves
+#           flutter; the bare tree creaks, no leaf flutter. STORM: the crowns bend hard in the
+#           gusts, the branches move out of step, the lake is choppy.
+#   LAKE  - the lake from the golden water camera, then straight down: one wave set that runs the
+#           wind's way (the swell, the train and the ripples agree), no second set crossing it.
+#           CALM mirrors the hills and the trees; the storm breaks the mirror.
+#   TURN  - the storm wind veers 90 degrees every 12 s (45, 135, 225, 315): the water's waves
+#           turn with it (no checker), the trees lean the new way after the director's 3 s
+#           smoothing.
+#   KIND  - the wind back to the director's own (`wind off`), then the weather machine's storm:
+#           the front raises the wind, then it settles.
+#   ORIGINAL - `environment original`: the shipped rules (the table's gentle sway at its fixed
+#           amplitude, the water as baked, no calm mirror) for the same storm, then modern again.
+set covers render
+set windowmode borderless
+set daylight on
+set wallclock on
+set autostart on
+set speed 3
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+
+# BANK
+view 448.0,32.0,364.0,483.0,27.6,362.0
+wind 45 1.5 0.1
+wait 25s
+wind 45 8 0.4
+wait 25s
+wind 45 24 0.8
+wait 30s
+
+# LAKE, from the golden water camera, then straight down.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+wind 45 1.5 0.1
+wait 25s
+wind 45 8 0.4
+wait 20s
+wind 45 24 0.8
+wait 25s
+view 460.6,66.0,366.0,461.0,26.0,318.0
+wind 45 1.5 0.1
+wait 20s
+wind 45 24 0.8
+wait 20s
+
+# TURN: the gale veers.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+wind 135 24 0.8
+wait 12s
+wind 225 24 0.8
+wait 12s
+wind 315 24 0.8
+wait 12s
+
+# KIND: the director's own wind, then its storm.
+view 448.0,32.0,364.0,483.0,27.6,362.0
+wind off
+weather clear
+wait 20s
+weather storm
+wait 45s
+weather clear
+wait 30s
+
+# ORIGINAL: the shipped rules for the same storm, then modern again.
+environment original
+weather storm
+wait 40s
+environment modern
+wait 30s
+weather clear
+wait 5s

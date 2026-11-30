@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_saveload (brief phase P8, MP-01-21): a host's save of a multiplayer game, loaded as a
+# multiplayer session. The host makes the lobby as mp_play does and starts; both windows play to
+# tick 160; the host presses F7 (the save, with the session's hero cards beside it as
+# `<save>.mp`) and F9 (the load): in a session the load is the host's for everyone - the file goes
+# to the joiner as a checkpoint (offer, chunks, acks), and once the joiner holds all of it both
+# windows load the same bytes at a new epoch and play on to tick 320 with equal hashes (the
+# digests print and must be equal).
+set covers ui
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_joiner_scenario mp_saveload_join
+set mp_port 25427
+set mp_map The_Pit
+set timeout 900s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+click button Box(Seat(2))
+click button Pick(Seat(2),1)
+click button Box(Seat(3))
+click button Pick(Seat(3),1)
+click button Box(Team(0))
+click button Pick(Team(0),1)
+click button Box(Team(2))
+click button Pick(Team(2),2)
+click button Box(Team(3))
+click button Pick(Team(3),2)
+wait_until mp.joined >= 2 within 180s
+wait_until mp.waiting == "" within 90s
+key enter
+wait_until mp.session.on == true within 240s
+expect mp.session.epoch == 0
+wait_until mp.session.tick >= 64 within 90s
+rclick cell 65 350
+wait_until mp.session.tick >= 160 within 600000s
+key f7
+wait 2s
+print mp.session.tick
+key f9
+# The load starts when the joiner holds the whole file; the loading itself is waited for in its
+# own phase (a wait that starts while the game loads keeps a wall-clock budget).
+wait_until phase == Loading within 6000s
+wait_until phase == InGame within 240s
+wait_until mp.session.on == true within 60s
+expect mp.session.epoch == 1
+expect mp.session.me == 1
+expect mp.session.hero_owner == 1
+print mp.session.tick
+print mp.session.figures
+wait 3s
+rclick cell 70 350
+# A failed join child exits non-zero (its stderr ends "scenario ... failed") and the world is held
+# for the missing peer (NET-01-29): fail here, on that exit, instead of waiting out the tick budget.
+wait_until mp.session.tick >= 320 within 600000s unless mp.session.joiner_exit != -99
+print mp.session.tick
+print mp.session.hashed
+print mp.session.digest.320
+print mp.session.figures
+print mp.session.waited
+print mp.session.stale
+print mp.session.stats
+expect mp.session.desync == 0
+expect errors.total == 0
+capture mp_saveload_host
+wait_until mp.session.joiner_exit != -99 within 600000s
+expect mp.session.joiner_exit == 0

@@ -1,0 +1,37 @@
+# menuperf_r59_game_4k.scn (menuperf-r59): the in-game menu's open, press, page, back and close frames in a 3840 2160 window.
+# Run with OPENFORCE_PROFILE=1 (the HUD repaint lines name the zones and the ms) and
+# OPENFORCE_HUD_VERIFY=1 (the kept HUD picture must equal a whole repaint; the lines "zones: menu..."
+# are the menu's repaints). No capture sits between the open and the close: a capture repaints the
+# whole HUD and would hide the partial paths. The captures at the end are for looking.
+set covers ui
+set window 3840 2160
+set autostart on
+set intro off
+set timeout 1500
+set speed 1
+
+wait_until cutscene == true within 400s
+key escape
+wait_until cutscene == false within 400s
+wait 2s
+
+key escape
+wait_until options.open == true within 10s
+wait 2s
+click options menu 0
+wait 2s
+expect options.page == 1
+click options mode 1
+wait 2s
+click options back
+wait 2s
+expect options.page == 0
+key escape
+wait 2s
+capture after_close_4k
+key escape
+wait_until options.open == true within 10s
+wait 2s
+capture menu_open_4k
+click options menu 5
+wait 2s

@@ -1,0 +1,35 @@
+# freegame_r60: the free game's predefined path. The first screen is the campaign's pre-load
+# screen in the free-game mode (create / saved / predefined); "Predefined" opens the free game's
+# own avatars (the multiplayer heroes PDM_01..10, not the campaign's), then the map list and the
+# refined stage with the picked hero's model, name and level. Review scenario (no golden).
+set covers ui
+set window 1280 720
+set scripts off
+set timeout 900
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == PreGame within 30s
+wait 1s
+capture character_screen
+click button PredefinedCharacter
+wait_until phase == FreeGame within 30s
+wait 1s
+capture avatar_picker
+# Pick the second avatar of the second row; the map list follows.
+click canvas 435 252
+wait 1s
+click canvas 360 235
+wait 1s
+capture list
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+capture stage_hero
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect hero.exists == true
+wait 2s
+capture ingame

@@ -1,0 +1,75 @@
+# sotp_start: the Shadow of the Phoenix from the menu (PLAY-01-09): the side toggles choose the
+# template family and the start map. The Shadow Blade starts P202_City_Of_Souls with the `s`
+# template and the Shadow Blade item; the Phoenix Gem starts P201_Blackwater_Coast with the `p`
+# one and the Phoenix Stone. The held hero is the level-28 template (a SotP hero does not start
+# at level 1), the loading screen shows the addon-2 picture, saves go to save\campaign3.
+#
+# The add-on's pre-game screen has no create-new route: its first button (the Init's
+# `btChoiceChar0`, and the first-start window's first choice) carries the engine's "Import
+# Character" pair (0x1CB9/0x1CBA, 0x009FAE50) and tag 0 opens the import panel
+# (`0x00A06990` case 0 with the campaign id 2 -> `0x00A08A50(4)`, UI-01-84). The new-hero route
+# is the predefined panel (tag 2 -> `0x00A08A50(3)`): on the add-on its three level-28 PDC3
+# builds take the side suffix and the start map from the gem/blade toggles, which the create
+# and predefined panels share (`0x00595E10` case 0/2: slot 2 -> PDC3_%02d{p,s}.des, the side
+# from `0x00A0A3D0`; the panel switcher shows the toggles when the slot is the add-on).
+#
+# The phase waits are about 2x the worst transition measured over 3 runs (round 69, a loaded
+# machine): the pre-game screen 18.5 s and the creation screen (with the predefined panel) 12.8 s;
+# every other transition measured under 0.1 s. InGame keeps its 300 s (worst 68.5 s: the world
+# load).
+set covers ui
+set window 1280 720
+set intro on
+set timeout 900
+set speed 4
+
+wait_until phase == MainMenu within 90s
+
+# The Shadow Blade side: the predefined panel's first (black-magic) level-28 build.
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 40s
+click button PredefinedCharacter
+wait_until phase == CharCreate within 26s
+capture creation_blade
+click button PickPredefined(0)
+click button SideShadow
+click button Accept
+wait_until phase == Video within 30s
+wait 1s
+key space
+wait_until phase == Loading within 20s
+capture loading_blade
+wait_until phase == InGame within 300s
+expect map.stem == P202_City_Of_Souls
+expect hero.level == 28
+wait 2s
+capture hud_blade
+
+# Back to the menu through the game menu (Esc -> menu page button 3, Main Menu -> OK), then the other side.
+key escape
+wait 1s
+expect options.open == true
+click options menu 3
+wait 3f
+click options ok
+wait_until phase == MainMenu within 20s
+
+# The Phoenix Gem side.
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 40s
+click button PredefinedCharacter
+wait_until phase == CharCreate within 26s
+capture creation_gem
+click button PickPredefined(0)
+click button SideGem
+click button Accept
+wait_until phase == Video within 30s
+wait 1s
+key space
+wait_until phase == Loading within 20s
+capture loading_gem
+wait_until phase == InGame within 300s
+expect map.stem == P201_Blackwater_Coast
+expect hero.level == 28
+wait 2s
+capture hud_gem

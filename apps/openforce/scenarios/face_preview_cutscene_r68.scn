@@ -1,0 +1,22 @@
+# face_preview_cutscene_r68: the owner's live look at the modelled heads in a cutscene
+# (FACE-02-36, FACE-02-HANDOVER 3.3), started by tools\preview-faces.bat cutscene. Borderless at
+# the monitor's size, voice on, facial animation full (Graphic.FacialAnimation 2): Greyfell's
+# opening plays at normal speed in its own camera. As the cutscene begins, the avatar's head and
+# those of every speaker its script names load off the game thread and swap on with the mouth at
+# rest, so each speaker after the first starts its first line on the modelled head. Afterwards
+# 20 s of play with every figure on the basic face.
+set covers render,ui
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1200
+
+wait_until cutscene == true within 120s
+setup facial full
+wait_until cutscene == false within 900s
+print settings_game.face.live
+# Every speaker after the first whose model has a head began its first line on it: the heads
+# were loaded from the cutscene's script when it began (FACE-02-36).
+expect settings_game.face.live.later_first_lines_on_head >= 1
+expect settings_game.face.live.later_first_lines_off_head == 0
+wait 20s

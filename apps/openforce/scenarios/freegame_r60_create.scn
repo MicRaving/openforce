@@ -1,0 +1,31 @@
+# freegame_r60_create: the free game's create path: the pre-load screen, New Character (the
+# creator, free-game title), Accept, the map list, the stage with the created hero's model, and
+# the started game. Review scenario (no golden).
+set covers ui
+set window 1280 720
+set scripts off
+set timeout 900
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+wait 1s
+capture creator
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 360 235
+wait 1s
+click canvas 925 699
+wait 1s
+capture stage_created
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect hero.exists == true
+wait 2s
+capture ingame

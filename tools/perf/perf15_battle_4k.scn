@@ -1,0 +1,24 @@
+# perf15_battle_4k (perf15, OWNER-5): a battle with effects at 4k: 24 friendly and 24 hostile casters of
+# perf_256's units fight around the hero (unowned, so both sides engage on sight), the camera at the standard
+# battle zoom. A rig, not a test. The first 10 s are warm-up.
+set window 3840 2160
+set autostart on
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+setup vip
+setup hero_at 190 293
+setup spawn 497 187 290 0 24
+setup spawn 638 193 296 0 24
+setup select_hero
+key space
+wheel 1
+wheel 1
+wheel 1
+wait 5f
+wait 40s
+capture perf15_battle

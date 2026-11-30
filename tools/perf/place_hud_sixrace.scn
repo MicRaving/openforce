@@ -1,0 +1,41 @@
+# place_hud_sixrace (perf23): the plan row's HUD repaint on a placement, on the owner's six-race
+# save (MicRaving~027_sharrowdale, fixture owner_sixrace). A human worker is selected so the plan
+# row is up; five `setup building` placements then spend (the fixture refunds) the goods, which is
+# what changes the plan buttons' affordability. A rig, not a test (no golden); run with
+# OPENFORCE_PROFILE=1 and read the `profile: HUD repaint` / `hudstats` lines:
+#   openforce run --scenario tools/perf/place_hud_sixrace.scn --no-audio \
+#     --save-dir target/perf23/saves --run-dir target/perf23/run-hud
+set covers rts,ui
+set window 1920 1080
+set speed 1
+set timeout 1200
+set save_fixture target/perf23/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+setup reveal all
+# The human workers' plan row: the avatar's race buttons, then the human worker button.
+click hud Avatar
+click canvas 988 52
+wait 10f
+expect rts.row.plans != []
+wait 2s
+
+# One placement per hudstats window (two seconds), all on the human board's kinds.
+setup building 4 70 150
+wait 2s
+setup building 7 80 155
+wait 2s
+setup building 75 90 145
+wait 2s
+setup building 14 100 160
+wait 2s
+setup building 9 110 150
+wait 2s
+# The HUD self-check (`OPENFORCE_HUD_VERIFY=1`): every partial repaint compared with a full paint.
+print hud.mismatches
+print hud.repaints.zones
+capture place_hud_sixrace

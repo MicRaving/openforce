@@ -1,0 +1,198 @@
+# spell_cast_many: the spell bar holds ten spells of the families SPELL-01-T2 added (hypnotize,
+# roots, petrify, wave of fire, freeze, pestilence; thorn shield, area healing, cure poison and
+# feign death on the hero). Each one is chosen on the bar and clicked onto its target the
+# player's way; the cast pays mana and the effects are drawn (look at the captures).
+# QUICKSPELL-01-03/T2: a figure under the pointer casts the moment a slot is clicked, so the
+# hostile slots below first leave the figure (move frac 0.5 0.15) and then click the target.
+# SPELL-01-30 (r69): a spell that asks for a friendly figure (thorn shield 49, cure poison 582,
+# wave of fire 1347 - all CastType 2/1) casts at once at the one selected figure, the avatar,
+# with no cast tool and no target click; the base armed the tool (armed_spell == 49/582/1347) and
+# waited for a click.
+# The bar comes from `set hero_spells` (the kit's bar is not what this checks). Spark (1615) has
+# no icon, so no bar slot: the headless effects smoke casts it (`--effects`). A hero holds a
+# spell only as its installed spell item (chunk 2018, SPELL-01-24), so the ids below are the
+# item-backed spells of each family (1347 is the wave of fire's own line 134 - its 1340 has no
+# kind-5 item); the ids this scenario used before (21, 29, 1340, 7, 27, 45, 20, 1669) left
+# empty bar cells (round-47 triage).
+# The enemy spells are cast at a goblin the fixture spawns on the lawn beside the monument: on the
+# open map the spells kill the nearest monster, and a dead figure refuses the next cast (a
+# deterministic target is what the spell bar is tested with).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+set hero_spells 123,2971,247,1347,280,362,49,135,582,1680
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect spells.len == 10
+# The hero is left alone by fights (a fixture): this scenario tests the spell bar and the casts,
+# and a hero in a melee job refuses a cast.
+setup vip
+
+# The self spells need no monster: the hero stands on the lawn by the monument, where the later
+# blocks cast. ("Beside the nearest enemy with loot" could be 180 cells off, farther than the
+# pan reaches in its time: the 0.2.0 run's failure.)
+setup hero_at 190 297
+setup mana 4000
+# (Space now selects the strongest enemy in view, INPUT-02: the hero is selected and centred by hand.)
+click hud Avatar
+pan_to hero
+wait 500ms
+capture before
+
+# Self spells first: thorn shield (slot 6, cast at once on the avatar, SPELL-01-30), area healing
+# (7, a CastType 2/5 spell: the click picks its ground point), cure poison (8, at once).
+move frac 0.5 0.15
+wait 3f
+click hud Command(6)
+expect armed_spell == null
+wait_until hero.mana < 4000 within 20s
+capture thornshield
+wait 2s
+# The stop ends the resumed cast (COMBAT-01-14) before the next slot.
+setup stop
+wait 1s
+setup mana 4000
+
+move frac 0.5 0.15
+wait 3f
+click hud Command(7)
+expect armed_spell == 135
+click hero
+wait_until hero.mana < 4000 within 20s
+capture areahealing
+wait 2s
+# The stop ends the resumed cast (COMBAT-01-14) before the next slot.
+setup stop
+wait 1s
+setup mana 4000
+
+move frac 0.5 0.15
+wait 3f
+click hud Command(8)
+expect armed_spell == null
+wait_until hero.mana < 4000 within 20s
+capture curepoison
+wait 2s
+setup mana 4000
+
+# Spells at the monster: hypnotize (0), roots (1), petrify (2), freeze (4), pestilence (5); the
+# wave of fire (3) is cast on the caster and finds the enemies around it. Each block spawns its
+# own goblin (unit 783) on the lawn: the previous one may have died to the last spell.
+setup hero_at 190 297
+# (Space now selects the strongest enemy in view, INPUT-02: the hero is selected and centred by hand.)
+click hud Avatar
+pan_to hero
+wait 1s
+
+setup spawn 783 186 300 0 1
+wait 5f
+let m = nearest hostile
+# The stop ends the resumed cast (COMBAT-01-14) before the next slot.
+setup stop
+wait 1s
+setup mana 4000
+wait 300ms
+move frac 0.5 0.15
+wait 3f
+click hud Command(0)
+expect armed_spell == 123
+click figure $m
+wait_until hero.mana < 4000 within 20s
+capture hypnotize
+wait 2s
+setup mana 4000
+
+setup spawn 783 186 300 0 1
+wait 5f
+let m = nearest hostile
+# The stop ends the resumed cast (COMBAT-01-14) before the next slot.
+setup stop
+wait 1s
+setup mana 4000
+wait 300ms
+move frac 0.5 0.15
+wait 3f
+click hud Command(1)
+expect armed_spell == 2971
+click figure $m
+wait_until hero.mana < 4000 within 20s
+capture roots
+wait 2s
+setup mana 4000
+
+setup spawn 783 186 300 0 1
+wait 5f
+let m = nearest hostile
+# The stop ends the resumed cast (COMBAT-01-14) before the next slot.
+setup stop
+wait 1s
+setup mana 4000
+wait 300ms
+move frac 0.5 0.15
+wait 3f
+click hud Command(2)
+expect armed_spell == 247
+click figure $m
+wait_until hero.mana < 4000 within 20s
+capture petrify
+wait 2s
+setup mana 4000
+
+setup spawn 783 186 300 0 1
+wait 5f
+# The stop ends the resumed cast (COMBAT-01-14) before the next slot.
+setup stop
+wait 1s
+setup mana 4000
+wait 300ms
+move frac 0.5 0.15
+wait 3f
+click hud Command(3)
+expect armed_spell == null
+wait_until hero.mana < 4000 within 20s
+capture waveoffire
+wait 2s
+setup mana 4000
+
+setup spawn 783 186 300 0 1
+wait 5f
+let m = nearest hostile
+# The stop ends the resumed cast (COMBAT-01-14) before the next slot.
+setup stop
+wait 1s
+setup mana 4000
+wait 300ms
+move frac 0.5 0.15
+wait 3f
+click hud Command(4)
+expect armed_spell == 280
+click figure $m
+wait_until hero.mana < 4000 within 20s
+capture freeze
+wait 2s
+setup mana 4000
+
+setup spawn 783 186 300 0 1
+wait 5f
+let m = nearest hostile
+# The stop ends the resumed cast (COMBAT-01-14) before the next slot.
+setup stop
+wait 1s
+setup mana 4000
+wait 300ms
+move frac 0.5 0.15
+wait 3f
+click hud Command(5)
+expect armed_spell == 362
+click figure $m
+wait_until hero.mana < 4000 within 20s
+capture pestilence
+wait 2s
+print figure.$m

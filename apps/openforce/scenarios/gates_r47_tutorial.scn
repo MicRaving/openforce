@@ -1,0 +1,97 @@
+# gates_r47_tutorial: every stone gate of the tutorial's platform (78) closed -> open, with the
+# object row and the blocked-cell count before and after. The gates are `script/P78/n3276..n3335`:
+# `SteinTorGross` 2141 -> 2162 (n3334 `SteinTorKlein` 2142 -> 2163), opened by
+# `OpenDoor<NpcId>` except n3332 (`OpenLastGate`); the flags are set from outside here, the
+# `OnPortalEvent` does the `ChangeObject`/`StopEffect`/`SetEffect` (SCRIPT-02-12). Captures:
+# 1280x720, fixed clock.
+set covers render
+set window 1280 720
+set tutorial on
+set autostart on
+set speed 6
+set timeout 1200s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+wait 2s
+setup reveal all
+
+# 1. n3276 (157,426): the first gate, in close-up. 127 -> 95 blocked cells, the route 0 -> 25.
+setup hero_at 157 440
+view 208,70,584,222,58,598
+wait 3s
+expect object.157.426.kind == 2141
+expect blockedcount.149.418.165.434 == 127
+expect route.150.415.165.440.open == false
+capture 01_gate1_closed
+setup flag OpenDoor3276 on
+wait 1s
+capture 02_gate1_opening
+wait 4s
+expect object.157.426.kind == 2162
+expect blockedcount.149.418.165.434 == 95
+expect route.150.415.165.440.open == true
+capture 03_gate1_open
+
+# 2. The road gates beside it, then the rest of the chain: each row closed, then open.
+expect object.193.424.kind == 2141
+expect object.271.423.kind == 2141
+expect object.343.419.kind == 2141
+setup flag OpenDoor3277 on
+setup flag OpenDoor3280 on
+setup flag OpenDoor3281 on
+wait 4s
+expect object.193.424.kind == 2162
+expect object.271.423.kind == 2162
+expect object.343.419.kind == 2162
+print blockedcount.185.416.201.432
+print blockedcount.263.415.279.431
+print blockedcount.335.411.351.427
+capture 04_road_open
+
+expect object.351.370.kind == 2141
+expect object.303.318.kind == 2141
+expect object.318.293.kind == 2141
+expect object.300.351.kind == 2141
+setup flag OpenDoor3283 on
+setup flag OpenDoor3289 on
+setup flag OpenDoor3290 on
+setup flag OpenDoor3292 on
+wait 4s
+expect object.351.370.kind == 2162
+expect object.303.318.kind == 2162
+expect object.318.293.kind == 2162
+expect object.300.351.kind == 2162
+
+expect object.237.274.kind == 2141
+expect object.232.299.kind == 2141
+expect object.191.230.kind == 2141
+expect object.250.180.kind == 2141
+setup flag OpenDoor3305 on
+setup flag OpenDoor3306 on
+setup flag OpenDoor3307 on
+setup flag OpenDoor3331 on
+wait 4s
+expect object.237.274.kind == 2162
+expect object.232.299.kind == 2162
+expect object.191.230.kind == 2162
+expect object.250.180.kind == 2162
+
+# The last gate (n3332, `OpenLastGate`), the tower gate, the tip gate and the small stone gate.
+expect object.159.193.kind == 2141
+expect object.172.162.kind == 2141
+expect object.239.200.kind == 2142
+expect object.327.190.kind == 2141
+setup flag OpenLastGate on
+setup flag OpenDoor3333 on
+setup flag OpenDoor3334 on
+setup flag OpenDoor3335 on
+wait 4s
+expect object.159.193.kind == 2162
+expect object.172.162.kind == 2162
+expect object.239.200.kind == 2163
+expect object.327.190.kind == 2162
+print blockedcount.151.185.167.201
+print blockedcount.164.154.180.170
+print blockedcount.231.192.247.208
+print blockedcount.319.182.335.198

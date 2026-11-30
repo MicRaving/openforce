@@ -1,0 +1,17 @@
+# OpenForce settings (the options dialog writes this file; the original's config.lua is never touched)
+Language.Text = 1
+Sound.VolumeEnv = 22
+Graphic.Reflections = 1
+Graphic.Anisotropy = 3
+Graphic.TextureLevel = 2
+Graphic.FacialAnimation = 0
+Graphic.LightingLevel = 2
+Graphic.ShadowLevel = 2
+Graphic.ClothPhysics = 1
+Graphic.Hdr = 0
+UserInterface.GameMode = 2
+Game.AvatarAutoAttack = 2
+Game.OrderStagger = 0
+UserInterface.ExtendedStatusIcons = 1
+Game.ScoutVoices = 1
+Game.LastAvatar = "Mike"

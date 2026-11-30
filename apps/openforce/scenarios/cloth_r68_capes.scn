@@ -1,0 +1,63 @@
+# cloth_r68_capes: review captures (not a golden) of the cloth against its wearer's body
+# (RENDER-10-I, the owner's 11-17 review: "still clips through characters (e.g. Rohen's cape)").
+# Rohen (unit 1377, cape over tunic and robe) stands, then runs at a wolf, fights it, turns about
+# for a second wolf behind him and fights again. Cloth on, HD models and textures on.
+# The proof is tests/cloth_collision.rs; these captures are the owner's crop pairs.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 1200s
+set hdtextures on
+set hdmodels on
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+setup select_hero
+setup vip
+weather clear
+setup hero_at 187 291
+setup spawn 1377 191 291 1
+wait 2s
+view 268.0,27.3,400.5,268.0,25.9,406.0
+wait 500ms
+cloth on
+wait 2s
+capture rohen_idle
+
+# A wolf ahead: Rohen runs at it and fights.
+setup spawn 161 195 292 0
+wait 400ms
+capture rohen_run_1
+wait 150ms
+capture rohen_run_2
+wait 150ms
+capture rohen_run_3
+wait 150ms
+capture rohen_run_4
+wait 1500ms
+capture rohen_fight_1
+wait 300ms
+capture rohen_fight_2
+wait 300ms
+capture rohen_fight_3
+wait 4s
+# A wolf behind: he turns about.
+setup spawn 161 189 290 0
+wait 200ms
+capture rohen_turn_1
+wait 100ms
+capture rohen_turn_2
+wait 100ms
+capture rohen_turn_3
+wait 100ms
+capture rohen_turn_4
+wait 150ms
+capture rohen_turn_5
+wait 1500ms
+capture rohen_fight_4
+wait 300ms
+capture rohen_fight_5
+wait 3s

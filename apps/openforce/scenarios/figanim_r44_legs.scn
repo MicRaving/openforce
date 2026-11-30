@@ -1,0 +1,54 @@
+# figanim_r44_legs: close, framed review captures (not a golden) of the figure lane's cloth fix
+# (r44 item 1): six figure kinds in a row on open ground, cloth on and off, standing, then walking.
+# The camera is pinned (renderer space = (cell - 1) * 1.4, the ground about 31 high).
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup reveal all
+weather clear
+setup hero_at 190 291
+key space
+wait 1s
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+setup spawn 475 184 289 1
+setup spawn 483 186 289 1
+setup spawn 396 188 289 1
+setup spawn 454 192 289 1
+setup spawn 362 194 289 1
+setup spawn 440 196 289 1
+wait 2s
+cloth on
+speed 1
+wait 1s
+capture stand_on
+cloth off
+wait 500ms
+capture stand_off
+cloth on
+wait 500ms
+
+# Walking: the group walks six cells east.
+setup select_own
+rclick cell 190 288
+wait 1s
+capture walk_a
+wait 700ms
+capture walk_b
+wait 700ms
+capture walk_c
+
+
+

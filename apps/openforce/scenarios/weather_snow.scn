@@ -1,0 +1,26 @@
+# weather_demo_snow: the snow held live for 25 s (RENDER-03), borderless: the launcher
+# preview-weather.bat snow runs it. Snow needs a snowy palette (RENDER-03-09), so the demo
+# loads Icegate Marsh - its own grounds carry snow-and-glacier over the threshold - and
+# Greyfell (no snowy grounds) would rain instead. The ramp blends in over 8 s, the cover
+# settles as it falls; the capture lands once both sit.
+set retired one still of the snow kind; weather_kinds captures snow in the same walk
+set covers render
+set windowmode borderless
+set autostart on
+set map map/campaign/006_icegate_marsh.map
+set speed 6
+set daylight on
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+
+weather snow
+wait 26s
+capture demo_snow

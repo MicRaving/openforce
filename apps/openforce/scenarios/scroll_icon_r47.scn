@@ -1,0 +1,24 @@
+# scroll_icon_r47: the spell picture on a scroll sits a little high of the parchment face's
+# centre and blends softly into it (owner round-47 addition, item 9; reference Screenshots/
+# scrolls.png). Captures the spellbook page's scroll at the current placement.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+# The avatar's spells: Pain (14), Healing (19), Fire Burst (1) - each shows its scroll.
+setup memorise 14 19 1
+key space
+wait 1s
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page spellbook
+wait 3s
+capture spellbook_scroll

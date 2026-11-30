@@ -1,0 +1,102 @@
+# figanim_r44_live: the live review of the figure lane (r44), realtime and borderless
+# (preview-figanim-r44.bat). Every state holds 20 s or more. Settings: Ragdolls off (the
+# default), ClothPhysics on (set below by `cloth on`).
+#
+#   1. cloth on: six figure kinds (human soldier, mage, dwarf, elf, orc, troll) stand, then walk
+#      in a body, then fight six goblins: the legs always draw (item 1);
+#   2. death with the ragdolls off: goblins fall to the hero's blows. Each plays the "die"
+#      movie at its own speed from the first tick of the death, holds the last frame in the
+#      place and heading it died in, and goes when the engine frees it (item 2);
+#   3. a crossbow tower shoots a goblin: the arrow and the shooter's own movie, no lightning
+#      (item 3);
+#   4. shine-through: own figures behind a house show a faint tint close to the camera's
+#      focus, none far from it, with a fade between (item 4).
+set covers render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 6
+set timeout 2400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+weather clear
+setup hero_at 301 197
+key space
+wait 2s
+wheel 1
+wait 500ms
+cloth on
+
+# ---- 1. figures ----
+setup spawn 475 297 201 1
+setup spawn 483 299 201 1
+setup spawn 396 301 201 1
+setup spawn 454 303 201 1
+setup spawn 362 305 201 1
+setup spawn 440 307 201 1
+wait 2s
+# standing
+wait 20s
+# walking
+setup select_own
+rclick cell 302 188
+wait 22s
+# fighting
+setup spawn 161 296 182 0
+setup spawn 161 298 182 0
+setup spawn 161 300 182 0
+setup spawn 161 304 182 0
+setup spawn 161 306 182 0
+setup spawn 161 308 182 0
+wait 25s
+
+# ---- 2. deaths, the hero's blows, ragdolls off ----
+setup hero_at 301 190
+pan_to cell 301 190
+wait 3s
+setup spawn 161 301 184 0
+wait 2s
+rclick cell 301 184
+wait 25s
+setup spawn 161 296 190 0
+wait 2s
+rclick cell 296 190
+wait 25s
+setup spawn 161 306 190 0
+wait 2s
+rclick cell 306 190
+wait 25s
+
+# ---- 3. the tower ----
+setup peace
+setup hero_at 174 280
+setup building 13 180 286 complete
+wait 1s
+pan_to cell 183 288
+setup spawn 161 190 292 0
+wait 25s
+setup spawn 161 192 290 0
+wait 25s
+
+# ---- 4. shine-through ----
+# Three own soldiers north of the hero, each with a house just south of it (between it and the
+# camera): at the focus, 14 cells and 28 cells away.
+setup hero_at 190 290
+setup building 75 190 292 complete
+setup spawn 475 190 288 1
+setup building 75 190 278 complete
+setup spawn 475 190 276 1
+setup building 75 190 264 complete
+setup spawn 475 190 262 1
+wait 1s
+pan_to cell 190 289
+wait 25s
+# The focus moves north: the near one goes out of reach, the far one comes in.
+pan_to cell 190 270
+wait 22s
+pan_to cell 190 263
+wait 22s

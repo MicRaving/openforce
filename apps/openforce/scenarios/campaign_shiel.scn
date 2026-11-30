@@ -1,0 +1,92 @@
+# campaign_shiel: Leafshade's portal 1170 takes the player to the Shiel (CAMPAIGN-CHAIN).
+#
+# The portal stands at (463, 235); table 2053 names platform 5 and the arrival cell (153, 418),
+# table 2052 `Campaign\004_the_shiel`. The map runs its own p5 scripts and keeps the carried flag
+# (the goods stay on Leafshade, r63). Its scripts use six actions/conditions the earlier maps did
+# not, whose save layouts
+# this lane added (`PlayerHasResource`, `SetObject`, `ChangeBuildingOwner`, `SetMinimapAlert`,
+# `FigureHoldPosition`, `TransferResource`), so a save here must write and read the whole machine
+# table. The Tynar scene is the shipped `n1956_CutsceneTyrnar.lua`, begun by its own
+# `Q96MonumentCutscene` flag (the fixture sets it; the scene and its flights are the script's).
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 1200
+set map map/campaign/003_leafshade.map
+
+wait_until phase == InGame within 180s
+wait 2s
+expect map.platform == 4
+expect map.stem == "003_leafshade"
+setup flag Q16PortalGoblinsDead on
+setup stock wood 220
+wait 1s
+expect script.flags.gfQ16PortalGoblinsDead == 1
+
+# Leafshade's portal 1170 (463, 235) leads to the Shiel, platform 5, cell (153, 418).
+setup hero_at 462 235
+wait 1s
+key space
+pan_to cell 463 235
+capture leafshade_portal_1170
+rclick cell 463 235
+move px 100 400
+wait_until phase == Loading within 90s
+wait 1f
+expect loading.travel == true
+expect loading.map == "The Shiel"
+capture loading_to_shiel
+wait_until phase == InGame within 600s
+wait 6s
+
+expect map.platform == 5
+expect map.stem == "004_the_shiel"
+expect hero.cell == [153, 418]
+expect hero.dead == false
+# Goods stay with the map they were gathered on (r63 0b3dcf854, owner row; the original resets them
+# on a new map): the arrival map's own stock is 0, the old map's 220 did not cross.
+expect rts.stock.wood == 0
+expect script.flags.gfQ16PortalGoblinsDead == 1
+# The Shiel's opening sets quest 86 (p5/n0.lua's first events) and begins Einar's homecoming
+# scene (n1957_CutsceneEinar.lua, quest 87) on its own.
+wait_until script.quest.86 == 3 within 90s
+capture shiel_arrival
+wait_until cutscene == true within 60s
+wait 2s
+capture shiel_opening
+wait_until cutscene == false within 300s
+# Einar's scene walks the avatar to (151, 420) (`Goto {NpcId = 0, X = 151, Y = 420}`, an explicit
+# npc 0 is the avatar: the engine's figure resolver 0x008F25D0, SCRIPT-01-14), two cells from the
+# arrival cell.
+expect hero.cell == [151, 420]
+setup select_hero
+wait 1s
+key space
+wait 1s
+capture shiel_avatar
+
+# The Tynar flight: `n1956_CutsceneTyrnar.lua` begins on the flag its dialog answer sets. The
+# fixture sets the flag; the letterbox, its lines and camera flights are the map's script.
+setup flag Q96MonumentCutscene on
+wait_until cutscene == true within 90s
+wait 2s
+capture shiel_tynar
+wait_until cutscene == false within 240s
+wait 1s
+
+# A save on the Shiel (the six new save layouts) reloads onto the Shiel.
+key f7
+wait 3s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+capture shiel_reloaded
+expect map.stem == "004_the_shiel"
+expect map.platform == 5
+expect hero.cell == [151, 420]
+expect hero.dead == false
+expect script.flags.gfQ16PortalGoblinsDead == 1
+# Goods stay with the map they were gathered on (r63 0b3dcf854, owner row; the original resets them
+# on a new map): the arrival map's own stock is 0, the old map's 220 did not cross.
+expect rts.stock.wood == 0

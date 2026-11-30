@@ -1,0 +1,49 @@
+# marks_r64_rings (marks-r64): the building ring and bar stand at the placed mesh's origin (the
+# entry position of 0x0086E740: anchor + the type's turned rotation centre, x 1.4), the neutral
+# unit takes a hover ring, and a deposit's tip says what is left. 1080p; captures for the crop
+# pairs against Screenshots/two_circles.png, detached_circle.png, building_selection.png.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 900s
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 190 290
+setup building 75 190 284 complete
+setup reveal all
+setup spawn 475 185 288 2
+key space
+wait 2s
+pan_to cell 190 285
+wheel 1
+wait 1s
+move cell 190 284
+wait 1s
+capture 01_forge_hover
+click cell 190 284
+wait 1s
+print rts
+expect rts.ring.kind == 75
+expect rts.ring.radius == 5
+# The ring's centre against the origin of the building node the scene draws: 0 here, and
+# 0.28 on the base (ring.at (269.16, 397.62) from the lowest-vertices centre, node (269.1, 397.9)).
+expect rts.ring_gap < 0.05
+capture 02_forge_selected
+# A unit of another owner who is no enemy (owner 2) takes the hover ring like any figure.
+let n = nearest neutral
+pan_to figure $n
+wait 1s
+move figure $n
+# The ring is drawn from the hover the frame after the pointer arrives; the gate's load makes a
+# fixed tick wait land before it.
+wait_until hovered != null within 20s
+print hovered
+expect hovered != null
+capture 03_hover_neutral

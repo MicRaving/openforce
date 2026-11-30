@@ -1,0 +1,55 @@
+# rpg_walk_evade: the close-up walk steers around an obstacle (ours, the owner's round-33
+# finding). W is an ordinary walk order (PATH-01-08); when the line ahead meets a tree the leg
+# turns off it at walk pace - the run clip drops to the walk (FIG-JOB-T4 rule 7) and FIG-JOB-08's
+# step time doubles - and once the object is rounded the run resumes along the view while W is
+# still held. `hero.evading` is the steer state (third_person_walk); the code is
+# `apps/openforce/src/play/camera.rs`, the step check `crates/sf-game/src/collision.rs`.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+# The north end of the start valley, facing north into the woods (the rpg_walk fixture's spot).
+setup hero_at 75 249
+setup vip
+key space
+wait 1s
+# The standard zoom steps, then the refused closest one hands over to the close-up.
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+print camera
+expect camera.third_person == true
+speed 1
+keydown w
+# The run along the view's line on the open ground before the woods.
+wait_until hero.clip == Run within 10s
+print hero
+capture evade_run
+# On contact the steer engages: walk pace, the walk clip, the body swings off the line.
+wait_until hero.evading == true within 60s
+wait_until hero.clip == Walk within 20s
+print hero
+expect hero.on_blocked == false
+capture evade_walk
+# The object is rounded while W is still held: the run comes back along the view.
+wait_until hero.evading == false within 90s
+wait_until hero.clip == Run within 30s
+print hero
+expect hero.on_blocked == false
+capture evade_resume
+keyup w
+wait 1s
+print hero
+expect hero.on_blocked == false

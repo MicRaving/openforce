@@ -1,0 +1,75 @@
+# hud_r66_worker_slots: a click on a worker slot of the player's finished building (callback
+# 0x00A47830, UI-01-105): an empty slot sends a free worker of the race to the building, a filled
+# slot takes the building's first worker out; the selection stays on the building (r67: the
+# callback's figure list is a local one for the command, 0x00A27530 / 0x00A278C0).
+# Base (before r66): the slots take no click - the empty-slot click leaves the building at two
+# workers (ui.worker_row.1 == 2), so the wait for 3 times out.
+# Base e39b0266 (r66): the slot click selected the worker - rts.building reads null after it.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 700
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+click rts QueueWorker
+wait_until rts.workers >= 2 within 240s
+setup stock wood 500
+setup stock stone 500
+
+click hud BuildMenu
+wait 1s
+click buildmenu 4
+wait 10f
+click site 4
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+wait_until rts.placed.4 >= 1 within 300s
+wait_until rts.complete.4 >= 1 within 300s
+wait 2s
+# A third worker, free when the hut is staffed with its builders.
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 3 within 240s
+wait 3s
+
+click building 4
+wait 1s
+expect ui.worker_row.0 >= 3
+print ui.worker_row
+capture slots_before
+# The pointer over a slot: the avatar's facts are no tooltip of the building (base: the detail
+# window's figure tooltip, titled with the avatar's name, showed over the slots).
+move rts Slot(1)
+wait 2s
+print ui.tip_drawn
+expect ui.tip_drawn == null
+
+# The first empty slot: a free worker is sent in; the building stays selected.
+click rts Slot(4)
+wait 10f
+expect rts.building != null
+wait_until ui.worker_row.1 >= 3 within 60s
+print ui.worker_row
+capture slots_assigned
+
+# A filled slot: the building's first worker comes out.
+click rts Slot(0)
+wait 10f
+expect rts.building != null
+wait_until ui.worker_row.1 <= 2 within 60s
+print ui.worker_row
+capture slots_unassigned

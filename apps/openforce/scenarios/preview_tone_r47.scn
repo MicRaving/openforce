@@ -1,0 +1,54 @@
+# preview_tone_r47: the live review of lane tone-r47 (round 47, RENDER-02). Borderless at the
+# monitor's resolution, every state held 25 s so the tone and the ground shadows can be judged
+# live (preview-tone-r47.bat runs it once in the Classic light and once with OPENFORCE_LIGHTING=new).
+#
+# What to look at, state by state:
+#   start        - the Greyfell start valley at 09:00 against Screenshots/start_original.png:
+#                  the ground's colour (the 9 % tone pull) and the trees' long shadows;
+#   monument     - the bindstone plaza: a building's shadow and the cobble path's ground;
+#   deadtree     - the meadow's dead tree close up: its shadow on open grass (the shadow lift);
+#   lake         - the largest lake at RPG pitch: the water's tone and the sky.
+set windowmode borderless
+set covers render
+set autostart on
+set daylight on
+set hour 9
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+wait 2s
+
+# 1. The start valley, the original screenshot's morning framing.
+key space
+wait 25s
+capture start
+
+# 2. The monument and the plaza.
+setup hero_at 190 297
+key space
+wait 2s
+pan_to cell 194 293
+wheel 3
+wait 25s
+capture monument
+
+# 3. The meadow's dead tree (the shadow on open grass).
+setup hero_at 300 240
+key space
+wait 2s
+pan_to cell 344 221
+wheel 5
+wait 25s
+capture deadtree
+
+# 4. The lake at RPG pitch.
+view 640,7,530,650,2,520
+wait 25s
+capture lake

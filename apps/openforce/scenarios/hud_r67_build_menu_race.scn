@@ -1,0 +1,43 @@
+# hud_r67_build_menu_race: the global build menu lists the plans of the races the player has
+# workers of; the avatar's race (byte 0, read as the human page) stands in only while the player
+# has no worker (UI-01-52). Greyfell: the human monument's worker is turned dwarf (figure race 2);
+# the dwarf page of the board holds no plan, so the menu is empty.
+# Base e39b0266: the avatar's race always joined, so the human plans stayed listed
+# (rts.build_menu.entries >= 1).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+
+# A human worker: the human plans are listed.
+click hud BuildMenu
+wait 10f
+print rts.build_menu
+expect rts.build_menu.entries >= 1
+
+# The only worker becomes a dwarf: no human plan any more (the probe reads the menu's live
+# list; the menu stays open).
+let w = nearest worker
+setup race figure $w 2
+wait 10f
+print rts.build_menu
+expect rts.build_menu.open == true
+expect rts.build_menu.entries == 0
+capture build_menu_dwarf

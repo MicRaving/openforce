@@ -1,0 +1,63 @@
+# windows_r63_windows: the quest book page's click rules (the round-63 regression row: a click
+# on a quest must open its detail view; the active/solved tabs switch) and the window's
+# two-click pick-up. The quest book click code is the page's own (0x009C2030 row choose,
+# 0x1F82 tab); the scenario pins what a player's click reaches.
+# Fixture: the campaign start (the tutorial script opens its quests).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 2s
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page questbook
+wait 1s
+expect ui.quest_page == "Questbook"
+expect ui.quest_tab == "Active"
+capture questbook_open
+
+# A click on the first quest row (the centre list's first line under the heading) opens the
+# quest's detail view.
+click canvas 400 174
+wait 1s
+expect ui.quest_chosen != null
+capture quest_detail_open
+
+# The solved tab switches (the list rebuilds, the chosen quest resets).
+click canvas 603 477
+wait 1s
+expect ui.quest_tab == "Solved"
+expect ui.quest_chosen == null
+capture quest_tab_solved
+click canvas 425 477
+wait 1s
+expect ui.quest_tab == "Active"
+
+# The two-click pick-up on the equipment page (UI-01-102): the first left click attaches the
+# item to the mouse (the window's carried state; its bag cell draws empty), the second click
+# onto a doll slot puts it on and clears the carried state. The campaign start's bag is empty,
+# so an Iron Helm (625) joins it first (the scripts' TransferItem path, as heroui_r39 gives).
+setup give 625 1
+click charwin page equipment
+wait 1s
+capture equipment_page
+# The grid cell is the item's slot word (625's slot is 7), not the first free cell.
+click charwin bag 0
+wait 1s
+expect ui.carried == 625
+capture item_attached
+click charwin doll 0
+wait 1s
+expect ui.carried == null
+# The drop wears the item in the helm slot (the subject is the avatar, character 0).
+expect heroes.characters.0.worn.0 == 625
+capture item_dropped

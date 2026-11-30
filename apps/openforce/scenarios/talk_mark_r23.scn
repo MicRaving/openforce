@@ -1,0 +1,39 @@
+# talk_mark_r23: the mark over a talkable NPC's head hangs on the crown bone - the bone after
+# `Head` in the figure's own skeleton (RENDER-02-17, 0x008B6930) - never on a bone named `Crown`
+# (0 of 400 sampled .bor files carry one, 229 carry `Head`) or the share of the model's box that
+# stood in for it. `render.effects.talk_mark` names the three heights over the figure's feet:
+# `crown` (the anchor's), `bone` (the crown bone's own) and `head` (the `Head` bone's); on the base
+# `bone` is null and `crown` is the box's height.
+set covers ui,render
+set window 1280 720
+set autostart on
+set timeout 900
+set map map/campaign2/P101_Mirraw_Thur.map
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 2
+wait 2s
+setup select_hero
+setup reveal all
+setup peace
+key space
+wait 1s
+let n = nearest npc 5539
+setup flag P101AedarDialogAn on
+wait 6s
+setup hero_beside figure $n at 3
+key space
+wait 3s
+pan_to figure $n
+wait 2s
+wait_until render.effects.talk_mark.len >= 1 within 30s
+print render.effects.talk_mark
+expect render.effects.talk_mark.0.name contains Dialog
+expect render.effects.talk_mark.0.bone == @render.effects.talk_mark.0.crown
+expect render.effects.talk_mark.0.head < @render.effects.talk_mark.0.crown
+capture 01_mark
+wait 20s
+capture 02_mark_held

@@ -1,0 +1,78 @@
+# light_dusk: the review's dynamic-spell-light demo (RENDER-02, the owner's round-31 decision).
+# The engine's own dusk key is hour 20 (its eased atmosphere puts 19:00 near midday — verified by
+# capture). A goblin is spawned beside the monument's ring wall so the spell light has a wall and
+# a figure next to it; the hero casts Fire Ball (spell 6): the flight's moving pool over the
+# ground, the rim it throws on the ring wall and the figure at pass, and the pool the resolve
+# ring leaves at the landing, all through the Modern pass (the flight's carried light, the
+# resolve's pool, the reach/brightness scales, the wrap and the wall lobe). It runs twice (old
+# and new lighting: OPENFORCE_LIGHTING=old|new cargo xtask scenarios --only light_dusk).
+# Borderless fullscreen at the monitor's resolution; the scene is held 20 s before the cast.
+set covers render
+set windowmode borderless
+set autostart on
+set hour 20
+set hero_spells 6
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 20s
+setup peace
+# The hero a few levels up so the L-1 seeded resist roll of Fire Ball passes (at level 1 every
+# target resists the shot, and the review's own cast must land, not show "resisted").
+setup hero_level 8
+setup hero_at 197 293
+# A goblin in the open on the paved circle, a cell from the ring wall, so the ball passes
+# both in the camera's view and the wall catches the landing's light.
+setup spawn 783 194 289 0
+let m = nearest hostile
+setup hero_beside figure $m at 6
+key space
+wait 1s
+# The view centres on the cast spot so the ring wall stands next to the target.
+pan_to figure $m
+wheel 3
+wait 20s
+expect hero.mana >= 30
+capture dusk_before_cast
+# Fire Ball: the flight carries its own pool over the ground on the way to the wall.
+click hud Command(0)
+expect armed_spell != null
+click figure $m
+# The cursor off the target, so its info panel stops covering the landing's light.
+move canvas 300 640
+# The flight is fast (the ball launches near the cast animation's release and crosses ~6 cells
+# in about 3 frames), so the capture grid walks the window 1 frame at a time.
+wait 6f
+capture dusk_cast_pool
+wait 3f
+capture dusk_launch
+wait 1f
+capture dusk_flight_a
+wait 1f
+capture dusk_flight_b
+wait 1f
+capture dusk_flight_c
+wait 1f
+capture dusk_flight_d
+wait 1f
+capture dusk_impact_a
+wait 1f
+capture dusk_impact_b
+wait 1f
+capture dusk_impact_c
+wait 1f
+capture dusk_resolve_a
+wait 1f
+capture dusk_resolve_b
+wait 1f
+capture dusk_resolve_c
+# The pool around the landing has burned off; the ring wall keeps nothing hot.
+wait 14f
+capture dusk_ring
+wait 10f
+capture dusk_cold_after

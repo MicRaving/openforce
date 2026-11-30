@@ -1,0 +1,36 @@
+# ui2_r59_mods: the Mods tab of the settings (MOD-OPT-01; inline since r70, it was a page behind a button). Needs OPENFORCE_MODS_ROOT pointing at a fixture root with
+# a mod that offers options (apps\openforce\scenarios\fixtures\mods_r59: greyfell_extended with a bool, an int and a
+# choice). The settings' Mods tab lists the options of the active mods under its own rows: a checkbox,
+# their options; values change with the buttons and are stored as Mods.<id>.<key>.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_r59
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+key escape
+wait 5f
+click options menu 0
+wait 5f
+expect options.page == 1
+capture settings_general
+click options mode 4
+wait 3f
+expect options.mode == 4
+capture mods_tab
+# Hard mode (row 1, the bool) on, the theme (row 3, the choice) to its third entry.
+click options row 1
+click options row 3
+click options entry 2
+capture edited
+click options accept
+wait 1s
+expect phase == InGame
+expect settings.mods_stored contains "greyfell_extended.hard_mode=1"
+expect settings.mods_stored contains "greyfell_extended.theme=2"

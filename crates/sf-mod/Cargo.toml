@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-mod"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+sf-io = { path = "../sf-io" }
+sf-data = { path = "../sf-data" }
+# The export for the original (src/original, docs/MODDING-COMPAT.md): the map index and map ids,
+# the DDS and WAV conversions, and the vanilla spell jobs.
+sf-map = { path = "../sf-map" }
+sf-image = { path = "../sf-image" }
+sf-audio = { path = "../sf-audio", default-features = false }
+sf-game = { path = "../sf-game" }
+sf-lua = { path = "../sf-lua" }
+# The engine's script register and the host's binding status, for the compatibility check (compat).
+sf-script = { path = "../sf-script" }
+sf-scriptapi = { path = "../sf-scriptapi" }
+# `mod\config.des` is a DES-family text file. This crate reuses the one corpus-proven DES
+# reader (`crates/sf-assets/src/des.rs`, 2,011 files) rather than growing a second parser for
+# the same grammar. No new dependency is introduced: sf-assets is an existing workspace crate.
+sf-assets = { path = "../sf-assets" }
+# Round 47: the tuning registry and its one text format (`docs/MODS.md` 6). A mod's `tuning.conf`
+# is collected here as a layer and resolved by that crate; the values are not mod policy.
+sf-config = { path = "../sf-config" }
+# A mod package is one `.ofpak` (`docs/MODS.md` 8): the archive reader and writer, layer 1, below
+# this crate. `package` builds and opens them; the game's mount reads entries through them.
+sf-pack = { path = "../sf-pack" }
+# A mod's per-race AI profiles (`ai/profiles.json`, AI-02-40): the typed section, its bounds and
+# its JSON reader are sf-ai's (layer 4, below this crate); this crate only reads the file out of a
+# mod. Its `profile` module is the one place the schema lives.
+sf-ai = { path = "../sf-ai" }
+# Reports are JSON by construction, exactly as `sf-data`'s dump is; serde_json is already a
+# workspace dependency used by sf-data and sfkit. No new external crate is added.
+serde_json = "1"
+# A text overlay's `Str` field is CP1252 in the database (`sf-data`'s own encoding); this crate
+# encodes a value back to it. Already a workspace dependency (sf-data, sf-assets, sf-lua).
+encoding_rs = "0.8"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"
+
+[[test]]
+name = "runtime"
+path = "tests/runtime.rs"

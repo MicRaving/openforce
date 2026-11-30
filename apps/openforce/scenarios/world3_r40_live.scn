@@ -1,0 +1,55 @@
+# world3_r40_live: the live review of the round-40 world findings (realtime, borderless, the
+# wall clock): each state held long enough to judge it (preview-world3-r40.bat live).
+# 1. a breath of air, then a fresh breeze over the grove: the whole tree sways, the trunk included
+#    (J1, RENDER-04 section 10), the developer menu's fog switch off so the trees stand revealed.
+# 2. the lake bank: the ground under the firs and the dead tree (J8, RENDER-05-B4).
+# 3. the fog of war back on, the south coast from above: the fog ends at the shore, the sea
+#    stays clear (J12, FOG-01).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+wait 6s
+weather clear
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+wind 45 2 0.2
+view 303.8,26.5,382.0,306.6,32.0,359.8
+wait 20s
+wind 45 8 0.5
+wait 40s
+view 304.6,27.6,376.0,306.6,28.4,360.0
+wait 25s
+wind 45 14 0.7
+wait 25s
+wind off
+view 448.0,32.0,364.0,483.0,27.6,362.0
+wait 20s
+view 452.0,28.0,368.0,470.0,26.5,362.0
+wait 20s
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 6s
+view 266.0,120.0,540.0,266.0,4.0,700.0
+wait 40s

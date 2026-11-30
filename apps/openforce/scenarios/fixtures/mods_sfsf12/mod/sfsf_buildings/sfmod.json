@@ -1,0 +1,8 @@
+{
+  "id": "sfsf_buildings",
+  "name": "SFSF building footprint fixture",
+  "version": "1.0.0",
+  "author": "OpenForce",
+  "licence": "GPL-3.0-or-later",
+  "claims": { "buildings": [214, 215] }
+}

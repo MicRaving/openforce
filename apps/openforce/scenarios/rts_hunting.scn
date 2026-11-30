@@ -1,0 +1,65 @@
+# rts_hunting: a hunting lodge (type 9, from the starter kit's plans) built by hand; its builder
+# stays as its hunter (kind 14 with the bow, tool 1402), shoots the deer east of the monument, cuts
+# the corpse and carries the meat home, where it is delivered as 10 food (RTS-01-19) [trace T-001:
+# 20 such deliveries from the human lodge].
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The map's roaming monsters stay away: this scenario tests the hunter's hunt and its delivery,
+# not a fight with a goblin (`setup peace` is a fixture; the AI's rules are unchanged; the deer
+# the hunter shoots is not one of the player's figures).
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait 1s
+print rts
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+
+# The lodge's cost (chunk 2031) as a fixture.
+setup stock wood 200
+setup stock stone 200
+wait 10f
+click rts Place(9)
+expect rts.placing == 9
+click site 9
+wait 10f
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.9 >= 1
+speed 12
+wait_until rts.complete.9 >= 1 within 300s
+# The builder stays to work at the lodge: a hunter.
+wait_until rts.hunters >= 1 within 60s
+expect figure.$w.job != 1
+pan_to figure $w
+speed 1
+wait 2s
+capture hunter_out
+# SOUND (r51): the hunter's shot cue (`battle_fire_arrow`, the `sound =` of
+# `object_figure_init.lua`'s `kGdJobHunterHitTarget`) in the tick-by-tick sound log of the hunt.
+watch 600 sound.played
+speed 12
+wait_until rts.stock.food >= 10 within 400s
+speed 1
+pan_to figure $w
+wait 1s
+capture food_delivered
+expect rts.stock.food >= 10

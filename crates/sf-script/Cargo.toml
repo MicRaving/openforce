@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-script"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# One layer below (docs/ARCHITECTURE.md §2): this crate binds the engine's script names into
+# the Lua 4.0 runtime that sf-lua provides, so sf-lua is the only internal dependency needed.
+sf-lua = { path = "../sf-lua" }
+
+[dev-dependencies]
+# Layer 1 (below this crate). Dev-only, for the secondary cross-check that reads the shipped
+# compiled chunks out of the install's PAK archives (`examples/bytecode_names.rs`); never a
+# runtime dependency, never shipped.
+sf-io = { path = "../sf-io" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

@@ -1,0 +1,75 @@
+# apps/editor/scenarios/look25_faction_look.scn - a faction's look and its names (EDT-03).
+#
+# What a modder does with the identity of a new faction: pick its colour and crest, rename it in a
+# language, fill the translations it lacks, and press the one Save. The capture proves the Look &
+# names tab draws the mark (crest on the faction's colour), the name rows with one field per
+# language the database carries, and the fill; the probes prove the edit values and the files the
+# Save writes (`layout/factions.json` is the project's look, `data/2016.json` the text rows).
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only look25_faction_look --profile dev
+# Reference: golden/look25_faction_look/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 300s
+
+newproject:Look Names,@work/project,blank
+faction:load=@install
+wait 2s
+# Copy the human race (a complete kit) and open it on the new tab.
+faction:new=1:Ashen Kin
+wait 3s
+faction:tab=look
+wait 2s
+capture look_tab
+expect tab == Factions
+expect faction.tab == Look & names
+expect faction.own-look == yes
+probe faction.race
+probe faction.score
+probe faction.names
+expect faction.names contains language(s)
+
+# The identity: a colour from the field and a crest from the picker.
+faction:look=#3d9c99
+faction:crest=shield
+wait 2s
+capture look_identity
+expect faction.look == #3d9c99
+expect faction.crest == shield
+expect faction.own-look == yes
+expect history.lastowner == faction
+
+# A name in one language. The faction's own name card leads the list and the tab scrolls to it.
+faction:rename=2,Ashen Kinfolk
+wait 2s
+capture look_renamed
+expect faction.names contains language(s)
+probe history.last
+
+# Fill missing needs a gap: the copy has every language, the shipped Human race does not. Show its
+# first row with a missing language, then fill every gap from English: the same card then marks the
+# languages it gained, and the message counts them.
+faction:race=1
+faction:show=missing
+wait 2s
+capture look_missing
+probe faction.names
+faction:fill
+wait 2s
+capture look_filled
+probe faction.names
+expect faction.names contains , 0 missing
+faction:race=7
+wait 1s
+
+# The one Save writes the text rows and the project's look file.
+saveproject
+wait 2s
+capture look_saved
+expect project.dirty == no
+expect project.saved == yes
+file work/project/data/2016.json exists
+file work/project/layout/factions.json exists
+probe status
+
+

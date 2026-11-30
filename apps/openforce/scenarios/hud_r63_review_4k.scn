@@ -1,0 +1,64 @@
+# hud_r63_review: the round-63 HUD work live, borderless fullscreen at the monitor's
+# resolution, each state held 20 s or more (the owner's review pass; the golden scenarios keep
+# their fixed window). Liannon, the hero monument of the hero_summon scenario:
+#   1. The unclaimed monument's claim button: the shipped 28 x 46 statue art at its authored
+#      size in the command row (the owner's heromonumenticon.png is the reference).
+#   2. The claimed hero monument's five rune buttons: the heroes' portraits framed by the
+#      engine's detail window (head, shoulders and the armour on them), the empty places the
+#      stone slot art with no drawn frame.
+#   3. The summoning: the queue's head portrait and the waiting places.
+set covers ui
+set windowmode borderless
+set window 3840 2160
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 600
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+# The rune onto the board (the hero_summon steps): the bag's hero rune to place 0.
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+key space
+wait 1s
+
+# 1. The claim button, selected but not claimed: hold it for the pass.
+pan_to cell 131 124
+click cell 131 124
+wait 20s
+capture review_claim_button
+
+# 2. Claimed: the five rune buttons live.
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+click cell 131 124
+wait 20s
+capture review_monument_slots
+
+# 3. The summoning: the queue's head portrait in the left summoning bar (captured while the
+# production runs; at 4x speed it completes within the hold).
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+wait 1s
+capture review_summoning
+wait 20s
+capture review_summoning_late
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+capture review_hero_out

@@ -1,0 +1,41 @@
+# portrait_r45: the bottom-left hero portrait (and the selected figure's bust) draw their textures.
+# perf-r44 had the live scene take the figure models' textures; a bust built from such a model had
+# none and came out flat (portrait-r45). The bust now reloads the model's files by name.
+set covers ui
+set hdtextures on
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+key space
+wait 1s
+setup select_hero
+wait 3s
+capture hero_portrait
+
+# Item 2: the save carries a screenshot (the save-info chunk's 128 x 128 frame, SAVE-01 0x2F) and the
+# load dialog shows it in its map-shot frame. The screenshot is the frame drawn just before the Esc menu opened.
+wait 2s
+key escape
+wait 5f
+expect options.open == true
+click options menu 1
+wait 5f
+expect phase == SaveLoad
+text ThumbTest
+wait 2f
+click saveload ok
+wait 5f
+expect phase == InGame
+key f10
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+click saveload row 0
+wait 2f
+capture load_dialog_thumb

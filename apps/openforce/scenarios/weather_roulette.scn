@@ -1,0 +1,28 @@
+# weather_roulette: the map's own weather record drives the machine (RENDER-03-14). Wildland
+# Pass's shipped `0x2C` roulette is [30, 50, 20] - 30% Clear (slot 0), 50% Cloudy (slot 1),
+# 20% Storm (slot 2) - and the machine rolls it, seeded, on the sim clock. The run speeds the
+# sim so the machine's own picks land inside the run and the captures show the states the
+# map's own record ordered (no `weather` step: nothing is forced here).
+set covers render
+set windowmode borderless
+set autostart on
+set map map/campaign/005_wildland_pass.map
+set speed 6
+set daylight on
+set timeout 900
+
+wait_until phase == InGame within 120s
+wait 2s
+setup peace
+key space
+wait 1s
+
+# The machine's first window is Clear (240-540 sim s); at speed 40 that is a few wall
+# seconds. Three captures 150 sim s apart land in three of the map's own windows.
+speed 40
+wait 150s
+capture roulette_a
+wait 150s
+capture roulette_b
+wait 150s
+capture roulette_c

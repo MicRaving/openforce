@@ -1,0 +1,66 @@
+# spell_light_r64 (render-r64 item 5): light_r45_spells at 1080p with the light probe. A spell's light
+# is its movie's (0x00871CD0: colour x element colour, reach = far x frame axis); the base drew the
+# cues' lights at 2.5x the colour and 4x the reach (light-r45, ours).
+set covers render
+set window 1920 1080
+set autostart on
+set daylight on
+set hour 23
+set speed 6
+set timeout 900
+set hero_spells 6,45
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup select_hero
+setup vip
+setup hero_at 178 300
+key space
+wait 2s
+pan_to cell 180 300
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+capture a_before
+setup stop
+setup mana 4000
+setup spawn 783 178 304 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(0)
+expect armed_spell == 6
+click figure $m
+wait 8f
+capture b_fireball_flight
+print render.effects.lights
+wait 6f
+capture b_fireball_flight2
+wait 1s
+capture b_fireball_hit
+print render.effects.lights
+wait 3s
+capture b_fireball_after
+setup mana 4000
+# (QUICKSPELL-01-03: the pointer still rests on the goblin, so the bar would cast at once;
+# leave the figure so the slot arms the cast tool for the hero.)
+move frac 0.5 0.15
+click hud Command(1)
+expect armed_spell == 45
+click hero
+wait 5f
+capture c_heal_start
+print render.effects.lights
+print render.effects.light_summary
+# Area Healing's own light at its data colour and reach: (0.3, 0.3, 1.0), reach 0.71 here (base
+# 1dd47509: x2.5 clamped at 1.5 -> max_channel 1.5, reach x4 within 2..10 -> 2.86).
+expect render.effects.light_summary.count > 0
+expect render.effects.light_summary.max_channel <= 1.0
+expect render.effects.light_summary.max_range < 1.0
+wait 1s
+capture c_heal_mid
+wait 3s
+capture c_heal_end
+

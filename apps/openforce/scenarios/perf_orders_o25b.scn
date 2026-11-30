@@ -1,0 +1,54 @@
+# perf_orders_o25b: the retail Eloni save the owner played (udo~002_eloni.sav, copied under target\),
+# loaded through the load list's own path, then group orders by the real right click (owner row
+# O2-5). The run's stderr "slow frame" lines (update >= 100 ms, phases named) are the measurement.
+set covers perf
+set window 1280 720
+set speed 1
+set timeout 900
+set save_fixture target/perf2-fixture
+
+wait_until phase == MainMenu within 120s
+load udo~002_eloni
+wait_until phase == InGame within 600s
+wait 5s
+setup peace
+print hero.cell
+key space
+wait 2s
+# The cells below are the group's working area on the owner's save (the hero stands at 161,159,
+# about 130 cells west of them), so the camera follows the hero and each click's cell has to be
+# brought on screen first. At 1280x720 the view covers ~16 cells from the camera to its far edge -
+# less than the area's 22 - so every click pans to its own cell (a zoom-out would change the frame
+# cost this run measures).
+setup select_own
+wait 1s
+pan_to cell 294 166
+rclick cell 294 166
+wait 6s
+pan_to cell 272 150
+rclick cell 272 150
+wait 6s
+pan_to cell 288 172
+rclick cell 288 172
+wait 6s
+pan_to cell 270 164
+rclick cell 270 164
+wait 6s
+setup select_own
+pan_to cell 292 150
+rclick cell 292 150
+wait 8s
+setup select_own
+pan_to cell 276 160
+rclick cell 276 160
+wait 8s
+pan_to cell 284 162
+rclick cell 284 162
+wait 8s
+setup select_own
+pan_to cell 282 154
+rclick cell 282 154
+wait 10s
+pan_to cell 288 158
+rclick cell 288 158
+wait 10s

@@ -1,0 +1,42 @@
+# qa_reveal_r48: the qa-reveal-r48 probe run. The same reveal as `reveal_r48_demo`, with the
+# non-picture numbers printed at each state: the texture tiers (HD / converted) and the effect
+# instances, draw runs and vertices of the last frame (`render`), the sounds and the files they
+# resolved to (`sound`). Headless numbers only; the owner's live view is `preview-reveal-r48.bat`.
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+setup hero_at 190 297
+wait 3s
+
+# 1. The start: the fog stands over the cell the script will reveal.
+pan_to cell 190 276
+wait 3s
+print render
+print sound
+print music
+print fx
+
+# 2. A ten-cell disc clears.
+setup script_reveal 190 271 10
+wait 4s
+print render
+print sound
+print music
+print fx
+
+# 3. The whole map clears.
+setup script_reveal 190 297 0
+wait 4s
+print render
+print sound
+print music
+print fx

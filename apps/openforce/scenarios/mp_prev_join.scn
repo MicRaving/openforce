@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_prev_join: the first joiner of mp_prev (the host's run starts it, visible, 980 px to the
+# right of the host's window). It plays 30 s and ends its process - a player whose game crashed.
+set covers ui
+set retired a child scenario: the run of mp_prev starts it and it cannot play alone
+set window 960 540
+set wallclock on
+set mp_controls on
+set mp_port 25435
+set timeout 600s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.me >= 2 within 60s
+click button Box(Team(1))
+click button Pick(Team(1),1)
+wait 2s
+click button Ready
+wait_until mp.waiting == "" within 60s
+wait_until mp.session.on == true within 300s
+wait 20s
+rclick cell 176 440
+wait 10s

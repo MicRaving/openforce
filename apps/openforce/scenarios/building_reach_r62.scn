@@ -1,0 +1,34 @@
+set covers sim
+# building_reach_r62 (game-r62, WP-r62 owner row "building melee reach"): the avatar with a bow
+# right-clicks a hostile hut and must walk up to its footprint before the close-combat blows
+# start - not swing from the bow's range. The log's hero cell against the hut's access cell is
+# the evidence; the sim test rts::assault::an_archer_does_not_start_the_building_blow_from_its_shot_range
+# pins the rule.
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+setup reveal all
+setup bow 1402
+setup building 4 196 294 complete for 2
+wait 1s
+pan_to cell 185 283
+capture hut_placed
+
+rclick building 4
+wait 1s
+print hero.cell
+speed 12
+wait_until hero.job == 40 within 240s
+speed 6
+print hero.cell
+capture blowing

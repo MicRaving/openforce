@@ -1,0 +1,37 @@
+# hud_r41: the round-41 HUD findings (lane hud-r41), in the real window at 1280x720.
+#   1. nothing selected: the bottom-left detail square is closed to the panel's end (no map under it),
+#      and the top resource boxes draw on the bar's own art;
+#   2. the hero selected: the spell bar with its spells, the command strip and the portrait;
+#   3. a fight: a hostile beside the hero; the minimap rings the engagement once, not on every
+#      re-sighting (UI-01-85).
+set covers ui,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+
+# 1. Nothing selected: the map start selects the avatar (INPUT-01-22, owner finding 11-06), so the
+#    player clicks empty ground first; the bottom-left detail square is closed to the panel's end
+#    (no map under it), and the top resource boxes draw on the bar's own art.
+setup hero_at 190 297
+key space
+click px 80 450
+wait 3s
+capture no_selection
+
+# 2. The hero selected: the spell bar fills with its memorised spells (CUiMain's QS-sub update).
+setup select_hero
+wait 2s
+expect spells.len >= 1
+capture hero_selected
+
+# 3. A hostile spawned on the hero's side: the engagement rings the minimap once, and a second
+#    sighting of the same area within a minute rings nothing (UI-01-85).
+setup spawn 1002 189 297 0
+wait 20s
+capture fight

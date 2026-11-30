@@ -1,0 +1,96 @@
+# sound25_cues: the engine's item-move samples (SOUND-01-24) and the build-house tool's
+# voice line (0x00A367D0, SOUND-01-MSG 103), on Greyfell with the player's own worker.
+#
+# (1) A plan placed by the build-house tool: the accepted order's representative answers message
+#     103 beside the placement (0x00A367D0). The line is recorded, not audible here; the probe
+#     reads the message ids of every line spoken (sound.voice_messages) and the clip names
+#     (sound.voices), and the run plays no silent mock.
+# (2) An item moved on the equipment doll (the starter chest taken off and worn again): the
+#     engine's answer to the equip command (0x1F4D) plays the item-move sample of the destination
+#     page, which for the worn slots and the backpack's page 1 is kUiSoundEquipmentDrop -
+#     ui_default_drop.wav (0x009786C0's page switch). The probe reads the shell's played cues and
+#     the worn set (DB 0x7DA).
+set covers ui,rts,audio
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+wait 1s
+# Nothing has spoken yet: the start's own selection of the avatar is the lone-avatar case of 101,
+# which the engine keeps silent.
+expect sound.voice_messages == []
+
+# ---- (1) the placement's voice line ---------------------------------------------------------
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+# The hut's cost, so the placement is not refused for wood.
+setup stock wood 500
+setup stock stone 500
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 300s
+wait 2s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+# The selection's own answer (101), which takes the voice set's 1.5 s quiet time: wait it out so
+# the placement's 103 is not gated.
+wait 2s
+print sound.voice_messages
+expect sound.voice_messages contains 101
+# The plan from the worker's own row, then the ground click: the build-house tool's accepted order.
+click rts Place(4)
+wait 10f
+expect rts.placing == 4
+pan_to monument
+click site 4
+wait 1s
+expect rts.placed.4 >= 1
+print sound.voices
+print sound.voice_messages
+print sound.played
+# The work order's answer: message 103 from the worker whose list the build command carried.
+expect sound.voice_messages contains 103
+
+# The inventory's equipment page, for part (2).
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page equipment
+wait 1s
+
+# ---- (2) the equip cue ----------------------------------------------------------------------
+# The starter kit wears the chest 578 on the body slot; the equipment page's doll and bag are the
+# engine's item pages (1 and the worn slots 2..7). A right click on the worn chest takes it off
+# (page 1), and a drag of it back onto the doll wears it again (a worn slot): both are item moves
+# whose answer plays page 1..8's sample, kUiSoundEquipmentDrop (`ui_default_drop.wav`,
+# SOUND-01-24). The probes read the worn set (DB 0x7DA) and the shell's played cues.
+print heroes.characters.0.worn
+print sound.played
+click right charwin doll 2
+wait 1s
+print heroes.characters.0.worn
+print sound.played
+expect heroes.characters.0.worn.2 == 0
+expect sound.played contains ui_default_drop.wav
+# The chest lies in the bag's first free cell of page 1 (slot 0): drag it back onto the doll.
+print ui.bag_order
+drag charwin bag 0 to charwin doll 2
+wait 1s
+print heroes.characters.0.worn
+print sound.played
+expect heroes.characters.0.worn.2 == 578
+# Two moves, two samples (the log keeps the last 32; both fall in it).
+key escape
+wait 1s
+expect ui.inventory == false
+capture equips_and_voice

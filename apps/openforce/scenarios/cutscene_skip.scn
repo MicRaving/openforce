@@ -1,0 +1,28 @@
+set covers render,ui
+# cutscene_skip: Escape during the opening cutscene skips it (CUTSCENE-01-09: ours, the original
+# has no skip). The game takes Escape before the shell's back-to-menu, so it never leaves the game.
+set window 1280 720
+set autostart on
+set timeout 200
+# The letterbox, its slide and its lines are repainted by their own boxes: the self-check compares
+# every partial repaint with a fresh full one (PERF-01-79).
+set hud_verify on
+wait_until cutscene == true within 120s
+wait 1s
+key escape
+wait 2s
+capture after_escape
+expect phase == InGame
+wait_until cutscene == false within 60s
+expect hero.exists == true
+print hud.mismatches
+expect hud.mismatches == 0
+# Escape with nothing to put away or skip opens the game menu (UI-01-26b); its Main Menu button
+# asks first and then returns to the main menu.
+key escape
+wait 1s
+expect options.open == true
+click options menu 3
+wait 3f
+click options ok
+wait_until phase == MainMenu within 20s

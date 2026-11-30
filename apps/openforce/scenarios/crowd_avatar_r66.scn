@@ -1,0 +1,75 @@
+# crowd_avatar_r66: the avatar walks (W held, the RPG close-up) through a crowd of the player's own
+# units that are NOT idle, and through neutral townspeople. The owner (11-15): "every time the
+# avatar tried to walk through a crowd the avatar gets pushed away; the crowd should evade".
+# This is a live repro: a per-tick `watch` of the avatar's sim cell, job, wait/swap flags and drawn
+# point, and of the ten nearest figures (cell, job), so the log says which code path displaces the
+# avatar (swap / step-aside / re-plan) or whether only the drawn point is off (CAM-01-14).
+# Fixtures: the long open road north of Greyfell (x = 301), six bowmen (unit 1402) of the player.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup hero_at 301 201
+setup vip
+setup peace
+key space
+wait 1s
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+print camera
+expect camera.third_person == true
+drag right frac 0.10 0.5 to frac 0.59 0.5
+wait 500ms
+move frac 0.85 0.15
+wait 500ms
+# --- A: the player's own bowmen coming the other way, not idle (a move order, issued in the close-up)
+setup spawn 1402 301 226 1 6
+wait 1s
+setup select_own
+expect selection.len == 6
+rclick cell 301 207
+wait_until group.walking >= 1 within 10s
+setup select_hero
+print near
+speed 1
+keydown w
+watch 160 hero.cell hero.job hero.drawn hero.waiting hero.swapping hero.walk_goal camera.third_person hero.no_way hero.evading hero.clip hero.next_job hero.job_target near
+keyup w
+wait 1s
+print hero
+print near
+# --- B: the player's own bowmen walking the same way the avatar goes (a command group just ordered)
+setup hero_at 186 272
+wait 1s
+setup spawn 1402 186 280 1 6
+wait 1s
+setup select_nearby 6
+rclick cell 186 290
+wait_until group.walking >= 1 within 10s
+setup select_hero
+keydown w
+watch 90 hero.cell hero.job hero.drawn hero.waiting hero.swapping hero.walk_goal camera.third_person hero.no_way hero.evading hero.clip hero.next_job hero.job_target near
+# The walk is a state, not a tick count: with the frame clock of a gate run the last ticks of the
+# 90-frame watch land one cell short of the crowd's far side, so hold W until it is reached.
+wait_until hero.cell.1 >= 296 within 60s
+keyup w
+wait 1s
+print near
+
+expect camera.third_person == true
+# The avatar kept its line (the crowd gave way) and is past the crowd's cells (y 280..294).
+expect hero.cell.0 == 186
+expect hero.cell.1 >= 296

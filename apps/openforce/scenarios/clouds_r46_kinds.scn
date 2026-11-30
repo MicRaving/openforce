@@ -1,0 +1,40 @@
+# clouds_r46_kinds: the deck's coverage per weather kind (lane clouds-r46), from a camera that
+# frames the sky (the reviewer's finding: the old review looked down at the ground).
+# The capture camera: low over the open sea, looking at the horizon, so the top of the frame is
+# sky. Each kind is held until its ramp settles (26 s), then captured.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+clock 30
+view 700,40,600,700,40,200
+
+weather clear
+wait 26s
+print weather
+capture kind_clear
+
+weather overcast
+wait 26s
+print weather
+capture kind_overcast
+
+weather rain
+wait 26s
+print weather
+capture kind_rain
+
+weather storm
+wait 26s
+print weather
+capture kind_storm

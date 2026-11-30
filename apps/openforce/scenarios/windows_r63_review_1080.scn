@@ -1,0 +1,51 @@
+# windows_r63_review_1080: the round-63 window work at 1920x1080 borderless: the spell book's
+# scroll icons (the mesh-proportion overlay, item 6), the character info page's ability picker
+# and respec down arrows (item 10), the equipment page with the attached item (items 2/3).
+# Held long enough to judge each state; also run live through preview-windows-r63.bat.
+set covers ui
+set windowmode borderless
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 2s
+click hud Inventory
+wait 1s
+click charwin page spellbook
+wait 5s
+capture spellbook_page
+
+click charwin page charinfo
+wait 2s
+move canvas 700 500
+wait 3s
+capture charinfo_page
+# The picker's gate (UI-01-102, r63 730b0f3d): the unbought lines are listed only while an
+# ability point and a free slot exist. The campaign avatar starts with none; a point opens
+# the picker (a slot is free), taking it back closes it again. The respec down arrows stand
+# beside the up arrows while the base is above the creation floor (r63 a58d2bc4).
+expect ui.learn_open == false
+expect ui.lowerable > 0
+setup ability_points 1
+wait 2s
+expect ui.learn_open == true
+capture charinfo_picker_open
+setup ability_points 0
+wait 2s
+expect ui.learn_open == false
+
+click charwin page equipment
+wait 5s
+click charwin bag 0
+wait 3s
+capture item_attached
+click charwin doll 2
+wait 3s
+capture item_dropped

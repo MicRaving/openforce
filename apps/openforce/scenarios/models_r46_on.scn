@@ -1,0 +1,38 @@
+# models_r46_on: the HD-model switch on (`set hdmodels on`, ASSETS-03-9), the other half of the pair
+# with models_r46_off.scn. The owner's finding: "models look a lot like the non-subdivided
+# versions". A close-up of buildings (the town), of the lake shore's trees and of the hero, so the
+# subdivision reads at once. The refined meshes are read from `OPENFORCE_GAMEDATA`'s `models_hd`
+# (a lane's own conversion: `sfkit hdmesh --category figure|building|nature --out <dir>`).
+set covers render
+set hdtextures on
+set hdmodels on
+set window 1920 1080
+set hour 10
+set wallclock off
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+wait 1s
+setup reveal all
+
+capture town
+
+# The hero, close.
+setup hero_at 470 340
+wait 4s
+view 466.0,30.0,336.0,470.0,28.4,340.0
+wait 8s
+capture hero
+
+# The lake shore's trees.
+view 524,76,316,549,63,340
+wait 8s
+capture trees

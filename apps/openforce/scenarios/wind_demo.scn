@@ -1,0 +1,61 @@
+# wind_demo: the live review of the wind (RENDER-04). Run realtime through preview-wind.bat:
+# borderless fullscreen, one state at a time, each held 45-60 s so the motion character is
+# judgeable - the calm default, a medium wind, a gale, spell gushes, and a walk over the
+# species (the fir's root hinge, the dead trees that do not move). The camera cuts, never pans.
+#
+# The pinned stills of the same views live in wind_remake/wind_species (the golden runs); this
+# file is for watching, not for comparing pixels.
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 6
+set timeout 600s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup reveal all
+setup peace
+# Let the load's quest notice fade before the first state.
+wait 6s
+
+# CALM - the shipped weather (a quarter turn at 6 units/s, gustiness 0.35): the grove breathes.
+# The camera of the golden wind_sway captures.
+view 303.8,26.5,382.0,306.6,32.0,359.8
+wind 90 6
+wait 50s
+
+# MEDIUM - the wind turned east and strengthened to 15 units/s: the crowns lean and swing.
+wind 90 15
+wait 50s
+
+# STRONG - a south-easterly gale at 30 units/s, gustiness 0.7: gust crests cross the grove.
+wind 135 30 0.7
+wait 55s
+
+# GUSH - back to calm, then two blasts at the fir at (219,257), one from the west, one from the
+# north-east: the push swells inside a second and spends two more going out.
+wind 90 6
+wait 5s
+gush 217,257 8 2.0
+wait 25s
+gush 221,259 8 2.2
+wait 30s
+
+# SPECIES WALK - the fir (a conifer: stiff, the trunk base holds, the needles flutter little)
+# from the south-west, held; then the dead thin tree at (225,252) (leafless: it does not move
+# at all while the wind stands); each cut once, no pans.
+view 315.4,24.2,366.4,306.6,27.5,359.5
+wind 90 12
+wait 45s
+view 321.5,23.8,358.5,315.0,25.5,352.8
+wait 30s
+
+# SETTLE - the wide calm view again, the wind down to a breath.
+view 303.8,26.5,382.0,306.6,32.0,359.8
+wind 90 4
+wait 20s

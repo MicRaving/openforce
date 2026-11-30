@@ -1,0 +1,42 @@
+# trade_refusals: a purchase the purse cannot pay is refused with the engine's words (answer
+# code 7, UI string 0x1156) and nothing changes.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+let m = nearest merchant
+setup hero_beside figure $m at 5
+setup copper 10
+key space
+wait 1s
+rclick figure $m
+wait_until trade.open == true within 20s
+# The stock is loaded: the merchant holds his twelve goods. The window's page is the first tab
+# (equipment), which this merchant does not sell, so that page's cells are empty by ITEM-01-17 -
+# the empty grid in the fresh window is the tab, not a missing stock (round-47 triage).
+expect trade.goods > 5
+
+# The first scroll costs more than ten copper: the magic-spells tab lists them.
+click trade tab buy 1
+wait 1s
+expect trade.cells.buy.0 != null
+click trade stack buy 0
+wait 1s
+click trade button
+wait 1s
+expect trade.deals == 1
+expect hero.copper == 10
+expect trade.notice contains money
+capture too_poor

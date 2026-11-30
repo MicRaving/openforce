@@ -1,0 +1,16 @@
+# cmdbar_r39: the command icons as a vertical column under the detail window's mana line
+# (finding I13): the hero is selected and the HUD captured at 1920x1080 (offscreen, fixed clock).
+set covers render
+set window 1920 1080
+set autostart on
+set speed 12
+set timeout 600
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+setup select_hero
+wait 1s
+capture hud
+click hud strip0
+wait 1s
+capture armed

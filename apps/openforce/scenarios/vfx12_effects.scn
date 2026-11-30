@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# vfx12_effects (vfx12, the effects12 report's top three, owner 11-25): each of the three effect
+# records the lane adds, caught CLOSE UP in the real window, with a later frame of the same pinned
+# camera as the reference the proof's crops are measured against. The `view` pin is set AFTER the
+# last click of each part: an injected click drops it (the pin only holds while no input follows).
+#   1. a produced worker materialises at the monument: kGdEffectWorkerAppears (8) for 0x14 = 20
+#      ticks, 0x006BEC60. The row is a register object no `EffectSave` name points at: a
+#      `effect_spell_sphere_materialize` + 62 `effect_spell_flare`s + a circle that grow over the
+#      record (0.3 units wide at 0.2 s, 1.1 at 0.5 s, 2.25 at 1.0 s) and a figure tint that fades
+#      the figure in (alpha 0 -> 1 over the 2 s).
+#   2. a finished norcaine mindbreaker (building kind 0x67) shows its standing orb:
+#      kGdEffectMentalTowerIdle (32), length 0, 0x006D8DE0's case 0x67; the row's object hangs the
+#      `building_darkelf_tower_mentalmagic_eye` mesh (1.3 units) on the tower's `Shoot` bone
+#      (`bone="Shoot"`, EFFECT-02-10), so the orb sits at the tower's top.
+#   3. a blow sprays the victim's race blood: 2002 `BloodRed` when the race `Flags` bit 6 is set,
+#      2006 `BloodBlack` when clear (0x007D9660, the figure-event gate 0x007A7020). The object is
+#      7 `effect_spell_blood_03` droplets (0.4..0.7 units) leaving the chest (1.3 above the feet)
+#      and falling over its 1 s window, shrinking away at the window's end.
+# The blood is the client's own: the sim posts `FigureHurt` (0x006F4A57's events 5/0x19/0x1F) and
+# nothing of the spray enters the world hash.
+# At base (main 2f6d0ba6b) neither record exists - `render.effects.kinds` has no 8 and no 32 - and
+# no blow sprays blood, so the waits and expectations below fail.
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The avatar is left alone by fights (the harness' VIP switch) so only the monster bleeds in (3).
+setup vip
+setup reveal all
+setup hero_at 190 297
+key space
+wait 1s
+
+# (1) The worker's appearing at the monument it leaves (cells 194,293 = game units 271.6,410.2,
+# ground about 22).
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+wait 1s
+click monument
+click rts QueueWorker
+speed 1
+# The queue empties on the tick the worker is released - the tick its appearing record starts.
+wait_until rts.queue == 0 within 600s
+expect render.effects.kinds contains 8
+print render.effects
+# Camera 10 units south (lower game y), 5 up, on the monument and the first cells of the walk.
+view 268.8,28.5,400.0,268.8,23.5,408.0
+wait 5f
+capture worker_05s
+wait 5f
+capture worker_10s
+wait 15f
+capture worker_after
+
+# (2) The mindbreaker (kind 32, 0x006D8DE0's case 0x67): the capture catches the tower with the
+# orb on its top (the object's `bone="Shoot"`, EFFECT-02-10 - eye14; before eye14 the record was
+# skipped and the capture showed a bare tower).
+speed 6
+setup building 103 200 292 complete
+wait 2s
+print render.effects
+view 281.4,30.0,389.0,281.4,24.0,401.8
+wait 2f
+capture mindbreaker_tower
+
+# (3a) Black blood: a monster given race 114 (skeleton, Flags bit 6 clear). The avatar is put
+# beside it before the attack (a walking avatar lets the victim wander out of frame: it had moved
+# 10 cells by the first blow), and the camera is panned onto the VICTIM and zoomed to the closest
+# step, so the victim fills the frame.
+speed 1
+setup spawn 161 187 299 0 1
+let bad = nearest hostile
+setup race figure $bad 114
+wait 1s
+setup hero_at 187 299
+pan_to figure $bad
+wheel 6
+print figure.$bad
+setup select_hero
+rclick figure $bad
+wait_until render.effects.named contains "BloodBlack" within 30s
+print figure.$bad
+print hero.screen
+# The victim's cell at the first blow (measured: 192,290 = 268.8,406.0): ~10 units south, chest
+# high, so the whole victim stays in frame while it is knocked about.
+view 268.8,29.0,398.0,268.8,23.5,406.0
+capture black_0s
+wait 2f
+print figure.$bad
+print hero.screen
+capture black_02s
+wait 2f
+print hero.screen
+capture black_04s
+wait 2f
+capture black_06s
+wait 15f
+capture black_after
+print render.effects
+setup clear cell 187 299
+
+# (3b) Red blood: the same fight against a monster given race 122 (a race with Flags bit 6 set,
+# and no player race - so it stays hostile). Same adjacent start and victim-centred camera.
+setup spawn 161 187 299 0 1
+wait 1s
+let good = nearest hostile
+setup race figure $good 122
+wait 1s
+setup hero_at 187 299
+pan_to figure $good
+wheel 6
+print figure.$good
+setup select_hero
+rclick figure $good
+wait_until render.effects.named contains "BloodRed" within 30s
+print figure.$good
+print hero.screen
+# The victim's cell at the first blow (measured: 190,289 = 266.0,404.6): ~10 units south, chest
+# high, so the whole victim stays in frame while it is knocked about.
+view 266.0,29.0,395.6,266.0,23.5,404.6
+capture red_0s
+wait 2f
+print figure.$good
+print hero.screen
+capture red_02s
+wait 2f
+print hero.screen
+capture red_04s
+wait 2f
+capture red_06s
+wait 15f
+capture red_after
+print render.effects
+setup stop

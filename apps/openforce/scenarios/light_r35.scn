@@ -1,0 +1,51 @@
+# light_r35: the round-35 lighting review (RENDER-02-09). Borderless fullscreen at the monitor's
+# resolution, each state held 25 s so the owner can judge it live (preview-lighting.bat). The
+# Modern light (OPENFORCE_LIGHTING=new) is the branch's light; the bat's `old` runs the same
+# states in the calibrated Classic light to compare against.
+#
+# The states judge the round-35 findings: the sun as the main light with defined cast ground
+# shadows, the cloud shade as small patches (not a second, soft shadow over the accurate one),
+# and the ground bright enough that a shadow reads as a shadow. The spell light on impact and the
+# night sky's stars are the `dusk`/`night` views of the same launcher.
+set retired the round-35 lighting review, superseded by light_r36 (same states, later light)
+set covers render
+set windowmode borderless
+set autostart on
+set hour 12
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup hero_level 8
+
+# A hillside north of the start valley with long ground shadows: the sun's light over the meadow
+# and the tree line's own cast shadow. The hero is moved there and the camera centred on him
+# (Space), then panned to the spot (pan_to only reaches a cell already on screen).
+setup hero_at 75 249
+key space
+wait 1s
+pan_to cell 78 236
+wheel 3
+wait 25s
+capture r35_hillside
+
+# The monument's plaza and stairs face the sun squarely: the strongest sun term, the ring wall's
+# cast shadow, and the cloud shade on the paved ground.
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+wheel 3
+wait 25s
+capture r35_plaza
+
+# The town's south gates and the obelisk in the open: the cloud shade's small patches across a
+# wide view (a pinned camera; the standard camera cannot reach this spot).
+view 524,76,316,549,63,340
+wait 25s
+capture r35_gate

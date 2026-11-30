@@ -1,0 +1,57 @@
+set covers rts,ui
+# order_trails_r44: a selected figure with Shift orders waiting shows a flag at each queued point
+# (the action's glyph and its number in the queue) joined by a dotted line that follows the
+# pathfinder's walk; deselected, the trail is gone (RTS-01-38, ours).
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect hero.exists == true
+
+setup hero_at 75 249
+setup vip
+key space
+setup spawn 783 77 257 0
+let m = nearest hostile
+expect figure.$m.exists == true
+pan_to cell 72 253
+speed 1
+wait 1s
+expect rts.trails.len == 0
+capture no_orders
+
+# Two Shift walks and a Shift cast on the goblin: three flags.
+keydown shift
+rclick cell 70 254
+wait 100ms
+rclick cell 73 258
+wait 100ms
+rclick cell 76 252
+keyup shift
+wait 100ms
+move px 980 160
+print rts.trails
+expect rts.trails.len == 1
+expect rts.trails.0.flags >= 3
+wait 500ms
+capture three_flags
+
+# Walk a little on: the trail follows the figure, the first flag goes when it is reached.
+speed 3
+wait_until hero.queued <= 1 within 40s
+speed 1
+print rts.trails
+capture trail_walking
+
+# A deselected figure shows nothing.
+click cell 90 270
+wait 300ms
+expect rts.trails.len == 0
+capture deselected

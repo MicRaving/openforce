@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-walk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The campaign walker and its non-cheating player: goals read from a map's script state, played through the player's commands (CAMPAIGN-WALK, H15)."
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+# Where the install reads `data/` and `script/` (the original it records: SETUP-01-1).
+sf-install = { path = "../sf-install" }
+sf-io = { path = "../sf-io" }
+sf-data = { path = "../sf-data" }
+sf-map = { path = "../sf-map" }
+sf-assets = { path = "../sf-assets" }
+sf-game = { path = "../sf-game" }
+sf-gamesave = { path = "../sf-gamesave" }
+sf-ai = { path = "../sf-ai" }
+sf-scriptapi = { path = "../sf-scriptapi" }
+# A campaign payload may be one `.ofpak`: its mount and the maps by name (`docs/spec/CAMPAIGN-PACK.md`).
+sf-mod = { path = "../sf-mod" }
+# The dialog turn machine the walker's talk driver runs (DIALOG-01-05/-06): the same controller
+# the game window uses, so a headless talk and a played talk answer alike.
+sf-ui = { path = "../sf-ui" }
+serde_json = "1"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

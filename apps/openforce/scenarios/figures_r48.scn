@@ -1,0 +1,67 @@
+# figures_r48: the review run of lane figures-r48 - the idle specials' seed and voices.
+# The blade figures stand as the renderer's civilians (owner 0, no clan, FIG-JOB-T4 rule 6):
+# eight blade weavers (unit 303), four blade minions (302) and four blade principals (309) at
+# the safe start plateau. Each draws the special the movie pick drew for its figure id and the
+# engine step of the pick ((id + step) * 0xC1C64E6D, resolved r44, modelled figures-r48) and
+# keeps it while it stands - one figure's clips at A and B (20 s apart) must agree, and the
+# group must not all name the same one. The blade libraries attach idle_npc_* voices to their
+# sound-carrying specials (weaver Special1, minion Special2, principal Special1; SOUND-01-13,
+# pMovie:AddSound): the log's sound.played names idle_npc_bladeweaver / idle_npc_blademinion.
+# The face camera gives the close view (a figure fills the frame at distance 12).
+set covers sim,sound,render
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+setup peace
+setup reveal all
+# The hero stands just southwest of the group: near enough that the group is in the player's
+# sight (the drawn rule), far enough not to overlap it.
+setup hero_at 178 302
+wait 1s
+setup spawn 303 188 294 0 8
+setup spawn 302 196 298 0 4
+setup spawn 309 192 302 0 4
+speed 1
+wait 2s
+# The picks (slots from the spawn; the probe names the resolved clip: a figure whose pick
+# landed on a variant its library registers names Special(n), one that fell back names Idle).
+print figure.7
+print figure.14
+print figure.16
+print figure.56
+print figure.60
+# Close views: one figure each of the three kinds, 18 units off its head (12 put the camera
+# inside the creature's blades).
+setup face_view 7 18
+wait 1s
+capture a_weaver_7
+setup face_view 16 18
+wait 1s
+capture b_weaver_16
+setup face_view 56 18
+wait 1s
+capture c_minion_56
+setup face_view 60 18
+wait 1s
+capture d_principal_60
+setup face_view off
+# The group from the game camera, closed in.
+pan_to cell 190 297
+wheel 3
+wait 2s
+capture e_group
+# The hold: 20 s later the same figures must name the same clips (the pick is kept), and the
+# idle voices have gathered in the played log.
+wait 20s
+print figure.7
+print figure.16
+print figure.56
+print figure.60
+print sound.played
+print sound.missing

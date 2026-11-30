@@ -1,0 +1,7 @@
+{
+    "name": "Escape Artist",
+    "author": "OpenForce",
+    "description": "A manifest whose campaign_folder tries to leave the save root; the discovery rejects it (MOD-02-7).",
+    "campaign_folder": "../escape",
+    "start_map": "000_Greyfell"
+}

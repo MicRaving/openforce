@@ -1,0 +1,77 @@
+# terrain_r46: the round-46 ground-texture findings at the same spots the owner's screenshots show.
+#  1. The Greyfell start meadow (flat, cell 68,262 slope 0): the grass repeat, HD on and off,
+#     next to Screenshots/start_original.png (the same spot, the standard start camera).
+#  2. A steep slope: the cliff face east of the start (cell 92,273, slope 3.3 - a 73-degree face).
+#  3. The cobble path below the monument.
+#  4. A mountain map: Stoneblade Mountain (008NP), a steep start.
+# The camera is pinned by `view` (renderer space = cell * 1.4, y up) so both HD passes frame
+# the same spot exactly; the clock is pinned so the captures are deterministic.
+set covers render
+set hdtextures on
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup peace
+setup reveal all
+weather clear
+clock 30
+
+# 1 - the meadow: the owner's start_original spot (the standard start camera after the cutscene).
+pan_to cell 69 267
+wait 1s
+capture meadow_start
+
+# The flat plateau west of the monument (cell 68,262, slope 0), close.
+view 95.2,44.0,372.0,95.2,30.0,366.8
+wait 1s
+capture meadow_flat
+
+# 3 - the cobble path below the monument (cell 69,273).
+view 96.6,38.0,386.0,96.6,30.5,382.2
+wait 1s
+capture path
+
+# 2 - the cliff face east of the start (cell 92,273, slope 3.3): the steep-ground stretch,
+# first at the standard play camera, then pinned close.
+pan_to cell 92 273
+wait 1s
+capture cliff_rts
+view 128.8,34.0,386.0,128.8,18.0,382.2
+wait 1s
+capture cliff_east
+
+# The same four with HD off.
+set hdtextures off
+wait 2s
+pan_to cell 69 267
+wait 1s
+capture meadow_start_hdoff
+view 95.2,44.0,372.0,95.2,30.0,366.8
+wait 1s
+capture meadow_flat_hdoff
+view 96.6,38.0,386.0,96.6,30.5,382.2
+wait 1s
+capture path_hdoff
+view 128.8,34.0,386.0,128.8,18.0,382.2
+wait 1s
+capture cliff_east_hdoff
+
+# 4 - a mountain map: Stoneblade Mountain, a steep start. The map change starts a fresh
+# world, so its fog needs its own reveal.
+set hdtextures on
+set map map D:\spellforce_reconstruction\game_data\gamefiles_shard\map\campaign\008NP_stoneblade_mountain.map
+wait_until phase == InGame within 300s
+wait 1s
+setup peace
+setup reveal all
+weather clear
+clock 30
+wait 1s
+capture mountain_start

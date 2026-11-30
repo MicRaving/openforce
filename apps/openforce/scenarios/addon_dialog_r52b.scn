@@ -1,0 +1,33 @@
+# addon_dialog_r52b: Shadow of the Phoenix, Blackwater Coast (P201) in the window and its portal 1300.
+# The start NPCs have their dialogs removed by n0.lua (PleaseRemoveDialog_*): no dialog opens before
+# story progress, so this is the portal proof.
+set covers ui,campaign
+set window 1280 720
+set autostart on
+set timeout 900
+set map map/campaign3/P201_Blackwater_Coast.map
+
+wait_until phase == InGame within 300s
+speed 2
+wait 2s
+setup select_hero
+setup reveal all
+setup peace
+key space
+wait 1s
+# And the Blackwater Coast portal 1300 (188,33) to Onyx Shores (platform 203), the player's way.
+wait 2s
+setup hero_at 188 32
+wait 1s
+key space
+pan_to cell 188 33
+capture portal_blackwater
+rclick cell 188 33
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 203
+capture onyx_arrival
+
+

@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net25_drop (NET-01-10): a joiner that leaves loses its seat. The host opens the lobby, the
+# joiner joins and readies (the host's "waiting for" line empties), then the joiner's process
+# ends - no datagram reaches the host any more. The host must drop it from its player list (the
+# engine's record removal, 0x0060B800), free the seat and name the open seat again, instead of
+# waiting forever for a player that will never answer.
+set covers ui
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_joiner_scenario net25_drop_join
+set mp_port 25432
+set mp_map The_Pit
+set timeout 300s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+# The joiner joins and readies: the host has nothing to wait for.
+wait_until mp.joined >= 2 within 180s
+wait_until mp.waiting == "" within 120s
+print mp.players
+capture net25_drop_joined
+# Its process ends. The host's lobby drops the silent player (ten seconds of frames) and puts
+# the seat back among the open ones.
+wait_until mp.joiner_exit != -99 within 120s
+expect mp.joiner_exit == 0
+wait_until mp.joined == 1 within 60s
+print mp.waiting
+expect mp.waiting == "waiting for a player to take the open seat"
+print mp.players
+expect errors.total == 0
+capture net25_drop_gone

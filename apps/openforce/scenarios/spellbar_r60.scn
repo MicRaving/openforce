@@ -1,0 +1,61 @@
+# spellbar_r60 (spellbar-r60): the bottom spell row shows ONLY the selected unit's own spells (the
+# avatar's ten, a summoned hero's three, a plain unit none; CUiMain 0x009E3550 builds the selected
+# figure's own page), and the quick spell bar lists, per caster (avatar column, then each hero's
+# column under its portrait), the spells that fit the selected unit, closed up in slot order.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+
+setup hero_at 190 297
+setup vip
+# Pain (14) and Fire Burst (1) are offensive, Healing (19) helpful.
+setup memorise 14 19 1
+setup spawn 1002 187 299 0 1
+let e = nearest hostile
+setup spawn 1402 196 301 1 1
+let h1 = nearest ally
+setup party 0 figure $h1 19 14 1
+setup spawn 1402 193 295 1 1
+let h2 = nearest ally
+setup party 1 figure $h2 1 14 19
+setup spawn 1402 191 300 1 1
+let plain = nearest ally
+setup peace
+key space
+wait 1s
+
+click px 80 450
+wait 1s
+setup select_hero
+wait 1s
+capture avatar_selected
+
+click figure $h1
+wait 1s
+capture hero_selected
+
+click figure $plain
+wait 1s
+capture plain_unit_selected
+
+click figure $e
+wait 1s
+capture enemy_selected
+
+# Hero 2's second listed cell (Pain; the filter closed the list up) on the enemy: the click reaches the cast test with hero 2 as caster; the fixture hero is an NPC-race unit, so the test answers 'Not a valid target' (a real hero of the avatar's race would cast).
+click hud quickhero2_1
+wait 2s
+capture hero2_cast
+
+# The avatar's own cell on the same enemy, for comparison.
+click hud quickspell0
+wait 2s
+capture avatar_cast

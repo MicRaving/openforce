@@ -1,0 +1,27 @@
+# xpbar_r43: the level bar of the character info page at several fill levels (owner finding r43:
+# the fill must follow the trough's rounded shape, not end square). Level 1 spans xp 0..30.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 400
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page charinfo
+wait 10f
+setup xp 0
+wait 10f
+capture bar_000
+setup xp 2
+wait 10f
+capture bar_small
+setup xp 17
+wait 10f
+capture bar_half
+setup xp 29
+wait 10f
+capture bar_nearfull

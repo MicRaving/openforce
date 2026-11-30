@@ -1,0 +1,42 @@
+# claim_fx25 (round 25, SIM-09): a monument claim shows its own effect. The claim 0x006B9D30
+# fires effect 0x15 (kGdEffectMonumentClaimed, 0x006DC880) from the special to itself with no
+# length, and the slot keeps the record's id (+0x10) until a reset stops it (RTS-01-109). The
+# register keys the row by the monument's kind, so Greyfell's human stone (0x303) draws
+# `HumanMonumentClaimed`: the statues' eye StarBursts (object_effect_monument.lua). The claim is
+# made the player's way - the hero walks to the stone's front and claims on arrival (RTS-01-15).
+# This run proves the claim's picture on a real stone; the record itself (its spawn at the claim
+# and its stop at the reset) is pinned by `rts::monument::tests`.
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+pan_to cell 194 293
+wait 1s
+print render.effects.named
+capture unclaimed
+# The right click walks the hero to the monument's front and claims it on arrival.
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+expect rts.claimed >= 1
+wait 1s
+print render.effects.named
+expect render.effects.named contains HumanMonumentClaimed
+pan_to cell 194 293
+wheel 2
+wait 2s
+capture claimed
+clock 41.7
+wait 2f
+capture claimed_b

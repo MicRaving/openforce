@@ -1,0 +1,37 @@
+# streamwin_r46: one RTS picture (the monument town) and one RPG close-up (the hero), taken with
+# OPENFORCE_STREAM_TEXTURES=1 and =0 for the on/off comparison of the window's streamed upload
+# (PERF-01-RAM, round 46). The water/foliage clock and the weather are pinned.
+set covers render
+set hdtextures on
+set window 1600 900
+set hour 10
+set wallclock off
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+setup peace
+weather clear
+clock 12.5
+wait 2s
+
+# The RTS picture: the standard camera over the human monument.
+setup select_hero
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+wait 3s
+capture rts_monument
+
+# The RPG close-up: the hero, close (the map revealed, as in models_r46_on).
+setup reveal all
+setup hero_at 470 340
+wait 4s
+view 466.0,30.0,336.0,470.0,28.4,340.0
+wait 4s
+capture rpg_hero

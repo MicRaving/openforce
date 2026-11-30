@@ -1,0 +1,177 @@
+# menus_r44: the round-44 menu findings, in the real window.
+#  1. the load list's selected row is a blue bar behind the whole line (the original's look);
+#  2. the lists show the saves of the chosen campaign only (the original keeps SAVE\CAMPAIGN2 and
+#     SAVE\CAMPAIGN3 beside the base saves), and a save of another campaign is refused, not loaded;
+#  3. "Main Menu" in the game menu goes to the main menu and stays there (also after a save was
+#     loaded in place from the game's Load window: the load must not start the game again);
+#  4. the game's settings page has no Expand button;
+#  5. the settings page pauses the game (the tick stands still; menus_pause_r44 proves the
+#     interpolation point on the wall clock).
+set covers ui
+set window 1280 720
+set autostart on
+set intro off
+set timeout 900
+set speed 3
+
+wait_until cutscene == true within 120s
+# Escape runs the opening cutscene to its end (the avatar must stay alive: a fallen avatar's screen takes the keys).
+key escape
+wait_until cutscene == false within 60s
+wait 2s
+
+# The fixture: a save under a typed name, made here while the avatar is alive and calm. The post-load
+# check below loads it back from the game's Load window by its label (directory order, hero saves first:
+# row 0 is not the newest save, SAVE-01-T14), so the scenario does not depend on the player's save folder.
+#
+key escape
+wait_until options.open == true within 10s
+click options menu 1
+wait_until phase == SaveLoad within 30s
+# A new save starts with the map being played as its name (r63, item 19): the edit carries the
+# title and is selected, so the typed fixture below replaces it.
+expect saveload.name == "000_Greyfell"
+text MenusFixture
+wait 2f
+click saveload ok
+wait 5f
+expect phase == InGame
+
+# A run reads only its own saves (harness-r68, WP-11), so the three rows the list checks below
+# (row 2 is selected) are made here: two more typed saves beside the fixture.
+key escape
+wait_until options.open == true within 10s
+click options menu 1
+wait_until phase == SaveLoad within 30s
+text SecondMenusSave
+wait 2f
+click saveload ok
+wait 5f
+expect phase == InGame
+
+key escape
+wait_until options.open == true within 10s
+click options menu 1
+wait_until phase == SaveLoad within 30s
+text ThirdMenusSave
+wait 2f
+click saveload ok
+wait 5f
+expect phase == InGame
+
+# 4 + 5: the game menu, the settings page, the pause.
+key escape
+wait_until options.open == true within 10s
+expect options.page == 0
+capture game_menu
+click options menu 0
+wait 1s
+expect options.page == 1
+capture settings_ingame
+print tick
+print settings_game
+wait 2s
+print tick
+print settings_game
+capture settings_ingame_later
+click options back
+wait 1s
+expect options.page == 0
+key escape
+wait 2s
+print tick
+
+# 1 + 2 in the game's own load window: the selected row is a bar, and the list holds the base
+# campaign's saves only.
+key escape
+wait_until options.open == true within 10s
+click options menu 2
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 3 within 30s
+wait 5f
+print saveload
+capture load_popup
+click saveload row 2
+wait 5f
+expect saveload.selected == 2
+capture load_popup_row2
+click saveload back
+wait 5f
+expect phase == InGame
+
+# 3: load the fixture back in place (by its label), then Main Menu and its confirmation; the menu
+# must stay at the main menu after a load.
+key escape
+wait_until options.open == true within 10s
+click options menu 2
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 1 within 30s
+click saveload label MenusFixture
+wait 3f
+click saveload ok
+# (a tick-counted wait: the load stops the sim, so the bound is frames; a load takes many)
+wait_until phase == InGame within 3000s
+# A loaded save does not replay the opening cutscene (SAVE-01-T14); the wait below only guards a scene
+# running when the fixture was saved.
+#
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 2s
+key escape
+wait_until options.open == true within 10s
+click options menu 3
+wait 1s
+capture main_menu_confirm
+click options ok
+wait_until phase == MainMenu within 30s
+wait 6s
+expect phase == MainMenu
+capture main_menu_stays
+
+# 1 + 2: the base campaign's list and a loaded save, then Main Menu again (3, after a load).
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+wait_until pregame.rows >= 1 within 30s
+wait 20f
+print pregame
+capture pregame_base
+# Selecting a row colours that line's background (the blue bar), not an empty line. Row 0 is the
+# newest save of whichever hero the screen starts on (the folders' own data: the machine's first
+# hero holds one save here, so the proof does not assume a second one).
+click saveload row 0
+wait 5f
+expect saveload.selected == 0
+capture pregame_row1_selected
+# The last hero (the arrows clamp there): the folders' own heroes and their saves are the
+# machine's, so the scenario walks to the end instead of naming a hero.
+repeat 20 click button NextHero
+wait 1s
+wait_until pregame.rows >= 1 within 30s
+print pregame
+capture pregame_last_hero
+click saveload row 0
+wait 5f
+expect saveload.selected == 0
+capture pregame_last_hero_row3_selected
+click button Back
+wait_until phase == MainMenu within 15s
+# The add-on campaigns keep their own saves (SAVE\CAMPAIGN2/3): the list shows the chosen campaign's
+# saves only, so it is not the base list of the three typed saves above (the rows are the install's
+# shipped add-on saves, which the isolated run still reads).
+click button StartCampaign(BreathOfWinter)
+wait_until phase == PreGame within 15s
+wait 30f
+expect pregame.rows != 3
+print pregame
+capture pregame_addon1
+click button Back
+wait_until phase == MainMenu within 15s
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 15s
+wait 30f
+expect pregame.rows != 3
+print pregame
+capture pregame_addon2
+click button Back
+wait_until phase == MainMenu within 15s

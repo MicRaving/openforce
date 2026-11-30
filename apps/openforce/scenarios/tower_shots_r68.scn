@@ -1,0 +1,32 @@
+# tower_shots_r68 (effects-r68 item 1, EFFECT-02-05): the crossbow tower shoots a goblin at night.
+#   - The crossbow tower (13): its shot cue `ArrowTower` (line 143, registered as the target hit) is
+#     the flying arrow, a kDrwCsProjectile flight - no impact, so it borrows no impact light. The
+#     base (f7f43ad5) lit every arrow with AreaHit's light, reach 14.6 in white: max_range 15.0 at the shot (the base run).
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 23
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+setup hero_at 172 278
+setup building 13 180 286 complete
+wait 1s
+pan_to cell 183 289
+wait 1s
+setup spawn 161 186 291 0
+wait_until render.effects.named contains "ArrowTower" within 20s
+print render.effects.light_summary
+expect render.effects.light_summary.max_range < 8
+capture crossbow_shot
+wait 2f
+print render.effects.light_summary
+expect render.effects.light_summary.max_range < 8
+capture crossbow_shot_b

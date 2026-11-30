@@ -1,0 +1,74 @@
+# quick_spell_target: the hero's spell bars follow the figure pointed at or selected
+# (QUICKSPELL-01). The manual: "actions and magic spells appear under your avatar and heroes when
+# you select a friendly unit"; the engine (CUiMain QS-sub update 0x009E3550 -> 0x00964E83 /
+# 0x00965071) tests every spell of the avatar and heroes against the target by its CastType1:
+# an enemy lists the offensive spells, a friend the helpful ones, nothing selected lists nothing.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+expect spells.len >= 1
+
+setup hero_at 190 297
+setup vip
+# Pain (14) and Fire Burst (1) are offensive (CastType1 1), Healing (19) a friend's (2).
+setup memorise 14 19 1
+setup spawn 1402 187 299 1 1
+setup spawn 1002 193 299 0 1
+key space
+wait 1s
+
+# Nothing selected, nothing pointed at: the bars are empty. The map start selects the avatar
+# (INPUT-01-22, owner finding 11-06), so the player clicks empty ground first.
+click px 80 450
+wait 1s
+expect bar.mode == none
+expect bar.listed == 0
+capture bar_nothing
+
+# The hero selected: the whole memory.
+setup select_hero
+wait 1s
+expect bar.mode == own
+expect bar.listed == 3
+capture bar_hero
+
+# Pointing at an enemy (the hero stays selected): r60 owner finding - a hover never changes the
+# bars, they follow the selection only.
+let e = nearest hostile
+move figure $e
+wait 1s
+expect bar.mode == own
+expect bar.listed == 3
+capture bar_point_enemy
+
+# Selecting the enemy: the same list.
+click figure $e
+wait 1s
+expect bar.mode == enemy
+capture bar_select_enemy
+
+# Selecting a friend: the helpful spells only.
+let a = nearest ally
+click figure $a
+wait 1s
+expect bar.mode == friend
+expect bar.listed == 1
+capture bar_select_friend
+
+# Clicking into the empty ground selects nothing: the bars empty again. The spot is the first
+# empty-ground click's (the same view). The old frac 0.5 0.2 falls on the monument now, and a
+# selected monument, building, deposit or portal lists the avatar's spells by its relation
+# (QUICKSPELL-01-05, UIG-09, 0x009E3550): "empty" has to carry no object.
+click px 80 450
+wait 1s
+expect selection.len == 0
+expect bar.mode == none
+capture bar_nothing_again

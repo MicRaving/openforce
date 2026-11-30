@@ -1,0 +1,41 @@
+# select_group: make a few workers, select them with a dragged box, then clear the selection with
+# a click on empty ground. (select_icons covers the avatar button and the quick-select icons.)
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# A fixture stands the hero beside the monument (the walk is rts_claim_walk's business).
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+# Four workers from the monument's panel.
+click monument
+expect rts.monument != null
+repeat 4 click rts QueueWorker
+wait_until rts.workers >= 4 within 300s
+wait 5s
+capture workers_out
+
+# A box dragged over the monument takes every figure of the player inside it, the hero too.
+drag px 100 90 to px 1050 555
+wait 1s
+capture box_selected
+expect selection.len >= 4
+expect hero.selected == true
+
+# A click on empty ground clears the selection.
+click px 80 450
+expect selection.len == 0
+capture cleared

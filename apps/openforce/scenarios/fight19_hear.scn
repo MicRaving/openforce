@@ -1,0 +1,69 @@
+# fight19_hear: the sounds of a fight and of an order, for the owner to listen to (owner 11-24,
+# rows "still very many fight sounds" and "walk-order sounds on automatic walks").
+#
+# The run holds four states long enough to hear each:
+#  1. 10 s of the living map with no input: the NPCs' own walks and the world's objects. The
+#     original plays no order acknowledgement for a walk it did not receive from the player, so
+#     the voice log stays empty here (SOUND-01-MSG: the move tool 0x00A3F780 is the only caller
+#     of message 102).
+#  2. the player's own walk order to a worker: one acknowledgement (102); a lone avatar says
+#     nothing (the tools' own test).
+#  3. a melee with one monster: the war cry and the weapon's hit cue per swing, the scream only
+#     on a stagger (SOUND-01-SCREAM) - read back from sound.played. A shot's own cues
+#     (SOUND-01-19) are covered by the unit and corpus tests, not by this sword fight.
+#  4. the monster left standing: no more cues after the fight.
+set covers sim,ui,audio
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 1500
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+# (1) Nothing is clicked for ten seconds: no acknowledgement may be spoken.
+setup hero_at 190 297
+wait 10s
+print sound.voices
+expect sound.voices.len == 0
+print sound.played
+# (2) The player's own order: claim the monument, make one worker, select it and send it off.
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 2s
+let w = nearest worker
+pan_to figure $w
+wait 1s
+click figure $w
+wait 2s
+rclick cell 194 300
+wait_until sound.voices.len > 0 within 10s
+print sound.voices
+expect sound.voices.len == 2
+# (3) A fight at full life: a monster is stood beside the hero and attacked; it fights back for
+# twelve seconds (a level-1 hero does not survive a long beetle or spider fight).
+setup hero_at 190 297
+let m = nearest lootable
+setup hero_beside figure $m
+key space
+wait 1s
+capture before_fight
+rclick figure $m
+wait 12s
+capture after_fight
+print sound.played
+print sound.voices
+print sound.steps
+# (4) The fight is over: the log holds the fight's last cues; nothing keeps shouting.
+wait 10s
+print sound.played
+print sound.voices

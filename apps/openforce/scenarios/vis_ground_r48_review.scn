@@ -1,0 +1,41 @@
+# vis_ground_r48_review: the owner's live review of the ground textures' alignment (MAP-01-T2,
+# round 48) - borderless at the monitor's size, 25 s per spot. Compare with
+# Screenshots/start_original.png (the start) and Screenshots/orig_ground.png (the path).
+#   1. the Greyfell start at the standard start camera,
+#   2. the cobble path below the start monument, zoomed in,
+#   3. closer still,
+#   4. the cliff east of the start.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup peace
+setup reveal all
+weather clear
+clock 30
+
+pan_to cell 69 267
+wait 25s
+capture review_start
+
+pan_to cell 69 263
+wheel 3
+wait 25s
+capture review_path
+
+pan_to cell 69 262
+wheel 2
+wait 25s
+capture review_path_closer
+
+pan_to cell 92 273
+wheel -5
+wait 25s
+capture review_cliff

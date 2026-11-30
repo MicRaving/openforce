@@ -1,0 +1,74 @@
+# freegame_setup: the free-game setup screen (UI-01-66, PP-5a). The menu's Free game mode button
+# opens the screen (the engine's multiplayer lobby panel in single mode): the map list of the 85
+# shipped lanfreegame maps with the map's 128x128 overview as the preview, the game options, then
+# the stage with the player seats (the human, a computer player = an sf-ai seat of AI-02, or
+# closed) and Start. Start loads the chosen map with the computer player running its economy.
+# No --map is given, so the button opens the hero step and the screen instead of starting a map.
+set covers ui,rts
+set window 1280 720
+set scripts off
+set timeout 900
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+# r60: the free game starts on the pre-load screen (free-game mode): New Character opens the creator.
+wait_until phase == PreGame within 30s
+click button NewCharacter
+# The hero comes first (UI-01-66): the creation screen in the free game's mode ("FREE GAME MODE"
+# title, no Skip Prologue box); Accept goes on to the lobby.
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+capture hero_step
+click button Accept
+wait_until phase == FreeGame within 60s
+capture setup_list
+
+# Pick the third row (Coop_02_light) in the map list: the preview and the seats follow.
+click canvas 450 275
+wait 1s
+capture setup_map
+
+# Accept goes on to the stage; a coop map's other seats are CLOSED by default (owner decision
+# 2026-11-20, UI-01-130).
+click canvas 925 699
+wait 1s
+capture stage_default
+# The player opens the second seat as a computer player with its own drop-down (Computer, Closed).
+click canvas 860 225
+wait 1s
+click canvas 860 254
+wait 1s
+expect lobby.slots.1 == Computer
+# The third seat joins as a second computer player (its own drop-down: Computer, Closed), then
+# closes again.
+click canvas 860 256
+wait 1s
+click canvas 860 285
+wait 1s
+capture stage_two_ai
+click canvas 860 256
+wait 1s
+click canvas 860 314
+wait 1s
+
+# Start: the map loads with the one computer player.
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == Coop_02_light
+expect hero.exists == true
+# The computer seat is played by sf-ai (AI-02, H14) at the lobby's level; the computer probe
+# lists it.
+expect computer.0.owner == 2
+expect computer.0.difficulty == medium
+wait 2s
+capture ingame
+
+# The computer player claims its monument and starts its economy.
+speed 12
+wait_until computer.0.monuments >= 1 within 300s
+speed 6
+expect computer.0.monuments >= 1
+capture ai_claimed

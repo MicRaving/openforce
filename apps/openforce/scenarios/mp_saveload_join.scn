@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_saveload_join: the join side of mp_saveload (the host run spawns it hidden). Joins the host's
+# LAN game, readies, plays to tick 160; then the host's F9 sends it the saved game: its window
+# leaves the game for the loading screen, loads the same bytes as the host, controls owner 2
+# again and plays on to tick 320, asserting no desync with its digest printed.
+set covers ui
+set retired a child scenario: the run of mp_saveload starts it and it cannot play alone
+set window 1280 720
+set mp_controls on
+set mp_port 25427
+set timeout 900s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.me >= 2 within 60s
+click button Box(Team(1))
+click button Pick(Team(1),1)
+wait 2s
+click button Ready
+wait_until mp.waiting == "" within 60s
+wait_until mp.session.on == true within 300s
+expect mp.session.me == 2
+expect mp.session.epoch == 0
+wait_until mp.session.tick >= 64 within 90s
+rclick cell 176 440
+wait_until mp.session.tick >= 160 within 600000s
+wait_until phase == Loading within 6000s
+wait_until phase == InGame within 240s
+wait_until mp.session.on == true within 60s
+expect mp.session.epoch == 1
+expect mp.session.me == 2
+expect mp.session.hero_owner == 2
+print mp.session.tick
+print mp.session.figures
+wait 3s
+rclick cell 176 440
+wait_until mp.session.tick >= 320 within 600000s
+print mp.session.tick
+print mp.session.hashed
+print mp.session.digest.320
+print mp.session.figures
+print mp.session.waited
+print mp.session.stale
+print mp.session.stats
+expect mp.session.desync == 0
+expect errors.total == 0
+capture mp_saveload_join
+# Linger so the host gets this peer's last hashes and acks.
+wait 3s

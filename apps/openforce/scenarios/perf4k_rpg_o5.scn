@@ -1,0 +1,38 @@
+# perf4k_rpg_o5 (OWNER-5): the frame-time breakdown at 4K in the RPG close-up and in a fight with
+# spell effects. Run with OPENFORCE_PROFILE=1: the stderr's `longrun` lines (every 2 s) carry the
+# per-phase laps; the first 10 s after `wheel 6` are the close-up, the casts after that the fight.
+set covers perf
+set window 3840 2160
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 2s
+wheel 6
+wait 12s
+
+let m = nearest lootable
+setup hero_beside figure $m at 6
+setup vip
+key space
+wait 2s
+click hud Command(0)
+click figure $m
+wait 4s
+click hud Command(0)
+click figure $m
+wait 4s
+click hud Command(0)
+click figure $m
+wait 4s
+click hud Command(0)
+click figure $m
+wait 8s
+capture end

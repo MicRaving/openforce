@@ -1,0 +1,24 @@
+# ambience_r51_review: listen to the world-ambience one-shots (SOUND-01-9, lane audio-r51).
+# Borderless full screen, wall clock, sound on. Liannon (`desert`, 28 `AttachSound` rows, 26
+# one-shot sources) holds two states of 90 s each:
+#   1. 10:00 day  - the desert day rows (birds, snakes, crickets);
+#   2. 22:00 night - the codec-7 night rows as well (coyotes, night birds, night crickets).
+# Between them the 5..50 s random interval of every source is heard several times. The onsets are
+# also in the log (`sound.ambience_onsets`, `[world tick, cue]`).
+set covers audio
+set windowmode borderless
+set autostart on
+set map map/campaign/001_liannon.map
+set hour 10
+set speed 1
+set timeout 600
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+# State 1: day.
+wait 90s
+print sound.ambience_onsets.len
+# State 2: the pinned night.
+set hour 22
+wait 90s
+print sound.ambience_onsets.len

@@ -1,0 +1,95 @@
+# workers19_build: a worker's own build button and a building crew at work (owner 2026-11-24).
+# (1) a worker building holds its tool and the strokes make the build sound;
+# (2) a selected worker's own plan buttons (the command row) are not the global build menu:
+#     choosing a plan there leaves the menu closed and the global button's queue untouched.
+set covers rts,ui
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 1500
+set hud_verify on
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+wait_until rts.workers >= 3 within 600s
+wait 4s
+setup stock wood 500
+setup stock stone 500
+
+# (3) The race button counts the engine's idle workers (0x00966B7E, UI-01-183): three plain
+# workers standing idle read 3 (the selected label 0 - nothing selected).
+wait 2s
+print ui.worker_slots
+expect ui.worker_slots.0.available == 3
+expect ui.worker_slots.0.selected == 0
+
+# (2) A selected worker: its own plan row. The global menu stays closed.
+let w1 = nearest worker
+click figure $w1
+expect figure.$w1.selected == true
+expect rts.build_menu.open == false
+wait 10f
+click rts Place(4)
+wait 10f
+expect rts.placing == 4
+expect rts.build_menu.open == false
+print rts.build_menu
+capture worker_plan_chosen
+# The global menu is its own button: it opens the menu, and choosing the worker's plan row
+# did not queue anything.
+expect rts.build_queue == []
+print hud.mismatches
+expect hud.mismatches == 0
+click site 4
+wait 1s
+expect rts.placed.4 >= 1
+expect rts.build_menu.open == false
+
+# (1) The crew at work: the tool in the hand, the build cue played.
+wait_until figure.$w1.job == 18 within 120s
+print figure.$w1.hand
+expect figure.$w1.hand != 0
+# The builder is in job 18, so it is no idle worker. The other two stay idle: a site placed from
+# the worker's row is built by the selection the command sent, nobody else (RTS-01-103,
+# buildq20; until then this read 0, because the construction top-up pulled them onto the site).
+# The selected label counts the one selected worker.
+print ui.worker_slots
+expect ui.worker_slots.0.available == 2
+expect ui.worker_slots.0.selected == 1
+print sound.played
+capture builder_at_work
+wait 3s
+print sound.played
+expect sound.played contains work_build
+
+# Close-up of the builder, three frames within a stroke or two (speed 1): the tool is in the
+# hand the owner looks at.
+speed 1
+pan_to figure $w1
+wheel 6
+wait 2s
+capture builder_closeup_a
+wait 300ms
+capture builder_closeup_b
+wait 300ms
+capture builder_closeup_c
+print figure.$w1.clip
+wheel -6
+speed 20
+wait_until rts.complete.4 >= 1 within 400s
+speed 6

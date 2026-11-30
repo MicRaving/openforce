@@ -1,0 +1,32 @@
+# ui2_r59_portrait: the bottom-left portrait over a conversation: five frames 0.5 s apart (owner r59:
+# a still head hovering over the moving figure).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 4
+wait 1s
+setup select_hero
+setup reveal all
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+speed 1
+wait 1s
+capture p1
+wait 0.5s
+capture p2
+wait 0.5s
+capture p3
+wait 0.5s
+capture p4
+wait 0.5s
+capture p5
+key escape

@@ -1,0 +1,113 @@
+# monument_paths_r23 (monumentdata23): the four paths the owner's 2026-11-27 sighting
+# (`Screenshots/infinite_monuments.png`, "overlapping monuments in water") can come from, driven
+# on the two maps whose monuments it can be. The shipped data is clean (sf-game's corpus test
+# `monument_data`: 158 maps, 768 monuments + 556 bindstones, no duplicate cell, none on water),
+# so the question is the scene: does any path draw a monument twice?
+#
+# `drawn.X.Y` lists the scene's object nodes whose label names that cell, with the kind each
+# draws (`crates/sf-render/src/objects.rs::parse_object_label`); the monument's own node is the
+# only node with the `object <kind> at x,y` label, so a second draw reads as `[771,771]`.
+#
+# 1. load:      Greyfell's human monument 0x303 at (194,293) is drawn once.
+# 2. claim:     the right click claims it; the claim adds banners (labels `monument ... banner`)
+#               and no second monument.
+# 3. save/load: F7 then F9; still one.
+# 4. portal:    Greyfell's portal 1117 to Liannon (campaign_portal); Liannon's hero monument
+#               0x309 at (131,124) and its bindstone 0x301 at (131,116), one each.
+# 5. summon:    a hero summoned at the hero monument (hero_summon's path) and a load afterwards:
+#               still one monument.
+set covers rts,campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 300s
+expect map.stem == "000_Greyfell"
+# The opening cutscene owns the camera until it ends.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+# 1. The map's own table and the scene's own nodes: one human monument at (194,293).
+expect rts.monument_list.len >= 1
+expect drawn.194.293.visible == [771]
+print drawn.194.293
+
+# 2. The claim, the player's way: stand beside it and right click it.
+setup select_hero
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 120s
+click monument
+expect drawn.194.293.visible == [771]
+capture claimed_monument
+
+# 3. A quicksave and the load of it: the object table comes back from the save's 0x12 chunk.
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+expect map.stem == "000_Greyfell"
+expect rts.claimed >= 1
+expect drawn.194.293.visible == [771]
+
+# 4. The portal to Liannon: a right click on the portal's cell, the loading screen, the arrival.
+setup hero_at 470 339
+key space
+wait 1s
+pan_to cell 470 340
+rclick cell 470 340
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.stem == "001_liannon"
+expect drawn.131.124.visible == [777]
+expect drawn.131.116.visible == [769]
+print drawn.131.124
+
+# 5. The hero monument's summon: the monument claims by a right click and the rune board summons.
+setup select_hero
+setup peace
+setup hero_at 131 131
+setup rune 776
+key space
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+click hud Inventory
+wait 10f
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 120s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+wait_until heroes.alive >= 1 within 120s
+wait 5s
+# The summon drew the monument's Summoning effects and the hero; the monument is one node.
+expect drawn.131.124.visible == [777]
+expect rts.monument_banners >= 2
+capture hero_monument_after_summon
+
+# A load with the summoned hero alive: the same scene, the same single monument.
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+expect map.stem == "001_liannon"
+expect drawn.131.124.visible == [777]
+expect drawn.131.116.visible == [769]
+capture hero_monument_after_load

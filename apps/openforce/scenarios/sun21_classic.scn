@@ -1,0 +1,33 @@
+# sun21_classic: the owner's washed-out shadows (washedout_shadows.png, dev menu "Sun intensity" 4) at fixed
+# hours, top-down over the Greyfell meadow. Review scenario with the owner's settings (Lighting High,
+# Shadows High); look at the captures and the printed light scales.
+set covers render
+set retired review probe for the sun21 lane (play it with --only; not part of the gate suite)
+set window 1280 720
+set config apps/openforce/scenarios/fixtures/sun21_classic.cfg.txt
+set autostart on
+set daylight off
+set hour 9
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 900s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+setup hero_at 190 297
+key space
+wait 2s
+expect settings_game.modern_light == false
+view 249,40,420.4,249,12,420
+wait 3s
+capture c_h09
+hour 12
+wait 3s
+capture c_h12
+hour 15
+wait 3s
+capture c_h15

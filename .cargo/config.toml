@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[alias]
+xtask = "run -p xtask --"
+
+# CMake 4 refuses the old cmake_minimum_required in libopus (audiopus_sys, audio-r48).
+#
+# audiopus_sys builds libopus with CMake, which finds no Visual Studio here, so a fresh target dir
+# failed. LIBOPUS_LIB_DIR points it at the prebuilt libopus (`lib/opus.lib`) in `target/opus-lib`
+# of the checkout (`relative = true` resolves against the directory above `.cargo/`) and skips
+# CMake. A lane worktree has no `target/opus-lib` of its own: lanes set LIBOPUS_LIB_DIR to the main
+# checkout's folder; a variable already set in the environment wins over this table.
+[env]
+CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+LIBOPUS_LIB_DIR = { value = "target/opus-lib", relative = true }
+LIBOPUS_STATIC = "1"
+
+# rust-lld instead of MSVC's link.exe (buildperf15). The workspace links about 490 test binaries;
+# `link.exe` spends minutes on them and serialises against the other lanes' links, while rust-lld
+# (shipped inside the toolchain, `lib/rustlib/x86_64-pc-windows-msvc/bin`, which rustc resolves a
+# bare `rust-lld` against) links the same binaries several times faster. The objects, the prebuilt
+# MSVC `opus.lib` and the MSVC import libraries are the same COFF/PDB inputs, so the produced exe
+# is identical in what it runs; `-C linker` is not part of the build fingerprint, so switching the
+# linker relinks and never rebuilds. `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=link.exe` puts
+# MSVC's linker back for one command (a `RUSTFLAGS` change instead would recompute every crate).
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"

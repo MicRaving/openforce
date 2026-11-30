@@ -1,0 +1,28 @@
+# chest_r47_open: the same chest as `chest_r47`, emptied by the scenario fixture `empty_chest`
+# (the loot window's own transfer: the scroll replacement into the hero's inventory, the loot
+# store emptied). The lid's `_open` clip (2 s, one-shot) plays from that tick; the review camera
+# takes the opening and the open state (SCRIPT-02-13).
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+wait 2s
+setup reveal all
+setup hero_at 130 260
+view 185,35.5,359.5,185,32.8,364
+wait 3s
+expect chests.0.open == false
+capture 01_closed_review
+setup empty_chest 132 260
+wait 0.4s
+capture 02_lid_opening
+wait 1s
+capture 03_lid_mid
+wait 2s
+capture 04_lid_open
+expect chests.0.open == true
+print chests

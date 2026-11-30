@@ -1,0 +1,40 @@
+# decals23: the decals' weight on the ground (RENDER-01-29 4h) - the owner's review.
+# A building's ground decal is its only darkening now: the footprint contact patch that used to
+# darken the same cells by 45 % under the decal is gone (the engine registers no point shadow for
+# a building, object_building_init.lua), and the same holds for any placement that carries its own
+# decal (the hero monument, the elf trees, the rocks). Each state is held 22 s so the ground under
+# the decal and the grass beside it can be judged live; borderless at the monitor's size.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1800
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+weather clear
+clock 30
+setup reveal all
+setup hero_at 200 300
+wait 30t
+
+# 1. Greyfell's orc town from above (buildings 107..113): every decal's skirt against the grass.
+view 269.5,60,236,269.5,23,230.3
+wait 5s
+capture 1_town_above
+wait 22s
+
+# 2. The forge from the wall (the owner's draw_priority.png angle): the decal at the base.
+view 285,24.5,233.1,273,25.8,233.1
+wait 5s
+capture 2_forge_low
+wait 22s
+
+# 3. The hero monument (cell 168,201): an object's own decal, its contact patch also gone.
+view 243,32,289,235.9,26,282.1
+wait 5s
+capture 3_monument
+wait 22s

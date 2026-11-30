@@ -1,0 +1,77 @@
+# icons_r70_status (icons-r70, UI-01-81b; idea from the mod BetterIcons by Somka): the Game row
+# "Extended status icons" (UserInterface/ExtendedStatusIcons, ours, default off). Off, the portrait
+# shows the original's four buffs and four debuffs (UI-01-81). On, it shows up to 18 a side - five
+# or more in columns of six small icons - each with a bar of its time left read from the sim's
+# spell slot, and the seconds below ten. The hero carries seven lasting buffs and a curse.
+# Captures: status_off (the original's layout) and status_on, status_on_later (the bars shorter).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+key space
+wait 1s
+setup vip
+setup select_hero
+wait 500ms
+
+# Seven friend-cast lasting spells of lines with the portrait flag (CastType1 2): Flexibility (52),
+# Aura of Fast Walking (50), Aura of Strength (54), Enlightenment (68), Fire Shield (5), Ice
+# Shield (10), Thorn Shield (49).
+setup spell 52 hero
+setup spell 50 hero
+setup spell 54 hero
+setup spell 68 hero
+setup spell 5 hero
+setup spell 10 hero
+setup spell 49 hero
+# An enemy-cast curse (Aura of Slow Walking, 23): its resist roll can refuse it, so it is recast.
+repeat 4 setup spell 23 hero
+wait 1s
+print ui.buffs
+print ui.debuffs
+expect settings_game.extended_status_icons == false
+expect ui.status_extended == false
+expect ui.buffs >= 6
+# The original's layout: at most four of a side.
+expect ui.status_icons <= 8
+expect ui.status_bars == 0
+capture status_off
+
+# Switch the row on: Game page (mode 2), row 11, entry 1 = On.
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 11
+wait 3f
+click options entry 1
+wait 3f
+expect options.value.UserInterface.ExtendedStatusIcons == 1
+click options accept
+wait 5f
+expect options.open == false
+wait 1s
+print ui.status_icons
+print ui.status_bars
+print ui.status_clocks
+expect settings_game.extended_status_icons == true
+expect ui.status_extended == true
+# Every buff shows now (more than the original's four), and the timed ones carry a bar.
+expect ui.status_icons >= 7
+expect ui.status_bars >= 6
+capture status_on
+
+wait 8s
+print ui.status_clocks
+expect ui.status_bars >= 6
+capture status_on_later

@@ -1,0 +1,56 @@
+# shinethrough_r47 (worldfx-r47): the shine-through tint follows the side. Each side has a pair
+# of figures in the camera's line - the front one hides the back one's lower body, and the
+# hidden band takes the side's tint: the player's own green, a neutral's yellow, a goblin's red
+# (the owner's round-47 finding was that only the player's units shone through).
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 190 290
+# The player's own pair.
+setup spawn 475 190 297 1
+setup spawn 475 190 295 1
+# The neutral pair (owner 0, the same human kind - not hostile to the hero).
+setup spawn 475 190 283 0
+setup spawn 475 190 281 0
+# The enemy pair (goblins).
+setup spawn 161 190 293 2
+setup spawn 161 190 291 2
+key space
+wait 2s
+# Close and low: the front figure covers the back one's lower body. The zoom steps back
+# between the pairs (the wheel's notches are signed).
+pan_to cell 190 297
+wheel 2
+wheel 2
+wheel 2
+wait 1s
+capture shine_own_pair
+wheel -2
+wheel -2
+wheel -2
+wait 500ms
+pan_to cell 190 283
+wheel 2
+wheel 2
+wheel 2
+wait 1s
+capture shine_neutral_pair
+wheel -2
+wheel -2
+wheel -2
+wait 500ms
+pan_to cell 190 293
+wheel 2
+wheel 2
+wait 1s
+capture shine_enemy_pair

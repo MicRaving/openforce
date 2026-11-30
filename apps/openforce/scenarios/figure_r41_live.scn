@@ -1,0 +1,92 @@
+# figure_r41_live: the live review of the figure lane's cloth physics (realtime, borderless, the
+# wall clock; preview-figure-r41.bat). The avatar wears a robe (item 578, simple linen) and stands
+# on the open road north of the start valley in a steady breeze; the close-up camera looks at its
+# back so the trailing skirt hem shows. Each state is held 20 s or more, first with the cloth
+# off (today's look: the robe skinned rigidly to the legs), then on (the hem swings, trails the
+# run, stays out of the legs):
+#   1. standing in the breeze;
+#   2. running straight (W held);
+#   3. running through turns (the view is swung left and right while W is held);
+#   4. standing again in a gale (the hem flutters).
+# No captures (the golden runs keep their fixed window size; figure_r41_cloth.scn has the stills).
+set covers render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 6
+set timeout 1800s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup vip
+setup peace
+weather clear
+setup hero_at 301 201
+setup wear 2 578
+key space
+wait 2s
+
+# The close-up: the standard zoom steps, then the refused closest one hands over (CAM-01-14);
+# face north down the long open road.
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 500ms
+drag right frac 0.10 0.5 to frac 0.59 0.5
+wait 500ms
+move frac 0.85 0.15
+wait 500ms
+
+# ---- A. cloth OFF ----
+cloth off
+wind 45 5 0.4
+# 1. standing in the breeze
+wait 20s
+# 2. running straight
+keydown w
+wait 22s
+# 3. running through turns
+drag right frac 0.55 0.5 to frac 0.40 0.5
+wait 6s
+drag right frac 0.40 0.5 to frac 0.65 0.5
+wait 6s
+drag right frac 0.65 0.5 to frac 0.50 0.5
+wait 6s
+keyup w
+wait 2s
+# 4. standing in a gale
+wind 45 12 0.8
+wait 20s
+
+# ---- B. cloth ON: the same states ----
+setup hero_at 301 201
+wait 2s
+drag right frac 0.10 0.5 to frac 0.59 0.5
+wait 500ms
+cloth on
+wind 45 5 0.4
+# 1. standing in the breeze
+wait 20s
+# 2. running straight
+keydown w
+wait 22s
+# 3. running through turns
+drag right frac 0.55 0.5 to frac 0.40 0.5
+wait 6s
+drag right frac 0.40 0.5 to frac 0.65 0.5
+wait 6s
+drag right frac 0.65 0.5 to frac 0.50 0.5
+wait 6s
+keyup w
+wait 2s
+# 4. standing in a gale
+wind 45 12 0.8
+wait 20s
+wind off

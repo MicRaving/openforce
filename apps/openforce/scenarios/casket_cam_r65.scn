@@ -1,0 +1,73 @@
+set covers rts,ui
+# casket_cam_r65 (lane logic-r65, owner row "rts_build_by_hand and rts_claim_walk fail after their
+# casket loot"): the same clicks as rts_claim_walk up to the traitor's casket, with the camera's
+# state printed at each stage. The row's symptom: after the right-click loot the camera is in the
+# close-up view, where the next `pan_to cell 194 293` finds no screen position. The prints say
+# which step changes the view: `camera.third_person`, the step, the cell and the hero's cell.
+#
+# This scenario only observes (no fixture beyond the wolves' vanish), so it can run beside the two
+# real ones; its own proof is the printed camera state after the loot.
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+print camera
+key space
+pan_to cell 194 293
+print camera
+rclick cell 194 293
+
+# Dark Rohen's cutscene stops the walk.
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+print camera
+
+# The traitor's corpse lies beside the hero: loot the casket.
+key space
+wait 1s
+# The traitor is wounded and retreats; the avatar stands its ground (COMBAT-01-33, mode 0), so the player attacks him by hand. His death starts the Randolf I cutscene (n3112), waited out before the corpse is clicked.
+setup select_hero
+rclick figure 14
+wait_until figure.14.dead == true within 120s
+# The Randolf I cutscene also asks for the avatar within 10 of (134, 246) (n3112's
+# FigureInRange{X = 134, Y = 246, Range = 10}). Rohen's cutscene can stop the walk one cell
+# outside that circle - (126, 238): 8*8 + 8*8 = 128 > 100 - so the player takes a few steps on.
+print hero.cell
+setup select_hero
+rclick cell 130 242
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+key space
+wait 1s
+expect figure.14.has_loot == true
+setup clear figure 14
+setup select_hero
+# After the fight the hero stands beyond the corpse's loot reach (LOOT-01-17, 8 steps): the right click below walks it there and the loot opens on arrival (LOOT-01-20, O5-28).
+print camera
+key space
+wait 10f
+print camera
+# The right-click loot click: the hero walks to the casket.
+rclick figure 14
+wait 1s
+print camera
+wait_until ui.loot == true within 30s
+print camera
+capture casket
+click loot all
+wait 1s
+print camera
+click loot close
+wait 1s
+print camera
+capture after_loot
+# The next pan_to of the real scenarios: cell 194 293 must still have a screen position.
+pan_to cell 194 293
+print camera

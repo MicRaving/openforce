@@ -1,0 +1,178 @@
+# econ12_farm_stores: the owner's 2026-11-25 economy rows (docs/UNIMPLEMENTED.md "New").
+# (a)/(b) the food stores: a staffed store works its own loads while an unstaffed one keeps its
+# queue untouched and never shows work (the queue, the artisan and the work animation are per
+# building: RTS-01-25, 0x006E9EA0 / 0x006E9F90, 0x006C85A0 / 0x006C6170, 0x0089D5D0);
+# (c) a farm's fields ripen and are harvested with no fixture - the 74 growth steps
+# (0x006BE810, one size every 60 steps) are waited out at speed 20, no `setup ripe_fields`;
+# (d) the keeper walks along the building's work bones with the walk animation (0x007DAB80 draws
+# jobs 0x44 / 0x45 with draw job 2, 0x007DC850 walks the bones) and is pushed onto the working
+# bone only within one walk step (captures store_keeper_in_a / _b / _c).
+# The buildings are placed complete (a fixture: their construction is rts_construction's part),
+# and so is the headquarters the farm needs.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+
+# The headquarters (2), the grain farm (12) and two food stores (8). The stores are placed in
+# index order the way the store search (0x006D97D0) meets them: the **unstaffed** B nearest the
+# farm first, the **staffed** A farther and nearer the hero second, because the search only keeps
+# a second store when it is met farther than the nearest so far - then A is taken as soon as half
+# its loads are fewer than B\'s (the farmer\'s first load lands in B).
+setup building 2 217 287 complete
+setup building 12 206 280 complete
+setup building 8 214 282 complete
+setup building 8 196 296 complete
+wait 2s
+expect rts.complete.12 >= 1
+expect rts.complete.8 >= 2
+expect rts.economy.idle >= 3
+# Greyfell's roaming monsters attack buildings (play2-final O2-10; 'setup peace' covers
+# figures only) and razed the farm before the keeper was in. The clears around the farm are a
+# fixture, as rts_farming's during its build.
+setup clear cell 195 282
+setup clear cell 219 276
+setup clear cell 195 282
+setup clear cell 219 276
+
+# The farmer: the only worker is sent to the farm (job 13), starts the farm's chain (82, farmer
+# wait) and sows (85). The camera moves to the farm before the right click: a click needs the
+# target on screen.
+let f = nearest free_worker
+pan_to figure $f
+click figure $f
+expect figure.$f.selected == true
+pan_to building 12
+rclick building 12
+wait_until figure.$f.job == 13 within 60s
+speed 10
+wait_until figure.$f.job == 82 within 120s
+wait_until figure.$f.job == 85 within 240s
+
+# The keeper of store A: one more worker out of the monument, now the only free worker, so the
+# click cannot pick the farmer instead. Its arrival is the door dwell (68), walked along the work
+# bones; the captures frame the walk and the push onto the working bone. The camera sits on the
+# store before the order, so the captures need no panning mid-dwell.
+pan_to cell 194 293
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 2 within 120s
+setup hero_at 190 302
+# The new worker stands on the monument and runs to its exit cell (job 38); give it time to
+# stand clear of the monument before the click, which would pick the monument's body otherwise.
+wait 6s
+let k = nearest free_worker
+pan_to figure $k
+click figure $k
+expect figure.$k.selected == true
+speed 1
+pan_to building 8
+rclick building 8
+wait_until figure.$k.job == 68 within 90s
+capture store_keeper_in_a
+wait 1s
+capture store_keeper_in_b
+wait_until figure.$k.job != 68 within 20s
+capture store_keeper_in_c
+# Three workplaces: the farm (its farmer), the staffed store A and the unstaffed B.
+expect rts.economy.idle == 1
+
+# (c) The fields ripen 74 growth steps after the sowing (0x006BE810: one size every 60 steps,
+# ripe from 75, 0x006E9070) - about 7.4 minutes of game time, waited at speed 20; no fixture.
+speed 20
+# Greyfell's roaming monsters attack buildings (play2-final O2-10; 'setup peace' covers
+# figures only) and razed the farm in most runs while its fields grew. The clears around the
+# farm and both stores are a fixture, as rts_farming's during its build; the wait is cut into
+# 300-step
+# stretches (`tick` is the world's step) so a clear falls inside every stretch - a fixed-step
+# `wait` would not (it advances one step a frame).
+# The sowing is at about tick 1900; the seed ripens 4440 steps later (0x006BE810).
+wait_until tick >= 2200 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 2500 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 2800 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 3100 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 3400 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 3700 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 4000 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 4300 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 4600 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 4900 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 5200 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 5500 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 5800 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 6100 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until tick >= 6400 within 120s
+setup clear cell 195 282
+setup clear cell 219 276
+wait_until figure.$f.job == 90 within 240s
+speed 2
+pan_to figure $f
+wait 1s
+capture farm_harvest
+# The grain is carried to a store (22) and the owner gets ten food (64). The first load lands in
+# B, which nobody works: it stays there, and the store rule sends a later drop to A.
+wait_until rts.stock.food >= 10 within 240s
+speed 1
+expect rts.economy.idle_loads >= 1
+speed 20
+wait_until rts.stock.food >= 20 within 400s
+print rts.econ
+wait_until rts.economy.working >= 1 within 120s
+speed 1
+pan_to building 12
+wait 1s
+capture stores_one_staffed
+wait 3s
+capture stores_one_staffed_b
+expect rts.economy.staffed >= 1
+expect rts.economy.idle_loads >= 1
+expect rts.stock.food >= 20
+print rts.econ
+print rts.economy

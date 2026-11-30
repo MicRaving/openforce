@@ -1,0 +1,13 @@
+# world2_r39_plants: Greyfell's monument in the running game (I6): which ground plants are drawn.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+wait 3s
+setup select_hero
+wait 2s
+capture 01_monument

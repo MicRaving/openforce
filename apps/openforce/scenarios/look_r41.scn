@@ -1,0 +1,85 @@
+# look_r41: round 41's world-look findings, pinned stills (fixed window, fixed clock).
+# 1. a bindstone at night: one steady purple glow (RENDER-02-LIGHTING 10.3); the camera is the
+#    default RTS view as in world3_r40_night (a `pan_to` keeps the eye's distance, so an absolute
+#    sea view before it would leave the stone tiny).
+# 2. the grove at the shipped breeze, a pair 1.7 s of the plant clock apart: the gentle sway
+#    (RENDER-04-WIND section 11). The dev menu's fog switch is off, so the trees stand revealed.
+# 3. the same grove with the wind at zero: the pair is identical - the plants do not move.
+# 4. the open sea from low over the water: the distant surface carries no checkerboard (caro).
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup reveal all
+setup peace
+wait 6s
+weather clear
+print bindstone
+
+# The developer menu's fog switch off: the plants stand revealed.
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+
+# 1. A bindstone at night: the steady light, a pair.
+hour 22
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 187 293
+wheel 3
+wait 6s
+clock 40
+wait 2f
+capture r41_bindstone
+clock 41.7
+wait 2f
+capture r41_bindstone_b
+
+# 2. The shipped breeze over the grove, in daylight: a pair.
+hour 12
+wind 90 6 0.35
+wait 14s
+view 303.8,26.5,382.0,306.6,32.0,359.8
+clock 30
+wait 2f
+capture r41_grove_a
+clock 31.7
+wait 2f
+capture r41_grove_b
+
+# 3. The wind at zero: the same pair, identical.
+wind 0 0 0
+wait 14s
+view 303.8,26.5,382.0,306.6,32.0,359.8
+clock 30
+wait 2f
+capture r41_still_a
+clock 31.7
+wait 2f
+capture r41_still_b
+
+# 4. The open sea from low over the water.
+wind 90 6 0.35
+view 820,12,500,650,0,500
+clock 60
+wait 3s
+capture r41_sea
+# The same sea from high and far out (the surface to the horizon).
+view 800,120,700,700,0,600
+clock 60
+wait 3s
+capture r41_sea_high

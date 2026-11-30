@@ -1,0 +1,38 @@
+# assets_r45_ground: the round-44 alpha findings in the real window at 1920x1080, HD textures on and off.
+#  1. stray pixels on tree branches (curated BC7 decoded alpha 0 as 1..4; ASSETS-02 r44),
+#  2. the spider hideout's cobwebs drawn translucent (the HD upscale had made them solid),
+#  3. the ambient-light default 1.30 (an ordinary Greyfell view, fog of war on).
+# The cobweb site is the hideout at Greyfell cell (105,142) (`find_mesh_cells spider_hideout`); renderer
+# space is cell * 1.4. The branch view is the fir at cell (109,147), seen from below against the sky.
+set covers render
+set hdtextures off
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup peace
+weather clear
+wait 6s
+
+# 3 - the ordinary view (fog of war on, the default ambient light), HD per file.
+
+# The dev menu's fog switch off so the far trees and the hideout are drawn.
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+
+# Ground detail: the default view over the paved ground (the HD ground tiles, ASSETS-02 r45).
+capture ground
+

@@ -1,0 +1,27 @@
+# races12_six: the owner's six-race save (MicRaving~027_sharrowdale): the monuments of all six
+# races, their worker/army pools, the resource bar with both banks, and the dwarf monument's
+# portrait (races12). Fixture: cargo xtask scenarios builds target/races12-save from the owner's
+# save (recipe owner_sixrace).
+set covers rts,ui
+set window 1280 720
+set speed 1
+set timeout 400
+set save_fixture target/races12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+print rts.monument_list
+print rts.banks
+expect rts.banks == 3
+setup select_monument 1184
+wait 2s
+capture dwarf_monument
+setup select_monument 1183
+wait 2s
+capture elf_monument
+setup select_monument 1182
+wait 2s
+capture human_monument

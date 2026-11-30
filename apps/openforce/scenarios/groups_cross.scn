@@ -1,0 +1,52 @@
+# groups_cross: two groups of the player's soldiers walk through each other's paths and none of
+# them ever stands on a cell another one stands on (PATH-01-08, PATH-01-T5, FIG-JOB-07). The figure
+# blocking and the step-aside rule apply to every walk - here to an ordinary group of units, as
+# `workers_cross` shows them for workers and the hunters' walk now goes through the same check.
+# Fixture: six bowmen (unit 1402) in two columns on the lawn beside Greyfell's monument, the hero
+# out of the way; the orders send each figure to the cell mirrored through the columns' centre.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 1s
+setup hero_at 190 297
+setup vip
+# Two groups three cells apart, each in its own column.
+setup spawn 1402 186 302 1 3
+setup spawn 1402 192 302 1 3
+key space
+wait 1s
+setup select_own
+expect selection.len == 6
+expect rts.overlaps == 0
+capture groups_before
+
+# The crossing (fixture: the orders; everything after is the sim and the window).
+pan_to cell 189 302
+wheel -1
+wait 1s
+setup cross
+speed 1
+wait 500ms
+capture groups_crossing
+expect rts.overlaps == 0
+wait 500ms
+expect rts.overlaps == 0
+wait 500ms
+capture groups_crossing_b
+expect rts.overlaps == 0
+wait 500ms
+expect rts.overlaps == 0
+wait 500ms
+capture groups_crossing_c
+expect rts.overlaps == 0
+speed 4
+wait_until rts.walking == 0 within 90s
+expect rts.overlaps == 0
+capture groups_crossed

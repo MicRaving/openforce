@@ -1,0 +1,41 @@
+# cloth_r45_side: the avatar in the start robe seen from the side (the owner's unlegged.png view), HD on (review capture, not a golden).
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900s
+set hdtextures on
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+weather clear
+setup peace
+setup hero_at 190 291
+setup wear 2 578
+key space
+wait 1s
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+speed 1
+cloth off
+keydown d
+wait 2s
+keyup d
+wait 1s
+capture side_cloth_off
+cloth on
+wait 2s
+capture side_cloth_on

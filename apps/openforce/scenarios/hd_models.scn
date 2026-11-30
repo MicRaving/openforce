@@ -1,0 +1,27 @@
+# hd_models: the textured review pair of the HD models (ASSETS-03, hdmesh-r41). Run it twice, with
+# OPENFORCE_HD_MODELS=0 and =1 (and OPENFORCE_GAMEDATA at the folder `sfkit assets.hdmesh` wrote):
+# a headquarters beside the hero seen at the standard zoom, then close up. A house must stay
+# straight and flat-shaded; the figure must keep its build.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+setup hero_at 159 256
+setup building 2 159 251 complete
+key space
+wait 2s
+capture standard
+wheel 6
+wait 2s
+capture close
+wheel 3
+wait 2s
+capture closer

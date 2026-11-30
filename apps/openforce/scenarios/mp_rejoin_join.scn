@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_rejoin_join: the first joiner of mp_rejoin (the host run spawns it hidden). Joins, readies,
+# plays to tick 160 and ends - its process is gone, as a crashed player's is.
+set covers ui
+set retired a child scenario: the run of mp_rejoin starts it and it cannot play alone
+set window 1280 720
+set mp_controls on
+set mp_port 25423
+set timeout 900s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.me >= 2 within 60s
+click button Box(Team(1))
+click button Pick(Team(1),1)
+wait 2s
+click button Ready
+wait_until mp.waiting == "" within 60s
+wait_until mp.session.on == true within 300s
+expect mp.session.me == 2
+expect mp.session.hero_owner == 2
+wait_until mp.session.tick >= 64 within 90s
+rclick cell 176 440
+wait_until mp.session.tick >= 160 within 600000s
+print mp.session.digest.160
+expect mp.session.desync == 0

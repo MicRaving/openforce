@@ -1,0 +1,22 @@
+# portal_effect: the world portal at (470, 340) carries the shipped `Portal` effect
+# (object/object_nature_init.lua: RegisterObjectEffect(sql_objects, "worlditem_portal",
+# "Portal")): the swirl mesh, the two counter-rotating caustic rings and their waves. Before
+# M-A L4 vis-l5 the map's own objects carried no effect at all.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup hero_at 466 340
+key space
+wait 1s
+pan_to cell 470 340
+wait 2s
+capture portal
+print near

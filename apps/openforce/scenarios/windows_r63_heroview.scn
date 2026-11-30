@@ -1,0 +1,51 @@
+# windows_r63_heroview: the inventory's dressed hero stays drawn while the window repaints
+# nearly every tick (the round-63 vanish row: the 3-D hero and the avatar vanished during
+# regeneration and came back only via the stats page, clicking through the heroes and
+# waiting). r63 c12689ac draws the late pictures (the bust worker's dressed hero and the
+# character faces) over a fresh paint too, and the per-tick repaint is a blit of the kept
+# paint plus the overlay - this scenario pins both: the hero is on every capture while the
+# mana regenerates, and the frame time stays far under the r47 full-window paint (~280 ms).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 2s
+click hud Inventory
+wait 1s
+expect ui.inventory == true
+click charwin page charinfo
+wait 2s
+# The character info page's 3-D hero frame: the avatar's mana dropped to 10 keeps the
+# regeneration running, so the view hash (life and mana are in it) changes nearly every
+# tick and the window repaints instead of laying the kept paint back untouched.
+setup mana 10
+wait 3s
+capture charinfo_regen
+
+# Click through the character buttons and pages (the owner's repro: the stats page, the
+# heroes, waiting).
+click charwin char 0
+wait 1s
+click charwin page equipment
+wait 2s
+setup mana 5
+wait 3s
+capture equipment_regen
+# The per-tick repaint costs no frame time: the kept paint is blitted, the late pictures
+# are overlaid (r63 c12689ac). The r47 full-window paints cost ~280 ms; a kept-paint
+# follow-up is single-digit ms. The page switch's own first paints age out of the shell's
+# 90-frame ring first (900 ticks at speed 6), so the max below is the regeneration's
+# steady state.
+print frame.recent_max_ms
+# 540 ticks = the shell's 90-frame ring at speed 6, so the window-open frames age out.
+wait 60s
+print frame.recent_max_ms
+expect frame.recent_max_ms < 100

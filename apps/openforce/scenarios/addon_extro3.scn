@@ -1,0 +1,43 @@
+# addon_extro3: the Shadow of the Phoenix's campaign end in the window (PLAY-01-12). The
+# EndGame action from an addon-2 session plays the SLOT's extro - videos\extro3.bik
+# (GameType::ShadowOfThePhoenix) - and returns to the main menu. The SotP start is the real
+# addon-2 flow: the slot's intro (intro3), the first map P201_Blackwater_Coast
+# (Phoenix-Bearer side, PLAY-01 R1).
+set covers ui
+set window 1280 720
+set intro on
+set timeout 600
+set speed 4
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 10s
+click button ImportCharacter
+wait_until pregame.import == true within 10s
+wait 1s
+# The import panel (r49): the first listed avatar is chosen; its Accept (canvas 936,705) imports it.
+click px 1168 660
+
+# The slot's intro movie (intro3); any key skips it.
+wait_until phase == Video within 30s
+key space
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+
+expect map.stem == P201_Blackwater_Coast
+expect hero.exists == true
+wait 2s
+capture ingame_p201
+
+# The finale's EndGame action, from the Shadow-of-the-Phoenix session.
+speed 1
+setup end_game
+wait_until phase == Video within 20s
+wait 8w
+capture extro3
+key space
+wait_until phase == MainMenu within 60s
+expect phase == MainMenu
+capture menu_after_extro3
+
+

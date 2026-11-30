@@ -1,0 +1,74 @@
+# windows_r66_summoned_equip (owner 11-15): equip an item on the SUMMONED hero; its 3-D view must dress at once.
+# window shows - every way of switching: the character buttons (both directions), a selection
+# made in the world while the window is closed, and the character info page.
+set covers ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+# The rune onto the board (the hero_summon flow).
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+# The avatar claims the hero monument and summons the hero.
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+wait 1s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+# The inventory on the equipment page: the avatar is the subject while it is the selection
+# (the selection may be empty after the walk; the window falls back to the avatar).
+
+click hud Inventory
+wait 1s
+click charwin page equipment
+wait 2s
+print ui.inventory_subject
+print ui.inventory_picture
+click charwin char 1
+wait 2s
+let h = nearest runehero
+print ui.inventory_subject
+print ui.inventory_picture
+expect ui.inventory_picture == @selection.0
+wait_until ui.inventory_picture_shown == true within 10s
+capture hero_button
+setup give 625 1
+click charwin page equipment
+wait 1s
+# A given item takes the lowest free cell of its own page, as a looted or bought one does (the
+# engine's add 0x0064F1C0, UI-01-182): the first cell of the page, not slot 7 of the whole bag.
+click charwin bag 0
+wait 10f
+click charwin doll 0
+wait 10f
+wait_until ui.inventory_picture_shown == true within 10s
+wait 2s
+capture summoned_dressed
+print heroes.characters
+# The helm is worn: without this the run passed with every worn slot empty (round 26).
+expect heroes.characters.1.worn.0 == 625
+

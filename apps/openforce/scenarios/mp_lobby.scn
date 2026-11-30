@@ -1,0 +1,54 @@
+# mp_lobby (brief P6, MP-01-19): two windows, one hosts, one joins - through the screen's own
+# controls. The host switches the network row to LAN (the versus maps join the list; the
+# scenario's `mp_map` picks The_Pit, a four-seat 2v2 map of map\lan), types the password,
+# presses Create game, then on the stage makes seats 3 and 4 computer seats and sets the teams
+# 1, -, 2, 2 with the team drop-downs. The joiner (this run's hidden child, `mp_lobby_join`)
+# searches the LAN with Refresh, picks the found game, types the password, joins, picks team 1
+# for its own seat, says a chat line and presses Ready. Both runs assert the same seat table,
+# teams included (`mp.table`), and capture their own view.
+set covers ui
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_port 25417
+set mp_map The_Pit
+set timeout 420s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+expect mp.map_stem == "The_Pit"
+click button Box(Seat(2))
+click button Pick(Seat(2),1)
+click button Box(Seat(3))
+click button Pick(Seat(3),1)
+click button Box(Team(0))
+click button Pick(Team(0),1)
+click button Box(Team(2))
+click button Pick(Team(2),2)
+click button Box(Team(3))
+click button Pick(Team(3),2)
+expect mp.table == "0/1/6/1 0/2/5/0 1/0/1/2 1/0/2/2"
+print mp.port
+wait_until mp.joined >= 2 within 180s
+click button Focus(Chat)
+text hello from the host
+key enter
+wait_until mp.waiting == "" within 90s
+print mp.table
+print mp.players
+print mp.chat
+expect mp.table == "0/1/6/1 0/2/5/1 1/0/1/2 1/0/2/2"
+expect mp.team_limit == 2
+expect errors.total == 0
+wait 2s
+capture mp_lobby_host
+# The joiner's own run (its expectations, its capture) must pass too.
+wait_until mp.joiner_exit != -99 within 120s
+expect mp.joiner_exit == 0

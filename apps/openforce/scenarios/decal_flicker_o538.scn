@@ -1,0 +1,74 @@
+# decal_flicker_o538 (fx13-final, O5-38): building ground decals against their ground while the
+# view creeps a centimetre a frame, at the RTS camera's near and far zoom. A frame pair whose
+# decal pixels toggle between the decal and the ground is the owner's flicker; the captures are
+# diffed outside the harness.
+set covers render
+set window 1600 900
+set autostart on
+set speed 3
+set timeout 600s
+set hdmodels on
+set hdtextures on
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup peace
+setup reveal all
+setup building 2 180 293 complete
+setup building 2 184 294 complete
+wait 2s
+clock 30
+view 254.0,45.0,375.0,254.0,20.0,405.0
+wait 3f
+capture near_a
+view 254.01,45.0,375.01,254.0,20.0,405.0
+wait 1f
+capture near_b
+view 254.02,45.0,375.02,254.0,20.0,405.0
+wait 1f
+capture near_c
+view 254.03,45.0,375.03,254.0,20.0,405.0
+wait 1f
+capture near_d
+view 254.0,85.0,345.0,254.0,20.0,405.0
+wait 3f
+capture far_a
+view 254.01,85.0,345.01,254.0,20.0,405.0
+wait 1f
+capture far_b
+view 254.02,85.0,345.02,254.0,20.0,405.0
+wait 1f
+capture far_c
+view 254.03,85.0,345.03,254.0,20.0,405.0
+wait 1f
+capture far_d
+print render.decals
+# The steepest free site of Greyfell (cell 136 241, ground spread 1.9 units over 5x5 cells): two
+# houses, the RTS eye and a low eye, each creeping.
+setup building 2 136 241 complete
+setup building 2 142 247 complete
+wait 2s
+view 194.0,62.0,312.0,194.0,34.0,340.0
+wait 3f
+capture slope_a
+view 194.01,62.0,312.01,194.0,34.0,340.0
+wait 1f
+capture slope_b
+view 194.02,62.0,312.02,194.0,34.0,340.0
+wait 1f
+capture slope_c
+view 194.03,62.0,312.03,194.0,34.0,340.0
+wait 1f
+capture slope_d
+view 194.0,40.0,318.0,194.0,34.0,340.0
+wait 3f
+capture low_a
+view 194.01,40.0,318.01,194.0,34.0,340.0
+wait 1f
+capture low_b
+view 194.02,40.0,318.02,194.0,34.0,340.0
+wait 1f
+capture low_c

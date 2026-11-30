@@ -1,0 +1,63 @@
+# polish12_hud12_travel (owner row g): the plan board's order across a map transition. Plans given
+# in a chosen order (258, 266, 260) after the kit's seven; the board is read before the portal to
+# Liannon and after it. The two prints must be equal.
+set covers ui,rts,save
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+setup select_hero
+setup peace
+key space
+setup give 678 14
+setup give 258 1
+setup give 266 1
+setup give 260 1
+wait 1s
+print rts.plans
+print rts.plan_rows
+click hud Inventory
+wait 1s
+click charwin page plans
+wait 1s
+capture board_before
+click hud Inventory
+wait 1s
+
+# (f) the global build menu on Greyfell: claim the human monument, make a worker, open the menu.
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+click hud BuildMenu
+wait 10f
+print build_menu.tabs
+print build_menu.race
+capture build_menu_tabs
+click hud BuildMenu
+wait 10f
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+print rts.plans
+print rts.plan_rows
+click hud Inventory
+wait 1s
+click charwin page plans
+wait 1s
+capture board_after

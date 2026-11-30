@@ -1,0 +1,59 @@
+# vis_talk_r48: a speaking figure moves its upper body over planted feet (lane vis-talk-r48;
+# review run: borderless, real time, 20 s per state).
+# The captain's conversation on Greyfell: the captain speaks (his talk movie), then the avatar
+# speaks (the hero's talk3..8 movies, the countershot). Watch the feet: they stay where they are
+# and the torso, arms and head carry the motion. The round-47 root pin swung the legs under a
+# still upper body (RENDER-06-FIGURES, DIALOG-01-22; crates/sf-render/tests/talk_pose.rs).
+set covers camera
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup reveal all
+key space
+wait 2s
+
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.dialog_speaker == npc within 20s
+wait 2s
+# A burst over the captain's talk movie (about a second and a half).
+capture npc_0
+wait 8f
+capture npc_1
+wait 8f
+capture npc_2
+wait 8f
+capture npc_3
+wait 8f
+capture npc_4
+wait 8f
+capture npc_5
+wait 20s
+wait_until ui.answers.len == 1 within 30s
+key 1
+wait_until ui.dialog_speaker == hero within 30s
+wait 1s
+# A burst over the hero's talk movie.
+capture hero_0
+wait 8f
+capture hero_1
+wait 8f
+capture hero_2
+wait 8f
+capture hero_3
+wait 8f
+capture hero_4
+wait 8f
+capture hero_5
+wait 20s

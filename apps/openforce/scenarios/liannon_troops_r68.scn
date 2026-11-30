@@ -1,0 +1,45 @@
+# liannon_troops_r68: the owner's own chain (WP-7, r68 script-r68) - the owner's Greyfell save is
+# LOADED and the player travels to Liannon, where Celen's portal quest (16) is active and
+# `PortalTroopsSpawning` is set. The save's Liannon dump (written before r67) holds the five troops'
+# machines (npc 1406, 1608-1611) in `_IDLE` but no troop figure: their `Spawn{UnitId = self}` had
+# run after a load, when the host knew no unit for an npc vanished at `_INIT`, and built nothing.
+# The load now gives the host the map's npc table (the engine resolves the spawn's unit against
+# it, 0x008D3E00) and raises the figure event those machines missed, so the troops respawn on
+# their own scripts and march (SCRIPT-01-45). Base (r67, b30fc515): live 0, gone 5.
+# Needs the owner's save (xtask recipe owner_greyfell); skips cleanly without it.
+set covers campaign,save
+set window 1280 720
+set speed 6
+set timeout 900
+set save_fixture target/script-r67/owner_greyfell
+
+wait_until phase == MainMenu within 90s
+load Aaargh~000_Greyfell
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 63
+setup peace
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+expect map.platform == 1
+print script.machines
+print script.quest.16
+print script.flags.gfPortalTroopsSpawning
+print npcs.1406,1608-1611
+# The five troops are in the world again (base: 0 live, 5 gone).
+wait_until npcs.1406,1608-1611.live == 5 within 120s
+print script.states._NPC_1406
+# ... and they march: the respawn system hands them back to their route to the portal.
+wait_until script.states._NPC_1406 contains "DailyJobSequence" within 240s
+print script.states._NPC_1406
+print npcs.1406,1608-1611
+let t = nearest npc 1406
+pan_to figure $t
+wait 2s
+capture troops_marching

@@ -1,0 +1,62 @@
+# camera_save: a save carries the camera's own block and a load puts the view back (CAM-01-10).
+#
+# The engine writes the view into the current map's dump as chunk 0xFA1 (the save helper
+# 0x007E8850: the mode byte, then the active mode's block). For the standard mode that block is the
+# orbit target (three floats), the yaw and roll angles and the zoom step; the distance and pitch
+# follow from the step (CAM-01-02). Our save writes the live view there and the load restores it,
+# where before the writer wrote one fixed Greyfell block and nothing read it. A new game starts at
+# the default: the avatar's cell, due north, zoom step 2.
+#
+# The view is panned away from the avatar and zoomed out to the far step, then F7/F9 write and read
+# the save. `camera` is the whole probe: target cell, yaw, step and the drawn eye and forward.
+# With auto-north on and a yaw of 0 the view does not turn between the save and the load, so the
+# loaded probe must equal the kept one exactly.
+set covers input,save
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup vip
+key space
+wait 200ms
+
+# The new game's default view (CAM-01-02): zoom step 2, north.
+print camera
+expect camera.step == 2
+expect camera.yaw == 0
+expect camera.third_person == false
+
+# Pan due east for two seconds and zoom out one step: the view is now clearly not the avatar's
+# cell at step 2, and nothing in the game moves the target back.
+hold d 2s
+key pagedown
+wait 3s
+print camera
+expect camera.step == 3
+capture camera_before_save
+
+# F7 writes the save (the camera block 0xFA1), F9 loads it back. The block's own fields - the
+# target, the yaw and the step - must come back exactly; the drawn eye and pitch are derived from
+# the step and ease asymptotically in the running game, so they are printed, not compared.
+keep cam_x camera.x
+keep cam_y camera.y
+keep cam_yaw camera.yaw
+keep cam_step camera.step
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+print camera
+expect camera.x == %cam_x
+expect camera.y == %cam_y
+expect camera.yaw == %cam_yaw
+expect camera.step == %cam_step
+expect camera.third_person == false
+capture camera_after_load

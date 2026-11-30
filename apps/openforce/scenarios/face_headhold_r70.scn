@@ -1,0 +1,46 @@
+# face_headhold_r70: the modelled heads swap in at the beginning of a cutscene and back at its
+# end, never between its lines (FACE-02-36, the owner's 2026-11-18 rule).
+set covers render,ui
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 1200
+
+wait_until cutscene == true within 120s
+setup facial full
+print settings_game.face.live
+wait 5s
+print settings_game.face.live
+wait 5s
+print settings_game.face.live
+wait 5s
+print settings_game.face.live
+wait 5s
+print settings_game.face.live
+wait 5s
+print settings_game.face.live
+wait 5s
+print settings_game.face.live
+wait 5s
+print settings_game.face.live
+wait 5s
+print settings_game.face.live
+wait 5s
+print settings_game.face.live
+wait 5s
+print settings_game.face.live
+
+# Held to the end: no head released while the cutscene ran, none posed bare for the camera's distance.
+expect settings_game.face.live.session_releases == 0
+expect settings_game.face.live.bare_far == 0
+expect settings_game.face.live.swaps_out == 0
+
+wait_until cutscene == false within 300s
+print settings_game.face.live
+# At its end the heads went back, each once.
+expect settings_game.face.live.shown_count == 0
+wait 3s
+print settings_game.face.live
+wait 6s
+print settings_game.face.live
+

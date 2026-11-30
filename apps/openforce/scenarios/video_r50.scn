@@ -1,0 +1,48 @@
+# video_r50: a cutscene on this round's AV1 + Opus pair, in the window (video-r50).
+#
+# The whole chain a player gets: videos/intro2.bik -> ffmpeg (AV1 OBU + Ogg Opus, the baked bars
+# cropped and recorded in <stem>.crop) -> rav1d pictures + Opus audio -> the shell's Video state,
+# letterboxed at the cropped 720x360 picture's own aspect with the sound in sync.
+#
+# A review scenario (borderless, the monitor's resolution, real time, sound on): the movie is
+# shown for about 45 s, a capture at the start, after 20 s and after 40 s, then skipped. The
+# Breath of Winter slot is used because its intro (intro2) is short and letterboxed (108-row bars
+# on both sides, the clearest crop), and its pre-game screen is the standard hero one.
+set covers ui
+set windowmode borderless
+set intro on
+set timeout 900
+set speed 1
+
+wait_until phase == MainMenu within 90s
+capture menu
+click button StartCampaign(BreathOfWinter)
+wait_until phase == PreGame within 60s
+click button NewCharacter
+wait_until phase == CharCreate within 30s
+
+# Spend the 30 stat points the creation screen offers, accept.
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+
+# The slot's intro movie (intro3), on the converted pair; any key skips it. A first play
+# converts the pair first (about four minutes with libaom), so wait for the first picture.
+wait_until phase == Video within 30s
+wait_until video.shown > 0 within 900s
+wait 2s
+capture video_early
+expect phase == Video
+wait 20s
+capture video_middle
+expect phase == Video
+wait 20s
+capture video_late
+expect phase == Video
+key space
+wait_until phase == Loading within 30s
+capture loading
+
+# The picture is the cropped 720x388 one: the movie must not show black bars top and bottom, and
+# the state stays Video for the whole hold above.
+expect phase == Loading

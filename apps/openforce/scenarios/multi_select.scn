@@ -1,0 +1,65 @@
+# multi_select: a selection of several figures shows one small portrait per group instead of the
+# large one (UI-01-46); clicking a portrait makes that group the active part of the selection,
+# shift adds, and a selection over 12 is clustered by unit type.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+key space
+wait 1s
+# The map start selects the avatar (INPUT-01-22, owner finding 11-06), but a single selection shows
+# the large detail view: the small group portraits list is still empty.
+expect ui.portraits == 0
+
+# A fixture selects the hero and the four nearest figures (the start has no second own unit).
+setup select_nearby 4
+wait 1s
+capture five_portraits
+expect selection.len == 5
+expect ui.portraits == 5
+expect groups.active_figures == 0
+
+# A click on a portrait activates that group alone; the second click clears it.
+click hud Portrait0
+wait 10f
+capture first_active
+expect groups.active_figures == 1
+click hud Portrait2
+wait 10f
+expect groups.active_figures == 1
+# Shift adds a second group.
+keydown shift
+click hud Portrait3
+keyup shift
+wait 10f
+capture two_active
+expect groups.active_figures == 2
+# A plain click on an active group clears the activity (0x00A47CE0).
+click hud Portrait3
+wait 10f
+expect groups.active_figures == 0
+
+# Over twelve figures the groups are clustered by unit type. A squad of two unit types stands on
+# fixed cells beside the hero: the wildlife roams, so "the nearest figures" is not a stable set and
+# the portraits it would draw change between runs.
+setup hero_at 190 297
+setup peace
+setup spawn 1402 186 300 1 8
+setup spawn 1403 186 304 1 8
+key space
+wait 1s
+setup select_own
+wait 1s
+move hud Portrait0
+wait 10f
+capture clustered
+expect selection.len == 16
+expect ui.portraits < 16
+expect ui.portraits >= 2

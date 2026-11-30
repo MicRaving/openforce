@@ -1,0 +1,57 @@
+# building_ring_r63 (world-r63c): the selected building's one ring - radius from the row's
+# selectionscaling (`max(1, select size) * 0.5`, 0x00887F30; the crossbow tower's 4.5 gives
+# 2.25 world units, the forge's row value the forge's) and centre at the drawn body's base
+# (UI-01-55; the engine's exact building anchor is unread, the spec notes it). The expects read
+# the production ring (`rts.ring`), so they fail without the rule; the captures are the look.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 190 290
+setup building 13 190 284 complete
+key space
+wait 2s
+pan_to cell 190 287
+wheel 1
+wait 1s
+
+# No selection, no ring.
+expect rts.ring == null
+
+# Hover: the ring is not the selection's (the hover ring draws from the marks, the probe reads
+# the selection's); the click selects.
+click cell 190 284
+wait 1s
+expect rts.building != null
+expect rts.ring != null
+expect rts.ring.kind == 13
+expect rts.ring.radius == 2.25
+capture 01_tower_selected
+
+# A click on open ground clears both.
+click frac 0.1 0.55
+wait 1s
+expect rts.building == null
+expect rts.ring == null
+capture 02_cleared
+
+# The forge (kind 75): a big building's ring stands at its body's base with its row's radius.
+setup building 75 210 284 complete
+pan_to cell 210 284
+wait 1s
+click cell 210 284
+wait 1s
+expect rts.building != null
+expect rts.ring != null
+expect rts.ring.kind == 75
+expect rts.ring.radius == 5
+capture 03_forge_selected

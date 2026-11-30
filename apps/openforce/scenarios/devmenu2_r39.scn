@@ -1,0 +1,71 @@
+# devmenu2_r39: the developer menu by mouse (OWNER-FINDINGS I10), 1280x720. Pixel positions are
+# those of the panel at this size (left edge, rows from y=105, - / + buttons at x=195 / x=351).
+#
+# What to look for:
+#   OPEN     - the whole panel is visible over the HUD (title, hints, rows, scroll bar at the right).
+#   SLIDER   - press on the Time of day box and drag: the hour follows the pointer (sky, light).
+#   BUTTONS  - + on Sun intensity (x3), > on Weather (clear, overcast), a click on Invincible.
+#   WHEEL    - over the panel the wheel scrolls the rows (the world does not zoom).
+#   WORLD    - a click on the avatar outside the panel still selects it; the panel stays.
+#   CLOSE    - the x at the top right closes it without clicking what lies under it.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+keydown ctrl
+key insert
+keyup ctrl
+wait 3s
+capture devmenu2_open
+move px 274 105
+down left
+wait 1s
+move px 300 105
+wait 1s
+move px 230 105
+wait 1s
+move px 320 105
+wait 1s
+up left
+wait 3s
+capture devmenu2_time
+move px 351 125
+down left
+up left
+wait 1s
+down left
+up left
+wait 1s
+down left
+up left
+wait 1s
+move px 351 245
+down left
+up left
+wait 1s
+down left
+up left
+wait 1s
+move px 274 485
+down left
+up left
+wait 3s
+capture devmenu2_buttons
+move px 100 400
+wheel -4
+wait 3s
+capture devmenu2_scrolled
+click hero
+wait 3s
+capture devmenu2_world_click
+move px 366 20
+down left
+up left
+wait 3s
+capture devmenu2_closed

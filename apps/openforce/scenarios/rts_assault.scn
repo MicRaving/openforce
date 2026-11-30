@@ -1,0 +1,75 @@
+# rts_assault: buildings can be attacked and fall (COMBAT-01-14, RTS-01-32). A right click on
+# another side's building orders job 141 (WalkToAttackBuilding) to an access cell of the
+# footprint; the blows land from there with no hit roll, the building's life falls, and at 0 it
+# falls: the crew is thrown out, an unfinished hut would give back its unpaid cost, and after
+# the 60-tick sink the footprint clears and the slot is free. Both directions: the player's
+# squad takes an enemy-held hut down (the click path), and an enemy clan takes a player hut down
+# (the same world command, driven from outside).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The map's roaming monsters stay away; this scenario fights buildings, not figures.
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+# ---- Part A: the player's squad destroys an enemy-held hut (the right-click order) ----
+# Six wolves of the player's side and a complete hut of the map's own side (owner 0, as a map
+# building is) on the open ground by the monument; the site may shift, the click goes to the
+# building itself.
+setup spawn 750 196 291 1 6
+setup building 4 200 288 complete for 0
+wait 10f
+expect rts.building_life.len == 11
+setup select_own
+pan_to building 4
+let w = nearest ally
+rclick building 4
+wait_until figure.$w.job == 141 within 120s
+speed 1
+wait 2s
+capture ordered
+speed 12
+wait_until figure.$w.job == 40 within 240s
+speed 1
+wait 1s
+capture striking
+speed 12
+wait_until rts.fallen_count >= 1 within 600s
+capture fallen
+wait_until rts.building_life.len == 10 within 600s
+speed 1
+pan_to cell 200 288
+wait 1s
+capture gone
+speed 12
+
+# ---- Part B: an enemy clan destroys a hut of the player's ----
+setup building 4 200 288 complete
+wait 10f
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 == 1
+setup spawn 750 206 292 2 2
+setup order_attack 2 building 4
+speed 1
+wait 2s
+capture enemy_march
+speed 12
+wait_until rts.fallen_count >= 2 within 600s
+capture enemy_fallen
+wait_until rts.building_life.len == 10 within 600s
+speed 1
+pan_to cell 200 288
+wait 1s
+capture enemy_took_it
+print rts

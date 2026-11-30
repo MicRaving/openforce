@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "openforce-setup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Where the install and the game folder are - the same rule the game itself uses (`sf_install`).
+sf-install = { path = "../../crates/sf-install" }
+# The conversion pipeline, called as a library: `assets.convert` and `assets.hdmesh` with their
+# progress/cancel surface. Never a child process (`docs/DECISIONS.md` D15).
+sfkit = { path = "../sfkit", default-features = false }
+sf-core = { path = "../../crates/sf-core" }
+sf-mod = { path = "../../crates/sf-mod" }
+sf-data = { path = "../../crates/sf-data" }
+sf-assets = { path = "../../crates/sf-assets" }
+# "Pack data folders": the streaming packer and its verifier (`src/pack.rs`).
+sf-pack = { path = "../../crates/sf-pack" }
+# The HD mesh converter's tool version, recorded in the setup manifest (`sf-meshhd 8`).
+sf-meshhd = { path = "../../crates/sf-meshhd" }
+# The packs published on Nexus Mods are recognised by their files' own markers and stamps (src/packs.rs).
+sf-face = { path = "../../crates/sf-face" }
+sf-facefit = { path = "../../crates/sf-facefit" }
+# The cutscene transcode (Bink -> H.264 + AAC) through the same driver the game plays them with.
+sf-io = { path = "../../crates/sf-io" }
+# The window shell: the device, the surface and the present path (`GpuContext`), the capture.
+sf-render = { path = "../../crates/sf-render" }
+# The panels. `default_fonts` is what draws text at all (the editor's own note).
+egui = { version = "0.37", features = ["default_fonts"] }
+egui-wgpu = { version = "0.37", default-features = false }
+egui-winit = { version = "0.37", default-features = false, features = ["clipboard"] }
+winit = "0.30"
+wgpu = "30"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The NexusMods packs are ZIP archives: their deflated members (`src/zip.rs`).
+flate2 = "1"
+# A music pack's MP3 tracks are decoded to WAV for the encoder (`job::music_pack`).
+sf-audio = { path = "../../crates/sf-audio", default-features = false }
+# The audio converter runs on rayon's global pool; the setup bounds it (`job::Job::start`).
+rayon = "1.12.0"
+# The window icon (the same art the exe carries, `assets/icon`).
+png = "0.18"
+# The updater and the downloads: blocking HTTPS with rustls (no OpenSSL), checksums, and the .7z HD packs.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+sha2 = "0.10"
+sevenz-rust = { version = "0.6", default-features = false, features = ["compress"] }
+
+[target.'cfg(windows)'.dependencies]
+# The folder picker, the parent console of a command-line run, and the run's lower priority.
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+

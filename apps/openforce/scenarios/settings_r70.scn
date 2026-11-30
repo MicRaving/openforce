@@ -1,0 +1,52 @@
+# settings_r70: the Graphics tab after the settings reorder (owner 2026-11-18): the levels are drop-downs
+# (Reflections, Texture quality, Model quality, Lighting, Shadows), the rest checkboxes. The classic
+# water greys the Reflections row, the classic sky the Weather row; a click on a greyed row does nothing.
+
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+expect hero.exists == true
+
+key escape
+wait 5f
+expect options.open == true
+expect options.page == 0
+click options menu 0
+wait 3f
+expect options.page == 1
+click options mode 1
+expect options.mode == 1
+expect options.value.Graphic.WeatherEffects == 1
+capture settings_r70_graphics
+# A level list: the shadows.
+move options row 9
+click options row 9
+expect options.open_row == 9
+capture settings_r70_shadow_list
+click options entry 1
+expect options.value.Graphic.ShadowLevel == 1
+# Classic water (row 13) greys the reflections (row 3): the click opens no list.
+click options row 13
+expect options.value.Graphic.ClassicWater == 1
+click options row 3
+expect options.open_row == null
+# Classic sky (row 14) greys the weather (row 11): the click keeps the value.
+click options row 14
+expect options.value.Graphic.ClassicSky == 1
+click options row 11
+expect options.value.Graphic.WeatherEffects == 1
+capture settings_r70_greyed
+# Accept: the game takes the levels and the file keeps them.
+click options accept
+expect options.open == false
+expect settings_file.Graphic.ShadowLevel == 1
+expect settings_file.Graphic.ClassicWater == 1
+expect settings_file.Graphic.ClassicSky == 1

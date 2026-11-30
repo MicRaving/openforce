@@ -1,0 +1,76 @@
+# water_r36: the round-36 water review (lane water-r36, RENDER-01-15/-23). Borderless fullscreen
+# at the monitor's size, every state held 20-30 s (a demo, not a golden). The live states run the
+# water on the sim's own clock (`set daylight on`), so the surface moves between captures.
+#
+# What to look at, state by state:
+#   lake_distortion        - finding 1: the in-bounds water carries more surface distortion art
+#                            (the fine normal layers and the ocean's fine tile at LAKE_CHOP 0.2),
+#                            like the moderate far-ocean view, not a still sheet;
+#   ocean_swell / ocean_low - finding 2: the ocean is more active, with larger waves
+#                            (SEA_WAVE_HEIGHT 0.3 -> 0.55, CHOPPINESS 0.5), and the distant fit is
+#                            lighter (finding 6);
+#   coast_zoom_high/mid/low - findings 3 and 4: the coast seam at three camera heights - the
+#                            island's silhouette is not outlined by a bright rim, no island bleeds
+#                            through the water, and the shoreline does not jump as the zoom steps;
+#   island_from_sea        - finding 3: the island's silhouette against the distant ocean from far
+#                            out (the same boundary the Kathai opening cutscene, `campaign_cutscene`,
+#                            reported as cut out);
+#   pond_high / pond_low   - finding 5: the pond north of the monument is the lake's own mesh
+#                            (the sea's plane sinks over a lake's cells now), so its lake quality
+#                            reach shows instead of the sea's flat look.
+set covers render
+set windowmode borderless
+set daylight on
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+
+# --- Finding 1: the in-bounds water's distortion (the largest lake, the standard RTS height) -----
+view 460.6,44.0,362.0,461.0,27.0,306.0
+wait 26s
+capture lake_distortion
+wait 8s
+capture lake_distortion_moving
+
+# --- Finding 2: the ocean's larger swell (the RPG camera over the open sea) ----------------------
+view 716,4,520,700,1,470
+wait 26s
+capture ocean_swell
+view 760,22,500,600,4,500
+wait 26s
+capture ocean_low
+
+# --- Findings 3 and 4: the coast seam at three zoom levels (the south-east coast) ----------------
+view 707,35,540,690,0,470
+wait 22s
+capture coast_zoom_high
+view 707,16,540,690,0,470
+wait 22s
+capture coast_zoom_mid
+view 707,6,540,690,0,470
+wait 22s
+capture coast_zoom_low
+
+# --- Finding 3: the island's silhouette against the distant ocean from far out -------------------
+view 800,35,700,660,4,560
+wait 26s
+capture island_from_sea
+
+# --- Finding 5: the pond north of the monument (cell ~200,255), the lake's own mesh --------------
+view 300,45,430,280,22,360
+wait 26s
+capture pond_high
+view 300,62,410,280,22,360
+wait 26s
+capture pond_low

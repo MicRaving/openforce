@@ -1,0 +1,47 @@
+# fight19_stand: does an enemy keep the fight? (owner 11-24, "enemies disengage from fights very
+# easily (they break off and walk away)")
+#
+# Phase A: the monster beside the hero is attacked and fights back; while the hero stands beside
+# it the monster stays in the fight - not job 6 (the walk home of a stand-down) and not a walk
+# away. The engine's keep rules (COMBAT-01-31: only the small-group give-up 0x007642D2, the
+# retreat 0x00762726, the VIP refusal and the lost target end a fight) are in force here.
+# Phase B: the hero leaves the monster's reach by a hundred cells - past the 40-cell leash of the
+# monster's post (0x0075BB20, FIG-JOB-T5) - and only then does the monster give the fight up.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+setup hero_at 190 297
+wait 1s
+let m = nearest lootable
+setup hero_beside figure $m
+key space
+wait 1s
+rclick figure $m
+wait_until figure.$m.job == 40 within 20s
+wait 6s
+print figure.$m.job
+print figure.$m.cell
+print hero.cell
+print figure.$m.life
+print hero.life
+# A: beside its target it fights on; no walk home, no walk away.
+expect figure.$m.job == 40
+capture in_fight
+# B: the hero is a hundred cells off: now the fight is given up (the target is beyond the leash).
+setup hero_at 60 60
+wait 4s
+print figure.$m.job
+print figure.$m.cell
+print hero.cell
+expect figure.$m.job != 40
+capture after_leaving

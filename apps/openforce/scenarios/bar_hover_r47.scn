@@ -1,0 +1,53 @@
+# bar_hover_r47: the bottom spell row follows the selection only (owner finding r47, item 10:
+# the row's icons vanished when a unit was hovered). Pointing at a friendly figure changes nothing;
+# selecting it re-lists the quick spell bar (bar.mode friend) while the bottom row's icons stay
+# (the quick bar follows the selection only, r60).
+set covers ui,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+expect spells.len >= 1
+
+setup hero_at 190 297
+setup vip
+# Pain (14) and Fire Burst (1) are offensive (CastType1 1), Healing (19) a friend's (2).
+setup memorise 14 19 1
+setup spawn 1002 193 299 0 1
+setup spawn 1402 187 299 1 1
+key space
+wait 1s
+
+setup select_hero
+wait 1s
+expect bar.mode == own
+capture bar_hero
+
+# Pointing at the friendly figure does not change the quick bar: it follows the selection only
+# (r60 owner finding, `play/targetbar.rs` selected_bar_mode; the round-47 hover-following is
+# retired). The bottom row stays too.
+let a = nearest ally
+move figure $a
+wait 1s
+expect bar.mode == own
+capture bar_hover_friend
+
+# Selecting the friend re-lists the bar for it (friend: the helpful spells).
+click figure $a
+wait 1s
+expect bar.mode == friend
+move frac 0.5 0.3
+wait 1s
+expect bar.mode == friend
+
+# Selecting the hero again brings the whole memory back.
+setup select_hero
+wait 1s
+expect bar.mode == own
+capture bar_hover_clear

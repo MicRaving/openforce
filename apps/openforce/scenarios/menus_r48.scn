@@ -1,0 +1,69 @@
+# menus_r48: the round's menu work (lane menus-r48): a selected building's detail view shows the
+# rendered building (HANDOVER Open 3, uilook item 5), and the free-game lobby's hero choice is the
+# engine's page (cntChooseChar): the stage's predefined-Avatar button opens it, a picture click
+# picks the hero, Escape goes back to the stage, and the start names the picked template.
+# The building part reuses upgradeui_r42's fixtures (the headquarters trio on the autostart map).
+set covers rts,ui
+set windowmode borderless
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 205 285
+setup peace
+key space
+wait 1s
+
+# The human headquarters trio finished and selected: the large one needs its smaller kin
+# standing first (RTS-01-10). The detail window shows the rendered building.
+setup building 2 217 287 complete
+setup building 1 226 285 complete
+setup building 3 205 266 complete
+wait 10f
+pan_to building 3
+wait 10f
+click building 3
+wait 10f
+expect rts.building_kind == 3
+# The capture settles the portrait like the HUD busts (r48); the expect follows it.
+capture building_portrait_r48
+# The live preview holds each state (AGENTS.md section 3: 20 s or more per state).
+wait 20s
+print rts.building_kind
+print rts.building_picture
+expect rts.building_picture == true
+
+# Leave to the main menu through the game menu's Main Menu button and its confirm.
+key escape
+wait 1s
+expect options.open == true
+click options menu 3
+wait 3f
+click options ok
+wait_until phase == MainMenu within 30s
+wait 2f
+
+# The free game: the hero step, then the lobby, then the stage and its hero-choice page.
+click button FreeGame
+# r60: the free game starts on the pre-load screen (free-game mode): New Character opens the creator.
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 925 699
+wait 1s
+expect lobby.stage == true
+capture stage_before_hero_choice
+
+# r60: the stage no longer has the "predefined Avatar" button (the character screen chooses the
+# hero); the hero choice page is proven by freegame_r60 (pre-load "Predefined Character").

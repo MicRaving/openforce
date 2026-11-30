@@ -1,0 +1,22 @@
+# cutscene_trigger_r47: the tutorial's final cutscene (n3325_CutsceneTutExtro) starts from its own
+# BeginConditions (`IsGlobalFlagTrue{BeginJoshuaRohenCutscene}`, `FigureAlive{Avatar}`,
+# `IsGlobalFlagFalse{GDS_PlayerIsTalking}`), written directly so only the trigger is under test.
+set covers campaign
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 6
+set timeout 300
+
+wait_until phase == InGame within 300s
+wait 3s
+expect map.platform == 78
+# The opening scene is still the intro; let it end so the extro's own conditions are clean.
+wait 4s
+wait_until cutscene == false within 300s
+wait 3s
+expect cutscene == false
+setup flag BeginJoshuaRohenCutscene on
+wait 5s
+expect cutscene == true
+capture extro_started

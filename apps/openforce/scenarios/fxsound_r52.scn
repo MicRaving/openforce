@@ -1,0 +1,29 @@
+# fxsound_r52: an effect's `Sound()` cue reaches the sound pass (SOUND-01-16). The hero casts at a
+# monster; the log prints the effect cues that started (`sound.effect_onsets`, `[world tick, cue]`):
+# the spell's cast/hit cues, and any placed looping object (torch, campfire) near the hero.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+print sound.effect_onsets
+let m = nearest lootable
+setup hero_beside figure $m at 6
+key space
+wait 500ms
+click hud Command(0)
+expect armed_spell != null
+setup vip
+click figure $m
+wait_until hero.mana < 40 within 20s
+wait 3s
+capture casting
+print sound.effect_onsets
+expect sound.effect_onsets.len > 0

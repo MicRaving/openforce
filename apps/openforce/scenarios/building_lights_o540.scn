@@ -1,0 +1,47 @@
+# building_lights_o540 (fx13-final, O5-40, ours - the owner's modernisation): at night the
+# buildings' lanterns are real light sources in the Modern light - each lantern lights the ground,
+# the walls and the figures near it per pixel with a natural falloff, where the Classic light keeps
+# the original's coarse ground light map. A human headquarters, a house and a tower with their
+# lanterns, the hero beside them; held 12 s for the profile (OPENFORCE_PROFILE=1,
+# OPENFORCE_GPU_PROFILE=1 print the frame and pass times).
+set covers render
+set window 1920 1080
+set autostart on
+set hour 22
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup peace
+setup reveal all
+setup hero_at 199 292
+key space
+wait 1s
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 32 206 293 complete for 2
+wait 5s
+setup select_hero
+pan_to cell 202 290
+wheel 4
+wait 3s
+clock 40
+wait 2f
+capture 01_lanterns
+print render.effects.light_summary
+wait 12s
+capture 02_lanterns_held
+view 290,40,395,283,27,408
+wait 3s
+clock 40
+wait 2f
+capture 03_close
+print render.effects.light_summary
+wait 12s

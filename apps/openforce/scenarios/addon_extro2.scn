@@ -1,0 +1,45 @@
+# addon_extro2: the Breath of Winter's campaign end in the window (PLAY-01-12). The EndGame
+# action (command 0x1FC0) from an addon-1 session plays the SLOT's extro - videos\extro2.bik
+# (shell.rs GameType::BreathOfWinter -> extro_stem), writes the end-of-session autosave into
+# save\campaign2 and returns to the main menu; no unlock state changes (PLAY-01-02). The
+# fixture raises what the final map's cutscene ends with (the headless chain reaches EndGame on
+# Frostweaver Rift, CAMPAIGN-WALK-03); this scenario proves the addon slot's end flow.
+set covers ui
+set window 1280 720
+set intro on
+set timeout 600
+set speed 4
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(BreathOfWinter)
+wait_until phase == PreGame within 10s
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+
+# Spend the 30 stat points the creation screen offers, accept.
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+
+# The slot's intro movie (intro2); any key skips it.
+wait_until phase == Video within 30s
+key space
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+
+# The addon campaign's first map (PLAY-01-06's table), a fresh level-1 hero.
+expect map.stem == P101_Mirraw_Thur
+expect hero.exists == true
+wait 2s
+capture ingame_p101
+
+# The finale's EndGame action, from the Breath-of-Winter session.
+speed 1
+setup end_game
+wait_until phase == Video within 20s
+wait 8w
+capture extro2
+key space
+wait_until phase == MainMenu within 60s
+expect phase == MainMenu
+capture menu_after_extro2

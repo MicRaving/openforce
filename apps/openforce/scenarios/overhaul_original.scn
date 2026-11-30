@@ -1,0 +1,35 @@
+# overhaul_original: the same install with the synthetic overhaul in its mods folder (see
+# `overhaul_variant`), but no variant picked: the original campaign plays unchanged (MOD-02-33).
+# Greyfell's portal 1117 still leads to Liannon (platform 1), the world's mod list is empty and
+# the saves are the original's own.
+#
+# prepare cargo test -p openforce --test overhaul_variant generate_overhaul_fixture -- --ignored
+# env OPENFORCE_MODS_ROOT=../../../target/overhaul19/root
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 8
+
+expect map.platform == 63
+expect variant == null
+expect tuning.mods == []
+expect portals.0.id == 1117
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 3s
+capture original_liannon
+expect map.platform == 1
+expect map.stem == "001_liannon"
+expect hero.cell == [114, 23]

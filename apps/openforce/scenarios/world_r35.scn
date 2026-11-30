@@ -1,0 +1,71 @@
+# world_r35: the round-35 world/look review (lane world-r35). Borderless fullscreen at the
+# monitor's size, every state held long enough to judge (a demo, not a golden).
+#
+# What to look at, state by state:
+#   pine_* / elftree_*  - the tree cut-out (finding 2: no dark rim around the branches) and the
+#                         contact ground (finding 3: the tree beds into the terrain, no hard edge);
+#   monument_*          - the monument on its ground (finding 5: the building ground fix);
+#   sea_rpg / sea_low   - the ocean from the RPG camera (finding 6: the distant-view fit);
+#   rain_held / snow_held - the weather's rain and snow are withheld (finding 8): the sky and the
+#                         light change, no drops and no flakes fall.
+set retired the round-35 world review, superseded by world_r36 (same subjects, later look)
+set covers render
+set windowmode borderless
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+
+# --- The tree cut-out and the contact ground (findings 2 and 3) -------------------------------
+# A fir pine (cell 101,159) - no decal quad: the terrain rule alone beds it. Close, then far.
+view 133.6,39.0,214.8,142.1,32.0,223.3
+wait 22s
+capture pine_close
+view 120.1,50.0,201.3,142.1,32.0,223.3
+wait 22s
+capture pine_far
+# An elf tree with its ground decal (cell 425,276) - the skirt blends, the branches cut clean.
+view 587.2,67.4,378.6,595.7,60.4,387.1
+wait 22s
+capture elftree_close
+view 573.7,78.4,365.1,595.7,60.4,387.1
+wait 22s
+capture elftree_far
+
+# --- The monument on its ground (finding 5) ---------------------------------------------------
+pan_to cell 194 293
+wait 22s
+capture monument
+pan_to cell 194 293
+wheel 3
+wait 22s
+capture monument_close
+
+# --- The ocean from the RPG camera (finding 6) ------------------------------------------------
+# Low over the south-east coast, looking along the water: the ripples must read as a scenic
+# distant surface, not a distorted sheet.
+view 716,4,520,700,1,470
+wait 22s
+capture sea_rpg
+view 760,22,500,600,4,500
+wait 22s
+capture sea_low
+
+# --- The weather's rain and snow are withheld (finding 8) -------------------------------------
+# The light and the deck answer; no drops and no flakes fall.
+weather rain 40
+wait 22s
+capture rain_held
+weather snow 40
+wait 22s
+capture snow_held
+weather clear 40
+wait 12s
+capture clear_after

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=OpenForce
+GenericName=Role-playing game
+Comment=Play SpellForce: Platinum Edition with your own installation
+Exec=openforce
+Icon=com.openforce.OpenForce
+Terminal=false
+Categories=Game;RolePlaying;
+Keywords=openforce;rpg;strategy;
+# No game data ships with OpenForce: the first start (or the setup programme) asks for the
+# player's own installation (`docs/DECISIONS.md` D15).

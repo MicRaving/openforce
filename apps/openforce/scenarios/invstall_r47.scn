@@ -1,0 +1,28 @@
+# invstall_r47: the stall when the inventory (any window) opens (owner finding r47, item 11).
+# The frame times around the toggle are printed to stderr with OPENFORCE_PROFILE=1; the captures
+# bracket the open.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+key space
+wait 1s
+wait 2s
+capture inventory_closed
+key i
+wait 2f
+capture inventory_open
+# The dressed hero's picture and the character faces render on the bust worker; capture them
+# arrived (the window repaints only over its own rectangle when they land).
+wait 3s
+capture inventory_open_settled
+key i
+wait 2f
+capture inventory_closed2

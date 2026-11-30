@@ -1,0 +1,165 @@
+# pointer21 (polish21, owner 2026-11-26, INPUT-01-36 / INPUT-01-37): pointer and selection.
+# (a) Every figure of a 3 x 3 formation on adjacent cells is picked by a click on its own body,
+#     at the default pitch and top-down: the ray meets the posed mesh (not a bind-pose column as
+#     wide as the outstretched arms, which covered the neighbours).
+# (b) A rectangle released over the minimap (and over the bottom bar) still closes in the world.
+# (c) The camera panned while the rectangle is open stretches it: its start stays on the ground
+#     point under the press, so the formation that slides under it is taken though the pointer
+#     does not move.
+set covers input
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+setup peace
+setup reveal all
+setup hero_at 168 229
+# Nine soldiers on the 3 x 3 cells around (176, 229): figures 7 14 15 16 18 24 53 55 56.
+setup spawn 475 176 229 1 9
+wait 4s
+pan_to figure 7
+wait 2s
+
+# (a) default pitch: the rows overlap on screen, so each figure is clicked at its head, the
+# part its front neighbour leaves uncovered.
+click figure 7 at 0 -16
+wait 2f
+expect figure.7.selected == true
+expect selection.len == 1
+click figure 14 at 0 -16
+wait 2f
+expect figure.14.selected == true
+expect selection.len == 1
+click figure 15 at 0 -16
+wait 2f
+expect figure.15.selected == true
+expect selection.len == 1
+click figure 16 at 0 -16
+wait 2f
+expect figure.16.selected == true
+expect selection.len == 1
+click figure 18 at 0 -16
+wait 2f
+expect figure.18.selected == true
+expect selection.len == 1
+click figure 24 at 0 -16
+wait 2f
+expect figure.24.selected == true
+expect selection.len == 1
+click figure 53 at 0 -16
+wait 2f
+expect figure.53.selected == true
+expect selection.len == 1
+click figure 55 at 0 -16
+wait 2f
+expect figure.55.selected == true
+expect selection.len == 1
+click figure 56 at 0 -16
+wait 2f
+expect figure.56.selected == true
+expect selection.len == 1
+move figure 56
+wait 5f
+capture 01_default_formation_back_unit_picked
+
+# Well beside the formation's outer figure (60 px, a bind-pose column's width): nothing.
+click figure 7 at 0 90
+wait 2f
+expect selection.len == 0
+
+# (a) top-down.
+wheel -1
+wait 1s
+pan_to figure 7
+wait 2s
+click figure 7
+wait 2f
+expect figure.7.selected == true
+expect selection.len == 1
+click figure 14
+wait 2f
+expect figure.14.selected == true
+click figure 15
+wait 2f
+expect figure.15.selected == true
+click figure 16
+wait 2f
+expect figure.16.selected == true
+click figure 18
+wait 2f
+expect figure.18.selected == true
+click figure 24
+wait 2f
+expect figure.24.selected == true
+click figure 53
+wait 2f
+expect figure.53.selected == true
+click figure 55
+wait 2f
+expect figure.55.selected == true
+click figure 56
+wait 2f
+expect figure.56.selected == true
+expect selection.len == 1
+move figure 56
+wait 5f
+capture 02_topdown_formation_back_unit_picked
+wheel 1
+wait 1s
+pan_to figure 7
+wait 2s
+
+# (b) released over the minimap.
+click px 400 400
+wait 2f
+expect selection.len == 0
+move figure 7 at -150 -130
+down left
+move px 900 500
+move px 1150 640
+wait 3f
+capture 03_rectangle_over_the_minimap
+up left
+wait 5f
+expect selection.len == 9
+capture 04_released_over_the_minimap
+
+# (b) released over the bottom bar.
+click px 400 400
+wait 2f
+expect selection.len == 0
+move figure 7 at -150 -130
+down left
+move px 900 500
+move px 950 695
+wait 3f
+up left
+wait 5f
+expect selection.len == 9
+capture 05_released_over_the_bottom_bar
+
+# (c) a narrow rectangle left of the formation, then the camera moves east under it.
+click px 400 400
+wait 2f
+expect selection.len == 0
+pan_to figure 7
+wait 2s
+move figure 7 at -230 -140
+down left
+move figure 7 at -218 120
+wait 3f
+expect selection.len == 0
+capture 06_narrow_rectangle_before_the_pan
+hold right 0.8s
+wait 5f
+capture 07_panned_rectangle_stretched
+up left
+wait 5f
+expect selection.len == 9
+capture 08_panned_release_takes_the_formation

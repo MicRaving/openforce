@@ -1,0 +1,65 @@
+# windows_r64_learn: the avatar learns a new ability line through the character info page's
+# picker (FIG-STAT, 0x0062FFD0; r63 e761b9f8 / 1c3be470). With an ability point the unbought
+# lines are listed (ui.learn_open); a click on a learnable line's + writes {school, spec, 1}
+# into the hero's lowest free ability slot (the quickstart avatar owns two lines, so slot 2).
+# On the owner's 11-14 build (r63 730b0f3d without r63c ed143d63) learn_open read false and no
+# unbought line was listed, so the slot stayed free.
+set covers ui
+set windowmode borderless
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 2s
+key space
+wait 2s
+print hero.abilities
+click hud Inventory
+wait 1s
+click charwin page charinfo
+wait 2s
+setup ability_points 1
+wait 1s
+expect ui.learn_open == true
+# The page lists the hero's owned lines only, all named, all inside the window (the base listed
+# all 49 table lines, 11 of them "<No String ID>", and ran past the window's bottom edge:
+# on the base ui.page_lines reads count 49, unnamed 11, outside 26).
+print ui.page_lines
+expect ui.page_lines.unnamed == 0
+expect ui.page_lines.outside == 0
+expect ui.picker.open == false
+# btNewAbility opens the picker (0x009A4610): seven school boxes, no nameless row.
+click charwin newability
+wait 1s
+expect ui.picker.open == true
+print ui.picker
+expect ui.picker.unnamed == 0
+expect ui.picker.outside == 0
+expect ui.picker.rows == 9
+capture picker_open
+# Pick school 1 (Light Combat Arts is the first listed school) and train it.
+click charwin school 0
+wait 1s
+print ui.picker
+expect ui.picker.school == 1
+expect ui.picker.unnamed == 0
+expect ui.picker.outside == 0
+capture picker_school
+click charwin train
+wait 1s
+print hero.abilities
+expect hero.abilities.2.0 == 1
+expect hero.abilities.2.1 == 0
+expect hero.abilities.2.2 == 1
+expect ui.learn_open == false
+capture learned
+# The quest book's rows (state by quest id) and the page, for the quest-log row.
+print script.quest
+click charwin page questbook
+wait 2s
+capture questbook

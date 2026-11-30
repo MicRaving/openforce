@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_play (brief P7 part B, MP-01-20b): two windows play one free game over real UDP. The host
+# makes the lobby as mp_lobby does (The_Pit, seats 3 and 4 computer seats, teams 1, 1, 2, 2: the
+# two humans against the two computers), the joiner (this run's hidden child, mp_play_join) joins
+# and readies, the host presses Start. Both windows build the same world - every human's avatar
+# from its lobby hero card, the computers after the humans - and each controls its own owner;
+# every 16th tick the world hash goes to the session, which compares it with the peer's. Each
+# window orders its own avatar with a right click. Both assert no desync past tick 3000 and print
+# a digest of all their hashes up to tick 3000 (the two must be equal).
+set covers ui
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_joiner_scenario mp_play_join
+set mp_port 25419
+set mp_map The_Pit
+set timeout 900s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+click button Box(Seat(2))
+click button Pick(Seat(2),1)
+click button Box(Seat(3))
+click button Pick(Seat(3),1)
+click button Box(Team(0))
+click button Pick(Team(0),1)
+click button Box(Team(2))
+click button Pick(Team(2),2)
+click button Box(Team(3))
+click button Pick(Team(3),2)
+wait_until mp.joined >= 2 within 180s
+wait_until mp.waiting == "" within 90s
+expect mp.table == "0/1/6/1 0/2/5/1 1/0/1/2 1/0/2/2"
+# Enter on the stage page is Start Game (`click button Start` names the menu's StartCampaign,
+# which lies under this screen and comes first in the button walk).
+key enter
+wait 2s
+print mp.waiting
+print mp.session.on
+wait_until mp.session.on == true within 240s
+expect mp.session.me == 1
+expect mp.session.hero_owner == 1
+print hero.cell
+print mp.session.figures
+wait 3s
+print mp.session.state
+print mp.session.stats
+print mp.session.tick
+wait_until mp.session.tick >= 64 within 90s
+rclick cell 65 350
+wait_until mp.session.tick >= 400 within 600000s
+print hero.cell
+capture mp_play_host_moved
+wait_until mp.session.tick >= 3008 within 600000s
+print mp.session.tick
+print mp.session.hashed
+print mp.session.digest.3000
+print mp.session.figures
+print mp.session.waited
+print mp.session.stats
+expect mp.session.desync == 0
+expect errors.total == 0
+capture mp_play_host
+# The joiner's run (its own expectations and digest) must pass too.
+wait_until mp.session.joiner_exit != -99 within 240s
+expect mp.session.joiner_exit == 0

@@ -1,0 +1,25 @@
+# ui_layout_r60: a mod's HUD layout (M-E8, ui/layout/hud.json). The fixture mod moves the inventory
+# button to canvas (400, 60) and rebinds the monument button to the inventory action. Needs
+# OPENFORCE_MODS_ROOT at the fixture root (apps\openforce\scenarios\fixtures\mods_r60_layout).
+# env OPENFORCE_MODS_ROOT=fixtures/mods_r60_layout
+set covers ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 600
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+capture layout_hud
+# The moved inventory button: a click at its new place opens the inventory window.
+click canvas 414 83
+wait 1s
+capture layout_moved_button_opens_inventory
+click canvas 414 83
+wait 1s
+# The monument button now runs the inventory action: its old place opens the window too.
+click canvas 745 741
+wait 1s
+capture layout_rebound_button_opens_inventory

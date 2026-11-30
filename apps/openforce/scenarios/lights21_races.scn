@@ -1,0 +1,98 @@
+# lights21_races (polish21 lights21, items 1 and 3): the owner's six-race save
+# (`MicRaving~027_sharrowdale`, fixture `owner_sixrace`) at night with the dev menu's Moon intensity
+# and Ambient light at 0, so only the light sources light the world.
+#
+# Item 1 (the held item's frame): the hero (an armed hero, job 42) close up standing then walking -
+# the staff in the hand and the clip the engine's movie pick draws (`hero.clip`; `run` in motion).
+# Item 3 (the other races' building lanterns): each race's base - the human (446,180) and dwarf
+# (374,268) monuments panned to, the elf (302,229), orc (78,109), troll (157,191) and dark elf
+# (80,201) by a pinned camera (`view`, cell x 1.4 units, aim 15 up) - with the light count and the
+# lantern effect names drawn in each view (the elf base stands with 0 workers, so its lanterns must
+# stay dark: the occupied rule 0x0089DA20).
+set covers render
+set window 1280 720
+set speed 1
+set timeout 1200
+set hour 23
+set save_fixture target/races12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+setup reveal all
+# Moon intensity 1.5 -> 0, Ambient light 1.0 -> 0 (ctrl+insert; the cursor starts on Time of day).
+keydown ctrl
+key insert
+keyup ctrl
+wait 1s
+devmenu row Moon
+expect devmenu.row contains Moon
+repeat 16 key left
+devmenu row Ambient
+expect devmenu.row contains Ambient
+repeat 11 key left
+key escape
+wait 1s
+# --- item 1: the hero's staff, standing and walking --------------------------------
+pan_to cell 441 180
+wheel 4
+wait 2s
+print hero.clip
+print hero.hand
+clock 40
+wait 2f
+capture hero_idle
+rclick cell 445 182
+wait 1s
+print hero.clip
+capture hero_walk
+wait 2s
+print hero.clip
+capture hero_walk_b
+# --- item 3: each race's base ------------------------------------------------------
+speed 4
+pan_to cell 446 180
+wheel 2
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+capture base_human
+pan_to cell 374 268
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+capture base_dwarf
+view 422.8,95,430.6,422.8,15,320.6
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+capture base_elf
+view 109.2,95,262.6,109.2,15,152.6
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+capture base_orc
+view 219.8,95,377.4,219.8,15,267.4
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+capture base_troll
+view 112.0,95,391.4,112.0,15,281.4
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+capture base_darkelf

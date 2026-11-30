@@ -1,0 +1,38 @@
+# weather_clouds: the deck's drift is continuous across a kind change (RENDER-03-15, the
+# round-32 review's ">100 m/s clouds"). A camera-locked series across the clear -> storm
+# ramp: the same pinned view, captures at 0 / 4 / 8 / 12 s of the 12 s ramp. The deck's
+# offset is the wind's accumulated integral — between two captures 4 s apart the clouds move
+# at the blend's own speed (<= 12 u/s, about 1/10 of a cloud width) and never jump; flipping
+# the captures shows the drift, not a teleport.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 3
+wait 1s
+setup peace
+key space
+wait 1s
+
+# The camera-locked shot over the meadow: high enough to see the deck, never moved again.
+view 480,60,420,300,8,300
+clock 30
+wait 20s
+capture clouds_before
+
+# The ramp: 12 s, captures 4 s apart. The deck's speed blends 6 -> 12 u/s; the positions
+# slide, nothing teleports.
+weather storm
+wait 1s
+capture clouds_ramp0
+wait 4s
+capture clouds_ramp4
+wait 4s
+capture clouds_ramp8
+wait 4s
+capture clouds_ramp12

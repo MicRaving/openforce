@@ -1,0 +1,60 @@
+# night_torch_r64 (render-r64 item 1/4): the night's effect lights at 1080p - the town's south
+# gate torches (GateTorch: six fires in the air, object_effect_lantern.lua), the race lanterns
+# over a headquarters and a tower (BuildingLightHuman: the lantern mesh + its Radiosity), and the
+# bindstone. The owner's 11-14 finding: "torches show odd green lights on the ground instead of
+# fire in the air"; building_nightlight.png: the lantern pools far too strong.
+set covers render
+set window 1920 1080
+set autostart on
+set hour 22
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup peace
+setup reveal all
+setup hero_at 190 297
+key space
+wait 1s
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 32 206 293 complete for 2
+wait 5s
+setup select_hero
+pan_to cell 202 290
+wheel 4
+wait 3s
+clock 40
+wait 2f
+capture 01_lanterns
+print render.effects.lights
+print render.effects.light_summary
+# A pinned eye/target outside the bindstone (renderer cell 187,293 -> 262,410; the stone's
+# purple light is at 262,27,410). Wheel notches accumulate over a run and put the camera
+# inside the mesh; an explicit view shows the stone and its lantern from outside.
+view 262,42,392,262,27,410
+wait 3s
+clock 40
+wait 2f
+capture 02_bindstone
+expect render.effects.instances > 0
+# The south gate's GateTorch (its anchor at renderer (553, 55, 316), cell 395 x 226): a camera
+# pinned 20 units off, last because a pinned view stays for the rest of the run (the old pin
+# stood 40 units off and showed the whole town; `pan_to` cannot reach an off-screen cell).
+view 541,68,300,553,55,318
+wait 3s
+clock 40
+wait 2f
+capture 03_gate_torches
+print render.effects.lights
+print render.effects.light_summary
+# GateTorch ships fire billboards and no light row: no light is brighter than its data colour
+# (base 1dd47509: the round-33 standing-flame pool, 1.6 = the fire's palette x FLAME_GAIN, range 6).
+expect render.effects.light_summary.max_channel <= 1.0

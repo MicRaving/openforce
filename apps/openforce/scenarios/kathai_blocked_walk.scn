@@ -1,0 +1,28 @@
+# kathai_blocked_walk: Kathai's opening (campaign 3, platform 209) around the tick where the
+# scripted walk of the Kathai NPC 8590 meets the avatar (`Goto{119, 454, NpcId = 8590, Range = 3}`,
+# step [50] of n32470_CutszeneStart.lua; CUTSCENE-01-18). Figure 22 is that NPC in the headless
+# run (cutscene_campaign). Captures before the blocking moment, while the walk is refused and after:
+# the NPC must leave the run movie and stand (its job and cell are printed at each capture).
+set covers render,ui
+set window 1280 720
+set autostart on
+set map map/campaign3/P209_Kathai.map
+set speed 1
+set timeout 500
+
+wait_until phase == InGame within 180s
+expect map.platform == 209
+wait_until cutscene == true within 120s
+wait_until tick >= 150 within 120s
+print figure.22.job
+print figure.22.cell
+capture kathai_before_block
+wait_until tick >= 158 within 60s
+print figure.22.job
+print figure.22.cell
+capture kathai_at_block
+wait_until tick >= 200 within 60s
+print figure.22.job
+print figure.22.cell
+capture kathai_after_block
+expect figure.22.exists == true

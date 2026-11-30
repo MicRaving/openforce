@@ -1,0 +1,47 @@
+# rain_r46 (lane rain-r46): the reworked rain in the live window. The hero stands on open
+# ground (the camera follows him), the drops fall under gravity to the actual surface and
+# splash where they land. Borderless at the monitor's resolution; each state holds 20 s+.
+set covers render
+set windowmode borderless
+set window 2560 1440
+set daylight on
+set autostart on
+set timeout 1500
+
+# The hero moves to open grass AFTER the intro cutscene (the cutscene scripts the hero
+# back to the monument, whose roof shelters the ring and would hide the rain). Cell
+# (80, 255) is the hillside path - open ground on the walk mesh.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup hero_at 80 255
+wait 2s
+
+# Zoom in to the third-person (RPG) camera: 2 -> 1 -> 0.
+wheel 1
+wheel 1
+
+# Light rain at the RPG camera: the drops reach the ground and splash where they land.
+weather rain
+wait 24s
+capture rain_rpg_light
+
+# Heavy rain with wind: the streaks slant with the wind, the splashes thicken.
+weather storm
+wait 24s
+capture rain_rpg_heavy
+
+# The RTS camera: the same rain seen from above, the drops reaching the ground.
+wheel -2
+wait 20s
+capture rain_rts
+
+# The drying: the rain stops, the wetness evaporates, the ground lightens.
+weather clear
+speed 4
+wait 40s
+speed 1
+wait 2s
+capture rain_drying

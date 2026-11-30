@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-install"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The setup programme's record (`openforce-setup.json`) names the original installation the
+# install reads `data/` and `script/` from (SETUP-01-1); reading one string field of it needs
+# no more than the JSON parser the record was written with.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# The original installer writes its folder into the registry (`39540_install.vdf`, the install
+# script Steam shipped) and so does the Platinum/GOG installer; reading those keys is how a
+# drop-in install is found without the player typing a path.
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_Registry"] }

@@ -1,0 +1,129 @@
+# weather_r41_live: the live review of RENDER-09 (lane weather-r41), borderless fullscreen,
+# realtime, every state held 20 s or more (preview-weather-r41.bat). Icegate Marsh: a temperate
+# map with snowy grounds, so it may both rain and snow (RENDER-03-09).
+#
+# What to look for, state by state:
+#   CLEAR         - the shipped look; the ground dry.
+#   RAIN STARTS   - the deck closes and the light turns diffuse (RENDER-09-03); the streaks shade
+#                   in drop by drop; small rings where drops land; the ground darkens over ~20 s.
+#   HEAVY RAIN    - the storm: dense slanted streaks, the camera pans slowly right and back.
+#                   Judge: a drop keeps falling along the same world line while the view moves
+#                   (no curtain glued to the screen), and lands where its ring appears.
+#   DRYING        - clear again; the game runs 4x for 40 s so the drying is visible: the wet
+#                   sheen and the darkening fade, the low ground last (standing water).
+#   SNOW          - flakes drifting with the wind and tumbling; the cover starts to settle.
+#   SNOW SETTLED  - the game runs 6x for 30 s, then normal: the level ground and the up faces
+#                   of plants and rocks white, slopes bare; the flakes keep falling.
+#   AFTER         - clear sky over the settled snow (it is below freezing here: it stays).
+set covers render
+set windowmode borderless
+set daylight on
+set wallclock on
+set autostart on
+set map map/campaign/006_icegate_marsh.map
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 2s
+
+# CLEAR
+wait 20s
+capture live_clear
+wait 2s
+
+# RAIN STARTS
+weather rain
+wait 28s
+capture live_rain_starts
+wait 2s
+
+# HEAVY RAIN, then the slow pan right and back (eased pulses of the pan key).
+weather storm
+wait 18s
+capture live_heavy_rain
+wait 2s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+hold right 0.25s
+wait 1s
+wait 6s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+hold left 0.25s
+wait 1s
+wait 15s
+
+# DRYING (4x for 40 s, then normal speed)
+weather clear
+speed 4
+wait 40s
+speed 1
+wait 18s
+capture live_drying
+wait 2s
+
+# SNOW
+weather snow
+wait 28s
+capture live_snow
+wait 2s
+
+# SNOW SETTLED (6x for 30 s, then normal speed)
+speed 6
+wait 30s
+speed 1
+wait 28s
+capture live_snow_settled
+wait 2s
+
+# AFTER
+weather clear
+wait 25s

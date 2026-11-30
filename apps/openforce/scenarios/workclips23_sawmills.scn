@@ -1,0 +1,141 @@
+# workclips23_sawmills (RACE-01-39): the two sawmills at work, and the economy movie each
+# race's worker library plays there. A human woodcutter's hut (4) and sawmill (5), then an elf
+# worker's hut (28) and sawmill (0x37 = 55), are placed complete (fixtures); two workers cut and
+# two keep the mills. The keeper of a mill starts job 5 only once a log has been delivered, and
+# the movie of job 5 is the LIBRARY's: the human's `work_sawmill` stretches over the stroke
+# (`kDrwPlayStretched`), the elf's loops (`kDrwPlayLooped`). The probes `figure.N.clip`,
+# `figure.N.animset` and `figure.N.clip_loops` read it, and the captures frame each mill with its
+# saw moving: the building's own animation, gated on its record's WORKING bit with the phase from
+# x-data 0x25 (0x0089D5D0 / 0x0089D330), which the keeper's work start writes. The cells are the
+# open meadow east of the monument (the map's trees leave no site further north); each mill lies
+# within 25 cells of its own race's hut, where its woodcutter takes the log.
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 2400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+# The human pair: the hut east, its sawmill 13 cells west of it.
+setup building 4 217 286 complete
+setup building 5 204 288 complete
+expect rts.complete.4 >= 1
+expect rts.complete.5 >= 1
+print rts.buildings
+wait 10f
+
+# Four workers: the human pair here, the two the elf pair takes later.
+click monument
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+speed 20
+wait_until rts.workers >= 4 within 900s
+speed 6
+wait 3s
+key space
+
+# The human woodcutter at its hut and the keeper at the sawmill. The worker must be selected (the
+# click picks at the pointer).
+let hw = nearest free_worker
+pan_to figure $hw
+wait 20f
+click figure $hw
+expect figure.$hw.selected == true
+pan_to building 4
+wait 10f
+rclick building 4
+wait_until figure.$hw.job == 13 within 60s
+wait 10s
+let hk = nearest free_worker
+pan_to figure $hk
+wait 20f
+click figure $hk
+expect figure.$hk.selected == true
+pan_to building 5
+wait 10f
+rclick building 5
+wait_until figure.$hk.job == 13 within 60s
+wait 10s
+
+# The woodcutter cuts and carries the first log to the mill (the walk to the store, 93); its
+# keeper then works job 5 (the human library stretches the movie).
+setup clear cell 210 288
+speed 20
+wait_until figure.$hw.job == 93 within 1800s
+wait_until figure.$hk.job == 5 within 1200s
+speed 1
+wait 1s
+expect figure.$hk.animset == figure_human
+expect figure.$hk.clip == Work(5)
+expect figure.$hk.clip_loops == false
+expect rts.economy.working >= 1
+pan_to building 5
+wheel 3
+wait 2s
+capture human_sawmill_working
+wheel -3
+
+# The elf pair in the same meadow, west of the human mill: the mill at the known free site, its
+# hut a few cells south-east. Two of the queued workers are made elves by the fixture.
+setup building 55 182 288 complete
+setup building 28 192 288 complete
+expect rts.complete.55 >= 1
+expect rts.complete.28 >= 1
+print rts.buildings
+speed 6
+wait 10f
+let ew = nearest free_worker
+setup race figure $ew 3
+pan_to figure $ew
+wait 20f
+click figure $ew
+expect figure.$ew.selected == true
+pan_to building 28
+wait 10f
+rclick building 28
+wait_until figure.$ew.job == 13 within 60s
+wait 10s
+let ek = nearest free_worker
+setup race figure $ek 3
+pan_to figure $ek
+wait 20f
+click figure $ek
+expect figure.$ek.selected == true
+pan_to building 55
+wait 10f
+rclick building 55
+wait_until figure.$ek.job == 13 within 60s
+wait 10s
+
+# The elf mill's keeper: the elf library loops the same movie.
+setup clear cell 200 288
+speed 20
+wait_until figure.$ew.job == 93 within 1800s
+wait_until figure.$ek.job == 5 within 1200s
+speed 1
+wait 1s
+expect figure.$ek.animset == figure_elf
+expect figure.$ek.clip == Work(5)
+expect figure.$ek.clip_loops == true
+expect rts.economy.working >= 1
+pan_to building 55
+wheel 3
+wait 2s
+capture elf_sawmill_working
+print rts.econ
+print rts.economy

@@ -1,0 +1,55 @@
+# fx_scale_r60: building fire and smoke scale, and the smudge at buildings (fx-r60).
+# A forge: working smoke only, then damaged 30 % and 80 % (BuildingFire at its destroy bones, power
+# = the damage percent), day and night; then a village for the overview.
+set covers render
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup peace
+weather clear
+setup reveal all
+
+setup hero_at 190 280
+setup building 75 196 296 complete
+wait 2s
+key space
+hour 10
+wait 4s
+capture forge_plain
+setup work 75
+wait 8s
+capture forge_working
+setup building_damage 75 30
+wait 8s
+capture forge_burn30
+wait 4s
+capture forge_burn30_close
+setup building_damage 75 50
+wait 8s
+capture forge_burn80_close
+wait 3s
+capture s0
+wait 0.1s
+capture s1
+wait 0.1s
+capture s2
+wait 0.1s
+capture s3
+wait 0.1s
+capture s4
+wait 0.1s
+capture s5
+wait 3s
+hour 22
+wait 6s
+capture forge_burn_night
+hour off
+
+

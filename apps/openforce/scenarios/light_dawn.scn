@@ -1,0 +1,21 @@
+# light_dawn: the night balance's second hour (RENDER-02). The monument's valley at 04:00, the
+# deepest point of the night ramp: the moon carries the direct light, the Bindstone's light is
+# the scene's point light. It runs twice (old and new lighting); the Modern night keeps a fuller
+# moon without turning the hour into dusk - the pair the tone caps are judged on.
+# Borderless fullscreen at the monitor's resolution (the review rule; the owner judges live).
+set covers render
+set windowmode borderless
+set autostart on
+set hour 4
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+pan_to cell 69 267
+wheel 4
+wait 20s
+capture dawn_monument

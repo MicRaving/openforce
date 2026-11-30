@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-lua"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-core = { path = "../sf-core" }
+# MP-01: one math library on every platform (`src/math.rs`); a pure-Rust port, already in the lockfile.
+libm = "0.2"
+
+[dev-dependencies]
+# T6.6's bytecode census reads the PAKs directly; one layer below is fine.
+sf-io = { path = "../sf-io" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

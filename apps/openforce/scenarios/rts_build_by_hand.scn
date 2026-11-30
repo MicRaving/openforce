@@ -1,0 +1,136 @@
+# rts_build_by_hand: the whole RTS start the player's way, no fixtures. From the start of
+# Greyfell the hero walks to the human monument (the walk is stopped by the Dark Rohen and
+# Randolf I cutscenes, the casket is looted on the way: see rts_claim_walk) and claims it; the
+# monument makes a worker; the worker's command row offers the plans of the starter kit
+# (SK_ALL.des: woodcutter 4, quarry 7, forge 75, mine 14, hunting lodge 9, crossbow tower 13,
+# small headquarters 2); the worker cuts wood; the woodcutter's hut plan is chosen; its preview
+# follows the pointer (red on the monument, green on a free site); a click places it and the
+# worker builds it.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The map's roaming monsters stay away: this scenario is the whole RTS start (builder, plans,
+# building), not a fight, and a goblin raid used to kill the worker mid-run. `setup peace` is a
+# fixture (the player's figures get the engine's no-fight flag); the AI itself is unchanged.
+setup peace
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+key space
+wait 1s
+# The traitor (NPC 2916, unit 1148) is figure 14 of Greyfell.
+# The traitor is wounded and retreats; the avatar stands its ground (COMBAT-01-33, mode 0), so the player attacks him by hand and the corpse is there when he dies.
+setup select_hero
+rclick figure 14
+wait_until figure.14.dead == true within 120s
+# His death starts the Randolf I cutscene (n3112, FigureDead 2916); the corpse is clicked after it.
+wait_until cutscene == true within 30s
+wait_until cutscene == false within 240s
+key space
+wait 1s
+expect figure.14.has_loot == true
+# The wolves of the traitor's pack stand by the corpse and an enemy within 13 forbids looting
+# (LOOT-01). Taken out through the engine's script vanish (a fixture: on the fixed clock the pack
+# stays where it is).
+setup clear figure 14
+# After the fight the hero stands beyond the corpse's loot reach (LOOT-01-17, 8 steps): the right click below walks it there and the loot opens on arrival (LOOT-01-20, O5-28).
+key space
+wait 10f
+rclick figure 14
+wait_until ui.loot == true within 30s
+click loot all
+wait 1s
+click loot close
+wait 1s
+# The cutscene that follows the take on this road is Randolf I (n3112, PlayOnlyOnce), which the traitor's death starts and which was waited out above; Randolf II needs a player without the casket (n3112_CutsceneRandolfII), so none starts now.
+key space
+wait 1s
+setup select_hero
+pan_to cell 194 293
+# A click on a free stone out of reach is only a walk order now (UI-01-123, 571e15d43): the hero walks there, and the second click, in reach, takes it.
+rclick cell 194 293
+wait 3s
+wait_until hero.job == 42 within 240s
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 120s
+capture claimed
+
+# The monument's panel: a worker.
+wait 1s
+pan_to cell 194 293
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+
+# The worker's command row: the kit's seven building plans in board order, no hammer (the
+# owner's seventh playtest: a worker that can build has no other ability, so the icon is gone).
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+expect rts.buttons == 7
+expect rts.plans.len == 7
+expect rts.plans.0 == 4
+expect rts.plans contains 2
+capture worker_plans
+
+# Wood for the hut (40, chunk 2031).
+rclick resource tree
+speed 20
+wait_until rts.stock.wood >= 40 within 400s
+speed 1
+pan_to cell 194 293
+click figure $w
+expect figure.$w.selected == true
+
+# Choose the plan: the preview follows the pointer. The heat map colours one cell at a time: the
+# monument's plateau is red, a half-blocked plot mixes green cells with red ones, a free plot is
+# all green (RTS-01-10).
+click rts Place(4)
+expect rts.placing == 4
+move cell 194 293
+wait 10f
+expect rts.preview.fits == false
+expect rts.preview.red >= 1
+capture preview_blocked
+move cell 179 295
+wait 10f
+expect rts.preview.fits == false
+expect rts.preview.green >= 1
+expect rts.preview.red >= 1
+capture preview_partial
+move site 4
+wait 10f
+expect rts.preview.fits == true
+expect rts.preview.red == 0
+capture preview_fits
+
+# Place it: the worker walks over and builds.
+click site 4
+wait 1s
+expect rts.placing == null
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 1
+capture placed
+speed 20
+wait_until rts.complete.4 >= 1 within 400s
+speed 6
+capture built
+# The builder becomes the hut's woodcutter when it walks in (RTS-01-07/-11): the employed body
+# item (82 for the human worker), the trade name and the tooltip come from the work place.
+wait_until figure.$w.body == 82 within 180s
+expect figure.$w.role == "Woodcutter"
+expect figure.$w.building != 0
+capture worker_specialist

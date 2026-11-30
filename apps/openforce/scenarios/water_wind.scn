@@ -1,0 +1,57 @@
+# water_wind: the map water's wind ripple train and the continuous clock (water3-r32, RENDER-01-15).
+#
+# The owner's round-33 findings: the wind ripples travel WITH the wind (a travelling wave train,
+# not a flicker) at a quarter of the old frequency, and the surface must never jump. The wind
+# blows along renderer +z (the cloud layer's 0.25 turns, 6 u/s), so the crests travel towards the
+# camera here (the camera looks north, up the wind's fetch).
+#
+# The live states run the water on the sim's own clock (`set daylight on` - the running day,
+# deterministic), so the surface moves between captures; the closing clock-pair captures prove
+# the clock's continuity deterministically: two captures 0.4 s apart away from a 10 s boundary,
+# then two across one (t = 24.8/25.2 and 29.8/30.2). The pair across the boundary must evolve
+# exactly like the control pair - on the pre-water3 build the second train's phase jumped at
+# every 10 s wrap and the surface reset there. While a `clock` pin holds, the sway freezes with
+# the water (one clock), so the pair diffs are the water's alone.
+set covers render
+set windowmode borderless
+set daylight on
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+
+# The largest lake from the RTS height, looking north along the wind: the train's crests cross
+# the frame travelling south (towards the camera) between the captures.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+wait 25s
+capture wind_train_0
+wait 10s
+capture wind_train_1
+wait 10s
+capture wind_train_2
+
+# The clock's continuity: each `clock` step advances the water's own time 0.4 s (the simulation
+# runs its 12 steps and the swell phase moves 0.25 rad), so a control pair differs a little.
+# Across t = 30.0 the pre-water3 build jumped by a third of a turn instead.
+clock 24.8
+wait 2f
+capture wrap_control_a
+clock 25.2
+wait 2f
+capture wrap_control_b
+clock 29.8
+wait 2f
+capture wrap_boundary_a
+clock 30.2
+wait 2f
+capture wrap_boundary_b

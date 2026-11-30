@@ -1,0 +1,25 @@
+# chest_r47_cost: the CPU frame in the RPG close-up at the chest, shut and while the lid moves
+# (SCRIPT-02-13). `frame.recent_max_ms` is the probe's recent worst frame.
+set covers render
+set window 960 540
+set autostart on
+set speed 1
+set timeout 600s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+wait 2s
+setup reveal all
+setup hero_at 130 260
+wheel 4
+wait 3s
+print frame
+wait 5s
+print frame
+setup empty_chest 132 260
+wait 0.2s
+print frame
+wait 1s
+print frame
+wait 3s
+print frame

@@ -1,0 +1,73 @@
+# face_hair_hairheads15: a long-haired female avatar (figure_hero_female_head_mediumhair_black,
+# the head whose modelled face came furthest through its hair: 347 vertices) keeps its hair while
+# the modelled head shows (FACE-02-43). The new hero seen front, from both sides and both
+# three-quarters: first the shipped head, then the modelled one from the same cameras, then with
+# the jaw open. Needs the head assets (faces/heads) in the game folder; without them the wait for
+# the modelled head fails.
+set covers render
+set window 1280 720
+set autostart on
+set avatar_head female 32
+set daylight on
+set hour 12
+set speed 4
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup facial full
+wait 2s
+
+setup face_view 0 0.75
+wait 3s
+capture shipped_front
+setup face_view 0 0.75 45
+wait 1s
+capture shipped_34a
+setup face_view 0 0.75 -45
+wait 1s
+capture shipped_34b
+setup face_view 0 0.75 90
+wait 1s
+capture shipped_side_a
+setup face_view 0 0.75 -90
+wait 1s
+capture shipped_side_b
+
+setup face_head 0 on
+wait_until settings_game.face.live.shown_count == 1 within 40s
+setup face_view 0 0.75
+wait 3s
+capture head_front
+setup face_view 0 0.75 45
+wait 1s
+capture head_34a
+setup face_view 0 0.75 -45
+wait 1s
+capture head_34b
+setup face_view 0 0.75 90
+wait 1s
+capture head_side_a
+setup face_view 0 0.75 -90
+wait 1s
+capture head_side_b
+
+setup face_force jawOpen 0.7
+wait 2s
+setup face_view 0 0.75 45
+wait 1s
+capture head_talk_34a
+setup face_view 0 0.75 -45
+wait 1s
+capture head_talk_34b
+setup face_force off
+setup face_head 0 off
+setup face_view off

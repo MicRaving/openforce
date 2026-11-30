@@ -1,0 +1,36 @@
+# objects_r51_review (lane objects-r51, OBJECT-01-11): the `_03` chest live, borderless at the
+# monitor's resolution, 24 s per state so the empty can be judged by eye.
+#   Greyfell's chest at (132,260) is the `_03` look (kind 1011): the original does not animate it.
+#   Its model carries no `.bor`/`.bob` of its own stem and the only chest rig numbers another mesh
+#   (forced onto it, the open clip moves 164 of its 358 vertices and stretches an edge 56 times), so
+#   our loader refuses it too. Shut, then emptied: the chest stays exactly as it was. The base
+#   chest's lid (the one that does move) is in objectr2_review.scn.
+set covers render
+set windowmode borderless
+set hdmodels on
+set hdtextures on
+set autostart on
+set speed 1
+set timeout 1500s
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+setup follow on
+weather clear
+clock 30
+setup reveal all
+# The hero and the pointer out of the shot, so only the chest can catch the eye.
+setup hero_at 120 250
+move px 60 60
+print chests
+view 182,35.5,359.5,185,32.8,364
+
+# 1. the `_03` chest shut
+wait 24s
+# 2. emptied: the lid must not move
+setup empty_chest 132 260
+wait 24s
+print chests

@@ -1,0 +1,40 @@
+# menus_pause_r44: the game's settings page truly pauses the game (owner finding 5: the game looped
+# about every half second under the open settings). On the wall clock a held game that kept
+# its tick accumulator running showed a tick_alpha that cycled between two ticks while the tick
+# stood still, so every figure stepped forward and snapped back. The tick AND tick_alpha are printed
+# twice, two seconds apart, under the open settings page, and again after it closed. Run it live with
+# `openforce run --scenario menus_pause_r44.scn --realtime --no-audio` (on the gate's fixed clock it only
+
+
+# proves the tick; it has no captures because wall-clock pictures differ) .
+set covers ui
+set window 1280 720
+set wallclock on
+set autostart on
+set intro off
+set timeout 400
+set speed 1
+
+wait_until cutscene == true within 120s
+# The opening cutscene is skipped (Escape runs it to its end) so the avatar stays alive.
+key escape
+wait_until cutscene == false within 60s
+wait 2s
+
+key escape
+wait_until options.open == true within 10s
+click options menu 0
+wait 1s
+expect options.page == 1
+print tick
+print settings_game
+wait 2s
+print tick
+print settings_game
+click options back
+wait 1s
+key escape
+wait 2s
+print tick
+print settings_game
+

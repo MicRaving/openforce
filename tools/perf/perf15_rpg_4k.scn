@@ -1,0 +1,21 @@
+# perf15_rpg_4k (perf15, OWNER-5): the RPG close-up at 4k. A rig, not a test (no golden, not in the gate).
+# Run through tools/perf/perf15_run.ps1 (it waits for a quiet machine and prints the load beside every number).
+# The hero stands on Greyfell (190, 293), the camera pulled in close (wheel 6, as perf4k_rpg_o5), the map's own
+# figures around; 40 s of play is held, the first 10 s are warm-up and are left out of the report.
+set window 3840 2160
+set autostart on
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+setup vip
+setup hero_at 190 293
+setup select_hero
+key space
+wheel 6
+wait 5f
+wait 40s
+capture perf15_rpg

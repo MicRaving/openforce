@@ -1,0 +1,12 @@
+# pack_r44: the load phases of a Greyfell start, printed for the ASSETS-04-PACK measurement
+# (the archive against the loose game folder). Headless art, no captures: the numbers are the
+# point, and the scenario is run twice by the harness (`--twice`) so the two passes show the
+# warm-cache cost.
+set covers smoke
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 180s
+print load_phases

@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# eye14_review (eye14, LIVE review; AGENTS.md "a review slice for anything animated"): the
+# mindbreaker's standing orb (EFFECT-02-10), played in real time at the monitor's resolution so the
+# motion can be judged. The eye hangs on the tower's `Shoot` bone (7.79 over its foot) and turns by
+# the script's own tracks: `Rotation{range=10, play=Bounce, path=Cosine}`,
+# `Rotation{range=4, ...}` and `Rotation{axis="x", min=-30, max=30, range=3, ...}` on the eye's
+# movie (object_effect_tests.lua:1491-1496).
+#   1. the orb from the south, level with the tower's top (20 s).
+#   2. the orb from the west, the tower's profile (20 s).
+# Run REAL TIME: copy target\release\openforce.exe to a unique name and
+#   <copy> run --scenario eye14_review --realtime
+# It needs the reviewer's own install (a private copy; the original is never touched).
+set covers render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 300s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+setup vip
+setup reveal all
+setup hero_at 190 297
+key space
+wait 1s
+setup building 103 200 292 complete
+wait 2s
+expect render.effects.kinds contains 32
+expect render.effects.orb_lift > 7
+# The fixture places the tower at (201,287) = game (281.4,401.8); its top is ~29.8.
+# South of the tower, level with the orb.
+view 281.4,32.0,391.8,281.4,29.0,401.8
+note state 1: the mindbreaker's orb on the tower's top, from the south (20 s)
+wait 20s
+# West of the tower, the same height: the orb in profile.
+view 269.4,32.0,401.8,281.4,29.0,401.8
+note state 2: the same orb from the west (20 s)
+wait 20s
+setup stop
+wait 2s

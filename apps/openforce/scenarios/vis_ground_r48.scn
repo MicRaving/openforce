@@ -1,0 +1,49 @@
+# vis_ground_r48: the ground textures' alignment (MAP-01-T2, round 48) at the owner's spots.
+#  - the Greyfell start at the standard start camera (Screenshots/start_original.png),
+#  - the cobble path below the plaza, RPG close (Screenshots/orig_ground.png's framing),
+#  - the cliff face east of the start (cell 92,273).
+# The engine's rule: a ground picture is planar at uv = cell / TilingU (the base map every 16
+# cells, the `...D` map every 4), the edge cells' `...D` colour too; only the edge mask reads
+# the strip uv. Before round 48 the base map repeated every cell and the edge cells folded
+# their picture per cell. The camera is pinned by `view` and the clock by `clock`.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup peace
+setup reveal all
+weather clear
+clock 30
+
+# The start meadow at the standard start camera (start_original.png).
+pan_to cell 69 267
+wait 2s
+capture start_meadow
+
+# The cobble path below the start monument's steps, the standard camera zoomed in
+# (orig_ground.png: the steps at the top, the path running down, grass either side).
+pan_to cell 69 263
+wheel 3
+wait 2s
+capture path_close
+
+# Closer still: the cobbles against the cell grid.
+pan_to cell 69 262
+wheel 2
+wait 2s
+capture path_closer
+
+# The cliff east of the start at the play camera, then close.
+pan_to cell 92 273
+wait 2s
+capture cliff_rts
+view 128.8,34.0,386.0,128.8,18.0,382.2
+wait 2s
+capture cliff_close

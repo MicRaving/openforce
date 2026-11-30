@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# meshhd_o542_on: O5-42 review - six figure kinds close up (face camera), HD models on. Needs OPENFORCE_GAMEDATA with models_hd; no golden references.
+set hdmodels on
+set covers render
+set window 1600 900
+set hour 10
+set wallclock off
+set autostart on
+set speed 3
+set timeout 900s
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup reveal all
+weather clear
+setup hero_at 178 302
+key space
+wait 1s
+# One of each kind, spread so no two overlap in a close view: a female NPC (627), a dwarf-armed
+# soldier (710), an orc (390), a troll (449), a lava golem (22).
+setup spawn 627 184 298 0
+setup spawn 710 184 306 0
+setup spawn 390 192 300 0
+setup spawn 449 172 298 0
+setup spawn 22 170 306 0
+speed 1
+wait 3s
+setup face_view 0 3.5
+wait 2s
+capture a_hero_male
+setup face_view unit 627 3.5
+wait 2s
+capture b_female
+setup face_view unit 710 7
+wait 2s
+capture c_dwarf
+setup face_view unit 390 4
+wait 2s
+capture d_orc
+setup face_view unit 449 10
+wait 2s
+capture e_troll
+setup face_view unit 22 12
+wait 2s
+capture f_golem
+setup face_view off

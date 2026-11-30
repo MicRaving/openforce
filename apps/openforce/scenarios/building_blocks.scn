@@ -1,0 +1,50 @@
+# building_blocks: a building that appears after the load blocks walking (MAP-01-07, PATH-01-T5).
+# The hero is sent across the Greyfell start valley with a right click; while it walks a building
+# is placed on the open ground ahead of it (fixture: the placement; its footprint closes the path
+# bits, splits the sectors and rebuilds the node graph, World::blocking_changed). The hero's
+# stored plan runs into the closed cells, it drops the plan, plans around the building and
+# arrives, never standing on a blocked cell.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 1
+wait 1s
+setup hero_at 66 248
+key space
+wait 1s
+pan_to cell 67 258
+rclick cell 68 267
+wait 500ms
+capture walking
+# Kind 4 (the hut of rts_basic) on the open ground the hero walks toward.
+setup building 4 67 257
+wait 2f
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 1
+key space
+capture placed
+print hero
+expect hero.on_blocked == false
+wait 1s
+key space
+capture around_1
+print hero
+expect hero.on_blocked == false
+wait 1s
+key space
+capture around_2
+print hero
+expect hero.on_blocked == false
+wait 1s
+expect hero.on_blocked == false
+wait_until hero.cell == [68, 267] within 40s
+expect hero.on_blocked == false
+key space
+capture arrived

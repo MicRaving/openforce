@@ -1,0 +1,31 @@
+# world_ring_r63 (world-r63): a building whose row carries a fractional selectionscaling
+# (kind 13, the human crossbow tower: 4.5) shows the ring of its data value (UI-01-55: the
+# ring is max(1, select size) * 0.5 world units, 2.25 here; the first cut of the table
+# truncated the fraction). Hover and click.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 190 290
+setup building 13 190 284 complete
+key space
+wait 2s
+pan_to cell 190 287
+wheel 1
+wait 1s
+move cell 190 284
+wait 1s
+capture 01_tower_hover
+click cell 190 284
+wait 1s
+expect rts.building != null
+capture 02_tower_selected

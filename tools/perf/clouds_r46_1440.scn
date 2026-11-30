@@ -1,0 +1,27 @@
+# clouds_r46_1440 (lane clouds-r46): the volumetric deck's GPU cost at 1440p. The RPG close-up
+# scene of framerate_rpg_1440 (the hero, 24 + 24 casters fighting), measured at one tick per
+# frame after the load; run three times with OPENFORCE_CLOUDS=off, low and high and compare the
+# frame log's `gpu [ clouds ... ]` line (PERF-01). A rig, run by path, not a test:
+#   OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1 OPENFORCE_FRAME_LOG=<path> openforce run --scenario tools/perf/clouds_r46_1440.scn --no-audio
+set window 2560 1440
+set autostart on
+set speed 1
+set timeout 3600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+setup vip
+setup hero_at 190 293
+setup spawn 497 187 290 0 24
+setup spawn 638 193 296 0 24
+setup select_hero
+key space
+wheel 1
+wheel 1
+wheel 1
+wait 5f
+weather clear
+wait 20s
+capture clouds_1440

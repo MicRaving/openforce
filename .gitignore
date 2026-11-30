@@ -1,0 +1,73 @@
+# Build outputs
+target/
+/target-*/
+**/target/
+build/
+**/build/
+
+# Game data is NEVER committed (`AGENTS.md`, rule "Never commit game data").
+# Corpora are referenced via SPELLFORCE_INSTALL / SPELLFORCE_CORPUS and stay read-only.
+*.pak
+*.cff
+*.sav
+*.map
+*.msb
+*.msh
+*.bob
+*.bor
+*.bsi
+*.des
+# Our own test kit for the custom-campaign fixture (MOD-02-23), not game data.
+!crates/sf-mod/tests/fixtures/campaigns/**/*.des
+*.atm
+*.bin
+*.dds
+*.tga
+*.bik
+*.mp3
+*.wav
+*.exe
+*.dll
+*.asi
+*.mdmp
+GameData*.cff
+
+# Dev tooling
+.vscode/
+.idea/
+*.pdb
+*.obj
+
+# run-local report scratch (real reports live under evidence/)
+/reports/
+
+# Scenario runs: the default run directory a headless run writes into
+.openforce-runs/
+
+# A portable copy's own files: the settings file beside an exe and the `saves` folder that makes
+# the copy portable (docs/CONFIG-REFERENCE.md). A dev copy made inside the tree must not be
+# committed; the real ones live beside a shipped exe, outside the repo. Tests and tools write
+# under target/ only (AGENTS.md).
+openforce.cfg
+saves/
+# The game's source folder apps/openforce/src/saves is code, not a save folder: track it.
+!/apps/openforce/src/saves/
+
+
+# Python instrument caches (evidence/*.py)
+__pycache__/
+
+
+# Agent session scratch (progress notes, handoffs, lane briefs, worktrees, held-out settings):
+# local only, never part of the repo (docs-a/-b notes, target/briefs carry the same history)
+.claude/
+
+# Archives: outdated docs and the old preview scripts / old sf-sim crate stay on disk, local only.
+/docs/archive/
+/archive/
+
+# Owner reference screenshots of the original game (not committed)
+/Screenshots/
+
+# The owner's local mods folder (third-party checkouts, IDE caches); never committed.
+/mods/

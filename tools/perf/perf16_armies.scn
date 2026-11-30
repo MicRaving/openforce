@@ -1,0 +1,29 @@
+# perf16_armies (minimap14): the owner's six-race save with the army ordered across the map, at
+# 1080p - the "armies moving" scene perf12 left out. A rig, not a test (no golden): run with
+# OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1 OPENFORCE_FRAME_LOG=<path>:
+#   openforce run --scenario tools/perf/perf16_armies.scn --save-dir target/perf12-save/armies --no-audio
+# The save is the fixture `target/perf12-save/owner_sixrace`. Four orders of 15 s keep the dots
+# moving over the measured windows; the capture is the view at the end.
+set window 1920 1080
+set speed 1
+set timeout 2400
+set save_fixture target/perf12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 900s
+wait 5s
+setup peace
+setup select_own
+key space
+wheel -2
+wait 2s
+rclick cell 445 185
+wait 15s
+rclick cell 432 172
+wait 15s
+rclick cell 451 176
+wait 15s
+rclick cell 430 191
+wait 15s
+capture perf16_armies

@@ -1,0 +1,21 @@
+# preview_audio_r48: listen to the converted Opus audio (owner review). Borderless at the monitor's
+# resolution. The start cutscene speaks (speech 32 kbps mono Opus), then the map's music plays
+# (320 kbps Opus, capped at the source bitrate). Each state holds 30 s; the log prints
+# `sound.sources` (kind:name:format, format opus or mp3) so the file each cue came from is visible.
+set covers audio
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 120s
+wait 30s
+print sound
+wait_until cutscene == false within 400s
+setup select_hero
+wait 30s
+print sound
+print music
+expect sound.opus_loads > 0
+wait 30s
+print sound

@@ -1,0 +1,60 @@
+# simfix21_destroy (owner 11-26, polish21 wave 2 (a)): destroying an own building with the
+# building window's button. Two defects: the building read as another side's while it fell (the
+# record read as no owner's, so the scans of the battle check took a life-0 record for an enemy
+# building: `battle::tests::a_building_the_player_destroys_...`; since SAVE-01-T56 the owner stays
+# in the record through the window, as the engine's does), and with the pieces setting the
+# body sank for about a second before its debris appeared (an unarmed collapse is cut at the fall):
+# the destroy confirm now arms the building, so the debris is on show in the frame of the fall.
+# The probe `rts.sunk_before_debris` counts frames a fallen body was drawn sinking while the
+# pieces setting was on and its debris was not yet shown: it stays at the one or two frames the first posed frame takes (3 at most); an unarmed collapse of the same hut counted 18.
+# Fixture: the campaign start; a woodcutter hut (kind 4) at full life beside the hero.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+key space
+wait 1s
+setup building 4 194 300 complete
+wait 2s
+expect rts.placed.4 >= 1
+pan_to building 4
+wait 10f
+setup select_building 4
+wait 10f
+expect rts.building != null
+print rts.building_ring
+expect rts.building_ring == "Own"
+capture standing
+click rts DestroyBuilding
+wait 2s
+capture confirm
+speed 1
+click rts Confirm(OK)
+wait 1f
+capture fall_00
+wait 3f
+capture fall_01
+wait 4f
+capture fall_02
+wait 6f
+capture fall_03
+wait 10f
+capture fall_04
+print rts.building_ring
+expect rts.building_ring == "Own"
+print rts.sunk_before_debris
+expect rts.fallen_count >= 1
+expect rts.sunk_before_debris <= 3
+speed 4
+wait 10s
+capture gone
+expect rts.sunk_before_debris <= 3

@@ -1,0 +1,18 @@
+# godrays: the sun's light shafts over the western coast, looking east into the 10:00 sun. The
+# standard camera always looks down and never faces the sun, so the scenario pins its capture
+# camera (`view ex,ey,ez,tx,ty,tz`, renderer space) for this shot. The shafts are ours
+# (RENDER-01-17): the scene's silhouette, a radial march to the sun and an additive composite.
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+view 60,24,382,155,200,382
+wait 2s
+capture rays

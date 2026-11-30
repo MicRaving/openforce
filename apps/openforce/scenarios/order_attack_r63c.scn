@@ -1,0 +1,42 @@
+# order_attack_r63c (kb-r63c item 3): the attack fixture names its building and its attackers.
+# A forge of owner 2 stands at (190, 288); the avatar (owner 1) stands nine cells south. The order
+# names the building by a cell (`at 190 288` - the standing kind-75 one nearest it) and the
+# attacker by name (`figures hero`), and every expectation below fails if the fixture silently
+# ordered nobody or the nearest other figure.
+#
+# The job record is the command 0xFB8's kind-2 order (INPUT-01-04): next.job = 141
+# (WalkToAttackBuilding), target kind 2 = a building (COMBAT-01-14).
+set covers rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300s
+
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup select_hero
+wait 1s
+setup peace
+setup hero_at 190 297
+wait 10f
+
+# The target: a complete forge (kind 75) of owner 2.
+setup building 75 190 288 complete for 2
+wait 10f
+print rts.buildings
+
+# The named order.
+setup order_attack 1 building 75 at 190 288 figures hero
+wait 10f
+expect hero.job == 141
+expect hero.job_target.kind == 2
+expect rts.hero_attack_target.kind == 75
+expect rts.hero_attack_target.owner == 2
+# The fixture's snap put the forge's anchor at (186,284) (the nearest free site to 190,288), and
+# `at 190 288` resolves the standing kind-75 building nearest that cell - the same record.
+expect rts.hero_attack_target.cell.0 == 186
+expect rts.hero_attack_target.cell.1 == 284

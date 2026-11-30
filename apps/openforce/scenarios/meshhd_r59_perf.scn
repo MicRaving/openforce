@@ -1,0 +1,28 @@
+# meshhd_r59_perf: frame time of a forest-heavy view (the hill forest at hero cell 300,300, camera pulled back),
+# HD models on. Run with OPENFORCE_FRAME_LOG / OPENFORCE_GPU_PROFILE / OPENFORCE_NOVSYNC, once per models_hd set.
+set covers render
+set window 1280 720
+set hdmodels on
+set hour 10
+set wallclock off
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup reveal all
+setup hero_at 300 300
+key space
+wheel -40
+wait 2s
+wheel 14
+wait 3s
+capture forest_start
+wait 40s
+capture forest

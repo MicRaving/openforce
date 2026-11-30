@@ -1,0 +1,42 @@
+# uifix11_shell (lane uifix11-final, 2026-11-21): the shell rows in one native-size run. UI-SHELL-007
+# (the credits picture), UI-SHELL-008 (row pitch of the settings tabs), STUBS-017 (the main menu's
+# version label, the drop-down's ink). Review captures at 1920 x 1080: not a golden scenario.
+set covers ui
+set window 1920 1080
+set timeout 1500
+
+wait_until phase == MainMenu within 90s
+capture menu
+
+click button Options
+wait_until phase == Options within 10s
+click options mode 0
+wait 3f
+capture options_general
+click options mode 1
+wait 3f
+capture options_graphics
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+move px 1700 1000
+wait 3f
+capture options_graphics_list
+key escape
+wait 3f
+click options mode 2
+wait 3f
+capture options_game
+click options mode 3
+wait 3f
+capture options_controls
+click options mode 4
+wait 3f
+capture options_mods
+key escape
+wait_until phase == MainMenu within 10s
+
+# Credits: the shipped movie is skipped in a headless scenario run (ideos/credits.bik skipped: headless run),
+# so no capture of it exists here (UI-01-145).
+

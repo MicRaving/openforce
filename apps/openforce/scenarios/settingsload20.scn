@@ -1,0 +1,163 @@
+# settingsload20: the owner's rows stay in effect across a load and a portal (owner 2026-11-26:
+# "settings that do not apply or reset when a save is loaded: facial animation, texture level,
+# lighting level, avatar auto-attack/fight behaviour, etc.").
+#
+# The run reads the owner's own file (its exact rows: facial animation off, the avatar attacks and
+# casts on its own, cloth on, the extended status icons, Texture quality High (HD), Lighting High,
+# reflections Half, anisotropy 4x) and plays the owner's route from the 17:40 log: the Eloni save
+# (`Mike~002_eloni.sav`) loaded from the save list, F7/F9 in game (an in-game load builds the world
+# on the shell instead of the loading worker), then the walk to the portal 1140 at (363, 47) and the
+# map change to Liannon. The rows are asserted after each of the three, so a path that falls back to
+# the defaults fails here. With `set config` and no mixer, the renderer's rows come from the file
+# only through the start's own call (`shell/options.rs`).
+#
+# The captures are not golden: they show the HUD with the owner's rows (the extended status icons,
+# the command bar) after the load, after F9 and after the portal.
+set covers ui,save
+set window 1280 720
+set speed 4
+set timeout 900
+set config apps/openforce/scenarios/fixtures/settingsload20/owner.cfg.txt
+set save_fixture target/settingsload20/owner_eloni
+
+wait_until phase == MainMenu within 120s
+# The run's settings file is the owner's own rows (a copy: the run writes its own file).
+expect settings_file.Graphic.FacialAnimation == 0
+expect settings_file.Graphic.TextureLevel == 2
+expect settings_file.Graphic.LightingLevel == 2
+expect settings_file.Game.AvatarAutoAttack == 2
+
+# The owner's Eloni save from the save list: the loading worker builds it.
+load Mike~002_eloni
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+setup reveal all
+wait 1s
+# The rows a load must hold: the game's own, which the worker's install applies on this path,
+# and the renderer's, which the start applies (this run has no mixer, so before the fix the
+# start applied none of them).
+expect settings_game.facial_animation == 0
+expect settings_game.avatar_auto_attack == 2
+expect settings_game.avatar_chase == true
+expect settings_game.hero_auto_attack == 2
+expect settings_game.cloth == true
+expect settings_game.extended_status_icons == true
+expect settings_game.command_bar_shown == true
+expect settings_game.game_mode == 2
+expect settings_game.scout_voices == true
+expect settings_game.shadows == "high"
+expect settings_game.texture_low == false
+expect settings_game.hd_textures_setting == true
+expect settings_game.mirror_off == false
+expect settings_game.mirror_half == true
+expect settings_game.anisotropy == 4
+expect settings_game.modern_light == true
+expect settings_game.modern_point_lights == true
+capture 01_eloni_loaded
+
+# F7 then F9: an in-game load (Shell::try_quickload), which builds the world on the shell itself.
+# Before settingsload20 it skipped the settings, so the game ran the defaults again: facial
+# animation full, the avatar no longer attacking on its own, the extended status icons gone.
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+wait 1s
+expect phase == InGame
+expect settings_game.facial_animation == 0
+expect settings_game.avatar_auto_attack == 2
+expect settings_game.avatar_chase == true
+expect settings_game.cloth == true
+expect settings_game.extended_status_icons == true
+expect settings_game.game_mode == 2
+expect settings_game.scout_voices == true
+expect settings_game.shadows == "high"
+expect settings_game.texture_low == false
+expect settings_game.hd_textures_setting == true
+expect settings_game.mirror_off == false
+expect settings_game.mirror_half == true
+expect settings_game.anisotropy == 4
+expect settings_game.modern_light == true
+expect settings_game.modern_point_lights == true
+capture 02_after_f9
+
+# What the in-game options dialog shows after F9. It is filled from the running game's copy of
+# the settings: before the fix that copy was the defaults, and Accept wrote them over the
+# player's file (the "reset"). The dialog is closed without accepting.
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 1
+wait 3f
+expect options.value.Graphic.FacialAnimation == 0
+expect options.value.Graphic.LightingLevel == 2
+expect options.value.Graphic.TextureLevel == 2
+expect options.value.Graphic.ClothPhysics == 1
+expect options.value.Graphic.Reflections == 1
+capture 02b_options_after_f9
+click options mode 2
+wait 3f
+expect options.value.Game.AvatarAutoAttack == 2
+expect options.value.UserInterface.GameMode == 2
+capture 02c_options_game_after_f9
+key escape
+wait 5f
+key escape
+wait 5f
+expect options.open == false
+
+# The owner's route on: the avatar walks to the portal at (363, 47) (job 102), the cloaked map
+# change builds Liannon, and the rows hold there too (the map change goes through the worker's
+# install, which was right; this is the leg that proves it stays right).
+setup hero_at 362 47
+wait 1s
+key space
+pan_to cell 363 47
+capture 03_eloni_portal
+rclick cell 363 47
+move px 100 400
+wait_until phase == Loading within 120s
+wait_until phase == InGame within 600s
+wait 3s
+setup peace
+wait 1s
+expect map.stem == "001_liannon"
+expect settings_game.facial_animation == 0
+expect settings_game.avatar_auto_attack == 2
+expect settings_game.avatar_chase == true
+expect settings_game.cloth == true
+expect settings_game.extended_status_icons == true
+expect settings_game.game_mode == 2
+expect settings_game.scout_voices == true
+expect settings_game.shadows == "high"
+expect settings_game.texture_low == false
+expect settings_game.hd_textures_setting == true
+expect settings_game.mirror_off == false
+expect settings_game.mirror_half == true
+expect settings_game.anisotropy == 4
+expect settings_game.modern_light == true
+expect settings_game.modern_point_lights == true
+capture 04_liannon_after_portal
+
+# A last F7/F9 on the new map.
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+expect settings_game.facial_animation == 0
+expect settings_game.avatar_auto_attack == 2
+expect settings_game.shadows == "high"
+expect settings_game.texture_low == false
+expect settings_game.hd_textures_setting == true
+expect settings_game.mirror_off == false
+expect settings_game.mirror_half == true
+expect settings_game.anisotropy == 4
+expect settings_game.modern_light == true
+expect settings_game.modern_point_lights == true
+capture 05_liannon_after_f9

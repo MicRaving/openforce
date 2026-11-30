@@ -1,0 +1,100 @@
+# campaign_bindtravel: the bind-point travel window (CUiTravel, CAMPAIGN-01-14). A bindstone's
+# bind-point button lists the player's `DB 0x815` points; a row click teleports inside the map
+# (the 0xFF8 path and its event 0x33) or changes the map to the entry's platform.
+#
+# Greyfell starts with the first start point as the bind point (62, 249, CAMPAIGN-01-04); claiming
+# the stone at (187, 293) appends it (CAMPAIGN-01-15). The window then lists both. Liannon's stone
+# (131, 116) makes a third; row 0 is the Greyfell point, which changes the map back.
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+
+# The map's own state: one bind point, two bindstones (62,249 and 187,293) and the hero monument.
+expect map.platform == 63
+expect bind.count == 1
+expect bind.last == [62, 249]
+expect bindstone.count == 3
+setup peace
+setup clear cell 187 293
+setup clear cell 62 249
+
+# Claim the second Greyfell stone (187, 293): the player's list grows by that entry.
+setup hero_at 190 293
+key space
+wait 1s
+pan_to cell 187 293
+rclick cell 187 293
+wait_until bind.count == 2 within 240s
+expect bind.last == [187, 293]
+
+# Click the claimed stone: its window offers the bind-point button.
+click cell 187 293
+wait 10f
+expect rts.monument != null
+capture bindstone_window
+click rts BindPoints
+wait 10f
+expect travel.open == true
+expect travel.count == 2
+expect travel.rows.0.label contains "Greyfell"
+# The bindstone carries its own name: the text of the map's named place (chunk 0x37) in reach.
+expect travel.rows.0.label contains "Shadowpass"
+expect travel.rows.1.active == true
+capture bind_window
+
+# Row 0 is the Greyfell point (62, 249): a same-map teleport. The stone's own cell is blocked, so
+# the free-place search puts the avatar on (61, 248), as the respawn does.
+click canvas 400 270
+wait_until travel.open == false within 10s
+wait 1s
+expect hero.cell == [61, 248]
+expect map.stem == "000_Greyfell"
+capture after_local_teleport
+
+# Greyfell's portal 1117 to Liannon; claim Liannon's stone (131, 116) for a cross-map entry.
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait 2s
+expect map.stem == "001_liannon"
+setup peace
+setup clear cell 131 116
+setup hero_at 128 116
+wait 1s
+pan_to cell 131 116
+rclick cell 131 116
+wait_until bind.count == 3 within 240s
+expect bind.last == [131, 116]
+
+# The window on Liannon lists all three; row 0 (Greyfell 62, 249) changes the map.
+click cell 131 116
+wait 10f
+click rts BindPoints
+wait 10f
+expect travel.count == 3
+expect travel.rows.0.cell == [62, 249]
+capture bind_window_cross
+click canvas 400 270
+wait_until phase == Loading within 30s
+expect loading.travel == true
+expect loading.map == "Greyfell"
+capture briefing_to_greyfell
+wait_until phase == InGame within 600s
+wait 2s
+expect map.stem == "000_Greyfell"
+expect map.platform == 63
+expect hero.cell == [61, 248]
+expect bind.count == 3
+capture greyfell_bindpoint

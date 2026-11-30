@@ -1,0 +1,1 @@
+{ "format": 1, "controls": { "Inventory": { "x": 400, "y": 60 }, "Monument": { "command": "inventory" } } }

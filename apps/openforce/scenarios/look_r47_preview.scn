@@ -1,0 +1,44 @@
+# look_r47_preview: the live review of lane look-r47. State 1: the Greyfell start path's
+# cobble (the ground-tiling fix, MAP-01-T2 round 47 — the ...D picture on the edge tiles),
+# held for judging. State 2-3: the lake at RPG pitch and mid pitch (the water reflection's
+# pitch handover, RENDER-01-33, untouched this round — the comparison baseline).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+weather clear
+wait 4s
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+setup reveal all
+
+# The start path, RPG close, 25 s.
+setup hero_at 205 285
+pan_to hero
+wheel -3
+wait 25s
+capture path_close
+
+# The largest lake, RPG pitch (the mirror), 25 s.
+view 640,7,530,650,2,520
+wait 25s
+capture lake_rpg
+
+# The same lake, mid pitch (inside the 25..45 handover band), 25 s.
+view 636,22,534,650,2,520
+wait 25s
+capture lake_mid

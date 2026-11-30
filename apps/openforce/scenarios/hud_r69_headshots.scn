@@ -1,0 +1,44 @@
+# hud_r69_headshots: which camera the detail view takes (UI-01-119). 0x00A31E20 draws the fixed
+# window 0x00A33120 for a hero-class figure (0x00A33A10: kind 10, or kind 9 with race byte 1) OR
+# for a figure whose registered figure object has `additionalskins` (0x00871FB0, byte +0x18): a
+# hero chest, a hero robe or the naked default (object_figure_init.lua). Every other figure is
+# framed by its model's camera.des row (0x00A33050 -> 0x00A32A10).
+# Unit 21 wears a hero robe (figure_hero_male_robe_caftan_ornament_orange, which has a row):
+# base (6fa4a697) framed it through that row - ui.detail_eye_pull read 1.2; now the window (0).
+# A dwarf militia (unit 1035, its own body mesh) keeps its row (1.2 both).
+set covers ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 600
+
+wait_until phase == InGame within 400s
+setup select_hero
+setup peace
+wait 2s
+expect ui.camera_rows > 500
+setup spawn 21 133 131 1 1
+let u = nearest ally
+pan_to cell 133 131
+wait 10f
+click figure $u
+wait 1s
+expect selection.len == 1
+print ui.detail_eye_pull
+expect ui.detail_eye_pull == 0
+capture npc_robe_detail
+
+setup hero_at 128 136
+setup spawn 1035 130 136 1 1
+let d = nearest ally
+pan_to cell 130 136
+wait 10f
+click figure $d
+wait 1s
+expect selection.len == 1
+print ui.detail_eye_pull
+expect ui.detail_eye_pull == 1.2
+capture militia_detail

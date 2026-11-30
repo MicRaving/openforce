@@ -1,0 +1,81 @@
+# tower_immobile_r68: a crossbow tower's shooter never leaves its tower (the owner's 11-17 row "crossbow
+# tower shooters MUST be immobile"; RTS-01-13, `Figure::is_immobile`). A crossbow tower (kind 13) stands
+# in a busy fight for about four minutes of game time: wolf packs come up to its walls and away, the
+# player's goblin squad fights beside it (a race hostile to the tower's; the player's own figures never
+# attack its buildings, PARITY 'Own buildings' - on 8c97c210 this squad razed the tower within 30 s, and
+# a fallen tower's shooter leaves the world with it, 0x006D85E0), and the player drags boxes across the tower and right-clicks
+# ground on the other side, so every order passes over the shooter. Each round reads the `towers`
+# probe: the shooter's cell is its tower's, it is drawn there, and it is in no walking job.
+# Base (0e8ab0e6): after its first shot the shooter fell into idle 42 and the next cast at a wolf
+# out of reach walked it off the tower (job 125; headless twin tests/tower_immobile_r68.rs moved it on
+# tick 191); on the base build `towers` is absent and every `towers.*` expect reads null.
+set covers sim,rts,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup hero_at 172 278
+setup building 13 180 286 complete
+wait 1s
+expect towers.crews == 3
+print towers
+expect towers.off == 0
+# The player's squad beside the tower.
+setup spawn 161 176 290 1 6
+pan_to cell 181 287
+wait 1s
+
+# ---- round 1: wolves at the wall, a box across the tower, an order beyond it ----
+setup spawn 750 182 287 0 3
+setup spawn 750 188 292 0 2
+drag cell 175 283 to cell 185 291
+rclick cell 190 292
+wait 40s
+expect towers.off == 0
+expect towers.walking == 0
+capture round1
+
+# ---- round 2: the other way, more wolves close in ----
+setup spawn 750 179 288 0 3
+setup spawn 750 172 284 0 2
+drag cell 186 292 to cell 174 282
+rclick cell 170 282
+wait 40s
+expect towers.off == 0
+expect towers.walking == 0
+
+# ---- round 3: a pack beyond the reach walks in and out ----
+setup spawn 750 196 300 0 4
+drag cell 175 283 to cell 185 291
+rclick cell 181 286
+wait 40s
+expect towers.off == 0
+expect towers.walking == 0
+capture round3
+
+# ---- round 4 ----
+setup spawn 750 181 289 0 3
+drag cell 186 292 to cell 174 282
+rclick cell 192 284
+wait 40s
+expect towers.off == 0
+expect towers.walking == 0
+
+# ---- round 5: the last wave, then the quiet ----
+setup spawn 750 183 285 0 3
+setup spawn 750 178 291 0 3
+drag cell 175 283 to cell 185 291
+rclick cell 168 290
+wait 40s
+expect towers.off == 0
+expect towers.walking == 0
+expect towers.crews == 3
+print towers
+capture after

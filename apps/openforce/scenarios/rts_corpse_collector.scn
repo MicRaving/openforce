@@ -1,0 +1,79 @@
+# rts_corpse_collector: the trolls' corpse collector (RTS-01-30). The collector's hut (0x52 = 82)
+# needs no other building. A non-prey monster with 30 meat and no loot (unit 1002) is spawned in the
+# hut's sector and the hero kills it; the collector searches (19), walks to the corpse (16), cuts
+# it in six runs of 10000 ms (87) and carries the meat home (80), where the drop (92) gives the
+# owner 20 food and a load.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+
+# The monument makes humans; a worker serves only its own race's building (RTS-01-35, sim-r38 F3),
+# so the fixture worker is a troll; the troll's food goes to the dark bank.
+setup race figure $w 4
+
+# The collector's hut; its builder stays as its corpse collector (kind 29).
+setup building 82 206 280
+wait 10f
+pan_to figure $w
+wait 10f
+click figure $w
+expect figure.$w.selected == true
+pan_to building 82
+wait 10f
+rclick building 82
+wait_until figure.$w.job == 18 within 60s
+speed 20
+wait_until rts.complete.82 >= 1 within 500s
+wait_until figure.$w.job == 19 within 240s
+
+# A corpse the hero makes: unit 1002 (race 110, 30 meat, no loot) in the hut's sector.
+setup spawn 1002 207 283 2 1
+setup hero_at 208 282
+click hud Avatar
+# (no `key space` here: Space now selects the strongest enemy in view, INPUT-02, and the beetle
+# is in view; the hero stays selected by the portrait click.)
+let c = nearest hostile
+setup one_hit figure $c
+setup hero_beside figure $c at 2
+pan_to figure $c
+rclick figure $c
+wait_until figure.$c.dead == true within 120s
+speed 20
+
+# The search finds it, the walk (16), the six runs of the cut (87); the first load is 20 food.
+wait_until figure.$w.job == 87 within 300s
+speed 1
+pan_to figure $w
+wait 1s
+capture collector_cuts
+speed 20
+wait_until rts.stock.food_dark >= 20 within 300s
+speed 1
+pan_to building 82
+wait 1s
+capture food_delivered
+expect rts.stock.food_dark >= 20
+print rts

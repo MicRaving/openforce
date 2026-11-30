@@ -1,0 +1,28 @@
+# perf12_probe (perf12, pol polish batch 12): what the owner's six-race save holds. A rig, not a
+# test. The save is copied under target/perf12-save (fixture owner_sixrace).
+#   openforce run --scenario tools/perf/perf12_probe.scn --save-dir target/perf12-save/run --no-audio
+set window 1280 720
+set speed 1
+set timeout 1200
+set save_fixture target/perf12-save/owner_sixrace
+
+wait_until phase == MainMenu within 120s
+load MicRaving~027_sharrowdale
+wait_until phase == InGame within 900s
+wait 3s
+print map.stem
+print hero.cell
+print hero.name
+print monsters_alive
+print rts.monument_list
+print rts.banks
+print rts.buildings
+print heroes.board
+print near
+setup peace
+setup select_own
+print selection
+print group.cells
+print group.walking
+wait 2s
+capture perf12_probe

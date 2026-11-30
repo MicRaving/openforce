@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_prev_join2: the rejoiner of mp_prev (the host's run starts it, visible, 14 s after the first
+# joiner's process ended; the same name). From the free-game screen's own controls it takes its
+# seat back in the running game, receives the world, loads it and plays on with the host.
+set covers ui
+set retired a child scenario: the run of mp_prev starts it and it cannot play alone
+set window 960 540
+set wallclock on
+set mp_controls on
+set mp_port 25435
+set timeout 600s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 30s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.rejoin == true within 60s
+# The screen shows "The game is running: ... receiving the world ... N %" while the world comes.
+wait 5s
+wait_until mp.session.on == true within 300s
+wait 20s
+rclick cell 176 440
+wait 25s

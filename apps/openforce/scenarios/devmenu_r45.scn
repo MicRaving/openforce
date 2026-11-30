@@ -1,0 +1,43 @@
+# devmenu_r45 (uiperf-r45, item 1): the dev menu's cached panel in the window. Review scenario (no
+# golden). The campaign's opening cutscene is skipped with Escape (CUTSCENE-01-09). The menu is
+# opened, scrolled and a value changed: a stale cache would keep the old rows on screen, so each
+# capture must show the state it names. The frame time is in the profile lines of the run log
+# (OPENFORCE_PROFILE=1): the first 10 s are with the menu closed, the next 10 s with it open.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 2400
+
+wait_until cutscene == true within 900s
+key escape
+wait_until cutscene == false within 900s
+wait 2s
+
+# Closed: ten seconds of frames for the closed timing.
+wait 10s
+capture devmenu_r45_closed
+
+# Open over the HUD; the fog row is the campaign's first change.
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+expect devmenu.open == true
+capture devmenu_r45_open
+wait 10s
+
+# Scroll the panel down: the rows move, the cached picture must follow.
+repeat 30 key down
+wait 1s
+expect devmenu.open == true
+capture devmenu_r45_scrolled
+
+# Change a value: Right on the chosen row (the game speed row shows 1x, then 2x).
+repeat 3 key up
+key right
+wait 1s
+capture devmenu_r45_changed
+wait 5s
+
+

@@ -1,0 +1,72 @@
+# objanim_r48: an animated map object keeps its place (RENDER-01-31, round 48). The owner's
+# finding: "animating objects still turns the whole object while the animation is played". The pose
+# carried the figures' facing correction (`MESH_FORWARD_YAW`), so a clip turned its object a quarter
+# turn as soon as it played; an object's pose is now its own frame (no facing). The scene keeps the
+# posed vertices and the renderer is rebuilt when a chest's lid gets its own mesh, so an opening
+# survives a rebuild and the open lid stays drawn.
+#
+# Three objects, each before / during / after its clip, at the placement angles the map and the
+# fixture give them. The building comes first: a `view` step pins the camera for the rest of the run,
+# so the follow view has to be used before any pin.
+#   A. A human foodstore (kind 8) drawn at 45 degrees by the harness fixture: its crane loops its own
+#      movie (the install's art), so the moving body must sit turned with its footprint, not a
+#      quarter turn off it.
+#   B. The chest at (132,260) - kind 1011 of the install's own Greyfell, placed at 339 degrees - shut,
+#      then emptied: its `_open` lid clip plays once over 2 s and holds.
+#   C. Greyfell's Liannon gate (461,320, P63): shut, then the guard's flag opens it (the ChangeObject
+#      to the open mesh and the door-leaf effect).
+set covers render
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 60s
+key escape
+wait_until cutscene == false within 120s
+wait 2s
+setup reveal all
+
+# A. A working building at 45 degrees: the human foodstore's crane loops its movie. The camera is
+# the follow view `building_r47` framed it with, four zoom steps in.
+setup follow on
+setup scenery_building 8 193 280 45
+setup hero_at 193 284
+wait 2s
+wheel 4
+wait 3s
+capture 01_building_45_a
+wait 1s
+capture 02_building_45_b
+wait 1s
+capture 03_building_45_c
+
+# B. The chest at (132,260), placed at 339 degrees.
+setup hero_at 130 260
+view 185,35.5,359.5,185,32.8,364
+wait 3s
+capture 04_chest_closed
+setup empty_chest 132 260
+wait 0.5s
+capture 05_chest_lid_opening
+wait 1s
+capture 06_chest_lid_mid
+wait 2s
+capture 07_chest_open
+# Kind 1011 is `nature_prop_treasurechest_03`, a look with no lid clip of its own stem: it stays
+# shut by design (O5-29, OBJECT-01-11: only the base chest, `_04` and `_06` take the lid clip), so
+# the sim's open state is what is asserted, not `chests.0.lid`.
+expect chests.0.open == true
+
+# C. The Liannon gate (461,320): closed, then opened.
+setup hero_at 470 330
+view 600,90,390,645,55,448
+wait 3s
+capture 08_gate_closed
+setup flag GreyfellLiannonGateOpen on
+wait 1s
+capture 09_gate_opening
+wait 5s
+capture 10_gate_open
+print buildings

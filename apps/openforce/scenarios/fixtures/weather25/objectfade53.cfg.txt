@@ -1,0 +1,3 @@
+# weather25_far: the object fade distance at the install's 53 (0x00870170's global 0x00CFFE98).
+# Everything else is the game's default.
+Graphic.ObjectFadeDistance = 53

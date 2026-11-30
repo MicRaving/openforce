@@ -1,0 +1,16 @@
+# cutscene_r38_shiel: F8, the Shiel's opening (Einar's homecoming scene). Run realtime through
+# preview-cutscene-r38.bat (second window). Starts on the Shiel map as a new game would not;
+# the scene is begun by quest 87, which the platform script starts.
+set covers render,ui
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set map map/campaign/004_the_shiel.map
+set timeout 600s
+
+wait_until phase == InGame within 180s
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+wait 20s

@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# clouds_turn_review_c14 (CLOUD-1, lane clouds14-final): live review of the cloud deck while the
+# view turns. Borderless at the monitor's size, the third-person close-up (the sky fills the top
+# of the frame), overcast so the deck is dense. The view turns left and right with Q and E at the
+# game's own rate (run with --realtime), each turn followed by a still hold of 22 s. Look at the
+# sky beside the trees and the pillars during a turn: before the fix the deck was drawn for the
+# previous frame's camera and cut by its depth, so straight cloud-free bands trailed every
+# silhouette; now the deck stays whole and moves with the view.
+set covers render
+set windowmode borderless
+set autostart on
+set hour 10
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+wait 1s
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+weather overcast
+wait 22s
+capture review_still
+
+keydown q
+wait 3s
+keyup q
+wait 22s
+capture review_left
+
+keydown e
+wait 6s
+keyup e
+wait 22s
+capture review_right
+
+keydown q
+wait 1500ms
+keyup q
+wait 2s
+keydown q
+wait 1500ms
+keyup q
+wait 22s
+
+weather storm
+wait 10s
+keydown e
+wait 6s
+keyup e
+wait 22s
+capture review_storm

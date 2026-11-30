@@ -1,0 +1,28 @@
+# ui_r61_marks (ui-r61): 49a the building's hover ring and its click ring are one rule.
+set covers render,ui
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 190 290
+setup building 75 190 284 complete
+key space
+wait 2s
+pan_to cell 190 287
+wheel 1
+wheel 1
+wait 1s
+move cell 190 284
+wait 1s
+capture hover_building
+click cell 190 284
+wait 1s
+capture clicked_building

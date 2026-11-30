@@ -1,0 +1,30 @@
+# perf15_hud_verify (OWNER-5, perf15): the HUD's partial repaints and the frames where nothing changed equal a
+# full repaint while a fight moves the minimap's dots, the hero walks and the camera turns. Twelve friendly and
+# twelve hostile casters fight around the hero on Greyfell; the HUD's self-check (`set hud_verify on`) compares
+# every kept picture with a fresh full repaint and counts the pixels that differ.
+set covers perf,ui
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 900
+set hud_verify on
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup vip
+setup hero_at 190 293
+setup spawn 497 187 290 0 12
+setup spawn 638 193 296 0 12
+setup select_hero
+key space
+wait 8s
+hold w 1.5s
+wait 3s
+hold a 1.5s
+wait 3s
+hold s 1.5s
+wait 6s
+print hud.mismatches
+expect hud.mismatches == 0

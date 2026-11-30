@@ -1,0 +1,34 @@
+# char_preview: the 3-D hero of the character-creation screen (UI-01-21, `dvDetailViewMain`).
+# The owner's sixth playtest saw a white silhouette; this scenario shows the dressed hero at the
+# standard 1280x720 window for the default avatar, a woman, a Black Mage and a changed face, so a
+# regression to an untextured model is visible in the captures. The captures are kept small (the
+# golden set has a 16 MB budget; a 4K window per parallel scenario is what killed the earlier run).
+set covers ui
+set window 1280 720
+set timeout 240
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign
+wait_until phase == PreGame within 15s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+wait 2s
+expect phase == CharCreate
+capture preview_default
+
+click button Female
+wait 2s
+capture preview_female
+click button Male
+wait 2s
+
+click button Archetype(BlackMage)
+wait 2s
+capture preview_black
+
+# The head arrows exist only on the Face side of the Body/Face radio pair (PLAY-01-20).
+click button Face
+wait 1s
+repeat 4 click button HeadNext
+wait 2s
+capture preview_head5

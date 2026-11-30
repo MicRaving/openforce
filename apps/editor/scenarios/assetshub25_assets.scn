@@ -1,0 +1,90 @@
+# apps/editor/scenarios/assetshub25_assets.scn - the Assets hub's browsing tools (EDT-10).
+#
+# What a modder does with a folder of files: import two pictures with one licence, choose several
+# tiles at once, set their licence and credit in one answer, star them, save, and open the project
+# again to see the shortlist came back. Then a sound's "where is this used": the game's sound table
+# names it, and the first use jumps to the script that holds it.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only assetshub25_assets --profile dev
+# Reference: golden/assetshub25_assets/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 300s
+
+# --- Two pictures, one licence, one Import all ------------------------------------------------
+newproject:Editorproof Assets,@work/project,blank
+assets:page=import
+assets:gate=CC0,Scenario Author
+assets:accept
+assets:add=@install/Editor/Pixmaps/brush1.png,@install/Editor/Pixmaps/fog_1.png
+assets:import
+wait 2s
+capture imported
+expect tab == Assets
+expect assets.page == import
+probe status
+
+# --- The grid, the multi-selection and the batch licence --------------------------------------
+assets:page=browse
+assets:kind=pictures
+assets:source=mod
+assets:search=
+wait 1s
+capture browse
+expect assets.shown == 2
+probe assets.shown
+
+assets:select=0
+assets:choose=1
+wait 1s
+capture multi
+expect assets.selected == 2
+
+assets:licence=CC-BY-4.0,Someone Else,Art by Someone Else
+assets:applylicence
+wait 1s
+capture licensed
+expect assets.licence contains CC-BY-4.0
+probe assets.licence
+
+# --- The shortlist lives in the project file --------------------------------------------------
+assets:favourite
+wait 1s
+expect assets.favourites == 2
+saveproject
+wait 2s
+capture saved
+expect project.dirty == no
+expect project.saved == yes
+file work/project/imports.json exists
+
+# Reopening the project shows the two stars again (the file is the shortlist's source).
+open:@work/project/editorproof-assets.sfedit
+confirm
+wait 2s
+assets:page=browse
+wait 1s
+capture reopened
+expect assets.favourites == 2
+probe assets.favourites
+
+# --- Where is this used: a sound in the game's sound table ------------------------------------
+assets:kind=sounds
+assets:source=all
+assets:search=atmo_water_loop_01
+wait 3s
+assets:select=0
+wait 12s
+capture usages
+expect assets.selected == 1
+expect assets.usages.scanning == no
+expect assets.usages >= 1
+probe assets.usages
+
+# The first use is the sound table's cue; its link opens the script that holds it.
+assets:jump=0
+wait 2s
+capture jumped
+expect tab == Scripts
+expect script.file != untitled.lua
+probe script.file

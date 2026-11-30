@@ -1,0 +1,113 @@
+# shift_queue: Shift orders queue behind the running one and play in FIFO order (INPUT-01-21).
+# A Shift right click appends a waypoint instead of replacing the walk; a Shift click with the cast
+# tool armed queues the cast behind the walk legs. A fresh un-shifted right click clears the queue.
+# `walk_smooth`, `rts_basic` and `spell_cast` still prove the immediate orders.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect hero.exists == true
+
+# Fixtures: the hero on the open grass of the Greyfell start valley (the cells of walk_smooth,
+# all in one walk sector), a goblin beside the second waypoint as the cast target, and the hero's
+# side kept out of fights so the queued orders are not cut short.
+setup hero_at 75 249
+setup vip
+key space
+setup spawn 783 77 257 0
+let m = nearest hostile
+expect figure.$m.exists == true
+expect figure.$m.distance <= 10
+pan_to cell 72 253
+# Real time, so the two legs do not overtake the clicks that queue them.
+speed 1
+wait 1s
+capture start
+print hero
+
+# Two Shift right clicks on the ground: the first order starts at once, the second waits.
+keydown shift
+rclick cell 70 254
+wait 100ms
+rclick cell 73 258
+keyup shift
+wait 100ms
+print hero
+expect hero.queued == 1
+expect hero.queued_jobs.0 == 38
+expect hero.job == 38
+move px 980 160
+capture queued_walks
+
+# A closer view for the frames the captures show (the clicks above needed the wide view).
+pan_to figure $m
+wheel 2
+wait 200ms
+
+# With the cast tool armed, a Shift click on the goblin queues the cast behind both walks.
+click hud Command(0)
+expect armed_spell != null
+keydown shift
+click figure $m
+keyup shift
+move px 980 160
+print hero
+expect hero.queued >= 1
+expect hero.queued_jobs contains 125
+expect hero.job == 38
+capture queued_cast
+
+# The second walk runs with the cast still waiting behind it.
+wait_until hero.cell == [73, 258] within 30s
+pan_to hero
+print hero
+expect hero.job == 38
+expect hero.queued == 1
+expect hero.queued_jobs.0 == 125
+capture second_waypoint
+
+# The walk ends: the queued cast is the current order now.
+wait_until hero.queued == 0 within 15s
+pan_to hero
+print hero
+expect hero.cell == [73, 258]
+capture cast_started
+
+# The queued cast pays mana and hurts the goblin (the cast chain runs after the walks).
+wait_until hero.mana < 40 within 40s
+print hero
+print figure.$m
+capture queued_cast_done
+
+# A fresh un-shifted order clears the queue: two Shift clicks, then a plain right click.
+setup clear figure $m
+wait_until hero.job == 42 within 20s
+wheel -2
+pan_to cell 72 253
+wait 200ms
+keydown shift
+rclick cell 70 254
+wait 100ms
+rclick cell 73 258
+keyup shift
+wait 100ms
+pan_to hero
+print hero
+expect hero.queued == 1
+expect hero.queued_jobs.0 == 38
+expect hero.job == 38
+capture queued_before_clear
+rclick cell 75 249
+wait 100ms
+pan_to hero
+print hero
+expect hero.queued == 0
+capture cleared

@@ -1,0 +1,97 @@
+# gates_r69_liannon: Liannon's three scripted gates across a save and a load (SCRIPT-02-06, r69).
+# The owner's 11-17 Liannon save loaded with every gate closed in the sim (kinds 2013/2142/2013,
+# the stone gate's cells blocked) but drawn WITHOUT its door leaf: a load imports the scripts into a
+# fresh host that never ran GdsBase.lua, so the leaf restore found no gate type tables and no
+# EffectList. Base (main 6fa4a697): after `load quick` script_fx is [] and every
+# `script_fx.N.name` expect below fails (no such entry). Second base fault: a gate opened after a
+# load kept its closed footprint (the loaded world had no footprint tables), so the opened gates
+# stayed shut for walking - the route expects after the openings fail on base.
+# n3132 (66,203) PortalKeep, n3164 (160,156) SteinTorKlein, n3766 (227,61) PortalKeep.
+set covers render,save
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set speed 1
+set timeout 900s
+
+wait_until phase == InGame within 300s
+wait 3s
+setup reveal all
+setup peace
+expect script_fx.0.name == "GateSmallClose"
+expect script_fx.1.name == "StoneGateSmallClose"
+expect script_fx.2.name == "GateSmallClose"
+
+# A save made with the gates closed, loaded again: the closed leaves come back, shut.
+quicksave
+expect savefile.quick.exists == true
+load quick
+wait_until phase == InGame within 120s
+wait 3s
+setup peace
+expect object.66.203.kind == 2013
+expect object.160.156.kind == 2142
+expect object.227.61.kind == 2013
+print script_fx
+expect script_fx.0.npc == 3132
+expect script_fx.0.name == "GateSmallClose"
+expect script_fx.1.npc == 3164
+expect script_fx.1.name == "StoneGateSmallClose"
+expect script_fx.2.npc == 3766
+expect script_fx.2.name == "GateSmallClose"
+# The closed gates block their doorways (the leaf is what shows it).
+expect route.62.208.69.200.open == false
+expect route.156.160.164.152.open == false
+view 82.4,24,294.2,92.4,18,284.2
+wait 1s
+capture 01_load_closed_66_203
+view 214,18,228.4,224,13,218.4
+wait 1s
+capture 02_load_closed_160_156
+view 317.8,26,99.4,317.8,21,85.4
+wait 1s
+capture 03_load_closed_227_61
+
+# Opening (the script's own conditions): the Torfeste gate on the player flag, the stone gate on
+# the global one. Closed, opening, open.
+view 82.4,24,294.2,92.4,18,284.2
+setup player_flag QuestGetToEloniSolved on
+wait 1s
+capture 04_opening_66_203_t1
+wait 2s
+capture 05_opening_66_203_t3
+wait 4s
+capture 06_open_66_203
+expect object.66.203.kind == 2024
+# Opened after a load, the doorway is free. Base: the loaded world had no footprint tables, the
+# kind changed and the closed footprint stayed (route false, 62 blocked cells instead of 55).
+expect route.62.208.69.200.open == true
+expect blockedcount.58.196.73.211 == 55
+view 214,18,228.4,224,13,218.4
+setup flag LiannonGateOpen on
+wait 1s
+capture 07_opening_160_156_t1
+wait 3s
+capture 08_open_160_156
+expect object.160.156.kind == 2163
+expect route.156.160.164.152.open == true
+
+# Saved open and loaded: the open leaves come back, open (not swinging again).
+quicksave
+load quick
+wait_until phase == InGame within 120s
+wait 3s
+expect object.66.203.kind == 2024
+expect object.160.156.kind == 2163
+expect route.62.208.69.200.open == true
+expect route.156.160.164.152.open == true
+print script_fx
+expect script_fx.0.name == "GateSmallOpen"
+expect script_fx.1.name == "StoneGateSmallOpen"
+expect script_fx.2.name == "GateSmallClose"
+view 82.4,24,294.2,92.4,18,284.2
+wait 1s
+capture 09_load_open_66_203
+view 214,18,228.4,224,13,218.4
+wait 1s
+capture 10_load_open_160_156

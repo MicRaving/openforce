@@ -1,0 +1,56 @@
+# hud_r50_review (hud-r50): the owner's review of the 11-08 UI findings, live, borderless at the
+# monitor's resolution, each state held 20 s. 1. The top bar: the clock as a pill inside its rim, the
+# resource slots one even translucent black. 2. The equipment page's right bar before a hero rune.
+# 3. The rune board with the rune placed (no avatar model over it). 4. The equipment page with the
+# hero's portrait in the bar. 5. The human monument's row (the rally button inside its slot). 6. The
+# command bar switched off in the options. The import panel (item 1) is on the Phoenix pre-game screen:
+# scenario import_r49_live.
+set covers ui
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+wait 20s
+
+click hud Inventory
+wait 10f
+click charwin page equipment
+wait 20s
+click charwin page runeboard
+wait 10f
+setup rune 776
+wait 10f
+click right charwin bag 0
+wait 20s
+click charwin page equipment
+wait 20s
+click hud Inventory
+wait 1s
+
+setup hero_at 190 297
+setup peace
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+wait 20s
+
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 7
+wait 3f
+click options entry 0
+wait 3f
+click options accept
+wait 20s

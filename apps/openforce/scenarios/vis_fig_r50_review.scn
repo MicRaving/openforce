@@ -1,0 +1,55 @@
+# vis_fig_r50_review: review of lane vis-fig-r50 (borderless, real time, 20 s or more per state).
+# 1. The opening cinematic: Rohen speaks his lines. Each line draws one of the hero library's five talk
+#    variants at random (0x008AEDD0, RENDER-06-V1), and the next when one has played out - the arms-out
+#    talk3/talk5 (and the grey strip under his left pauldron) on some lines, the hanging-arm talk6..8 on others.
+# 2. Greyfell, the captain's conversation: the captain speaks (the human library's talkidle/talk1/talk2 at
+#    random), the avatar listens in the plain idle - no hip sway, the legs stand still (the owner's 11-08
+#    finding: the listener used to play the 15 s talkidle) - then the avatar speaks and the captain listens.
+#    The soldiers around stand in their idles.
+# Run with OPENFORCE_MOVIE_LOG=1 to print every variant drawn.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 120s
+wait 38s
+capture rohen_a
+wait 6s
+capture rohen_b
+wait 6s
+capture rohen_c
+wait 12s
+capture rohen_d
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup reveal all
+key space
+wait 2s
+
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait_until ui.dialog_speaker == npc within 20s
+wait 2s
+capture npc_talks_a
+wait 10s
+capture npc_talks_b
+wait 12s
+capture npc_talks_c
+wait_until ui.answers.len == 1 within 30s
+key 1
+wait_until ui.dialog_speaker == hero within 30s
+wait 2s
+capture hero_talks_a
+wait 10s
+capture hero_talks_b
+wait 12s
+capture hero_talks_c
+wait 20s

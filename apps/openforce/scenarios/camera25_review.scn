@@ -1,0 +1,92 @@
+# camera25_review: the round-25 live review of the camera (CAM-01-05, CAM-01-14). Borderless
+# fullscreen at the monitor's resolution, real time, each state held 20 s or more:
+#
+#   1. a slow pan over a ridge - the camera stands at the ridge's east foot above the start valley
+#      at the closest zoom step (the game's slowest pan, 12.5 world units a second) and pans west
+#      and east in short legs, so it climbs the face and comes back down again and again. Judge:
+#      the eye's probe rises and falls smoothly with the ground, never dips into it, and the
+#      height it settles on follows the smoothed terrain (CAM-01-05: the +/-30-cell weighted mean,
+#      the 5.0 clearance push and the clamp);
+#   2. a zoom near a hill - the four zoom steps on the slope: the distance and pitch ease (k = 0.3)
+#      while the smoothed probe and the clearance keep the eye over the ground;
+#   3. a third-person follow - the close-up ("RPG") camera walks the avatar across the slope. Judge:
+#      the pivot sits 2.0 world units above the avatar's cell ground and 0.22 behind its facing
+#      (0x007D9DF0), the eye follows without stepping, and the terrain pull-in (0x00896570) keeps
+#      the eye out of the hill when the ground rises behind the avatar.
+#
+# Run it with the lane's copy of the build:
+#   D:\spellforce_reconstruction\Rust\target\review\openforce-camera25.exe run --scenario camera25_review --realtime
+# No captures: this file is for watching, not for comparing pixels.
+set covers render
+set windowmode borderless
+set window 1280 720
+set wallclock on
+set autostart on
+set speed 1
+set timeout 1200s
+
+wait_until cutscene == true within 180s
+wait 30s
+wait_until cutscene == false within 300s
+wait 3s
+
+# 1. The ridge above the start valley: the ground falls away east of x = 90 and rises to the west,
+#    so a westward pan climbs the face. Step 0 is the slowest pan the game has (12.5 units/s at
+#    the 0.5 scroll speed, CAM-01-06).
+setup hero_at 95 277
+setup vip
+key space
+wait 2s
+wheel 1
+wait 500ms
+wheel 1
+wait 2s
+note state 1: a slow pan up and down the ridge's face, 21 s
+hold a 3s
+wait 1500ms
+hold d 3s
+wait 1500ms
+hold a 3s
+wait 1500ms
+hold d 3s
+wait 1500ms
+hold a 3s
+wait 1500ms
+
+# 2. The zoom near the hill: back to the middle step and through the four steps, three seconds
+#    each, so each ease is seen to settle and the probe's eye over the slope is judged.
+note state 2: the four zoom steps on the hill, 23 s
+wait 2s
+wheel -1
+wait 3s
+wheel -1
+wait 3s
+wheel 1
+wait 3s
+wheel 1
+wait 3s
+wheel 1
+wait 3s
+wheel -1
+wait 3s
+
+# 3. The close-up follows the avatar across the slope: four zoom-ins hand over (CAM-01-11), then
+#    the avatar walks where it faces for 25 s while the pivot follows its cell and the eye keeps
+#    `distance` behind (0x007E5230).
+note state 3: the close-up follows the avatar across the slope (a 25 s walk)
+setup hero_at 95 277
+key space
+wait 2s
+wheel 1
+wait 400ms
+wheel 1
+wait 400ms
+wheel 1
+wait 400ms
+wheel 1
+wait 2s
+expect camera.third_person == true
+keydown w
+wait 25s
+keyup w
+wait 3s

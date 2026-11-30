@@ -1,0 +1,8 @@
+{
+  "name": "noop",
+  "seed": 1,
+  "steps": [
+    { "id": "noop", "params": {} },
+    { "id": "noop", "params": {} }
+  ]
+}

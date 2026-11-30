@@ -1,0 +1,481 @@
+# Changelog
+
+## 0.2.0 - 2026-11-30
+
+The first public release. The source is now public with the player and modder documentation, and
+this round brings multiplayer over IPv4 and IPv6, a much larger editor, and many engine-accuracy
+fixes for combat, the computer player, saves and what you see on screen.
+
+### New
+- **Multiplayer:** IPv4 and IPv6, LAN discovery on both. A player whose game files differ from
+  the host's is refused at the door, with the difference named. A player who stops answering leaves their
+  seat. In-game chat, and a player list with ping times. An imported hero can join a LAN game.
+- **Editor:**
+  - a Project hub with an overview, a live check and the play settings;
+  - faction Look & names (colour, crest, names in every language) and a four-step faction wizard that can try the new faction on a skirmish map;
+  - an Effects editor that assigns effects to spells;
+  - an asset browser with multi-select, favourites, a batch licence and "where is this used";
+  - the Scripts, Effects, save-game and terrain panels share the same controls;
+  - a quest starts empty, and quest edits can be undone step by step (quick edits of one kind count as one step).
+- **Mods:**
+  - a mod's own loading screen is shown in free games and custom campaigns, and its versus maps appear in the map lists;
+  - a mod's free-game AI settings are used by the computer player, and a mod can give a race its own AI profile (`ai/profiles.json`).
+- **OpenForce's own additions:** a home guard answers a lone raider, and banners move with the wind.
+- **Setup:** opens straight on the setup page. The big Play screen is gone; Play, Open folder and
+  the update notice are on the setup page.
+- **Forced attack:** Alt + right click also targets friends and neutrals; Ctrl + right click forces the attack; Ctrl + right click on the ground is an attack-move.
+
+### Closer to the original
+- **Combat:** a failed chase makes the fighter idle and pick again at the end of the fight cycle; a spell's effects end with it; area spells and the retarget rules follow the engine; a fallen building still belongs to its player while it sinks and keeps burning as it falls.
+- **The computer player:** the AI's area spells and its retargeting follow the engine; waves form up before they attack; the AI's state is part of the check that keeps multiplayer games in step.
+- **Formations:** a formation walks its saved route, and two members swap places as in the original.
+- **Saves:** more of the original's save chunks are read and written, an autosave is made when a session ends, and the load list shows the hero as that save has it.
+- **Loot:** scroll drops use the original's spell-class filter, and sealed combat arts can't be memorised.
+- **What you see:** shadows use the original's four-pass blur; figures behind walls show the original's shine-through colours; rings and hover rings are sorted into the original's colour groups (the colours themselves are OpenForce's); the portrait plays the figure's own movement; the lake ripples the original's way.
+- **Sound:** 3-D sounds respect their fall-off distance and the original's voice pools; equip and smithy sounds, and single ambient sounds, follow the original.
+
+### Fixed
+- The top bar's resource icons are cut out again (they had turned into black boxes).
+- The update banner no longer promises an installation when you quit if automatic updates are off, and its Details opens the launcher on the right folder.
+- A click on an enemy that none of the selected figures may attack now walks them there, as in the original.
+- Loading a LAN checkpoint keeps each player's own view.
+- In free games, a team's win counts the players who took part, not closed seats.
+- A figure changed into another unit keeps its head; a placed building site takes the level of the first selected figure.
+- The end-of-session score screen, deleting quests, setting a hero's points with one click, and several wrong or missing words on screen.
+- Editor: autosave holds unsaved work, imports wait for Save, and fixes to the status bar, the Play popup, the campaign layout, the spells table and the cutscene map list.
+
+### Known issues
+- Two computers on a real network are not yet tested; only two games on one machine are.
+- A mod's own loading screen does not show yet when a new game of a shipped campaign starts.
+- In the host's lobby the join addresses can run over the chat line.
+- With a faction copied in the editor, extra monuments can stand on a map where they do not belong.
+- With three or more players in a LAN game, a chat line can arrive twice, once under the host's name.
+- See `docs/MISSING.md` for what is not built yet.
+
+## 0.1.9 - 2026-11-28
+
+The update that updates itself: OpenForce now tells you when a new version is out and installs it
+after you quit. Alongside it, a round of engine-accuracy fixes for saves, buildings, combat and
+what you see on screen, and three more editor packages.
+
+### New
+- **Updates.** OpenForce checks for a new version in the background (once every 12 hours) and shows
+  one quiet line on the main menu and the free-game screen: "OpenForce <version> is available - it
+  installs when you quit". The setup programme is now a **launcher** with a big Play button; it
+  starts the game, waits, and applies the update when the game and the editor are closed. Program
+  updates install automatically by default (a setting on the Play screen turns that off); converted
+  data and HD texture stages are never downloaded silently - the launcher lists what changed and
+  its size, and only downloads when you click. A failed update restores the previous programs.
+- **Editor:** one **Game data** catalogue (one search, kind chips, multi-select with a single undo
+  step for bulk edits, Used by, My changes, Compare, raw tables); **Cutscenes** is a
+  list/viewport/timeline/inspector workspace that opens on the first camera frame; the **Assets**
+  hub browses, imports with drag-and-drop and one licence answer, and holds the interface skins and
+  layouts; **Campaign** is one editor (maps, quests, dialogs, texts) with one Save and the shared
+  History.
+
+### Closer to the original
+- **Saves:** a formation survives save and load (the engine's own chunk, so a group walks on its
+  slots again); the camera view is saved and restored; a load writes the statistics record the
+  original writes.
+- **Buildings:** a map building now takes its level from the map and its hit points from that
+  level - 92 % of the campaign's buildings stand above level 1 and were falling too fast; a siege
+  destructor now counts as three units in the army, a summoned titan as none.
+- **Combat:** chasing follows the engine's may-move rule, its 40-cell leash and its base point; an
+  alarm marks who has seen you and clears the looker's target; a group gives up from the engine's
+  three sites; a changed unit keeps its level's weapon damage; a copied faction's monument makes
+  the worker of its own rune.
+- **What you see:** talk and halo marks sit on the right bone; attached effects fade and hide with
+  their figure; the avatar and the titans get their Aura2 floor rings; work animations loop or play
+  stretched per race; dialog portraits are the engine's two squares (NPC left, hero right); the
+  camera smooths its ground probe and follows slopes at close zoom; the equipment doll uses the
+  engine's slot rectangles; the selection ring, decals and shadow floor follow their rules.
+- **Setup:** a ready-made HD pack now carries its per-output record, so the cut-out mask and a
+  repair can reach it; repair re-makes only the flagged textures; the upscaler never falls back to
+  the CPU silently.
+
+### Faster
+- Test binaries 494 -> 77 (one per package), cold build -35 %, full test suite -31 %.
+
+### Known
+- The update banner says the new version installs when you quit even if automatic updates are off in the launcher (the launcher then does not install it; press Update there). On an old install with the data in `<install>\gamedata`, the banner's Details opens the launcher on the wrong folder. Both are fixed in 0.2.0.
+- The full window scenario suite and the golden re-baseline run **after** this release (it exists
+  to test the updater); AI improvements and windowed campaign proof are deferred to the next one.
+
+## 0.1.8 - 2026-11-26
+
+The fixes from the 26 November playtest, a faster frame on big saves, and the editor's new frame.
+
+### New
+- **Editor:** a new frame around every editor - title bar with project, Save, Check mod and Play;
+  a rail with the sections (Maps, Campaign, Cutscenes, Game data, Factions, Spells, Effects,
+  Scripts, Assets, Project); a dock with Problems, History and Output.
+  - **Start page and projects:** recent projects, templates, a New project dialog; one game folder
+    set in **Settings** (interface scale, language, shortcuts, autosave); autosave snapshots in
+    the mod's `.autosave/` (never packaged); the last session is restored.
+  - **Problems:** one list fed by the map, package, quest, script and faction checks, live, with
+    Go to the place and Fix where a fix exists.
+  - **History:** one undo history across the editors, every step named, jump to any step.
+  - **Command palette** (Ctrl+K), **Go to anything** (Ctrl+P), **F1** shortcut list with rebinding.
+  - **Faction editor:** overview, roster, buildings and tech graph, economy, relations and a live
+    completeness check; copy a race or start blank.
+  - Windows and tooltips are no longer hidden behind the 3-D map view.
+- **Mods:** add-on scripts also run after loading a save; a mod spell line can use an existing
+  spell's effect with its own level rows (`SFSF.Spells.Register(line, { job = id })`);
+  `SFSF.Toolbox.DealDamage` takes the original's spell, ranged and damage-over-time flags. A sample
+  mod (`assets/mods/sample-nightfall-spells`) shows spells, enchanted orbs and buildings.
+
+### Closer to the original
+- **Blocked buttons** - spells, monument units, hero monument places, quick bar - show their own
+  picture at half brightness, as the original, instead of a grey veil.
+- **The mindbreaker's eye** sits on top of its tower (the tower's Shoot bone).
+- **Long hair** no longer lets the modelled face show through on 27 of the 64 player heads,
+  including the default new hero.
+
+### Faster
+- **Minimap:** 7.5 ms to 0.6 ms a frame at 1080p, 27 ms to 2 ms at 4K.
+- **Selection rings and hover with large armies:** 22 ms to 7.5 ms a frame.
+
+### Fixed
+- **Setup:** ready-made HD packs chosen from a 7z or a download are now actually placed by an
+  install or update run (before, only the dry run placed them); a Steam Workshop choice saved in
+  the window also works from the command line; the Workshop scan looks in the right game's folder.
+- **Editor:** a second click on the active Map painting tool lets it go, so the click selects and
+  moves map elements again without folding the panel.
+
+## 0.1.7 - 2026-11-26
+
+The fixes from the 25 November playtest, the setup's "only what changed" rule made structural, mods that
+run their own scripts, and the first wave of the editor redesign.
+
+### New
+- **Shift-click queues buildings:** each queued plan shows a greyed-out preview only you see, and
+  turns into the real building site when a worker takes the job.
+- **Rally flag on a character:** units produced in that building follow the character (always on;
+  the setting is gone).
+- **One build-menu button per race**, and M marks the cycled monument on the minimap.
+- **Right-click removes a spell** from the spellbar in the inventory.
+- **Light and dark resources are shown separately** (`light/dark` in every slot), as the original.
+- **Produced units materialise** at the monument (the engine's appearing effect).
+- **Blood** on damaging hits, red or black by race (client-side, as the original).
+- **Speech import per language:** the setup imports and converts the speech of another language
+  (the install's own language file decides; Steam's setting is a hint), as often as needed.
+- **A `resources\` folder** with the original Lua script text and maps, for the editor.
+- **Editor:** a Sound and video window (every sound and cutscene, with seek and volume), the
+  "Ember Forge" skin with one icon set and shared widgets (edited values show the original value
+  and a reset), and one "New faction" command that copies a whole race or starts blank, with a
+  12-point completeness checklist. Archive-only installs are read like the game reads them.
+- **Mods:** `sfmod.json` scripts run in the game; a mod's enchant-chance handler is asked at the
+  weapon proc roll; teleport, owned-monument, warrior and rune-power actions; mod buildings get
+  their outlines; a mod's SFSF `sfsf/` folder loads campaigns, screens and buildings unchanged.
+
+### Closer to the original
+- **Picking:** buildings are hit by their drawn model exactly, units keep a small grace area; a
+  quick or thin drag selects what it touches and never takes summons.
+- **Button art keeps its dark rims:** a draft colour key that cut near-black pixels out of unit,
+  plan, quick-bar and resource icons is gone; claim places no longer show a black frame.
+- **Dwarf and troll monuments** show the right statue; worker caps are per race, army caps per
+  side, as the original.
+- **Artisans walk into their building** with the walk animation; a food store with no load no
+  longer pays food.
+- **Titans and summons appear on the first free cell** around the building (the original's spiral
+  search), not inside it.
+- **Rain:** wet ground is damp, not oily, and dries together with everything on it.
+- **Building decals** never write depth (overlapping decals cannot fight).
+
+### Setup
+- **An update redoes only what changed:** a current HD texture is never upscaled again, whether
+  its source picture is present or not; faces, maps and archives are left alone when current. A
+  second run on an up-to-date install writes nothing (about 2.5 minutes).
+- **Game logs** are written to `logs\` beside `openforce.exe`.
+
+### Faster
+- **Effects outside the view are not built:** on a six-race save the effect stage fell from
+  16 ms to 0.7 ms a frame (same picture, pixel for pixel).
+
+## 0.1.6 - 2026-11-25
+
+The fixes from the 24 November playtest, the archive-only game folder, mods and overhauls, and a
+faster, quieter HUD.
+
+### New
+- **The game folder holds archives, not thousands of files:** the setup writes `base.ofpak`
+  (what the game still needs from the original, now 0.6 GB instead of 1.9 GB), the converted
+  textures, HD textures, HD models, faces, sound, maps and cutscenes as one archive each, plus
+  `data` and `script`. Re-running the setup recognises what is already converted (minutes, no
+  second upscale) and `--dry-run` shows what it would do. Small fixes can ship as patch archives.
+- **Mods and overhauls:** every mod is imported as its own converted archive with a load order;
+  overhauls and custom campaigns are played from the menu with their own data, maps and saves;
+  Steam Workshop items are listed on the setup's Mods page.
+- **Cutscenes are converted to H.264** (minutes instead of most of an hour); existing AV1
+  conversions keep playing.
+- **New setup layout:** folders and the update button on top, a choice per asset family
+  (convert, copy, or the ready-made Nexus packs).
+- **Option "Spread large group orders over ticks"** (off by default, as the original).
+
+### Closer to the original
+- **Fights sound like the original:** a war cry is a random pick that is often silent; archers no
+  longer shout at every shot; a figure screams when a blow staggers it, not at every hit.
+- **Workers hold their tool and hammer audibly** at every stroke; a plan picked on a worker's own
+  row sends only the selected workers; the race button counts idle workers as the original does.
+- **Selection** picks the nearest thing under the pointer, as the original.
+- **A lost free game** says "You have been defeated" once and the world keeps running; the
+  statistics appear when you leave.
+- **Auto-attack off** still lets the hero defend itself where it stands.
+- **Free game with an imported hero** from a character save.
+
+### Faster
+- **The game starts in about a second** with mods installed (it read every mod archive in full
+  before: a minute and up to 20 GB).
+- **The HUD repaints only what changed**, and every zone now repaints when its content changes:
+  building construction bars, the monument bar, rune power, quest-book hover, pressed buttons,
+  monument places and hero faces, plan arrows, a language change under the game menu.
+- Figure and object animations step at the full frame rate again.
+
+### Fixed
+- **Sound survives a lost audio device** (a Bluetooth headset switched off): the game follows
+  the Windows default device and keeps retrying; the map's ambience plays from the archives.
+- **Spell bar, quick bar and face icons** show on an archive-only install; faces and lip-sync
+  play from the archives.
+- The HD ground's dark grid bands; letters such as œ, curly quotes and dashes in the base
+  languages; rune power no longer carries across maps.
+- The setup no longer hangs in the cutscene step and never deletes anything outside what it
+  converted.
+- Multiplayer: the router port mapping (UPnP) is found on machines with VPN adapters.
+
+## 0.1.5 - 2026-11-23
+
+The fixes found while checking 0.1.4 against its full scenario suite, and the first release whose
+Windows, macOS and Linux builds come from the release workflow again.
+
+### Fixed
+- **A one-cell bindstone can be clicked again**, to select it or claim it; its click area had shrunk to a line.
+- **Corpse collectors and gatherers no longer give up** when another figure stands where they meant to stand; they take a free side of the corpse or resource.
+- **Building plans keep the order you got them in**, as the original's saves do; plans given by quests no longer jump between tiers.
+- **Linux finds a GOG Galaxy install** of the original game.
+- The release builds: the Windows, macOS and Linux packages build on the project's own machines again (they had failed since 0.1.3).
+
+### New
+- **Figure detail as a quality setting:** figures are converted with 3 segments per edge by default (about 20 % less GPU time for figures, 29 % fewer triangles); Model quality *Extreme* uses 4. The setup's "High-detail figures" box or `--figure-segments 3|4` chooses, and the Graphics tab says when the setup must run again.
+- **The setup installs in one command** and reports how to start the game (`docs/INSTALL.md`).
+
+## 0.1.4 - 2026-11-23
+
+This release covers the playtest up to the start of Shiel, multiplayer, and the fixes of 22 and 23 November. The full scenario gate had not passed yet; the open scenario fixes follow in 0.1.5.
+
+### Closer to the original
+- **Saves from the original:** returning to a map you left in an original save now restores that map's state - figures, quests and loot - instead of rebuilding it from the start. Greyfell comes back as the save left it; the patrols and deer that the original spawns again on arrival still appear, but the enemies you killed stay dead and no cutscene replays.
+- **Free-game computer players:** clans on goals 7 and 8 now act from the start, not only after a save and load. They keep their goal through a save. The first attack comes after 20 game minutes, as in the original, and a wave is every soldier above the home guard, not a fixed five.
+- **Retail saves, rooms and loot:** control groups survive a save, a scroll is learned by dropping it on the rune board, and any of your figures in reach opens a chest. With nobody in reach, the selected figure walks to a chest or corpse and opens it on arrival.
+- **Quests:** the Head hunt sub-quests finish when you hand the heads to Einar, as in the original. Solved quests leave the Active tab of the quest book once all their sub-quests are solved or failed.
+- **Work and buildings:** workers pause briefly at a building's door; towers take their original crew of 4 to 6 builders; a worker drops what it is carrying when given a new job; upgrades stay on the map where you bought them; building upgrades are saved per map.
+- **Portals, lava and grounds:** a click anywhere in a portal's circle walks the avatar there and travels once inside it; lava lakes are lava, not water; ground textures are drawn from one tier instead of mixing HD and low resolution.
+- **Lights and effects:** a hit's light is visible again, flames grow with a building's damage, and in Modern lighting lanterns and torches light the ground and nearby objects.
+- **Restored content:** an optional, off-by-default `restored-content` mod can fix a misspelled flag on Firefangs that stopped four obelisk events from firing.
+
+### Fixed
+- A right click on a blocked cell sends the whole selected group to the nearest free cells, instead of leaving them standing.
+- The bottom-bar spell icons, the control-group tabs, the detail portrait, worker slots, menu tooltips and the mouse-over ring around monuments and bindstones draw correctly again.
+- The Inventory button no longer freezes for over a second on first open.
+- Crash files are written after a device loss during play, and a run no longer writes two files when it panics twice in one second.
+- Buildings placed over a standing figure no longer leave a ghost building at the avatar, and building decals no longer fight the ground for depth.
+- The quest book and the game menus, pre-game and creation screens use one widget tree; repainting a button now costs milliseconds instead of a full 4K redraw.
+- After the tutorial, Greyfell starts with your own created hero again, with fresh plans, spellbook and purse, instead of the tutorial character's.
+- Clouds no longer tear behind pillars and trees while the camera turns.
+- The campaign's closing video opens at once; it is prepared in the background during the campaign when the movies were not converted at setup.
+- A quickly drawn selection rectangle now selects.
+- Buildings in a free-game base no longer trap the soldiers standing where they were placed, so every member of an attack wave marches.
+- Multiplayer: the first order of a session is no longer lost, and long games no longer stall after 65,535 messages.
+
+### New
+- A setup that installs in one command (`cargo xtask package <dir>`, then `openforce-setup --run --original <install> --location <dir>`), with progress inside long video conversions, a clean resume after an interruption, settings beside the game, and a last line naming the exe (`docs/INSTALL.md`).
+- A button to destroy your own building, with the original's confirmation; an unfinished building refunds part of its cost.
+- Ctrl+click picks several stacks to buy or sell at a merchant at once.
+- Building plans can be reordered on the inventory's plans page, and hovering a plan shows its full description.
+- Units answer when selected, moved, set to work or ordered to attack, with the original's voices.
+- Workers stand at their trees, rocks and building work places, with their tools meeting what they work on.
+- Rounder high-poly figures, with no cracks along the seams.
+- Double-tapping a control group number centres the view on it.
+
+### Changed between the original and OpenForce on purpose
+- Wind strength 3, moon intensity 1.50, ambient light 1.00 by default.
+- FSR removed (no benefit). RealSR was evaluated and not adopted.
+- A one-step Windows build script builds the current checkout, then starts the game in its own
+  window and writes its output to a log file.
+- Multiplayer is part of the Free Game: a lobby with LAN and internet hosts, teams, ready, chat, a shared map check and a firewall notice; the game runs in lockstep with a desync check, a host can save and load a session for everyone, a dropped player can rejoin, and a lost connection is shown and held. Only the host's hero progress survives a rejoin or a loaded session (the save format holds one player).
+
+## 0.1.3 - 2026-11-21
+
+This release closes a long stretch of work: the settings screen rebuilt, the
+editor grown into a suite that builds a campaign, and a long list of rules brought to the
+original's.
+
+### The last fixes (2026-11-20 and 21)
+- **Fleeing figures no longer jump:** a hurt figure that decided to retreat moved twice in one game
+  tick or stood a cell ahead of where it was drawn; it now takes one step, as the original does,
+  and limps only where its own animation set has a limp.
+- **Units carry the original's kind**, so loaded soldiers count as army, the Liannon escort reaches
+  the keep, and saves from earlier builds load with the right counts.
+- **Saving:** a quicksave or autosave in a game loaded from one of the original's map saves no
+  longer fails; such a load keeps the ground already explored; looted and bought items take the
+  lowest free slot of their own inventory page; free games keep their computer players, every
+  seat's heroes and the statistics through a save; returning to a map keeps its cutscenes, gates,
+  razed buildings and looted chests.
+- **Combat and RTS:** any of your units in reach loots a corpse; monuments and bindstones can be
+  attacked, burn and are announced by voice; the avatar's auto-attack is off by default, as in the
+  original; summons follow you and take no orders; a hit on one of your figures speaks the
+  original's line, behind its speech gate; a coop map's computer seats start closed.
+- **Scripts:** conditions are answered with the original's timing; a revisited map's conditions
+  start fresh; the prologue's hero starts the campaign as created; Liannon's escort and the
+  Eloni camps follow the original's spawn cadence.
+- **Interface:** rune and plan tooltips are the original's, the version label sits where the
+  original's does, Numpad 0 locks the forward walk in the shoulder view, Ctrl+Shift+L writes the
+  shortcut list, and a movie that cannot play says so instead of being skipped silently.
+- **Faster:** a loaded save draws its buildings during the load (the first tick went from about a
+  second to 80 ms), worker models are prepared behind the loading screen, selection rings at 4K cost
+  2.4 ms for 60 selected, and the HUD no longer repaints whole when a selected worker changes tools.
+- **Licence:** every source file carries its `SPDX-License-Identifier` line, and the files adapted
+  from SFSF name it.
+
+### New
+- **The settings screen, rebuilt** into five tabs — General, Graphics, Game, Controls and Mods —
+  with **Reset** on General. Each graphics family is one level instead of a row of switches:
+  reflections, texture quality, model quality, lighting and shadows. The window size, window mode
+  and VSync now apply as you pick them.
+- **Options the modding scene asked for**, each behind its own switch: a rally flag that follows a
+  unit, the place where workers deliver, extended status icons with their time left, friendly auras
+  on allies, units calling out enemy scouts and answering attack orders, sharper ground textures
+  and a longer ground detail distance, and rebindable spell-slot keys (Alt+digit by default).
+- **Health bars** (always, when hurt, on the Alt key, never), **units drawn through trees and
+  buildings** (the original's flat shades), the **command bar** above the portrait, the global
+  building menu, and **HDR output** on HDR monitors.
+- **Classic water, classic sky and lighting**, and buildings that **break into pieces** when they
+  fall instead of sinking.
+- **The editor** is now a suite: a simple data editor (units, items, spells, buildings, factions,
+  loot, relations, with name pickers, duplicate and reset), a **quest editor** with map progression,
+  one Terrain panel (grouped grounds, water by click), placement palettes with rules and per-unit
+  overrides, campaign packs that build, pack and install a playable mini-campaign, HUD layouts with
+  button binding, script blocks and cinematics with camera splines.
+- **The setup programme** packs the converted data into `.ofpak` archives, has the mods page and the
+  update check, ships the face template it needs (`ict-facekit.ofpak`) and uses the GPU for texture
+  upscaling (Real-ESRGAN, with a Lanczos fallback).
+- **Free game and skirmish:** the free game starts on the character screen, with a statistics panel,
+  per-player counters and the mods' own races.
+- **Mods** can offer their own settings, which appear on the Mods tab under the mod's name.
+- A **live playtest driver** (`openforce run --serve`) with an error and a cheat ledger, and a game
+  log per run with rotation and a crash trail — developer tooling, not player-facing.
+
+### Closer to the original
+- **The prologue's portal now starts the campaign with the hero you created**, and every add-on
+  start gets the slot's starter kit; a loaded game keeps exactly the bag it was saved with.
+- **Scripted object changes follow the engine's object-type rule**, which had left about sixty
+  add-on gates sealed; ChangeObject now takes the original's types.
+- **Dialog and talk:** talk orders work on an idle or walking figure only, dialogs approach an
+  object's own cell, a closed dialog releases its speech, and modelled heads are used in dialogs
+  and cutscenes.
+- **Combat:** the stagger roll draws per damaging blow as the engine does; a continuous scripted
+  goto survives a fight; a follow order cancels the order in force; summons fight on the caster's
+  side and K dismisses them; monuments and bindstones can be attacked and lost; upgrades cost the
+  right goods; position spells are aimed at the ground; life and mana rescale when stamina or
+  wisdom changes.
+- **Campaign and RTS:** camp waves keep the original's sector rule, spawn counts follow the maps'
+  Lua caps, a stone another player holds is claimed from its window, and the computer player
+  attacks held stones.
+- **The picture:** additive effects add in gamma space like the original, cloth keeps its authored
+  clearance near limbs and collides with weapons, shields and nearby figures, a claimed monument
+  draws its claim effect, the night moon and ambient light are the original's, and object talk and
+  selection rings take their size from the object's own data.
+- **Lua errors** on the console now name the file, line, context and traceback.
+- **Saving:** spells, cooldowns and effect records are saved; script action fields survive a save;
+  a save on a portal-reached map writes every player's live buildings; the player's goods and
+  production counters are written in the writer's field order.
+- **Saves and menus:** the save list is newest first with the last avatar preselected and a
+  Quickload on the main menu; the tutorial scenario walks to its last state.
+
+### Faster
+- Role-playing map at 4K: 13.3 ms per frame before, 10.2-11.1 ms now; a map load went from about
+  31 s to about 18 s; the first menu frame is quicker (measured on the test machine).
+- Texture uploads peak at 4.8 GB of video memory instead of 6-8 GB; the HUD repaints only what
+  changed (menus under 6 ms at 4K); the Campaign button's click dropped from seconds to about a
+  tenth of a second at 720p after the first click.
+
+### Fixed
+- `date()` in Lua reads the epoch, not the wall clock, so replays stay reproducible.
+- An information text stays until it is replaced or cleared, and its tags resolve to the install's
+  language.
+- Dropped figures that must not persist leave no reference behind in the save.
+- The save list responds to Up/Down, and options words no longer look up our own text ids.
+- A figure on a modelled head stays posed at any distance during dialogs and cutscenes.
+- The character screen's sex buttons light up as chosen, and a picked predefined hero is active.
+
+## 0.1.2 - 2026-11-10
+
+### New
+- **Modding:** the game loads folder mods and packed `.ofpak` mods through `mods.json` (data
+  overlays, scripts, textures, models, sounds, tuning keys; a fixed load order and a mod-set hash).
+  Saves record the mod set and warn when it differs. Mod scripts can register event handlers
+  (`Events.On`) for figure, spell, item, level and building events.
+- **The editor** (`openforce-editor`): edits maps (terrain, tiles, water, the minimap, placing
+  every kind of entity), the game data (units, items, spells, buildings, factions, loot, relations)
+  with 3-D previews, particles, campaigns, dialogs and quests, the quest state of save games,
+  cinematics with camera splines, and scripts as code or blocks. It imports models (glTF), textures
+  and sounds, and packs the result as a mod.
+- **HDR output** on HDR monitors (`Graphic.Hdr`: off / auto / on), without bloom.
+- **AI knowledge setting** (`Game.AiKnowledge`): computer players play *fair* (default) or know
+  the whole map as in the original (*faithful*).
+- **Portable installs:** a `saves` folder beside the exe keeps the saves and characters there;
+  `openforce.cfg` lives beside the exe.
+- **Setup:** a self-contained install beside the original game, Steam Workshop and NexusMods
+  texture packs, one progress bar with the time left, parallel stages, texture upscale x2 by
+  default, cutscenes as AV1 + Opus with the black bars cropped, audio as Opus at the highest
+  quality.
+
+### Closer to the original
+- **Dialog portraits** use the engine's own camera: a fixed window on the figure instead of a
+  close-up locked to the head, so they no longer rock. They play one of the speaker's talk
+  variants per line, at 30 pictures a second.
+- **Idle animations:** each standing figure plays the original's special idle, picked per figure as
+  the engine picks it, with its voice.
+- **Map colours:** the minimap and the free-game map previews no longer swap red and blue.
+- **Buildings:** race lanterns at night, chimney smoke on working buildings and the farm animals;
+  building flags and the occupied pennant; the rally flag, its fade and the waypoint flags.
+- **Sky and weather:** the sun's halo and lens flares replace an invented light bleed; cloud
+  layers drift as the engine does; the weather follows the engine's roll schedule (saved); the
+  classic sky draws no modern clouds.
+- **Rules:** the titan rule; monuments heal 2 % of their power every 60 ticks; the friend-enemy
+  rule for every warrior; AggressionAdaptation; small groups give up when outnumbered; spells the
+  engine lets a figure cast again; the script timing settled at two ticks per action.
+- **Campaign:** scripted walks no longer stall (the Kathai opening); the travel window names
+  add-on maps without their file prefix; work marks (sown fields, worked cells) survive a save.
+- **Audio:** ambient bird and wildlife calls play (at a random 5-50 s interval until the engine's
+  rate is measured); the hunter's bow shot; spell effects and placed objects (portals, obelisks,
+  fires) play their own sound cues from the original's sound table.
+- **Combat AI:** computer-controlled figures weigh their spells as the engine does, count enemies and
+  friends in a spell's radius, and aim area spells at a building's entrance cells. Computer players
+  stop attacking places they have already cleared, and an avatar no longer stalls on an unwalkable
+  explore route.
+- **Interface:** group portraits are framed as in the original; the selected figure's panel shows
+  its level under the name, the gold health percentage and the original's thin life and mana lines;
+  the save list keeps the original's order, warns when a mod's content changed, and wears the
+  original's frames; the campaign screen shows each save's map picture.
+- **Mod scripts** can react to casts, attacks, hits, deaths, auras, dispels and workers entering or
+  leaving buildings, and can veto or change the action before it happens; their state is saved.
+- **Saves** keep the monuments' power.
+
+### Faster
+- A same-map reload hands over in 0.26 s (was 7.4 s); quickload no longer rebuilds the effects
+  (12-20 s saved); the game database takes 121 MiB (was 292 MiB); a map change shares the
+  textures both maps use; the character screen redraws only what changed (7.5 s to 60-90 ms
+  per click at 4K).
+
+### Fixed
+- A map change during a scene upload no longer hangs the game.
+- A worker-built world now runs the player's tuning instead of the shipped defaults.
+- Critical hits apply to melee blows only, not to shots.
+- Taking items from a chest follows the game's own rule (reach, room in the bag, scroll
+  replacement); a full bag leaves the rest in the chest.
+- In a dialog, the listening hero's health bar no longer floats over the scene.
+
+## 0.1.1 - 2026-11-08
+
+First public build: the three campaigns, the free game and skirmish, saves, the setup programme,
+HD textures and models, Windows / Linux (Flatpak) / macOS packages.

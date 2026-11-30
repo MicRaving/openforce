@@ -1,0 +1,267 @@
+{
+  "version": 1,
+  "about": [
+    "The pose library of the FACE-02 driver (G4): one pose per mouth class of docs/spec/FACE-02.md",
+    "FACE-02-04. Everything in this file is ours - the original game has no facial animation - and",
+    "it is the tuning point: weights are blended and coarticulated at load, so changing them never",
+    "re-runs the offline conversion.",
+    "",
+    "Shape names follow ARKit's blendshape set as the FaceXModel of ICT-FaceKit (MIT licence,",
+    "github.com/USC-ICT/ICT-FaceKit) names its files; four tongue shapes are ours (FACE-02-01: ICT",
+    "has no tongue deformation). The weights are ours.",
+    "",
+    "class    the mouth class (track.rs)",
+    "jaw      the jaw dial the class asks for (0 closed .. 1 widest); the driver opens the jaw as",
+    "         much as the class needs or as the prosody channel says, whichever is more (JALI: jaw",
+    "         activation from loudness and F1)",
+    "strength the class's dominance magnitude (ours; relative, 0..2): how much of the mouth this",
+    "         class owns while it is active. Vowels and the labials are 1; coronal and velar",
+    "         consonants 0.25-0.35, because their lips and jaw follow the neighbouring vowels",
+    "rise_ms  how long the class's shapes take to arrive; the dominance peaks in the middle of the",
+    "         sound and eases in from this long before its onset. A rounded class is half rounded",
+    "         60 ms before its onset whatever its length (see synth::HALF_LEAD), which is what",
+    "         makes rounding lead the vowel",
+    "fall_ms  how long they take to leave again after the middle of the sound",
+    "shapes   ARKit shape name -> weight at full articulation (0..1)"
+  ],
+  "classes": [
+    {
+      "class": "rest",
+      "jaw": 0.0,
+      "strength": 0.0,
+      "rise_ms": 80,
+      "fall_ms": 100,
+      "shapes": { "mouthClose": 0.05 }
+    },
+    {
+      "class": "MBP",
+      "jaw": 0.0,
+      "strength": 1.0,
+      "rise_ms": 30,
+      "fall_ms": 45,
+      "shapes": {
+        "mouthClose": 0.9,
+        "mouthPress_L": 0.55,
+        "mouthPress_R": 0.55,
+        "mouthRollLower": 0.15,
+        "mouthShrugUpper": 0.12
+      }
+    },
+    {
+      "class": "FV",
+      "jaw": 0.06,
+      "strength": 1.0,
+      "rise_ms": 45,
+      "fall_ms": 60,
+      "shapes": {
+        "mouthRollLower": 0.6,
+        "mouthLowerDown_L": 0.2,
+        "mouthLowerDown_R": 0.2,
+        "mouthShrugUpper": 0.15,
+        "mouthPress_L": 0.1,
+        "mouthPress_R": 0.1
+      }
+    },
+    {
+      "class": "TH",
+      "jaw": 0.16,
+      "strength": 0.7,
+      "rise_ms": 55,
+      "fall_ms": 70,
+      "shapes": {
+        "tongueTipOut": 0.5,
+        "tongueTipUp": 0.15,
+        "mouthLowerDown_L": 0.2,
+        "mouthLowerDown_R": 0.2,
+        "mouthUpperUp_L": 0.12,
+        "mouthUpperUp_R": 0.12,
+        "mouthFunnel": 0.1
+      }
+    },
+    {
+      "class": "TDN",
+      "jaw": 0.12,
+      "strength": 0.25,
+      "rise_ms": 40,
+      "fall_ms": 55,
+      "shapes": {
+        "tongueTipUp": 0.35,
+        "mouthShrugUpper": 0.06,
+        "mouthLowerDown_L": 0.05,
+        "mouthLowerDown_R": 0.05
+      }
+    },
+    {
+      "class": "L",
+      "jaw": 0.18,
+      "strength": 0.35,
+      "rise_ms": 50,
+      "fall_ms": 65,
+      "shapes": {
+        "tongueTipUp": 0.55,
+        "tongueOut": 0.1,
+        "mouthFunnel": 0.1,
+        "mouthLowerDown_L": 0.08,
+        "mouthLowerDown_R": 0.08
+      }
+    },
+    {
+      "class": "SZ",
+      "jaw": 0.06,
+      "strength": 0.35,
+      "rise_ms": 55,
+      "fall_ms": 70,
+      "shapes": {
+        "mouthStretch_L": 0.4,
+        "mouthStretch_R": 0.4,
+        "mouthSmile_L": 0.1,
+        "mouthSmile_R": 0.1,
+        "mouthUpperUp_L": 0.12,
+        "mouthUpperUp_R": 0.12
+      }
+    },
+    {
+      "class": "SH",
+      "jaw": 0.12,
+      "strength": 0.6,
+      "rise_ms": 70,
+      "fall_ms": 85,
+      "shapes": {
+        "mouthFunnel": 0.45,
+        "mouthPucker": 0.35,
+        "mouthShrugUpper": 0.15,
+        "mouthRollUpper": 0.1
+      }
+    },
+    {
+      "class": "KG",
+      "jaw": 0.16,
+      "strength": 0.25,
+      "rise_ms": 45,
+      "fall_ms": 60,
+      "shapes": {
+        "tongueBackUp": 0.5,
+        "mouthFunnel": 0.05,
+        "mouthLowerDown_L": 0.08,
+        "mouthLowerDown_R": 0.08
+      }
+    },
+    {
+      "class": "R",
+      "jaw": 0.12,
+      "strength": 0.35,
+      "rise_ms": 60,
+      "fall_ms": 75,
+      "shapes": {
+        "mouthFunnel": 0.2,
+        "tongueBackUp": 0.2,
+        "tongueTipUp": 0.15,
+        "mouthPucker": 0.1
+      }
+    },
+    {
+      "class": "W",
+      "jaw": 0.1,
+      "strength": 0.8,
+      "rise_ms": 120,
+      "fall_ms": 100,
+      "shapes": {
+        "mouthFunnel": 0.55,
+        "mouthPucker": 0.55,
+        "mouthShrugUpper": 0.1
+      }
+    },
+    {
+      "class": "AA",
+      "jaw": 0.85,
+      "strength": 1.0,
+      "rise_ms": 70,
+      "fall_ms": 65,
+      "shapes": {
+        "mouthLowerDown_L": 0.3,
+        "mouthLowerDown_R": 0.3,
+        "jawForward": 0.05
+      }
+    },
+    {
+      "class": "AE",
+      "jaw": 0.55,
+      "strength": 1.0,
+      "rise_ms": 70,
+      "fall_ms": 65,
+      "shapes": {
+        "mouthStretch_L": 0.25,
+        "mouthStretch_R": 0.25,
+        "mouthLowerDown_L": 0.15,
+        "mouthLowerDown_R": 0.15
+      }
+    },
+    {
+      "class": "EH",
+      "jaw": 0.4,
+      "strength": 0.9,
+      "rise_ms": 65,
+      "fall_ms": 65,
+      "shapes": {
+        "mouthStretch_L": 0.2,
+        "mouthStretch_R": 0.2,
+        "mouthSmile_L": 0.08,
+        "mouthSmile_R": 0.08
+      }
+    },
+    {
+      "class": "IY",
+      "jaw": 0.2,
+      "strength": 0.9,
+      "rise_ms": 60,
+      "fall_ms": 60,
+      "shapes": {
+        "mouthStretch_L": 0.55,
+        "mouthStretch_R": 0.55,
+        "mouthSmile_L": 0.2,
+        "mouthSmile_R": 0.2,
+        "mouthUpperUp_L": 0.15,
+        "mouthUpperUp_R": 0.15
+      }
+    },
+    {
+      "class": "OH",
+      "jaw": 0.6,
+      "strength": 1.0,
+      "rise_ms": 120,
+      "fall_ms": 65,
+      "shapes": {
+        "mouthFunnel": 0.45,
+        "mouthPucker": 0.2,
+        "mouthLowerDown_L": 0.2,
+        "mouthLowerDown_R": 0.2
+      }
+    },
+    {
+      "class": "UW",
+      "jaw": 0.2,
+      "strength": 1.0,
+      "rise_ms": 120,
+      "fall_ms": 60,
+      "shapes": {
+        "mouthPucker": 0.65,
+        "mouthFunnel": 0.4,
+        "mouthShrugUpper": 0.1
+      }
+    },
+    {
+      "class": "ER",
+      "jaw": 0.34,
+      "strength": 0.8,
+      "rise_ms": 90,
+      "fall_ms": 70,
+      "shapes": {
+        "mouthFunnel": 0.15,
+        "mouthPucker": 0.1,
+        "tongueBackUp": 0.15,
+        "mouthStretch_L": 0.15,
+        "mouthStretch_R": 0.15
+      }
+    }
+  ]
+}

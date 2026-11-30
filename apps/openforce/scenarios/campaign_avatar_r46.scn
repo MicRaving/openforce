@@ -1,0 +1,39 @@
+# campaign_avatar_r46 (campload-r46): the whole campaign start's timeline, from the campaign
+# button's click to the first frame the avatar is drawn in. Review scenario (no golden): the
+# phase times are the steps' `ms` in log.json (click -> PreGame, Accept -> Loading, Loading ->
+# InGame) and, with `OPENFORCE_PROFILE=1`, the `profile: campaign start, ...` lines on stderr.
+# Run it warm (a second run) for the steady numbers.
+set covers ui
+set window 1280 720
+set intro off
+set timeout 420
+
+wait_until phase == MainMenu within 90s
+# Let the boot warm-up finish, as menu_click_latency does, so the click measures the flow and
+# not the warm-up.
+wait 4s
+wait 5f
+
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+# The player's chosen name reaches the HUD, the dialogs and the save.
+text Lincoln
+wait 1s
+
+# Spend the 30 stat points the creation screen offers, tick "Skip Prologue" (Greyfell), accept.
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button ToggleSkipPrologue
+click button Accept
+
+# The loading screen shows at once and the world builds behind it; the avatar is the first
+# thing the first InGame frame draws.
+wait_until phase == Loading within 20s
+capture loading
+wait_until phase == InGame within 240s
+wait 2s
+capture avatar
+expect hero.exists == true
+expect hero.name == "Lincoln"

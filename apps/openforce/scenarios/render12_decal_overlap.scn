@@ -1,0 +1,92 @@
+# render12_decal_overlap (lane render12, polish12 row b): two building decals that overlap,
+# while the view creeps a centimetre a frame. Owner 11-25: "Two overlapping building decals are
+# still clipping back and forth between the ground upon every camera movement (non-overlapping
+# decals are solved)." A frame pair whose overlap pixels toggle between the two decals (or the
+# ground) is the defect; the captures are diffed outside the harness. RENDER-01-29 4f.
+set covers render
+set window 1600 900
+set autostart on
+set speed 3
+set timeout 600s
+set hdmodels on
+set hdtextures on
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup peace
+setup reveal all
+# Two grain farms (building 12) ten cells apart: their ground decals (19.5 units, 14 cells) overlap.
+setup building 12 196 270 complete
+setup building 12 206 278 complete
+wait 2s
+clock 30
+view 280.0,50.0,350.0,280.0,22.0,384.0
+wait 3f
+capture near_a
+view 280.01,50.0,350.01,280.0,22.0,384.0
+wait 1f
+capture near_b
+view 280.02,50.0,350.02,280.0,22.0,384.0
+wait 1f
+capture near_c
+view 280.03,50.0,350.03,280.0,22.0,384.0
+wait 1f
+capture near_d
+view 280.0,90.0,330.0,280.0,22.0,384.0
+wait 3f
+capture far_a
+view 280.01,90.0,330.01,280.0,22.0,384.0
+wait 1f
+capture far_b
+view 280.02,90.0,330.02,280.0,22.0,384.0
+wait 1f
+capture far_c
+view 280.03,90.0,330.03,280.0,22.0,384.0
+wait 1f
+capture far_d
+view 280.0,32.0,356.0,280.0,22.0,384.0
+wait 3f
+capture low_a
+view 280.01,32.0,356.01,280.0,22.0,384.0
+wait 1f
+capture low_b
+view 280.02,32.0,356.02,280.0,22.0,384.0
+wait 1f
+capture low_c
+view 280.03,32.0,356.03,280.0,22.0,384.0
+wait 1f
+capture low_d
+print render.decals
+# The steepest free site of Greyfell (decal_flicker_o538's, ground spread 1.9 units over 5x5
+# cells): two grain farms whose decals overlap on the slope, the RTS eye and a low eye.
+setup building 12 136 241 complete
+setup building 12 144 249 complete
+wait 2s
+view 194.0,62.0,312.0,194.0,34.0,340.0
+wait 3f
+capture slope_a
+view 194.01,62.0,312.01,194.0,34.0,340.0
+wait 1f
+capture slope_b
+view 194.02,62.0,312.02,194.0,34.0,340.0
+wait 1f
+capture slope_c
+view 194.03,62.0,312.03,194.0,34.0,340.0
+wait 1f
+capture slope_d
+view 194.0,40.0,318.0,194.0,34.0,340.0
+wait 3f
+capture slopelow_a
+view 194.01,40.0,318.01,194.0,34.0,340.0
+wait 1f
+capture slopelow_b
+view 194.02,40.0,318.02,194.0,34.0,340.0
+wait 1f
+capture slopelow_c
+view 194.03,40.0,318.03,194.0,34.0,340.0
+wait 1f
+capture slopelow_d
+print render.decals

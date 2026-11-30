@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# The gates (`cargo xtask ci`: fmt, clippy with the no-panic lints, tests, layers, cleanroom,
+# assets, the knowledge base) and the gate self-tests. The corpus is the player's own game
+# installation and is **not** in CI: the corpus tests read `SPELLFORCE_INSTALL` /
+# `SPELLFORCE_CORPUS` and skip when they are absent, so the variables are deliberately unset.
+# The public snapshot does not carry `docs/kb` or `docs/spec`: there the knowledge-base step
+# prints `[kb] SKIPPED ...` and passes, so the same workflow runs in both repositories.
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    env:
+      # Rust 1.90+ links `x86_64-unknown-linux-gnu` with `rust-lld` by default; on this runner
+      # rust-lld dies on the workspace's large debug test binaries instead of reporting the real
+      # error (`collect2: fatal error: ld terminated with signal 7 [Bus error]`). The classic GNU
+      # linker links them and reports honestly (`rustc -C linker-features=-lld`).
+      RUSTFLAGS: "-C linker-features=-lld"
+      # `cargo test --workspace` links a debug binary for every test and example of every crate;
+      # full debug info for the wgpu/naga graph does not fit the runner (`ld ... No space left on
+      # device`). The gates check behaviour, not debuginfo, so the test binaries carry none.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        # The preinstalled runner images (dotnet, Android, Haskell, CodeQL, boost) hold tens of
+        # gigabytes the gates do not use; the workspace's debug build needs them back. The Rust
+        # toolchain action installs through rustup into the home folder, so the tool cache stays.
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: The system libraries the workspace links
+        # sf-audio's device layer (cpal -> ALSA), sf-render's window (winit -> xkbcommon,
+        # wayland), openh264's C build (cmake, nasm) and the usual pkg-config glue.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake nasm pkg-config \
+            libasound2-dev libudev-dev libopus-dev \
+            libxkbcommon-dev libwayland-dev libx11-xcb-dev \
+            libvulkan-dev
+
+      - name: Use the system libopus
+        # .cargo/config.toml points LIBOPUS_LIB_DIR at a prebuilt libopus in target/opus-lib, which
+        # exists only on the developer's machine; here pkg-config finds libopus-dev instead.
+        run: sed -i '/^LIBOPUS_LIB_DIR/d' .cargo/config.toml
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: gates (fmt, clippy, tests, layers, cleanroom, assets, kb; kb skips in the public snapshot)
+        run: cargo xtask ci
+
+      - name: gate self-tests (every gate must be seen to fail on seeded input)
+        run: cargo xtask self-test

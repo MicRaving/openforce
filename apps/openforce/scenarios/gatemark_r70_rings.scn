@@ -1,0 +1,23 @@
+# gatemark_r70_rings: the blue talk/hover ring of a world object is sized by the object row's
+# `selectionscaling` (sql_object.lua; SetSelectSize, ring radius max(1,size)*0.5, 0x00887F30).
+# Liannon's dialog chest (kind 867, size 2 -> radius 1.0). Base: select size 0, a 0.5 ring.
+set covers ui,render
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set speed 6
+set timeout 600s
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+wait 2s
+setup reveal all
+setup peace
+setup hero_at 181 175
+wait 2s
+pan_to cell 184 174
+wait 10f
+move cell 184 174
+wait 1s
+print rts
+capture 01_chest_ring

@@ -1,0 +1,36 @@
+# chest_shimmer_r65 (render-r65 item 4): a chest that holds items shows `LootTreasure`. The engine's thing
+# draw (0x008B7A80) adds the effect (kGdEffectTest 0x14, line 0x7DA = 2010, the register's LootTreasure) to
+# an object whose record byte +10 carries bit 4, while the ShowLoot option is on. LootTreasure is the data's
+# Radiosity only: a warm flickering floor light (0.8, 0.5, 0.2) with a faint circle halo. Greyfell's
+# chest at (166,224), night and day; then taken empty.
+set covers render
+set window 1920 1080
+set autostart on
+set daylight on
+set hour 22
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup select_hero
+setup peace
+setup reveal all
+setup hero_at 168 229
+wait 2s
+pan_to cell 166 224
+wheel 2
+wait 2s
+print render.effects.named
+print render.effects.lights
+capture n_chest
+clock 40.3
+wait 2f
+capture n_chest_b
+hour 12
+wait 2f
+print render.effects.named
+capture d_chest

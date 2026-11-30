@@ -1,0 +1,75 @@
+# collapse_r59: a building collapses into pieces (DESTRUCT-01, collapse-r59). A complete
+# enemy-held hut on open ground, driven to 1 life by the setup probe, falls to one blow of
+# the player's squad; the pieces fall and rest while a capture lands every 0.5 s. The pieces
+# mode is the default; the classic sink keeps its own captures in the settings scenario.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+# In the map first; the map's own intro (Rohen) begins a few seconds after InGame and owns
+# the camera until it is over: wait for it, fast-forward it, then drive.
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+wait 3s
+setup select_hero
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+# ---- the hut and the squad (rts_assault's own path) ----
+setup building 4 200 288 complete for 2
+wait 10f
+wait 4s
+setup spawn 750 196 291 1 6
+setup select_own
+pan_to cell 200 288
+let w = nearest ally
+# One blow's worth of life: the fall happens on the squad's first strike.
+setup building_damage 4 99
+rclick building 4
+wait_until figure.$w.job == 141 within 120s
+# Real time from here: the fall and its 6 s window run on the sim clock, so the captures
+# ride it at a 0.5 s cadence (RTS-01-32: at 0 life the building falls at once).
+speed 1
+wait_until rts.fallen_count >= 1 within 300s
+# A close capture camera on the fall (building 11 stands at (202, 281) = world
+# (282.8, 23.0, 396.9); the pan's wide shot keeps its captures too).
+view 283.5,50,404,282.8,23.5,396.9
+capture fall_0
+wait 0.5s
+capture fall_05
+wait 0.5s
+capture fall_10
+wait 0.5s
+capture fall_15
+wait 0.5s
+capture fall_20
+wait 0.5s
+capture fall_25
+wait 0.5s
+capture fall_30
+wait 0.5s
+capture fall_35
+wait 0.5s
+capture fall_40
+wait 0.5s
+capture fall_45
+wait 0.5s
+capture fall_50
+wait 0.5s
+capture fall_55
+# The settle hold, then the fade: the debris rests, sinks, goes.
+wait 1.5s
+capture rested
+wait 2s
+capture fading
+wait 2s
+capture gone
+print rts

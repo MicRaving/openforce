@@ -1,0 +1,44 @@
+# ui_r62_dialog: the dialog window after round 62 (the owner's decisions, DIALOG-01-25):
+# only the current line shows, always in the left text block; "[Space] Continue" shows at the
+# bottom left and "ESC Exit" at the bottom right the whole conversation; a slightly darkened
+# veil sits behind the whole text area; a skip ends the line at once and does not reload the
+# text (one step delivery per line, OPENFORCE_DIALOG_LOG counts them).
+# Fixture: the hero beside Greyfell's captain (figure 44 at (68,151)), map revealed.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 4
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 4
+wait 1s
+key space
+wait 1s
+setup reveal all
+setup hero_at 68 154
+key space
+wait 2s
+rclick figure 44
+wait_until ui.dialog == true within 20s
+wait 3s
+capture dialog_first_line
+# The captain's first step offers one answer after its line; Space during the line skips it.
+key space
+wait 1s
+capture dialog_skipped
+wait_until ui.answers.len == 1 within 30s
+expect ui.answers.len == 1
+capture dialog_offer
+# The exit hint is up the whole conversation.
+expect ui.esc_ends == true
+key 1
+wait 1s
+capture dialog_hero_line
+# The forced chain runs out; no step may be delivered twice (one request per line).
+wait_until ui.dialog == false within 90s
+expect ui.dialog == false
+capture dialog_ended

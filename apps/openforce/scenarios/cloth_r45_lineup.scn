@@ -1,0 +1,68 @@
+# cloth_r45_lineup: review captures (not a golden) of the cloth lane (r45): the avatar in a robe
+# and the figure kinds of every race stand, walk and fight on open ground with the cloth on and
+# off. Cloth must not enter the body, and the legs must draw in every state.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900s
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup reveal all
+weather clear
+setup hero_at 190 291
+setup wear 2 578
+key space
+wait 1s
+wheel 1
+wait 300ms
+wheel 1
+wait 1s
+setup spawn 475 182 289 1
+setup spawn 483 184 289 1
+setup spawn 396 186 289 1
+setup spawn 454 188 289 1
+setup spawn 362 192 289 1
+setup spawn 440 194 289 1
+setup spawn 427 196 289 1
+setup spawn 405 198 289 1
+wait 2s
+cloth on
+speed 1
+wait 1s
+capture stand_on
+cloth off
+wait 500ms
+capture stand_off
+cloth on
+wait 500ms
+
+# Walking.
+setup select_own
+rclick cell 190 286
+wait 1s
+capture walk_a
+wait 700ms
+capture walk_b
+wait 700ms
+capture walk_c
+wait 6s
+
+# Fighting: goblins from the north.
+setup spawn 161 182 283 0
+setup spawn 161 186 283 0
+setup spawn 161 190 283 0
+setup spawn 161 194 283 0
+setup spawn 161 198 283 0
+wait 3s
+capture fight_a
+wait 800ms
+capture fight_b
+wait 800ms
+capture fight_c

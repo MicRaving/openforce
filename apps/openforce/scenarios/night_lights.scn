@@ -1,0 +1,26 @@
+# night_lights: the night's light against a real light source (RENDER-01-05/-18, item 2 of the
+# eighth playtest). The scenario pins its own hour (`set hour 22`, a scenario setting added with
+# this lane) so the captures show the night's deep blue-grey and the monument's Bindstone light;
+# the day version of the same spot is `rts_basic`'s monument picture.
+set covers render
+set window 1280 720
+set autostart on
+set hour 22
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+pan_to cell 69 267
+wheel 4
+wait 2s
+capture night_monument
+# The sky above the meadow: the camera stands above the monument's valley and looks along +x,
+# where the moon (35.6 degrees at 22:00) stands, so the disc and the stars are clear of the
+# monument's ring (RENDER-01-05, shade-r27).
+view 60,60,300,260,203,300
+wait 2s
+capture night_sky

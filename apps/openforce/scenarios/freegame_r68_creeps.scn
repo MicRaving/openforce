@@ -1,0 +1,53 @@
+# freegame_r68_creeps (freegame-r68 item 2, FREEGAME-01-02): a free game's creep camps spawn and
+# respawn. A map table 2052 does not list runs platform 6666 (0x0066CE80), and a fresh
+# single-player map runs the coop spawn (0x008CEC50): SetCoopSpawnParams with the map's chunk-0x3B
+# factors, then RtsCoopSpawnNT(skill, 1, clan 2+i, x, y, group) for each camp object (type 0x9ED,
+# row order). The coop spawn system (GdsRtsCoopSpawnSystem.lua) spawns each camp's first units and
+# then its waves on the global timer while the camp's buildings stand.
+#
+# Proof: the hostile figures grow while the game runs (`monsters_alive`; the trial read 80 at the
+# start and 94 a minute later at speed 6). Before r68 a free game ran no platform scripts, so no
+# camp ever spawned and the count could only fall. The capture looks at the camp at (70, 238).
+# The lobby has no named targets yet (the scenario harness is not this lane's), so its clicks are
+# freegame_setup's (Coop_02_light, Accept, Start at 1280x720).
+set covers rts,script
+set window 1280 720
+set scripts on
+set timeout 900
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 275
+wait 1s
+click canvas 925 699
+wait 1s
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+wait 2s
+print monsters_alive
+setup vip
+setup reveal all
+# Since the lobby-final merge (faa65435d, owner 11-20, UI-01-130) a coop map opens with its computer
+# seat closed, so no AI army grows beside the camps (the 80 -> 94 of the first trial may have
+# counted it); measured now: the camps' own wave comes later on the global timer (79 -> 91 between
+# 120 and 240 s at speed 20), so the scenario waits for the growth itself
+# (a real completion signal) instead of a fixed minute.
+speed 20
+wait_until monsters_alive >= 88 within 900s
+speed 6
+print monsters_alive
+expect monsters_alive >= 88
+setup hero_at 74 238
+setup follow on
+speed 1
+wait 2s
+capture camp_70_238

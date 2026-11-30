@@ -1,0 +1,54 @@
+# hud_pressed_r65: a button shows its pressed face only while the pointer holds it down (the original's
+# button class has default / pressed / disabled faces and no hover face): the RTS command row
+# (ui_btn_bottom_buttons_*, 0x00A4AEE0) and the global build menu (ui_btn_build_*). On the r64 base the
+# build menu showed the pressed face on hover and the command row had no pressed face (ui.pressed.rts
+# and ui.pressed.build do not exist).
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+# The monument's command row: hovering shows the default face, holding the button the pressed one.
+click monument
+wait 1s
+move rts QueueWorker
+wait 10f
+capture row_hover
+expect ui.pressed.rts == null
+down left
+wait 10f
+expect ui.pressed.rts != null
+capture row_held
+up left
+wait 10f
+expect ui.pressed.rts == null
+wait_until rts.workers >= 1 within 240s
+
+# The build menu: hover alone leaves the plan's button in its default face.
+setup stock wood 500
+setup stock stone 500
+click hud BuildMenu
+wait 1s
+move buildmenu 4
+wait 10f
+expect ui.pressed.build == null
+capture menu_hover
+down left
+wait 10f
+expect ui.pressed.build != null
+capture menu_held
+up left
+wait 10f

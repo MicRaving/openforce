@@ -1,0 +1,88 @@
+# apps/editor/scenarios/effects25_assign.scn - the mod's effect list, one effect edit, the one Save,
+# an assignment through the dialog and its one undo step (EDT-01, EDT-06).
+#
+# A modder makes an effect, saves it, gives it to Pain's hit and takes the assignment back with
+# Ctrl+Z. The list shows only what the mod defines or changes, the assignment waits for the one
+# Save, and the project History holds the edit and the assignment as `effect` steps.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only effects25_assign --profile dev
+# Reference: golden/effects25_assign/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 240s
+
+newproject:Effects25,@work/project,blank
+tab:Particles
+wait 5s
+dock:history,170
+expect tab == Effects
+expect effects.loaded == yes
+expect effects.mod.count == 0
+expect effects.cues.count == 0
+capture effects_empty
+
+# A new effect and one edit of it: one history step.
+particles:new=EmberPain
+particles:count=24
+particles:time=0.4
+wait 1s
+expect effects.name == EmberPain
+expect effects.particles == 24
+expect effects.dirty == yes
+expect history.len == 1
+expect history.lastowner == effect
+expect history.last == EmberPain: particle count
+
+saveproject
+wait 3s
+capture effects_listed
+expect project.dirty == no
+expect effects.dirty == no
+expect effects.mod.count == 1
+expect effects.mod.list == EmberPain (new, 0 cue(s))
+
+# The dialog on Pain's hit.
+particles:dialog=18,hit,EmberPain
+wait 1s
+capture effects_dialog
+expect effects.dialog == yes
+expect effects.cue == DefaultBlack
+
+particles:confirm
+wait 2s
+capture effects_assigned
+expect effects.dialog == no
+expect effects.cue == EmberPain
+expect effects.mod.list == EmberPain (new, 1 cue(s))
+expect effects.cues.list == 18 hit: DefaultBlack -> EmberPain
+expect history.len == 2
+expect history.cursor == 2
+expect history.lastowner == effect
+expect history.last == Pain hit: DefaultBlack -> EmberPain
+expect project.dirty == yes
+
+# One undo takes the assignment back and nothing else; nothing is left to save.
+undo
+wait 2s
+capture effects_undone
+expect history.cursor == 1
+expect effects.cue == DefaultBlack
+expect effects.cues.count == 0
+expect effects.mod.count == 1
+expect effects.particles == 24
+expect project.dirty == no
+
+# Redo and the one Save write the register file into the mod.
+redo
+wait 1s
+expect history.cursor == 2
+expect effects.cue == EmberPain
+saveproject
+wait 3s
+capture effects_saved
+expect project.dirty == no
+expect effects.cues.count == 1
+probe status
+
+file work/project/object/object_effect_tests.lua exists
+file work/project/object/object_effect_register.lua exists

@@ -1,0 +1,67 @@
+# saves_r42_travel: a save asked for while the map change is under way (R5, the 0x1F6B/0x1F77
+# seam: the change request is ours, not the engine's).
+#
+# Greyfell's portal 1117 takes the avatar to Liannon. Between the request (the avatar standing on
+# the portal) and the rebuilt map the player and its companions ride in the change's carry, the
+# figure table holds neither: a save written then would hold Greyfell without its player. F7 asked
+# for in that gap is refused (the shell's "the map change's flight owns the world"); the save
+# asked for after the arrival holds Liannon with the avatar, and F9 brings it back.
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set cloak on
+set speed 8
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 8
+expect map.platform == 63
+
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+rclick cell 470 340
+
+# The change is under way: the cloaked change's first leg (the camera's pan) has the avatar out of
+# the world already. F7 there must write nothing.
+speed 1
+wait_until cloak == "pan" within 90s
+key f7
+wait 0.3s
+capture f7_in_flight
+wait_until phase == Loading within 90s
+wait_until phase == InGame within 600s
+wait_until map.platform == 1 within 60s
+# The arrival's morph and the camera's hand-over are still the change's flight; the save is refused
+# until they end.
+wait 12s
+speed 8
+expect map.platform == 1
+expect hero.exists == true
+expect hero.cell == [114, 23]
+expect dumps.count == 1
+
+# Nothing was written in flight: F9 finds no quicksave and the game stays on Liannon (a save taken
+# in the gap would hold Greyfell without its player and bring that back instead).
+key f9
+wait 3s
+expect map.stem == "001_liannon"
+expect hero.exists == true
+
+# After the arrival the save is Liannon's, with Greyfell's dump in its trailer (SAVE-01-T8).
+key f7
+wait 0.5s
+expect ui.notice contains "Quicksaved"
+key f9
+wait_until phase == InGame within 600s
+wait 2s
+expect map.stem == "001_liannon"
+expect map.platform == 1
+expect hero.exists == true
+expect hero.cell == [114, 23]
+expect dumps.count == 2
+capture reloaded_on_liannon

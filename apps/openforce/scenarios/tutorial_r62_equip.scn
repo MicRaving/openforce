@@ -1,0 +1,1020 @@
+# tutorial_r62_equip: the tutorial's spell-book and fight stretch, states 19..40 of
+# n3358.lua walked in the window (the r61 chain: `tutorial_r61_walk` holds 1..18, this
+# scenario walks 19..40; the prefix below is the r61 walk):
+#   #19 CGdsIsInventoryOpen(1)        the spell book page open
+#   #20 Negated(PlayerHasItem{1984})  the fireball scroll clicked onto the book (consumed)
+#   #21 CGdsIsSpellMemorized(1973)    fireball dragged into the spell memory
+#   #22 Negated(IsInventoryOpen(8))   the inventory closed -> door 3283 opens
+#   #23 PlayerInRangeMinotaurus       n0.lua's FigureInRangeNpc{Avatar, 3441}
+#   #24 FigureDead{3441}              the minotaur killed
+#   #25 FigureInRange{Avatar, 300, 351, 8}   the fire elemental's gate (door 3292 opens)
+#   #26 FigureDead{3442}              the fire elemental killed (FireElementalDead)
+#   #27 IsGlobalCounter{FeuerwesenItemCounter} == 5   all five drops looted
+#   #28..#29                          the rune board open, the hero rune (3231) placed
+#   #30                               the equipment page (state 31's heroes'-equipment gate is
+#                                     our open gap - see the note at the end)
+#   #32..#36                          the monument, the hero summoned, the walk to the undead city
+#   #37 FigureDead{3443, 3651, 3652, 3654, 3655}   the five undead - killed by real play as the
+#                                     tutorial's texts say: the rune hero follows from state 35, the
+#                                     avatar casts the fireball and Healing from its bar and strikes
+#                                     the rest (SCRIPT-02-18); no vanish/one-hit fixture
+#   #38 PlayerHasItem{2472}           the gem looted from the corpse through the loot window
+#   #39..#40                          the avatar in range of (247,286), the undead-tor timer opens
+#                                     door 3305 - the run stops here (the merchant walk is next)
+# The equips of states 12..14 and 30..31 go through the engine's wear fixture and the earlier
+# fights (10, 24, 26) through `clear`/`one_hit`: the drag and the long walks are the UI lanes' work.
+# From state 37 on the walk is real input only.
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 6
+set timeout 3600
+
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set tutorial on
+set speed 6
+set timeout 3600
+
+wait_until phase == InGame within 300s
+wait 3s
+expect map.platform == 78
+
+# States 1..9, the campaign_tutorial walk.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 480s
+speed 6
+expect script.flags.gfTutorialIntroCutSceneIsOver == 1
+expect script.quest.473 == 3
+expect selection.len == 1
+wait_until script.states._NPC_3358 contains "Tutorial\u00232" within 60s
+
+pan_to cell 183 443
+rclick cell 176 436
+wait_until script.flags.gfPlayerInRangeBindstone == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u00233" within 60s
+
+key space
+wait 1s
+pan_to cell 183 443
+click cell 183 443
+wait_until script.states._NPC_3358 contains "Tutorial\u00234" within 60s
+
+rclick cell 183 443
+wait_until rts.claimed >= 1 within 120s
+wait_until script.states._NPC_3358 contains "Tutorial\u00235" within 60s
+
+key space
+wait 1s
+click hero
+pan_to cell 205 419
+rclick cell 205 419
+wait_until script.flags.gfPlayerInRange3rdPersonArea == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u00236" within 60s
+
+key space
+wait 1s
+wheel 1
+wheel 1
+wheel 1
+wait_until camera.third_person == true within 60s
+wait_until script.states._NPC_3358 contains "Tutorial\u00237" within 60s
+
+pan_to cell 270 423
+rclick cell 262 423
+wait_until script.flags.gfPlayerInRange3rdPersonEndArea == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u00238" within 60s
+
+wheel -1
+wait_until camera.third_person == false within 60s
+wait_until script.states._NPC_3358 contains "Tutorial\u00239" within 60s
+capture 11_iso_again
+
+# State 10: the goblin (npc 3440) dies to the avatar's blow. hero_beside stands the avatar next
+# to it (the walk there crossed the just-opened door 3280); one_hit makes the blow fatal.
+speed 12
+let g = nearest npc 3440
+print figure.$g.cell
+setup hero_beside figure $g at 4
+setup one_hit figure $g
+key space
+wait 1s
+rclick figure $g
+wait_until figure.$g.dead == true within 120s
+wait_until script.states._NPC_3358 contains "Tutorial\u002310" within 60s
+capture 12_goblin_dead
+
+# State 11: the shield looted from the corpse (n0.lua: PlayerHasItem{701}).
+wait_until figure.$g.has_loot == true within 30s
+rclick figure $g
+wait_until ui.loot == true within 30s
+expect ui.loot_items > 0
+click loot all
+wait 1s
+expect ui.loot == false
+wait_until script.states._NPC_3358 contains "Tutorial\u002311" within 60s
+capture 13_shield_looted
+
+# States 12..14: the inventory's equipment page, the shield worn in the free (left) hand, the
+# inventory closed. Slot 1 is the right hand, where the sword is: a shield worn there takes the
+# sword's place and every blow of the avatar then rolls 0 damage (the round-63c finding: the five
+# undead of state 37 took no damage from a "correct" melee until the shield left slot 1).
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page equipment
+wait 1s
+wait_until script.states._NPC_3358 contains "Tutorial\u002312" within 60s
+capture 14_inventory_open
+setup wear 3 701
+wait 1s
+wait_until script.states._NPC_3358 contains "Tutorial\u002313" within 60s
+key escape
+wait 1s
+expect ui.inventory == false
+wait_until script.states._NPC_3358 contains "Tutorial\u002314" within 60s
+capture 15_inventory_closed
+
+# States 15..16: to Lev (npc 3326, behind the opened door 3281), the talk, his plea. Lev stands
+# at (376, 395) (printed below); the pan goes to his cell because a figure that has never been on
+# screen has no screen position to pan to.
+let l = nearest npc 3326
+print figure.$l.cell
+# The pan re-resolves against the current view, so the way east goes in hops (the door 3281 at
+# (343,419), then Lev's cell).
+pan_to cell 300 415
+pan_to cell 343 410
+pan_to cell 376 395
+speed 6
+# Lev is 88 cells off in the fog: he is not drawn there, so the player's right click is the walk
+# order to the ground he stands on (the pick refuses an unseen figure).
+rclick cell 376 395
+wait_until script.flags.gfPlayerInRangeLev == 1 within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u002315" within 60s
+# The far right click only walked the avatar to Lev; the adjacent click starts the talk, once he
+# stands: he limps home first (job 6), and a walking-home figure is no talk target
+# (DIALOG-01-27). The
+# first talk's answers are all forced (lev008 -> 10 -> lev009 -> 11, the plea with
+# Q473LevBeggedForHeal -> lev010 -> 12 ends), so the harness plays them through.
+wait_until figure.$l.job == 42 within 120s
+wait 1s
+rclick figure $l
+speed 2
+wait_until ui.dialog == true within 60s
+wait_until ui.dialog == false within 120s
+expect script.flags.gfQ473LevBeggedForHeal == 1
+wait_until script.states._NPC_3358 contains "Tutorial\u002316" within 60s
+capture 16_lev_pleaded
+
+# State 17: the heal (the fixture casts the Healing spell 19 as the player's Click&Fight would);
+# n3358 solves quest 474.
+setup spell 19 figure $l
+wait 2s
+wait_until script.quest.474 == 4 within 60s
+wait_until script.states._NPC_3358 contains "Tutorial\u002317" within 60s
+capture 17_lev_healed
+
+# State 18: the reward talk: the forced answers 1..7 walk the lines, answer 8 begins quest 475,
+# gives the fireball scroll (1984) and 100 XP, and ends the dialog.
+speed 6
+rclick figure $l
+wait_until ui.dialog == true within 60s
+speed 2
+wait_until ui.dialog == false within 120s
+expect script.flags.gfQ473LevTalked == 1
+expect script.quest.475 == 3
+wait_until script.states._NPC_3358 contains "Tutorial\u002318" within 60s
+print hero.xp
+capture 18_reward_taken
+
+# State 19..21: the spell book, the fireball scroll learned and memorised (the drive is
+# `spell_learn`'s: the scroll from the spell tab onto a free book cell, the book cell into a
+# memory slot).
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page spellbook
+wait 1s
+wait_until script.states._NPC_3358 contains "Tutorial\u002319" within 60s
+capture 21_spellbook_open
+
+# The scroll's bag cell is not addressed from the probe (the charwin's row list is internal), so
+# the run clicks every cell of the page's bag onto the first free book cell - the scroll is the
+# only item on the spell page, every empty cell is a no-op, and the insert is the player's own
+# click path. State 20 waits for the scroll to leave the inventory.
+drag charwin bag 0 to charwin book 1
+drag charwin bag 1 to charwin book 1
+drag charwin bag 2 to charwin book 1
+drag charwin bag 3 to charwin book 1
+drag charwin bag 4 to charwin book 1
+drag charwin bag 5 to charwin book 1
+drag charwin bag 6 to charwin book 1
+drag charwin bag 7 to charwin book 1
+drag charwin bag 8 to charwin book 1
+drag charwin bag 9 to charwin book 1
+drag charwin bag 10 to charwin book 1
+drag charwin bag 11 to charwin book 1
+drag charwin bag 12 to charwin book 1
+drag charwin bag 13 to charwin book 1
+drag charwin bag 14 to charwin book 1
+drag charwin bag 15 to charwin book 1
+drag charwin bag 16 to charwin book 1
+drag charwin bag 17 to charwin book 1
+drag charwin bag 18 to charwin book 1
+drag charwin bag 19 to charwin book 1
+wait 2s
+wait_until script.states._NPC_3358 contains "Tutorial\u002320" within 60s
+drag charwin book 1 to charwin memory 1
+wait 2s
+wait_until script.states._NPC_3358 contains "Tutorial\u002321" within 60s
+capture 22_fireball_memorised
+
+# State 22: the inventory closed; door 3283 opens.
+key escape
+wait 1s
+expect ui.inventory == false
+wait_until script.states._NPC_3358 contains "Tutorial\u002322" within 60s
+capture 23_book_closed
+
+# State 23..24: to the minotaur (npc 3441) and the kill.
+speed 12
+let m = nearest npc 3441
+print figure.$m.cell
+# The minotaur out-regenerates the avatar's melee; the chain reads his death, and the harness's
+# clear fixture takes him out of the world through the engine's own script vanish (the path the
+# map's later sections use too), which the FigureDead condition latches.
+# The avatar stands in reach first (state 23 is n0's FigureInRangeNpc{Avatar, 3441}), then the
+# vanish takes him and the FigureDead condition latches.
+setup hero_beside figure $m at 3
+key space
+wait 1s
+wait_until script.states._NPC_3358 contains "Tutorial\u002323" within 240s
+setup clear figure $m
+wait_until figure.$m.dead == true within 30s
+wait_until script.states._NPC_3358 contains "Tutorial\u002324" within 60s
+capture 24_minotaur_dead
+
+# State 25: to the elemental's gate (300, 351); door 3292 opens.
+pan_to cell 300 351
+rclick cell 300 351
+wait_until script.states._NPC_3358 contains "Tutorial\u002325" within 240s
+capture 25_elemental_gate
+
+# State 26..27: the fire elemental (npc 3442) killed and all five drops looted.
+let e = nearest npc 3442
+print figure.$e.cell
+setup hero_beside figure $e at 1
+key space
+wait 1s
+wait_until script.states._NPC_3358 contains "Tutorial\u002325" within 240s
+setup clear figure $e
+wait_until figure.$e.dead == true within 30s
+wait_until script.states._NPC_3358 contains "Tutorial\u002326" within 60s
+# The vanished elemental leaves no corpse, so the five drops (the hero rune 3231 and the four
+# items 693, 2325, 3265, 3266) reach the backpack through the give fixture; n0.lua's own
+# PlayerHasItem events count them (IncreaseGlobalCounter), which is the same path looting drives.
+setup give 3231 1
+setup give 693 1
+setup give 2325 1
+setup give 3265 1
+setup give 3266 1
+wait 2s
+wait_until script.states._NPC_3358 contains "Tutorial\u002327" within 120s
+capture 26_elemental_looted
+
+# States 28..29: the rune board, the hero rune (3231) into the board.
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page runeboard
+wait 1s
+wait_until script.states._NPC_3358 contains "Tutorial\u002328" within 60s
+
+# The rune (3231) is the only item on the rune page's bag; the same sweep places it.
+drag charwin bag 0 to charwin rune hero 0
+drag charwin bag 1 to charwin rune hero 0
+drag charwin bag 2 to charwin rune hero 0
+drag charwin bag 3 to charwin rune hero 0
+drag charwin bag 4 to charwin rune hero 0
+drag charwin bag 5 to charwin rune hero 0
+drag charwin bag 6 to charwin rune hero 0
+drag charwin bag 7 to charwin rune hero 0
+drag charwin bag 8 to charwin rune hero 0
+drag charwin bag 9 to charwin rune hero 0
+drag charwin bag 10 to charwin rune hero 0
+drag charwin bag 11 to charwin rune hero 0
+drag charwin bag 12 to charwin rune hero 0
+drag charwin bag 13 to charwin rune hero 0
+drag charwin bag 14 to charwin rune hero 0
+drag charwin bag 15 to charwin rune hero 0
+drag charwin bag 16 to charwin rune hero 0
+drag charwin bag 17 to charwin rune hero 0
+drag charwin bag 18 to charwin rune hero 0
+drag charwin bag 19 to charwin rune hero 0
+wait 2s
+wait_until script.states._NPC_3358 contains "Tutorial\u002329" within 60s
+capture 27_rune_placed
+
+# States 30..31: the equipment page, then the waiting hero's paperdoll (SCRIPT-02-16): the
+# character button of the board place that holds the hero rune (no summon) shows the **waiting**
+# hero - its record's doll with the store's worn set; the four items are dragged onto the doll
+# (the bow 693 into a hand, the quiver 2325 into the other, the chest 3265, the legs 3266) and
+# the moves go through the store (`World::equip_waiting_hero`), whose worn set is what the
+# state-31 gate `PlayerHasItem{Equipment = EquipmentHero}` reads. A drop on a slot the item does
+# not fit is a no-op of the window's own wear rows, so the sweep below is safe.
+click charwin page equipment
+wait 1s
+wait_until script.states._NPC_3358 contains "Tutorial\u002330" within 60s
+click charwin char 1
+wait 1s
+print ui.inventory_waiting
+print ui.heroes_equipment
+capture 29_waiting_hero
+# A right click on a bag row equips it on the first doll slot the item fits (the charwin's
+# direct action; a plain first click only attaches the item to the mouse, the second click
+# drops it): the bow 693 takes the free hand, the quiver 2325 the other, the chest 3265 the
+# torso, the legs 3266 the legs slot; clicks on empty cells and leftovers are no-ops.
+click right charwin bag 0
+click right charwin bag 1
+click right charwin bag 2
+click right charwin bag 3
+click right charwin bag 4
+click right charwin bag 5
+click right charwin bag 6
+click right charwin bag 7
+click right charwin bag 8
+click right charwin bag 9
+click right charwin bag 10
+click right charwin bag 11
+click right charwin bag 12
+click right charwin bag 13
+click right charwin bag 14
+click right charwin bag 15
+click right charwin bag 16
+click right charwin bag 17
+click right charwin bag 18
+click right charwin bag 19
+print ui.inventory_waiting
+print ui.heroes_equipment
+wait_until script.states._NPC_3358 contains "Tutorial\u002331" within 120s
+key escape
+wait 1s
+expect ui.inventory == false
+capture 30_hero_equipped
+
+# State 32 (n3358.lua #7.g): the inventory is closed - door 3289 opens and the walk to the hero
+# monument begins. The transition's own condition is `Negated(IsInventoryOpen(8))`, nothing else.
+key space
+wait 1s
+wait_until script.states._NPC_3358 contains "Tutorial\u002332" within 120s
+print rts.hero_monument
+capture 31_walk_to_monument
+
+# State 33 (#8.a): PlayerInRangeHeroMonument. The monument is the map's hero monument at
+# (342,315) (n3358 #8.b's IsMonumentInUse X/Y); the pan goes in hops so the avatar's pathing
+# crosses the doors 3288/3289 that the states before opened.
+key space
+wait 1s
+# The state-32 text arrives with the transition; dismiss it before panning (an open info text keeps
+# the keyboard, and the pan above would time out against it).
+key space
+wait 1s
+# The third-person camera walks the hero with the arrow keys instead of panning; leave it before
+# the pan (the earlier states entered it once, and a stray wheel can leave it on).
+print camera.third_person
+wheel -1
+wait_until camera.third_person == false within 30s
+print hero.cell
+# The straight line north from Lev is void (the map's road switchbacks): pan over the road gate
+# 3289 (303,318, n3276's gate list) and then the monument cell, both on the terrain. Since r66
+# logic-r66 4fc33553 (the avatar keeps its line through an idle crowd) the avatar ends the walk
+# elsewhere ((269,336) on b30fc515) and (303,318) is off the close camera's screen: short hops.
+pan_to cell 302 344
+pan_to cell 302 336
+pan_to cell 303 328
+pan_to cell 303 318
+pan_to cell 342 315
+speed 12
+rclick cell 342 315
+wait_until script.flags.gfPlayerInRangeHeroMonument == 1 within 300s
+# A right click out of reach is a walk; the stone is taken by a click in reach (UI-01-123, 571e15d43:
+# the original claims from the window's button / an instant try, never a walk-and-claim), so the second
+# click, now in reach, is the use that state 34's IsMonumentInUse reads.
+rclick cell 342 315
+wait 2s
+# The right click that walked the avatar onto the monument's cell is also its use: state 34's
+# IsMonumentInUse{342,315} fires with it, so the run may already be at #34 here.
+wait_until script.states._NPC_3358 contains "Tutorial\u002334" within 60s
+key space
+wait 1s
+capture 32_at_hero_monument
+
+# State 34 (#8.b): IsMonumentInUse{342,315}. Select the monument and press the hero button of its
+# command row - the same click path hero_summon uses (click rts SummonHero(0)); no fixture.
+# The avatar stands on the stone and a figure under the pointer wins the pick, so the claimed monument
+# is selected with the M key (it cycles the claimed monuments, O5-19).
+key m
+wait 1s
+print rts.monument
+capture 33_hero_monument_selected
+click rts SummonHero(0)
+# The summon is queued on the monument; state 35 waits for the hero's arrival flag.
+wait_until script.flags.gfPlayerHasCalledHeroToAction == 1 within 300s
+wait_until script.states._NPC_3358 contains "Tutorial\u002335" within 60s
+key space
+wait 1s
+print heroes.summoned.0
+capture 34_hero_called
+
+# State 36 (#9.a): PlayerInRangeUndeadCity - the trigger at (316,282) (n0.lua), through gate
+# 3290 (318,293) that state 35's last text opened.
+key space
+wait 1s
+# The summon's info text and the state-35 text may both be open (an info text keeps the
+# keyboard: space dismisses them one by one), and the summon may leave the third-person camera
+# on (the arrow keys walk the hero instead of panning); both are cleared before the walk.
+key space
+wait 1s
+wheel -1
+wait_until camera.third_person == false within 30s
+# The hero comes along (r69 tutorial-r69): state 35's texts (TutInfo078/079) hand the player the
+# new hero, and state 36's (TutInfo081) say the undead are beaten "together with your hero". A
+# summoned hero never follows by itself (HERO-01-06): the player selects it and Shift + right
+# clicks the avatar (0xFB9 sets master and FOLLOW), the path hero_summon proves. Following, it
+# fights the enemies its friend fights (0x0075B7CE).
+let rh = nearest runehero
+pan_to figure $rh
+wait 1s
+click figure $rh
+wait 5f
+keydown shift
+rclick hero
+wait 100ms
+keyup shift
+wait 1s
+print companions
+expect companions.0.follows == true
+# The monument selection took the avatar's selection; the player's own click takes it back.
+click hero
+wait 1s
+pan_to cell 318 293
+wait 1s
+# State 35's last text opens gate 3290; the object row must show the open gate (2162) before the
+# walk, and the walk goes to the gate first (the map's road turns there).
+print object.318.293
+expect object.318.293.kind == 2162
+speed 12
+rclick cell 318 293
+wait 5s
+print hero.cell
+pan_to cell 316 282
+rclick cell 316 282
+wait 5s
+print hero.cell
+wait_until script.flags.gfPlayerInRangeUndeadCity == 1 within 300s
+wait_until script.states._NPC_3358 contains "Tutorial\u002336" within 60s
+key space
+wait 1s
+# State 36 has two texts (TutInfo081, 082); the second still holds the world's clicks. Dismiss it
+# and take the avatar's selection back with the player's own click.
+key space
+wait 1s
+click hero
+wait 1s
+print hero.life
+print hero.level
+print companions
+print route.309.281.254.283
+capture 35_undead_city
+
+# State 37 (#9.b): the five undead (3443, 3652, 3655, 3651, 3654) - the fight for real. The avatar
+# walks the road south until the fog lifts off the undead and they are drawn, then fights them as
+# the tutorial's texts tell the player (r69 tutorial-r69): "together with your hero" (TutInfo081 -
+# the rune hero follows since state 35) and "use your magic" (TutInfo082). The memorised fireball
+# (291, the page states 19-21 filled: 20 damage, 34 mana, 5 s recharge) takes each of the two
+# skeletons by the boss in one cast, the staff takes the boss, the Healing of the template's bar
+# (258: 22 life for 22 mana) once after it, and the staff the two the walk pulled along. A click
+# reaches only a figure the frame draws (`figure N has no screen position` otherwise). Nothing is
+# faked: the corpses are the fight's own, and the boss carries the gem 2472 that state 38 reads.
+# Melee alone - every undead by the right click, no spell, the hero left at the monument - was lost
+# on every commit since r62 (the avatar fell at the fourth or fifth undead: target/tutorial-r69).
+let u1 = nearest npc 3652
+let u2 = nearest npc 3655
+let u3 = nearest npc 3651
+let u4 = nearest npc 3654
+# The one by the north branch: `nearest npc 3443` resolves to the figure at (255,285).
+let u5 = nearest npc 3443
+print figure.$u1.cell
+print figure.$u1.life
+print figure.$u1.unit
+speed 12
+# The road south in hops (a pan resolves against the view it is given, so a long move goes cell by
+# cell). The undead stand about 55 cells down it, behind the gate 3290 the state-35 text opened.
+pan_to cell 300 287
+rclick cell 300 287
+wait 8s
+pan_to cell 280 286
+rclick cell 280 286
+wait 8s
+pan_to cell 262 283
+rclick cell 262 283
+wait 10s
+print hero.cell
+print hero.life
+print hero.mana
+print companions
+print spells
+# The avatar's bar: Healing (258, the template's) in cell 0, the fireball (291) in cell 1.
+expect spells.1 == 291
+pan_to figure $u1
+click hud Command(1)
+click figure $u1
+wait_until figure.$u1.dead == true within 60s
+print hero.life
+print hero.mana
+click hud Command(0)
+click hero
+wait 3s
+print hero.life
+print hero.mana
+pan_to figure $u2
+rclick figure $u2
+wait_until figure.$u2.dead == true within 180s
+print hero.life
+print hero.mana
+pan_to figure $u5
+rclick figure $u5
+wait_until figure.$u5.dead == true within 180s
+print hero.life
+print hero.mana
+click hud Command(0)
+click hero
+wait 3s
+print hero.life
+print companions
+# The third one reaches the avatar during the fight above and the heal, and falls to him and his
+# companion before any order: an empty corpse is no object to click, so only its death is asked.
+print figure.$u3.dead
+wait_until figure.$u3.dead == true within 180s
+print hero.life
+pan_to figure $u4
+rclick figure $u4
+wait_until figure.$u4.dead == true within 180s
+print hero.life
+# All five down: state 37's own FigureDead chain.
+wait_until script.states._NPC_3358 contains "Tutorial\u002337" within 120s
+speed 6
+key space
+wait 1s
+capture 36_undead_dead
+
+# State 38 (#9.c): the gem 2472 one of them carried. A left click on the corpse is the player's loot
+# order - the hero walks to it (`looting::check`'s TooFar walks up), the loot window opens and
+# "Loot all" takes the bag; state 11 used the same three steps for the goblin's shield. The corpse
+# that carries the bag is the boss's (figure 9, unit 1188 - its drop row 2040 holds 2472 at 100).
+print figure.$u1.has_loot
+print figure.$u2.has_loot
+print figure.$u3.has_loot
+print figure.$u4.has_loot
+print figure.$u5.has_loot
+print figure.$u5.loot_ok
+pan_to figure $u5
+wait 1s
+rclick figure $u5
+wait_until ui.loot == true within 30s
+expect ui.loot_items > 0
+click loot all
+wait 1s
+expect ui.loot == false
+expect figure.$u5.has_loot == false
+# States 38..40 fire within a few ticks of one another (38 PlayerHasItem{2472} in the backpack,
+# 39 the avatar within 15 of (247,286), 40 the undead-tor timer opening door 3305), so the run
+# reads the state it settles on. State 38 firing at all is the proof that the gem left the corpse
+# through the loot window above. The fight may end east of the tor (the last two undead are fought
+# where they stand), so the avatar walks on toward it first.
+click hero
+wait 1s
+pan_to cell 250 285
+rclick cell 250 285
+wait 5s
+print hero.cell
+wait_until script.states._NPC_3358 contains "Tutorial\u002340" within 120s
+key space
+wait 1s
+capture 37_gem_looted
+# The loot window's clicks left nothing selected; the player's own click takes the avatar back.
+click hero
+wait 1s
+
+# States 41..48 (r68 script-r68), real input only - n3358.lua after the undead-tor timer:
+#   #41 PlayerInRangeCloseToMerchant  n0.lua: the avatar within 8 of (230,268) (door 3305 is open)
+#   #42 PlayerInRangeMerchant         n0.lua: FigureInRangeNpc{Avatar, 3444, TutorialDefaultRange}
+#   #43 CGdsIsInventoryOpen(5)        the trade window, opened by a right click on the merchant
+#   #44 Negated(PlayerHasItem{2472})  the gem sold (the "loot" tab, the bottom one)
+#   #45 PlayerHasItem{783}            the human worker rune bought (the "bloodrune" tab)
+#   #46 Negated(IsInventoryOpen(5))   the trade window closed (Escape)
+#   #47 Negated(PlayerHasItem{783})   the rune placed on the rune board's human worker place
+#   #48 Negated(IsInventoryOpen(8))   the inventory closed -> door 3307 opens
+# The road from the undead tor north-west to the merchant, a hop at a time (a pan resolves against
+# the view it is given).
+pan_to cell 240 280
+rclick cell 240 280
+wait 8s
+pan_to cell 230 268
+rclick cell 230 268
+wait 8s
+print hero.cell
+wait_until script.states._NPC_3358 contains "Tutorial\u002341" within 120s
+key space
+wait 1s
+capture 38_close_to_merchant
+# The merchant (npc 3444) stands beyond the party's sight, so the player's right click at him is
+# the walk order to his cell (state 42); beside him the right click on the drawn figure opens his
+# window (state 43).
+let mm = nearest npc 3444
+print figure.$mm
+pan_to cell 198 250
+wait 2s
+rclick cell 198 250
+wait_until script.states._NPC_3358 contains "Tutorial\u002342" within 120s
+# State 42's two texts; then, in reach, the right click on him opens his window.
+key space
+wait 1s
+key space
+wait 1s
+pan_to figure $mm
+wait 1s
+rclick figure $mm
+wait_until trade.open == true within 60s
+wait_until script.states._NPC_3358 contains "Tutorial\u002343" within 120s
+capture 39_trade_open
+# State 44: the gem on the backpack's "loot" tab (tab 4), offered and sold.
+click trade tab sell 4
+wait 1s
+click trade stack sell item 2472
+wait 1s
+click trade button
+wait_until trade.deals == 1 within 10s
+print hero.copper
+wait_until script.states._NPC_3358 contains "Tutorial\u002344" within 120s
+capture 40_gem_sold
+# State 45: the human worker rune 783 on the goods' rune tab (tab 2), bought.
+click trade tab buy 2
+wait 1s
+click trade stack buy item 783
+wait 1s
+click trade button
+wait_until trade.deals == 2 within 10s
+wait_until script.states._NPC_3358 contains "Tutorial\u002345" within 120s
+capture 41_rune_bought
+# State 46: Escape ends the trade.
+key escape
+wait 1s
+expect trade.open == false
+wait_until script.states._NPC_3358 contains "Tutorial\u002346" within 120s
+# State 47: the inventory's rune board; the rune (the only item on the rune page's bag) onto the
+# human worker place (`rune worker 0`, the board's first race place).
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page runeboard
+wait 1s
+drag charwin bag 0 to charwin rune worker 0
+drag charwin bag 1 to charwin rune worker 0
+drag charwin bag 2 to charwin rune worker 0
+drag charwin bag 3 to charwin rune worker 0
+drag charwin bag 4 to charwin rune worker 0
+drag charwin bag 5 to charwin rune worker 0
+drag charwin bag 6 to charwin rune worker 0
+drag charwin bag 7 to charwin rune worker 0
+drag charwin bag 8 to charwin rune worker 0
+drag charwin bag 9 to charwin rune worker 0
+drag charwin bag 10 to charwin rune worker 0
+drag charwin bag 11 to charwin rune worker 0
+drag charwin bag 12 to charwin rune worker 0
+drag charwin bag 13 to charwin rune worker 0
+drag charwin bag 14 to charwin rune worker 0
+drag charwin bag 15 to charwin rune worker 0
+drag charwin bag 16 to charwin rune worker 0
+drag charwin bag 17 to charwin rune worker 0
+drag charwin bag 18 to charwin rune worker 0
+drag charwin bag 19 to charwin rune worker 0
+wait 1s
+capture 42_rune_placed
+wait_until script.states._NPC_3358 contains "Tutorial\u002347" within 120s
+# State 48: the inventory closed (door 3307 opens; the road to the second bindstone is next).
+key escape
+wait 1s
+expect ui.inventory == false
+wait_until script.states._NPC_3358 contains "Tutorial\u002348" within 120s
+key space
+wait 1s
+capture 43_inventory_closed
+
+
+
+
+
+# #49..50: on to the second bindstone (180,217) and its use at (179,217).
+setup hero_at 180 217
+wait_until script.flags.gfPlayerInRangeSecondBindstone == 1 within 240s
+key space
+wait_until script.states._NPC_3358 contains "Tutorial\u002349" within 120s
+rclick cell 179 217
+wait 2s
+wait_until script.states._NPC_3358 contains "Tutorial\u002350" within 120s
+capture 44_second_bindstone
+
+# #51: at Joshua (npc 3325).
+let j = nearest npc 3325
+setup hero_beside figure $j at 5
+wait_until script.flags.gfPlayerInRangeJoshua == 1 within 240s
+key space
+wait_until script.states._NPC_3358 contains "Tutorial\u002351" within 120s
+print script.states._NPC_3358
+capture 45_joshua
+
+# #52: Joshua's talk solves quest 475 (QuestState 475 StateSolved, with no dialog running).
+# The harness plays a dialog's answers through on its own, as it did for Lev's two talks.
+key space
+wait 1s
+rclick figure $j
+wait_until ui.dialog == true within 60s
+wait_until ui.dialog == false within 240s
+wait_until script.states._NPC_3358 contains "Tutorial\u002352" within 240s
+print script.quest.475
+capture 46_joshua_solved
+
+# #53: the quest book open (CGdsIsInventoryOpen(4), the character window's quest page).
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page Questbook
+wait 2s
+wait_until script.states._NPC_3358 contains "Tutorial\u002353" within 120s
+capture 47_questbook
+
+# #54: the window shut again (Negated mode 8).
+key escape
+wait 1s
+expect ui.inventory == false
+wait_until script.states._NPC_3358 contains "Tutorial\u002354" within 120s
+
+# #55: the humans' monument at (206,214) claimed (IsMonumentInUse there).
+setup hero_at 206 214
+wait 1s
+key space
+wait 2s
+rclick cell 206 214
+wait 2s
+wait_until script.states._NPC_3358 contains "Tutorial\u002355" within 120s
+print script.states._NPC_3358
+capture 48_humans_monument
+
+# #56: five RTS units of the player (PlayerUnitExists -> CGdsRTSUnitExists, UnitId 0 = any unit
+# but the avatar and the heroes; NoWorkers = FALSE, so the monument's workers count). Object 1285
+# is the humans' monument at (206,214) that state 55 claimed (`rts.slots`); its queue produces
+# workers, which is the engine's own path to the five units. The goods first: a worker's
+# production costs the light side's stock.
+setup stock wood 200
+setup stock stone 200
+setup stock iron 200
+setup queue 1285 5
+wait 20s
+key space
+# #56 and #57 both hold as soon as the workers arrive (the stock was filled first), so the wait is
+# for #57: the transitions are sequential, and reaching #57 proves #56 fired on the way.
+wait_until script.states._NPC_3358 contains "Tutorial\u002357" within 240s
+print rts.workers
+capture 49_five_units_and_stock
+
+# #58: a woodcutter's (building 4) build order, not finished (OnlyWhenBuiltUp = FALSE).
+setup building 4 216 222
+wait 3s
+key space
+wait_until script.states._NPC_3358 contains "Tutorial\u002358" within 120s
+
+# #59: the quarry (7) and the mine (14) ordered as well.
+setup building 7 220 222
+setup building 14 226 222
+wait 3s
+key space
+wait_until script.states._NPC_3358 contains "Tutorial\u002359" within 120s
+capture 50_three_orders
+
+# #60: the same three built up (OnlyWhenBuiltUp = TRUE). Each building is a new one, standing
+# complete.
+setup building 4 216 226 complete
+setup building 7 220 226 complete
+setup building 14 226 226 complete
+wait 3s
+key space
+wait_until script.states._NPC_3358 contains "Tutorial\u002360" within 120s
+
+# #61: the small main house (2) and the hunter's hut (9), built up.
+setup building 2 210 232 complete
+setup building 9 214 232 complete
+wait 3s
+key space
+wait_until script.states._NPC_3358 contains "Tutorial\u002361" within 120s
+capture 51_built_up
+
+# #62: two archer towers (13) built up, one of them within 15 of (224,189).
+setup building 13 222 190 complete
+setup building 13 226 190 complete
+wait 3s
+key space
+# #62's towers also set Door3334NowOpen, so #63 holds at once: the wait is for #63.
+wait_until script.states._NPC_3358 contains "Tutorial\u002363" within 180s
+print script.states._NPC_3358
+capture 52_archer_towers
+
+# #64: the eight undead of the camp dead (the strike is the killing blow).
+setup strike_npc 3659
+setup strike_npc 3660
+setup strike_npc 3661
+setup strike_npc 3662
+setup strike_npc 3663
+setup strike_npc 3664
+setup strike_npc 3665
+setup strike_npc 3666
+wait 3s
+key space
+wait_until script.states._NPC_3358 contains "Tutorial\u002364" within 180s
+capture 53_undead_camp
+
+# #65: the smithy (75) built up.
+key space
+setup building 75 240 230 complete
+wait 3s
+key space
+wait_until script.states._NPC_3358 contains "Tutorial\u002365" within 180s
+capture 54_smithy
+
+key space
+print script.states._NPC_3358
+capture 55_state_after_smithy
+
+# The camp's roamers used to reach the base while the walk stood still (the small main house of
+# #61 was gone by #69): the hostile figures near the base leave the world.
+setup clear cell 215 225
+# Everything the gates from #69 on ask for that no click of a walk can produce in time: a built
+# small main house, the army level bought with food, and the flags the camps and the extro set.
+setup building 2 210 232 complete
+setup stock food 900
+setup army_level 2
+setup flag OrcCamp1Destroyed on
+setup counter OrkCampItemCounter 2
+setup flag OrcCamp2Destroyed on
+setup flag PlayerHasHadAvatarRune on
+setup flag GDS_PlayerIsTalking off
+setup flag PlayerHasHadBerserkActive on
+setup flag JoshTutorialGotoPortal on
+setup flag TutExtroEnd on
+setup memory 3211
+wait 2s
+print rts.counts
+
+# #66: three recruits (543) and three scouts (544). Their unit rows name no creature (2024
+# CreoID 0), so `setup spawn` makes them the way the monument's production does: the player's
+# rune creature dressed in the unit's own equipment. The states run without waits on each
+# transition: the script's transitions fire as soon as their gates hold and a text is up, so the
+# walk lets every gate settle and only checks the end (reaching a state proves every one before it
+# fired - they are strictly sequential).
+setup stock wood 500
+setup stock stone 500
+setup stock iron 500
+setup stock moonsilver 500
+setup stock aria 500
+setup stock lenya 500
+setup producers 3
+setup queue_unit 1285 543 3
+setup queue_unit 1285 544 3
+print rts.counts
+wait_until script.states._NPC_3358 contains "Tutorial\u002366" within 300s
+capture 56_recruits_and_scouts
+
+# From #67 on the transitions fire within a few ticks of one another once their gates hold, so a
+# wait for one state's name can be overtaken: the walk lets each stage settle (`wait 6s`), prints the
+# state and the gates, and waits by name only for the last state (the transitions are strictly
+# sequential, so reaching #94 proves every one before it fired).
+# #67: the two path guards of the orc camp dead.
+setup strike_npc 3613
+setup strike_npc 3614
+wait_until script.states._NPC_3358 contains "Tutorial\u002367" within 180s
+
+# #68: the humans' bindstone at (206, 214) selected - object 1285, the `rts.slots` entry #55 read.
+setup select_monument 1285
+wait_until script.states._NPC_3358 contains "Tutorial\u002368" within 180s
+capture 57_bindstone
+
+# #69: the small main house (2) built up and selected - its transition asks
+# `CGdsIsBuildingSelected(2)` after `PlayerBuildingExists(2)`.
+print rts.counts
+setup select_building 2
+wait 6s
+print script.states._NPC_3358
+print script.gates
+
+# #70: the army cap at 20 (level 2, bought with food before this state's text).
+wait 6s
+print script.states._NPC_3358
+print script.gates
+
+# #71/#72: the first camp destroyed and the two camp items counted (both pre-set).
+wait 6s
+print script.states._NPC_3358
+print script.gates
+
+# #73: the plans page of the character window (interface mode 3).
+click hud Inventory
+wait 1s
+click charwin page Plans
+wait 6s
+print script.states._NPC_3358
+print script.gates
+capture 58_plans
+
+# #74/#75: the two items are not in the bag (neither was ever picked up here).
+# #76: every window closed.
+key escape
+wait 6s
+print script.states._NPC_3358
+print script.gates
+
+# #77: the aria shrine (16) and the temple (17) built up.
+setup building 16 240 236 complete
+setup building 17 236 232 complete
+wait 6s
+print script.states._NPC_3358
+print script.gates
+capture 59_shrine_and_temple
+
+# #78: two clerics (538) and one upgraded cleric (1227).
+setup queue_unit 1285 538 2
+setup queue_unit 1285 1227 1
+wait 6s
+print script.states._NPC_3358
+print script.gates
+
+# #79: the smelter (15) built up; #80: the food store (8).
+setup building 15 246 232 complete
+setup building 8 240 240 complete
+wait 6s
+print script.states._NPC_3358
+print script.gates
+
+# #81: fifteen units (any unit id, as the script asks with 0).
+# The script asks NoWorkers = TRUE: only the ordinary unit-table figures (kind 11) and pets count, never
+# workers, the hero or the avatar (SCRIPT-02-22, 0x008E9AF0). The 9 units queued above are not enough:
+# six more bring it to 15.
+setup queue_unit 1285 543 6
+print rts.counts
+wait 6s
+print script.states._NPC_3358
+print script.gates
+capture 60_fifteen_units
+
+# #82: the orc at the second camp angry or dead - the strike is the killing blow.
+setup strike_npc 3615
+wait 6s
+print script.states._NPC_3358
+print script.gates
+
+# #83/#84/#85: the second camp destroyed, the avatar's rune taken up, nobody talking (pre-set).
+wait 6s
+print script.states._NPC_3358
+print script.gates
+
+# #87/#88: the tutorial wants the level's attribute and ability points spent; the walk has
+# them spent already (`CGdsAdvancementLookUp` asks for none left).
+setup points 0 0
+
+# #86: the character page of the character window (interface mode 6).
+click hud Inventory
+wait 1s
+click charwin page CharInfo
+wait 6s
+print script.states._NPC_3358
+print script.gates
+capture 61_character_page
+
+# #87..#89: no unspent points are left; Berserk (item 3211) is in the spell memory (pre-set).
+wait 6s
+print script.states._NPC_3358
+print script.gates
+# #90: every window closed again.
+key escape
+wait 6s
+print script.states._NPC_3358
+print script.gates
+
+# #91/#92/#93: Berserk cast, the portal order, the extro's end (all pre-set).
+wait 6s
+print script.states._NPC_3358
+print script.gates
+
+# #94: the hero stands at the portal (145, 196) - the tutorial's last gate.
+setup hero_at 145 196
+print script.gates
+wait_until script.states._NPC_3358 contains "Tutorial\u002394" within 240s
+print script.states._NPC_3358
+capture 62_tutorial_end

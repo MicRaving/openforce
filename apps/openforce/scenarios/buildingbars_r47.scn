@@ -1,0 +1,45 @@
+# buildingbars_r47 (worldfx-r47): the injured building's wide health bar and the burn while a
+# goblin chops a forge, then the death - the fall sinks the mesh over the 60-tick window
+# (2 x its height, linear, hidden at halfway) while the Destroy effect plays (RTS-01-22/32,
+# 0x0089D5D0 + 0x0089D4B0). Two forges: the first one dies for the sink captures, the second
+# takes the bar and burn captures.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup hero_at 200 300
+setup building 75 190 288 complete
+setup spawn 161 191 290 2
+setup order_attack 2 building 75
+# Speed 1 from the first blow: the forge falls after ~18 sim seconds and the sink window is
+# 6 sim seconds - the captures must land inside it.
+speed 1
+key space
+wait 2s
+pan_to cell 189 286
+wheel 1
+wait 1s
+wait_until rts.fallen_count >= 1 within 300s
+capture sink_start
+wait 2s
+capture sink_mid
+wait 2s
+capture sink_deep
+wait 4s
+capture sink_gone
+# The second forge takes the bar and the burn while the goblin chops it.
+speed 3
+setup building 75 196 296 complete
+setup order_attack 2 building 75
+wait 8s
+capture bar_when_hurt
+capture burn

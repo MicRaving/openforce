@@ -1,0 +1,80 @@
+# campaign_portal: Greyfell's portal 1117 takes the avatar to Liannon (CAMPAIGN-01-18).
+#
+# The portal stands at (470, 340) in Greyfell's chunk 0x23; its id resolves through GameData table
+# 2053 to platform 1, target (114, 23), and table 2052 to `Campaign\001_liannon` (CAMPAIGN-01-03).
+# A right click on it is job 102 WalkToPortal (INPUT-01-07); on arrival the shell shows the loading
+# screen and builds Liannon with the player's carried state at the table's arrival cell.
+set covers campaign,ui,save,smoke
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 600
+
+# The opening cutscene plays once; the portal is used after it.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 8
+
+# The map is Greyfell (platform 63) and its three portals are the data's (CAMPAIGN-01-01).
+expect map.platform == 63
+expect portals.0.id == 1117
+expect portals.0.cell == [470, 340]
+# The starter kit's board: seven building plans and two unit plans, one row each (RTS-01-17; a
+# plan the bag already holds is not put on the board a second time, r63 item 17).
+expect rts.plan_row_count == 9
+expect rts.plan_rows.0 == [26, 0, 280]
+
+# Stand the hero beside the portal (a fixture only moves it; the walk and the click are the
+# player's), then centre the view on the hero and right click the portal itself.
+setup hero_at 470 339
+wait 1s
+key space
+pan_to cell 470 340
+capture portal_in_greyfell
+rclick cell 470 340
+
+# The loading screen between the two maps (CAMPAIGN-01-06), then Liannon. The pointer leaves the
+# avatar so the frozen frame carries no hover tooltip.
+move px 100 400
+wait_until phase == Loading within 90s
+wait_until loading.travel == true within 10s
+wait 1f
+capture loading_screen
+wait_until phase == InGame within 600s
+wait 3s
+capture liannon_arrival
+
+# Liannon runs as platform 1; the avatar stands on table 2053's arrival cell; the scripts never
+# raised (the probe's `expect` has no gap list, the script host's errors are in the log).
+expect map.platform == 1
+expect map.stem == "001_liannon"
+expect hero.cell == [114, 23]
+expect hero.dead == false
+expect hero.life > 0
+expect bind.count >= 1
+# No figure of the player's crosses with the avatar (r63 item 3): a hero is summoned per map, on
+# this one only when the player asks for it from the rune board (0x1F50).
+expect companion_count == 0
+
+# The map's own scripts built their state (Liannon's opening spawns and quests).
+wait 2s
+capture liannon_opening
+# Closer: the avatar stands beside the portal's arch at the arrival cell.
+key pageup
+wait 1s
+capture liannon_avatar
+
+# A save made on Liannon (F7) loads back to Liannon (F9): the map dump holds the map, the player
+# database the carried state (CAMPAIGN-01-12).
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+capture liannon_reloaded
+expect map.stem == "001_liannon"
+expect map.platform == 1
+expect hero.cell == [114, 23]
+expect hero.dead == false

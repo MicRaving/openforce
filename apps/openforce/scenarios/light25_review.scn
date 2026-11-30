@@ -1,0 +1,68 @@
+# light25_review (round 25, lane light25; RENDER-01-07/-61, RENDER-02-08): the lane's review
+# scenario - borderless fullscreen at the monitor's resolution, every state held long enough to
+# judge it (22-25 s). Four states:
+#   1. noon over the Greyfell plaza: the monument's, the fountain's and the buildings' cast
+#      shadows on the cobbles - the sun's map after the engine's four blur passes
+#      (RENDER-01-61: the offsets ±1/2048, the weights 0.9375 / 0.0625);
+#   2. noon from the same height over the meadow: the crowns' leaf-shaped shadows (the alpha
+#      test kept in the map) and their soft edge;
+#   3. night (23:00) over the lake from its south bank: the moon and the sky on the water, the
+#      light list's share on the surface (RENDER-02-08, round 48's water half);
+#   4. the same night, the world portal's own light (470,340) across the water's edge.
+set covers render
+set windowmode borderless
+set autostart on
+set hour 12
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup peace
+weather clear
+setup reveal all
+key space
+wait 1s
+
+# State 1 - noon, the plaza's cast shadows (22 s hold).
+hour 12
+pan_to cell 194 293
+wheel 3
+wait 22s
+capture review_noon_plaza
+
+# State 2 - noon, the meadow and the tree line (22 s hold).
+pan_to cell 178 300
+wheel 3
+wait 22s
+capture review_noon_meadow
+
+# State 3 - night over the lake from the south bank (25 s hold). The light list the water reads
+# is printed first: the moon is the only source at this hour.
+hour 23
+setup hero_at 331 262
+view 460.6,38.0,362.0,461.0,27.0,330.0
+wait 3s
+print render.effects.light_summary
+wait 22s
+capture review_night_lake
+
+# State 4 - the same night with an orc titan's own `Titan` fire (unit 1047) on the south bank:
+# the effect's light is what a lit-water capture needs (RENDER-02-08, the water's half of the light
+# list), but our effect list stands at 0 here - printed - so the state documents the open item: no
+# light source reaches the water in a scenario the DSL can aim. Run with `OPENFORCE_LIGHTING=new`
+# for the Modern light; the water's own term reads the same list in either mode.
+setup spawn 1047 466 352 1 1
+view 466.0,36.0,372.0,466.0,26.0,344.0
+wait 3s
+print render.effects.light_summary
+wait 22s
+capture review_night_lit_water
+
+# The scripted states are over: the game camera goes where the pinned camera looked, and the
+# window is yours (`handover`, docs/TESTING.md).
+view off
+pan_to cell 333 246
+handover

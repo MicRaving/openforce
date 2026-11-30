@@ -1,0 +1,29 @@
+# world_r38: the live review of the round-37 world-rendering findings B1-B9 (world-r38). Run
+# realtime through preview-world-r38.bat: borderless fullscreen, one state at a time, each held
+# 25 s. No captures; this file is for watching.
+#
+#   B3     1. Greyfell's monument: the ground foliage (bushes, scrub, ferns) around it, placed by
+#             the engine's adorn rule (RENDER-05-B3); B1: the monument decal lies on the ground;
+#             B4: a blob only under objects that carry a point shadow.
+#   B2/B6  2. the shore west of the monument, the camera high and far: no white seam along the
+#             coast; the dead trees' branch cards smooth (alpha-to-coverage).
+#   B8     3. snow on Icegate Marsh's ground (a second scene, loaded by the scenario).
+set covers render
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 900s
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+wait 3s
+
+# 1. The monument and its foliage.
+setup select_hero
+wait 25s
+
+# 2. The coast: walk to the shore and look along it.
+rclick cell 40 250
+wait 25s

@@ -1,0 +1,41 @@
+# anim2_r39: live review of lane anim2-r39 (I5 Rohen's layers, F5 the tower's garrison shooter).
+# Run realtime through preview-anim2-r39.bat; no captures. Each state is held 20 s.
+#
+#   1. Rohen (unit 1377, hero rig, cape over tunic over robe) is placed beside the start monument and seen from
+#      his side, then from behind: the cloth layers as the clips pose them (RENDER-06-I5; no regression found,
+#      the tunic hem can show through the cape for a moment in the idle).
+#   2. A completed crossbow tower beside the monument: its garrison shooter (unit 833) is unseen, there is no
+#      blue box at the door (RENDER-06-F5).
+set covers render
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 1
+set timeout 400s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+setup reveal all
+setup spawn 1377 72 268 1
+wait 2s
+
+# 1. Rohen from the side, then from behind (renderer space: the ground is about 31 high here).
+view 99.4,31.6,371.4,99.4,31.0,373.8
+wait 20s
+view 94.9,31.9,373.8,99.4,31.0,373.8
+wait 20s
+
+# 2. The tower and its shooter.
+setup hero_at 66 268
+setup building 13 72 262 complete
+wait 2s
+pan_to cell 72 262
+wait 2s
+wheel 6
+wait 1s
+pan_to cell 72 262
+wait 20s

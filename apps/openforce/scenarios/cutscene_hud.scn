@@ -1,0 +1,24 @@
+# cutscene_hud: during a cutscene no HUD part is drawn, however long it runs (the clock and the
+# minimap zones repainted once a second and showed over the letterbox).
+set covers render,ui
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 200
+# Every partial repaint is compared with a fresh full one: the letterbox and a subtitle line
+# repaint their own boxes, and nothing of the HUD may show through or be left behind (PERF-01-79).
+set hud_verify on
+
+wait_until cutscene == true within 120s
+wait 1s
+capture cutscene_early
+expect ui.hud_visible == false
+wait 6s
+capture cutscene_later
+expect cutscene == true
+expect ui.hud_visible == false
+wait 6s
+capture cutscene_much_later
+expect ui.hud_visible == false
+print hud.mismatches
+expect hud.mismatches == 0

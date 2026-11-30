@@ -1,0 +1,46 @@
+# water_topdown: the map water reads as water at every zoom, and the mirror wobbles more
+# (water3-r32, RENDER-01-15/23).
+#
+# The owner's round-33 findings: the on-map water keeps its high-quality look from 2-3x the old
+# distance (the sea's own bands stay), the surface carries mini ripples in the topdown view where
+# the fine detail used to fade out, and the planar reflection distorts more. The largest lake:
+# a steep surveillance look first, then the standard RTS height, then the low mirror view.
+set covers render
+set windowmode borderless
+set daylight on
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+
+# The surveillance look: steep over the lake, the surface far below - the mini ripples must
+# carry the water's texture here.
+view 460.6,66.0,366.0,461.0,26.0,318.0
+wait 25s
+capture topdown_high
+wait 8s
+capture topdown_high_moving
+
+# The standard RTS height: the high-quality look (the detail layers, the caustics) now holds
+# out here too - 2.5x the old fade distance.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+wait 25s
+capture topdown_standard
+
+# Low over the water: the planar mirror of the far bank wobbles at ripple scale, more than
+# before (REFLECTION_DISTORTION). The two captures show the wobble moving.
+view 460.6,36.0,352.0,461.0,27.0,302.0
+wait 25s
+capture mirror_wobble_0
+wait 8s
+capture mirror_wobble_1

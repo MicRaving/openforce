@@ -1,0 +1,72 @@
+# apps/editor/scenarios/hub25_hub.scn - the Project hub: overview, live check and Play settings.
+#
+# A new project from the Quest template is not an empty skeleton (UX-22): it holds a sample map
+# with a unit and a quest. The Project tab's hub counts them, runs the export validator on the
+# saved project (the live check), and keeps what Play starts in the project file. The second half
+# changes the Play settings, saves, and reopens the project: the settings and the tab come back
+# from the file, not from the editor's own session.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only hub25_hub --profile dev
+# Reference: golden/hub25_hub/ (PENDING until somebody looks at the captures).
+
+set window 1280 800
+set timeout 300s
+
+newproject:Hub Overview,@work/project,quest
+wait 2s
+saveproject
+tab:Project
+wait 5s
+capture hub
+expect tab == Project
+expect project.open == yes
+expect project.saved == yes
+expect hub.maps == 1
+expect hub.units == 1
+expect hub.quests >= 1
+expect hub.scripts >= 1
+expect play.target == map
+expect play.map contains _sample.map
+expect hub.check.errors == 0
+expect hub.check.rows >= 1
+probe play.install
+probe status
+
+hub:target=campaign
+hub:language=3
+wait 1s
+capture hub_play
+expect play.target == campaign
+expect play.language == 3
+saveproject
+wait 1s
+expect project.dirty == no
+
+# Reopen the project: the Play settings and the tab are read back from the project file.
+start
+open:@work/project/hub-overview.sfedit
+confirm
+wait 5s
+capture hub_reopened
+expect tab == Project
+expect play.target == campaign
+expect play.language == 3
+expect session.tab == mod-settings
+
+# The live check carries a real script finding with its jump: open a game script, type a line
+# that is not Lua, and return to the hub. The Problems dock's script source is what the hub
+# lists; its Go opens the line in the Scripts editor.
+scripts:open=@install/script/UiLoadSave.lua
+wait 1s
+scripts:type=this is not Lua
+wait 2s
+tab:Project
+wait 3s
+capture hub_check
+expect hub.check.errors >= 1
+expect hub.check.rows >= 3
+problems:go=script,0
+wait 1s
+capture check_jump
+expect tab == Scripts
+probe status

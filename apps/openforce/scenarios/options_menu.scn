@@ -1,0 +1,140 @@
+set covers ui
+# options_menu: the options dialog (UI-01-26 .. UI-01-29). In the game Escape (or the HUD's Menu
+# button) opens the game menu (Options, Save Game, Load Game, Main Menu, Leave Game, Cancel) over the dimmed,
+# paused world; its Options button opens the settings page (Interface, Graphics, Game, Sound, Net, Controls, Enhancements). A setting
+# and a volume are changed and accepted: the game takes them at once (the zoom keys invert) and
+# OpenForce's own settings file holds them. "Main Menu" asks first, then the main menu's Options
+# button opens the same page over the pre-game frame; a restart (the file read again) shows the
+# values kept.
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+expect options.open == false
+expect settings_game.invert_zoom == false
+
+# Escape opens the menu page; the world stops.
+key escape
+wait 5f
+capture game_menu
+expect options.open == true
+expect options.page == 0
+# The sim ticks the menu held back are counted: a second of menu is about ten.
+wait 2s
+expect settings_game.menu_paused_ticks >= 10
+
+# Options: the Interface page (round 46's opening page and tab order: Interface, Graphics, Game,
+# Sound, Net, Controls, Enhancements - settings-r46, 8d699257). Invert the zoom keys (row 10), set
+# the border-scroll speed to about 1250 (row 8's slider).
+click options menu 0
+wait 3f
+expect options.page == 1
+capture game_settings
+click options row 5
+wait 3f
+capture game_settings_list
+expect options.open_row == 5
+click options entry 1
+expect options.value.UserInterface.InvertZoomKey == 1
+click options slider 4 0.5
+wait 3f
+expect options.value.UserInterface.BorderScrollSpeed >= 1200
+expect options.value.UserInterface.BorderScrollSpeed <= 1300
+
+# The Sound page: the music volume.
+click options mode 0
+wait 3f
+click options slider 10 0.0
+wait 3f
+capture game_sound
+expect options.value.Sound.VolumeMusic <= 2
+
+# Accept: the dialog closes, the game has the new settings, the file too.
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.invert_zoom == true
+expect settings_game.border_speed >= 1200
+expect settings_file.UserInterface.InvertZoomKey == 1
+expect settings_file.Sound.VolumeMusic <= 2
+
+# The menu again: Main Menu asks first.
+key escape
+wait 3f
+click options menu 3
+wait 3f
+capture game_confirm
+expect options.confirming == true
+click options ok
+wait_until phase == MainMenu within 20s
+
+# The main menu's Options button: the same page over the pre-game frame, with the values kept.
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+expect options.page == 1
+expect options.value.UserInterface.InvertZoomKey == 1
+capture menu_game
+click options mode 0
+wait 3f
+capture menu_sound
+expect options.value.Sound.VolumeMusic <= 2
+move options slider 10 0.0
+down left
+move options slider 10 0.6
+up left
+wait 3f
+expect options.value.Sound.VolumeMusic >= 55
+expect options.value.Sound.VolumeMusic <= 65
+
+# The Graphics page (the engine's Video page): a drop-down, a window size, the restart note.
+click options mode 1
+click options row 0
+wait 3f
+capture menu_video_list
+expect options.open_row == 0
+click options entry 5
+wait 3f
+capture menu_video_restart
+expect options.restart_note == false
+expect options.value.Graphic.ScreenResolution == 5
+
+# Classic water is switched on and off again (Reset is the General tab's last row now, see enh_reset_r60);
+# the Graphics page is then open again for the changes below.
+click options mode 1
+click options row 13
+expect options.value.Graphic.ClassicWater == 1
+click options row 13
+expect options.value.Graphic.ClassicWater == 0
+click options mode 1
+click options row 0
+click options entry 5
+click options mode 0
+move options slider 10 0.0
+down left
+move options slider 10 0.6
+up left
+wait 3f
+click options accept
+wait_until phase == MainMenu within 10s
+expect settings_file.Graphic.ScreenResolution == 5
+expect settings_file.Graphic.WindowWidth == 1920
+
+# A restart reads the file again: the dialog opens with what was accepted.
+setup reload_settings
+click button Options
+wait_until phase == Options within 10s
+expect options.value.Sound.VolumeMusic >= 55
+expect options.value.Graphic.ScreenResolution == 5
+expect options.value.UserInterface.InvertZoomKey == 1
+click options mode 0
+wait 3f
+capture menu_after_restart
+click options back
+wait_until phase == MainMenu within 10s

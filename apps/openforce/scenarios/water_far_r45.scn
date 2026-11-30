@@ -1,0 +1,82 @@
+# water_far (round 45): 30 consecutive frames of a still camera at the open sea's horizon, RPG eye
+# height. Run with OPENFORCE_WATER_DEBUG=<term kill code> to switch one shader term off.
+set covers render
+set window 1280 720
+set daylight on
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup reveal all
+key space
+wait 1s
+view 700,4.5,608,780,3.6,690
+wait 4s
+capture f00
+wait 1f
+capture f01
+wait 1f
+capture f02
+wait 1f
+capture f03
+wait 1f
+capture f04
+wait 1f
+capture f05
+wait 1f
+capture f06
+wait 1f
+capture f07
+wait 1f
+capture f08
+wait 1f
+capture f09
+wait 1f
+capture f10
+wait 1f
+capture f11
+wait 1f
+capture f12
+wait 1f
+capture f13
+wait 1f
+capture f14
+wait 1f
+capture f15
+wait 1f
+capture f16
+wait 1f
+capture f17
+wait 1f
+capture f18
+wait 1f
+capture f19
+wait 1f
+capture f20
+wait 1f
+capture f21
+wait 1f
+capture f22
+wait 1f
+capture f23
+wait 1f
+capture f24
+wait 1f
+capture f25
+wait 1f
+capture f26
+wait 1f
+capture f27
+wait 1f
+capture f28
+wait 1f
+capture f29
+wait 1f
+

@@ -1,0 +1,83 @@
+# army_level: the army-level button of the race's headquarters (RTS-01-21, -04; UI-01-87). The original's
+# button (`ui_btn_unit_upgrade`, 0x00A46AC0) shows the next level of the side and its food price
+# and sends command 0xFF3 (0x007581E0 -> 0x007276D0): the level is set and the food spent. The
+# button needs a headquarters of the unit's race: small 4, medium 6, large 9 (0x00A46AC0); with
+# a small headquarters, level 1 costs 100 food and the army cap rises 10 -> 15 (0x0066EB10).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+expect rts.army_level == 0
+expect rts.army_limit == 0
+expect rts.army_cap == 10
+expect rts.stock.food == 0
+wait 5f
+capture no_food
+
+# The upgrade needs a headquarters of the unit's race (small 4, medium 6, large 9). Build a
+# small human headquarters (type 2) with a worker: a fixture gives its cost.
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+setup building 2 217 287
+wait 10f
+pan_to building 2
+wait 10f
+rclick building 2
+wait_until figure.$w.job == 18 within 60s
+speed 20
+wait_until rts.complete.2 >= 1 within 500s
+speed 6
+wait 1s
+# Round 44: the button is on the headquarters' panel (the monument's row has no such icon).
+# The builder idles at the door and would take the click: send him off first.
+rclick cell 205 292
+wait 5s
+pan_to building 2
+wait 10f
+click building 2
+wait 10f
+expect rts.army_limit == 4
+expect rts.army_cap == 10
+# The army-level command is the headquarters' FIRST command place (0x00A49760 calls the builder
+# 0x00A46AC0 with slot 0, RTS-01-21/UI-01-49): the probe lists the row in its drawn order.
+expect rts.commands.0.action contains ArmyLevel
+
+# 100 food buys level 1 (table 0x0066EB10: 100 food, army cap 15). The top bar's last slot
+# shows that same food (one `%u`; the `%u(%u)` upkeep branch is dead in v1.66, UI-01-38).
+setup stock food 100
+expect rts.stock.food == 100
+wait 5f
+capture with_food
+move canvas 678 11
+wait 20f
+capture food_tooltip
+move rts ArmyLevel
+wait 20f
+capture tooltip
+click rts ArmyLevel
+wait 5f
+expect rts.army_level == 1
+expect rts.army_cap == 15
+expect rts.stock.food == 0
+capture level_one

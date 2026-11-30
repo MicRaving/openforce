@@ -1,0 +1,43 @@
+# face_hair_hd_assets21: the default long-haired avatar with FACIAL ANIMATION OFF (the owner's
+# setting), so the plain head is drawn. With HD models (an install's models_hd.ofpak) its refined
+# face stays under the hair strands, as the shipped one does (FACE-02-44; before it the skin
+# showed through at the temple and along the strands). Front, both three-quarters and both sides.
+# A game folder without models_hd draws the shipped head; play it against an HD install
+# (`openforce run --scenario face_hair_hd_assets21 --install DIR`) to judge the rule.
+set covers render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 12
+set speed 4
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 1s
+key space
+wait 1s
+setup peace
+setup reveal all
+setup facial off
+wait 3s
+
+setup face_view 0 0.75
+wait 3s
+capture front
+setup face_view 0 0.75 45
+wait 1s
+capture three_quarter_a
+setup face_view 0 0.75 -45
+wait 1s
+capture three_quarter_b
+setup face_view 0 0.75 90
+wait 1s
+capture side_a
+setup face_view 0 0.75 -90
+wait 1s
+capture side_b
+setup face_view off

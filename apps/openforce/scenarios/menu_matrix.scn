@@ -1,0 +1,83 @@
+# menu_matrix: the main menu's buttons act per UI-01-14 (PLAY-01-01): the three campaign slots
+# open their pre-game screen, Options opens the options screen, Credits plays videos\credits and
+# returns to the menu, Exit quits. The slot's screens differ: slots 0 and 1 reach the creation
+# screen (slot 0's with the Skip-Prologue box, slot 1's without: the engine's skip getter
+# returns "skip" for the addons, PLAY-01-06), while slot 2's first button is the engine's
+# "Import Character" (0x1CB9) and opens the import panel (UI-01-84; the add-on's creation
+# screen is sotp_start's). The hide rule of UI-01-11 (which buttons exist on which
+# installation) is pinned in sf-ui's unit tests; this is the real platinum install.
+#
+# The phase waits are about 2x the worst transition measured over 3 runs (round 69, a loaded
+# machine): the pre-game screen 17.5 s (warm worker: art, hero preview, save rows), the creation
+# screen 4.7 s; every other transition measured under 0.1 s. The 900 s budget covers a first play
+# of videos\credits.bik, which is converted before its first picture (~300 s of ffmpeg here).
+set covers ui
+set window 1280 720
+set intro on
+set timeout 900
+
+wait_until phase == MainMenu within 90s
+capture menu
+
+# Slot 0: the Order of Dawn's pre-game screen, then its creation screen (the Skip-Prologue box).
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 35s
+# The saved-games list is parsed off the window thread (J6): wait for its rows before the capture.
+wait_until pregame.rows >= 1 within 30s
+capture pregame_slot0
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+capture creation_slot0
+click button Back
+wait_until phase == PreGame within 35s
+click button Back
+wait_until phase == MainMenu within 10s
+
+# Slot 1: the Breath of Winter's.
+click button StartCampaign(BreathOfWinter)
+wait_until phase == PreGame within 35s
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+capture creation_slot1
+click button Back
+wait_until phase == PreGame within 35s
+click button Back
+wait_until phase == MainMenu within 10s
+
+# Slot 2: the Shadow of the Phoenix's. Its first button is the engine's "Import Character"
+# (0x1CB9): on the add-on both first choices (the screen's `btChoiceChar0` and the first-start
+# window's `btChoiceFirstStart0`) carry that caption and hint in the Init's own string pairs
+# (0x009FAE50), and tag 0 goes to the import panel (`0x00A06990` case 0 with the campaign id 2
+# -> `0x00A08A50(4)`, UI-01-84). The slot's pre-game screen therefore has no create-new route.
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 35s
+click button ImportCharacter
+wait_until pregame.import == true within 10s
+capture import_slot2
+click button Back
+wait_until pregame.import == false within 10s
+click button Back
+wait_until phase == MainMenu within 10s
+
+# Options (modal over the menu) and back.
+click button Options
+wait_until phase == Options within 10s
+capture options
+key escape
+wait_until phase == MainMenu within 10s
+
+# Credits: the movie plays (any key skips) and its end returns to the menu (PLAY-01-12). Its first
+# frames are black (the fire fades in under the text), and a first play converts videos\credits.bik
+# first (ffmpeg, ~5 min in this install), so the capture waits for picture 100 - the first credits
+# text - instead of a wall-clock delay; a black reference would pass with the video never decoding.
+click button Credits
+wait_until phase == Video within 20s
+wait_until video.shown >= 100 within 900s
+capture credits
+expect phase == Video
+key space
+wait_until phase == MainMenu within 20s
+capture menu_after_credits
+
+# The matrix ends here: Exit (tag 7) closes the window, which a scenario cannot survive; its
+# click -> quit wiring is pinned by shell::tests::menu_quit_asks_to_close.

@@ -1,0 +1,39 @@
+# visgate_r48_review (lane vis-gate-r48): the owner's live review of Greyfell's Liannon town gate
+# (461,320). Borderless fullscreen; each state held 25 s. The gate shut (the owner's
+# gatebroken.png framing, then close from the town side and from the field side), then the
+# guard's flag opens it while the camera holds on the town side: the two leaves slide into the
+# masonry over 5 s; then open from the field side and the owner's framing.
+set covers render
+set windowmode borderless
+set hdmodels on
+set hdtextures on
+set autostart on
+set speed 1
+set timeout 1200s
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 120s
+key escape
+wait_until cutscene == false within 200s
+setup peace
+setup follow on
+weather clear
+clock 30
+wait 20t
+setup reveal all
+setup hero_at 455 330
+
+view 614,100,404,645,55,448
+wait 250t
+view 624,66,427,645,52,448
+wait 250t
+view 667,66,469,645,52,448
+wait 250t
+view 624,66,427,645,52,448
+wait 30t
+setup flag GreyfellLiannonGateOpen on
+wait 250t
+view 667,66,469,645,52,448
+wait 250t
+view 614,100,404,645,55,448
+wait 250t

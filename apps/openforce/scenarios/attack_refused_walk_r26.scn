@@ -1,0 +1,63 @@
+# attack_refused_walk_r26: a plain right click on a monster the selected unit may not attack is
+# that unit's walk (INPUT-01-41: 0x00A3B030 -> 0x00A3A880 -> 0x00A3F780). The unit 777
+# is neutral to the beetle 1002 (race 100 -> 110), the avatar is not (race 0). Alone, the 777 walks
+# to the clicked cell; with the avatar in the selection the click is the attack: the avatar takes
+# it, the 777 is given nothing.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+setup spawn 777 188 294 1
+let b = nearest ally
+setup spawn 1002 188 286 0
+# The beetle (figure 14, free-slot order).
+print figure.14
+pan_to cell 188 290
+wait 2s
+click figure $b
+expect selection.len == 1
+print figure.$b
+rclick cell 188 286
+speed 1
+wait 6t
+print figure.$b
+expect figure.$b.job != 42
+expect figure.$b.manual == null
+capture refused_walk
+wait_until figure.$b.job == 42 within 40s
+print figure.$b
+expect figure.$b.cell != [188,294]
+
+# The mixed selection: the avatar may attack, the 777 may not. A fresh pair a few cells apart,
+# selected the player's way (click, Shift+click).
+speed 3
+setup hero_at 192 292
+wait 1s
+setup select_hero
+keydown shift
+click figure $b
+keyup shift
+expect selection.len == 2
+print figure.$b
+rclick figure 14
+speed 1
+wait 4t
+print figure.$b
+print hero
+print figure.14
+expect figure.$b.manual == null
+expect figure.$b.job == 42
+wait_until figure.14.life < 15 within 60s
+capture mixed_attack

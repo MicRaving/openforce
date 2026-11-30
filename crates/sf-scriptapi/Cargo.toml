@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf-scriptapi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The Lua to sf-game binding: loads a map's shipped scripts and pumps their state machines."
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+sf-assets = { path = "../sf-assets" }
+# Layer 2: the MPEG frame headers give a cutscene line's speech length (CUTSCENE-01-05).
+sf-audio = { path = "../sf-audio" }
+sf-data = { path = "../sf-data" }
+sf-game = { path = "../sf-game" }
+# The AI ranker seam (`sf_ai::brain::SpellRank`, SFSF-COMPAT B stage 3): sf-ai is layer 3 like
+# sf-game, so the dependency keeps the layering.
+sf-ai = { path = "../sf-ai" }
+sf-gamesave = { path = "../sf-gamesave" }
+sf-io = { path = "../sf-io" }
+sf-lua = { path = "../sf-lua" }
+sf-map = { path = "../sf-map" }
+sf-save = { path = "../sf-save" }
+sf-script = { path = "../sf-script" }
+
+[dev-dependencies]
+serde_json = "1"
+# LUA-55: the equivalence test migrates the shipped sources and runs a map on both forms.
+sf-luamigrate = { path = "../sf-luamigrate" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"
+
+[[test]]
+name = "lua55_equivalence"
+path = "tests/lua55_equivalence.rs"

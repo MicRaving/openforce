@@ -1,0 +1,71 @@
+# windows_r64_trousers: heroes cannot wear trousers (owner list 11-14, lead item). A summoned hero
+# is dressed with item 3266 (a trouser) through the character window; its slot 5 must hold it.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+capture runeboard_with_hero
+click hud Inventory
+wait 10f
+
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+wait 1s
+click cell 131 124
+wait 10f
+capture hero_monument_panel
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+expect heroes.summoned.0 != 0
+expect rts.monument_banners >= 2
+expect rts.monument_clip == Summoning
+capture summoning
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+pan_to cell 131 124
+capture hero_out
+
+let h = nearest runehero
+pan_to figure $h
+click figure $h
+wait 10f
+setup give 3266 1
+setup hero_ability 1 0 2
+click hud Inventory
+wait 10f
+click charwin page equipment
+wait 10f
+expect ui.inventory_subject == @heroes.summoned.0
+capture trousers_before
+# Trousers (ItemType1 1 / ItemType2 3) belong in slot 5 (0x0062AB90): dressed through the window.
+# A given item takes the lowest free cell of its own page, as a looted or bought one does (the
+# engine's add 0x0064F1C0, UI-01-182): the first cell of the page, not slot 7 of the whole bag.
+click charwin bag 0
+wait 10f
+click charwin doll 5
+wait 10f
+print heroes.characters
+expect heroes.characters.1.worn.5 == 3266
+capture trousers_after

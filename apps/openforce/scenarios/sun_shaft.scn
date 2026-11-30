@@ -1,0 +1,45 @@
+# sun_shaft: the sun's in-scatter belongs to the air around the sun, not to the whole view
+# (RENDER-01-17, shade-r27). The hours are pinned to a low morning sun; the pair is the same
+# camera facing the sun and turned 90 degrees away from it, so the ground may take the shaft only
+# in the first shot and no tint at all in the second. `set hour 6` is the same scenario setting
+# night_lights uses; the sun stands low in +x (the map's sunrise side) at about 15 degrees.
+set covers render
+set window 1280 720
+set autostart on
+set hour 6
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+
+# The meadow at this low sun: every pine's own cast shadow lies long across the grass (the tree's
+# sun shadow, RENDER-01-07/-30).
+pan_to cell 69 267
+wheel 3
+wait 2s
+capture tree_shadows
+
+# Towards the sun, from above the monument's meadow: the shaft sits around the sun's screen
+# point (upper middle) and the ground away from it keeps its own colour.
+view 96.6,40,373.8,250,26.9,373.8
+wait 2s
+capture ground_toward_sun
+
+# The same place, the camera aimed below the sun: the sun's screen point is just above the top
+# edge, inside the shaft reach but out of the frame (RENDER-01-24). Before the rule the pass
+# painted its lobe across the top of the frame with no visible sun - the owner's bright spot in
+# intro-cinematic scenes, whose flights pass near the sun without framing it; the pass must
+# contribute nothing when the sun is off the screen.
+view 96.6,40,373.8,250,0,373.8
+wait 2s
+capture sun_just_off_frame
+
+# The same place turned 90 degrees from the sun (along +z): the sun is out of the frame, so the
+# shafts are off and the ground shows no tint at all.
+view 96.6,40,373.8,96.6,26.9,523.8
+wait 2s
+capture ground_away_from_sun

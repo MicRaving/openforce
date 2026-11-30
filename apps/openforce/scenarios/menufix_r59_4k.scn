@@ -1,0 +1,30 @@
+# menufix_r59_4k.scn (menufix-r59): the in-game settings page at 4K, looked at: the page, a mode switch and a hover. Captures only; not a golden.
+set covers ui
+set window 3840 2160
+set autostart on
+set intro off
+set timeout 1500
+set speed 1
+
+wait_until cutscene == true within 400s
+key escape
+wait_until cutscene == false within 400s
+wait 2s
+
+key escape
+wait_until options.open == true within 10s
+wait 2s
+click options menu 0
+wait 2s
+expect options.page == 1
+capture settings_4k
+click options mode 1
+wait 2s
+capture settings_mode1_4k
+click options mode 0
+wait 2s
+capture settings_mode3_4k
+click options back
+wait 2s
+capture menu_page_4k
+

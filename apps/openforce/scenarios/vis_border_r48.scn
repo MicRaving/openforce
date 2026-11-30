@@ -1,0 +1,53 @@
+# vis_border_r48: the ground borders as the engine's overlay fans draw them (MAP-01-T2, round 48
+# vis-border-r48) at vis_ground_r48's spots - the Greyfell start (start_original.png), the cobble
+# path below the monument (orig_ground.png's ragged path edge), and the meadow/stone cliff east
+# of the start. Before this round the borders were square cell patches; the engine draws each
+# 2x2 block's slots as a nine-vertex fan whose edge slots are cut by their ...D strip mask at
+# the per-vertex strip states. OPENFORCE_TERRAIN_NO_FAN=1 draws the old cell blend for A/B.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 1s
+setup peace
+setup reveal all
+weather clear
+clock 30
+
+# The start meadow at the standard start camera (start_original.png).
+pan_to cell 69 267
+wait 2s
+capture start_meadow
+
+# The cobble path below the start monument's steps, the standard camera zoomed in
+# (orig_ground.png: the steps at the top, the path running down, grass either side).
+pan_to cell 69 263
+wheel 3
+wait 2s
+capture path_close
+
+# Closer still: the cobbles against the cell grid.
+pan_to cell 69 262
+wheel 2
+wait 2s
+capture path_closer
+
+# The cliff east of the start at the play camera, then close.
+pan_to cell 92 273
+wait 2s
+capture cliff_rts
+view 128.8,34.0,386.0,128.8,18.0,382.2
+wait 2s
+capture cliff_close
+
+# orig_ground.png's framing: steep over the cobble path north of the steps, looking south at them
+# (the ground there stands at 30 units).
+view 96.6,41.0,352.0,96.6,30.0,361.0
+wait 2s
+capture path_top

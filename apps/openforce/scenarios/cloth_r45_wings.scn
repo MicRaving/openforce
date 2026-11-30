@@ -1,0 +1,41 @@
+# cloth_r45_wings: the avatar in chest item 2644 (winged black plate), cloth off vs on (r45 item 1/2).
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900s
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+setup select_hero
+speed 1
+setup vip
+setup peace
+weather clear
+setup hero_at 301 201
+setup wear 2 2644
+key space
+wait 2s
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 500ms
+drag right frac 0.10 0.5 to frac 0.59 0.5
+wait 500ms
+move frac 0.85 0.15
+wait 500ms
+cloth off
+wait 3s
+capture off_idle
+cloth on
+wait 3s
+capture on_idle
+keydown w
+wait 2s
+capture on_run
+keyup w

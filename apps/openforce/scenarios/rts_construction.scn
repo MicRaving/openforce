@@ -1,0 +1,74 @@
+# rts_construction: a woodcutter's hut placed by hand rises out of the ground as its worker builds
+# it, with its scaffold standing until the work is done (RTS-01-22: the building draw 0x0089D5D0
+# sinks the building by (1 - f) of its height, f = (max + 1 - left) / (max + 1), and draws the
+# `*_frame` scaffold object while work is left); the builder plays the `build` movie (job 18).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+# The map's roaming monsters stay away: this scenario tests the rise of a building and its
+# builder, not a fight (`setup peace` is a fixture; the AI's rules are unchanged).
+setup peace
+# A fixture stands the hero beside the monument (the walk is rts_claim_walk's).
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+expect rts.monument != null
+click rts QueueWorker
+wait_until rts.workers >= 1 within 240s
+wait 4s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+
+# The hut's 40 wood (chunk 2031) as a fixture: gathering it is rts_basic's part.
+setup stock wood 40
+wait 10f
+click rts Place(4)
+expect rts.placing == 4
+click site 4
+wait 10f
+expect rts.placing == null
+# reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
+expect rts.placed.4 >= 1
+expect rts.construction.len == 1
+expect rts.construction.0.scaffold == true
+pan_to building 4
+capture placed
+
+# The worker walks over and builds (job 18); the hut rises.
+wait_until figure.$w.job == 18 within 60s
+speed 1
+wait 2s
+capture building_starts
+speed 6
+wait_until rts.construction.0.risen >= 40 within 120s
+speed 1
+pan_to building 4
+wait 1s
+capture half_built
+expect rts.construction.0.scaffold == true
+expect figure.$w.job == 18
+speed 6
+wait_until rts.construction.0.risen >= 80 within 120s
+speed 1
+wait 1s
+capture nearly_done
+speed 6
+wait_until rts.complete.4 >= 1 within 120s
+wait 1s
+expect rts.construction.0.risen == 100
+expect rts.construction.0.scaffold == false
+capture complete

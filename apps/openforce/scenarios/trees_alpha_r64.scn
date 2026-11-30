@@ -1,0 +1,68 @@
+# trees_alpha_r64 (render-r64 item 2): the cut-out trees close up at 1080p, with own soldiers
+# standing behind them and the "Units behind objects" row on - the owner's 11-14 finding:
+# "transparent textures (trees) show shinethrough pixels and ghosting again". Two looks: the
+# start's trees from the strategic camera (row on), the fir crown against the sky (alpha_r44's
+# branch view). The black-sheet cut-outs (the mountain firs and cypresses) draw as sample coverage,
+# not blended: on the base `render.sheets.blended` reads > 0 and `covered` 0 (render2-r64 item 2).
+set covers render
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 600s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup reveal all
+setup hero_at 190 305
+setup spawn 475 180 300 1
+setup spawn 475 181 302 1
+setup spawn 475 182 304 1
+setup spawn 475 183 306 1
+setup spawn 475 184 308 1
+setup spawn 475 178 296 1
+setup spawn 475 176 298 1
+setup spawn 475 174 300 1
+key space
+wait 2s
+pan_to cell 180 302
+wheel 2
+wheel 2
+wait 1s
+clock 30
+wait 2f
+capture 01_trees_row_off
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 5
+wait 3f
+click options entry 1
+wait 3f
+expect options.value.Graphic.ShowUnitsBehind == 1
+click options accept
+wait 5f
+expect settings_game.show_units_behind == 1
+clock 30
+wait 2f
+capture 02_trees_row_on
+wheel 2
+wheel 2
+wait 1s
+clock 30
+wait 2f
+capture 03_trees_row_on_close
+print render.sheets
+expect render.sheets.covered > 0
+expect render.sheets.blended == 0
+view 156.0,29.5,199.0,152.6,36.0,205.8
+clock 30
+wait 2f
+capture 04_branches_sky

@@ -1,0 +1,20 @@
+# campack_r60: a map found by name (CAMPAIGN-PACK lane A). The same scenario runs on two layouts of
+# the install and must start the same: loose `map/` (the default run), and a private install with NO
+# `map` folder whose maps come from `map.ofpak` in the game folder (the proof run sets
+# SPELLFORCE_INSTALL / SPELLFORCE_CORPUS to junction trees without `map`, OPENFORCE_GAMEDATA to a
+# mirror of the game folder plus `map.ofpak`, OPENFORCE_MAP_CACHE under target\campack-r60; see
+# docs/spec/CAMPAIGN-PACK.md "As built"). Greyfell, the default start: the captures of the two layouts
+# are byte for byte the same. `campack_r60b` does the same for a campaign map named on the command line.
+set covers campaign
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 300s
+expect map.stem == "000_Greyfell"
+print map.path
+print map.platform
+wait 200f
+print tick
+capture campack_greyfell

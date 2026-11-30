@@ -1,0 +1,29 @@
+# fish_r64 (render-r64, lead note: fish deposits glow instead of showing the fish): Liannon's fish
+# deposits (kind 0x700..0x77F at cells 91..110 x 204..215; the `Fish` effect: figure_animal_fish2
+# swimming and jumping, object_effect_tests.lua), by day and at night, at 1080p.
+set covers render
+set window 1920 1080
+set autostart on
+set map map/campaign/001_liannon.map
+set hour 12
+set speed 6
+set timeout 900
+
+wait_until phase == InGame within 240s
+wait 8s
+print rts.fish
+setup peace
+setup hero_at 100 218
+key space
+wait 2s
+print hero
+view 140,45,278,140,12,296
+wait 3s
+capture day
+wait 1500ms
+capture day2
+hour 23
+wait 4s
+capture night
+wait 1500ms
+capture night2

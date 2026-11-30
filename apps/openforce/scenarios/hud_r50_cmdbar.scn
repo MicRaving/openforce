@@ -1,0 +1,36 @@
+# hud_r50_cmdbar (hud-r50, item 3): the options row "Command bar" (UserInterface/CommandBar, ours,
+# Interface page row 11, default on) shows or hides the command strip above the portrait (Move,
+# Attack, Patrol, Hold, Role; UI-01-70/71). Captures: cmdbar_on (today's look) and cmdbar_off.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+expect settings_game.command_bar == 1
+expect settings_game.command_bar_shown == true
+capture cmdbar_on
+
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 2
+wait 3f
+click options row 7
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.UserInterface.CommandBar == 0
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.command_bar_shown == false
+wait 1s
+capture cmdbar_off

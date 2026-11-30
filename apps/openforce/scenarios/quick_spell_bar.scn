@@ -1,0 +1,34 @@
+# quick_spell_bar: the avatar's quick spell bar (UI-01-58). The engine's `<Ctrl>btQSSub<r>:0` grid
+# is 12 rows of 38 x 38 cells at x = 23, y = 93 + 38 r under the avatar's quick-select button
+# (CUiMain 0x009DF550); each cell shows one of the selected figure's actions and a click runs it
+# (CUiMain_vt207 0x009EBA10). Here the hero's memorised spells fill the column and the first cell
+# arms the cast tool, exactly as the bottom command row does. Compare with the original's left
+# strip.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+expect spells.len >= 1
+
+# Select the hero: the bottom spell row belongs to the selected figure (CUiMain's QS-sub update
+# 0x009E3550 builds its lists only for a single selected figure), so the avatar's spells show
+# only while it is selected (the owner's round-36 finding).
+setup select_hero
+wait 1s
+# Centre on the hero (space only centres, it does not select).
+key space
+wait 500ms
+capture quick_bar
+
+# The first cell of the avatar's column arms the spell: the same cast tool as the command row.
+click hud quickspell0
+wait 500ms
+expect armed_spell != null
+capture quick_bar_armed

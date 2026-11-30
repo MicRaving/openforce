@@ -1,0 +1,26 @@
+# config_r47_proof: a capture that depends on nothing but the picture (lane config-r47).
+#
+# The lane moves numbers out of the code into config files; with no tuning file the defaults are
+# the numbers the build shipped, so two builds (main and the lane) must draw the same pixels here.
+# The map's scripts are off, so there is no opening cutscene whose frame count would move the sim
+# clock between runs; the fixed clock then makes every run identical. The hour (the sun), the
+# water/cloud/plant clock, the camera (`view`, renderer space: cell * 1.4, y up), the weather and
+# peace are pinned, and the spot is the flat plateau west of the monument (the round-46 ground
+# scenario's own still).
+set covers render
+set window 1280 720
+set scripts off
+set autostart on
+set speed 1
+set hour 9
+set timeout 600
+
+wait_until phase == InGame within 200s
+setup peace
+setup hero_at 190 297
+weather clear
+clock 30
+hour 9
+view 95.2,44.0,372.0,95.2,30.0,366.8
+wait 10s
+capture proof

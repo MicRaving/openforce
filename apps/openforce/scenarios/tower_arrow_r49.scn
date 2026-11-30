@@ -1,0 +1,32 @@
+# tower_arrow_r49: what a crossbow tower draws (vis-objects-r49 item 2, owner F5).
+# The garrison shooter (unit 833) wears the invisible body item 2323 and a crossbow with no mesh:
+# the original shows no figure on the tower. What a tower shows is the building effect pass's
+# flag slots (0x0089DA20, RENDER-01-37): the pole and the owner's waving flag at the tower's
+# `flag 01` bone (`BuildingFlag`), and the occupied pennant under it (`BuildingFlagOccupied`),
+# which a tower always flies (kind 13 is not one of 0x006C7600's worker buildings). Its arrows
+# are the `ArrowTower` hit effect.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+setup hero_at 174 280
+setup building 13 180 286 complete
+wait 1s
+# The tower flies its flag and the pennant.
+expect rts.flags >= 1
+expect rts.pennants >= 1
+pan_to cell 181 287
+wait 1s
+capture tower_idle
+# A goblin walks up: the tower shoots (the shooter stays unseen) and the flags wave on.
+setup spawn 161 188 292 0
+wait 2.3s
+capture shot_b

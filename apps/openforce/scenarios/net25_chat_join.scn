@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net25_chat_join: the join side of net25_chat (the host run spawns it hidden). It joins, takes
+# team 2, readies, and once the session runs it reads the host's chat line, says its own back,
+# opens the player list (`L`, NET-02) and asserts the same start hash the host printed.
+set covers ui
+set retired a child scenario: the run of net25_chat starts it and it cannot play alone
+set window 1280 720
+set mp_controls on
+set mp_port 25433
+set timeout 420s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.me >= 2 within 60s
+click button Box(Team(1))
+click button Pick(Team(1),2)
+wait 2s
+click button Ready
+wait_until mp.waiting == "" within 60s
+wait_until mp.session.on == true within 240s
+expect mp.session.me == 2
+wait_until mp.session.tick >= 64 within 120s
+print mp.session.start
+expect mp.session.start != ""
+# The host's line arrives over the session.
+wait_until mp.session.chat contains "1: hello from the host" within 90s
+print mp.session.chat
+print mp.session.hud_chat
+# Answer it: Enter opens the chat, the text is typed, Enter sends it.
+key enter
+wait 2f
+expect ui.chat_open == true
+text hello from the joiner
+key enter
+wait 2f
+expect ui.chat_open == false
+# The player list: both players, this one's row marked as its own.
+key l
+wait 2f
+expect ui.player_list == true
+print mp.session.players
+print mp.session.hud_players
+expect mp.session.hud_players.len == 2
+capture net25_chat_join
+wait_until mp.session.tick >= 240 within 120s
+print mp.session.digest.240
+expect mp.session.desync == 0
+expect errors.total == 0

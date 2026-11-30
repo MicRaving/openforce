@@ -1,0 +1,57 @@
+set covers ui
+# fonts19 (LANG-01): accented text (French, Spanish) on the menu and the options screen. Text language
+# row entries: 0 German, 1 English, 2 French, 3 Spanish, 4 Italian, 5 Russian, 6 Polish.
+set window 1280 720
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 0
+wait 3f
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 2
+wait 3f
+expect options.value.Language.Text == 2
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+capture menu_french
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+capture options_french
+click options mode 0
+wait 3f
+capture game_page_french
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 3
+wait 3f
+expect options.value.Language.Text == 3
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+capture menu_spanish
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 0
+wait 3f
+capture game_page_spanish
+move options row 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 0
+wait 3f
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+capture menu_german

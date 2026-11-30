@@ -1,0 +1,134 @@
+# rain_r48 (lane vis-rain-r48): the modernised rain in the live window (RENDER-09, ours; the
+# weather's timing and triggers stay the engine's and the scripts'). Borderless at the monitor's
+# resolution (review tier); run live through preview-rain-r48.bat (--realtime). Each state holds
+# its four cameras about 8 s apart (cuts, no pans), 30 s+ per state.
+#
+# The cameras (Greyfell's big lake, a house placed on its north bank, a squad on the north bank):
+#   A figures - low over the north bank, the hero and six friends standing in the rain
+#   B water   - low over the lake towards the house: rings on the water, the wet roof and walls
+#   C ground  - the north bank's meadow behind the ruins at a grazing angle: the darkening, the puddles
+#   D rts     - the standard-height view over the shore and the lake: the rain's depth layers
+#
+# What to look for, state by state:
+#   DRY        - nothing wet, no puddle.
+#   ONSET      - `weather rain`: the drops shade in, the ground darkens in patches, splashes.
+#   STORM      - `weather storm` + the wind schedule's gust: dense slanted streaks in near/mid/far
+#                layers, the slant swinging with the gusts the crowns sway with; puddles in the
+#                hollows and on the flat, rippling; the figures and the house glossy.
+#   STOPPED    - `weather clear`: the drops stop, everything still wet, the puddles mirror the sky.
+#   DRYING     - the game runs 4x: the puddles shrink, the sheen and the darkening fade.
+#   DRY AGAIN  - back to the dry look.
+set covers render
+set windowmode borderless
+set daylight on
+set autostart on
+set map map/campaign/000_Greyfell.map
+set timeout 2400
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+setup reveal all
+# The house on the lake's north bank (water_reflection's), the hero and a squad on the north bank.
+setup building 2 330 212 complete
+setup hero_at 326 217
+setup spawn 497 323 218 0 6
+wind_schedule 0.6 0
+wait 3s
+
+# DRY
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 8s
+capture dry_a_figures
+view 461.0,31.0,322.0,457.0,27.5,304.0
+wait 8s
+capture dry_b_water
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 8s
+capture dry_c_ground
+view 440.0,90.0,330.0,470.0,27.0,280.0
+wait 8s
+capture dry_d_rts
+
+# ONSET: the rain begins (the weather's own transition blends it in).
+weather rain
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 8s
+capture onset_a_figures
+view 461.0,31.0,322.0,457.0,27.5,304.0
+wait 8s
+capture onset_b_water
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 8s
+capture onset_c_ground
+view 440.0,90.0,330.0,470.0,27.0,280.0
+wait 8s
+capture onset_d_rts
+
+# STORM: heavy rain, the wind gusting; 4x for a while so the puddles gather.
+weather storm
+wind_schedule 1.0 1.0
+speed 4
+wait 40s
+speed 1
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 8s
+print weather
+capture storm_a_figures
+view 461.0,31.0,322.0,457.0,27.5,304.0
+wait 8s
+capture storm_b_water
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 8s
+capture storm_c_ground
+view 440.0,90.0,330.0,470.0,27.0,280.0
+wait 8s
+capture storm_d_rts
+
+# STOPPED: the rain ends, the world is still wet.
+weather clear
+wind_schedule 0.6 0
+wait 8s
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 8s
+print weather
+capture stopped_a_figures
+view 461.0,31.0,322.0,457.0,27.5,304.0
+wait 8s
+capture stopped_b_water
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 8s
+capture stopped_c_ground
+view 440.0,90.0,330.0,470.0,27.0,280.0
+wait 8s
+capture stopped_d_rts
+
+# DRYING: 4x for a while, then normal speed half-way dried.
+speed 4
+wait 30s
+speed 1
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 8s
+print weather
+capture drying_c_ground
+view 455.0,31.0,312.0,448.0,27.0,288.0
+wait 8s
+capture drying_a_figures
+
+# DRY AGAIN
+speed 6
+wait 60s
+speed 1
+view 452.0,52.0,322.0,462.0,27.0,285.0
+wait 8s
+print weather
+capture dried_c_ground
+view 461.0,31.0,322.0,457.0,27.5,304.0
+wait 8s
+capture dried_b_water

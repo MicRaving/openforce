@@ -1,0 +1,45 @@
+# hud_r68_abandon: the claimed hero monument shows the Abandon button (`<Ctrl>btnRelease`,
+# UI-01-118): 0x00A4F380 shows it, 0x00A4FBB0 enables it while the player owns the monument, and
+# 0x00A4AEE0 puts it at x 647, the command row's place 9 (`ui_btn_bottom_releasemonument`).
+# Base (b30fc515): the row holds the five hero places only - rts.commands.9.action reads null.
+# The click asks the confirm (0x00A4EA60 -> 0x009DE450, kind 2, text 0x11A8); its OK sends
+# command 0xFCA (0x0069FE00 -> 0x00756530 -> 0x006BB190 -> 0x006BB6E0): the monument is unowned.
+# On 5f20b403 the click only sounded: no confirm (`click rts Confirm(OK)` hits nothing) and
+# rts.claimed stays 1.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 400s
+setup select_hero
+wait 2s
+key space
+wait 1s
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+click cell 131 124
+wait 10f
+print rts.commands
+expect rts.commands.9.action == "ReleaseMonument"
+expect rts.commands.9.enabled == true
+expect rts.commands.6.action == "Gap"
+capture abandon_button
+move rts ReleaseMonument
+wait 2s
+capture abandon_hover
+click rts ReleaseMonument
+wait 10f
+expect rts.claimed == 1
+capture abandon_confirm
+click rts Confirm(OK)
+wait 1s
+expect rts.claimed == 0
+expect rts.commands.0.action == "Claim"
+capture abandon_released

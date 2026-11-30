@@ -1,0 +1,53 @@
+# settings_wiring: non-video settings the game reads (UI-01). Invert a camera/input
+# setting and a border-scroll speed, accept, watch the game take them at once, and
+# check they survive a reload. Video and the stored-only settings are not exercised.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+wait 1s
+expect settings_game.auto_north == true
+expect settings_game.border_speed == 1000
+
+# Open the menu and the settings page.
+key escape
+wait 5f
+expect options.open == true
+expect options.page == 0
+click options menu 0
+wait 3f
+expect options.page == 1
+
+# Interface page (the opening page of round 46's tab order - settings-r46, 8d699257): turn
+# AutoNorth off (row 7), set the border-scroll speed to about 1250 (row 4's slider).
+click options row 7
+wait 3f
+click options entry 0
+expect options.value.UserInterface.AutoNorth == 0
+click options slider 4 0.5
+wait 3f
+expect options.value.UserInterface.BorderScrollSpeed >= 1200
+expect options.value.UserInterface.BorderScrollSpeed <= 1300
+
+# Accept and check the game reads the new values.
+click options accept
+wait 5f
+expect options.open == false
+expect settings_game.auto_north == false
+expect settings_game.border_speed >= 1200
+expect settings_game.border_speed <= 1300
+expect settings_file.UserInterface.AutoNorth == 0
+
+# A reload keeps them.
+setup reload_settings
+expect settings_game.auto_north == false
+expect settings_game.border_speed >= 1200
+expect settings_game.border_speed <= 1300
+# A capture for the golden set: the game after the reload, with the setting taken.
+capture settings_kept

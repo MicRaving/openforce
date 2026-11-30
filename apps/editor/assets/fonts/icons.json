@@ -1,0 +1,123 @@
+{
+  "lucide": {
+    "version": "1.77.0",
+    "release": "https://github.com/lucide-icons/lucide/releases/download/1.77.0/lucide-font-1.77.0.zip",
+    "sha256": "f7bb13abd330802d45938dd3d54cb001bcedeb126528c981b7df395a8ca4ccef",
+    "font_in_zip": "lucide-font/lucide.ttf",
+    "icons": {
+      "Map": "map",
+      "Database": "database",
+      "Sparkles": "sparkles",
+      "Campaign": "scroll-text",
+      "Cutscene": "film",
+      "Scripts": "code",
+      "Project": "package",
+      "Folder": "folder",
+      "Lock": "lock",
+      "Save": "save",
+      "Undo": "undo",
+      "Redo": "redo",
+      "Play": "play",
+      "Pause": "pause",
+      "Search": "search",
+      "Plus": "plus",
+      "Copy": "copy",
+      "Trash": "trash",
+      "Settings": "cog",
+      "Check": "check",
+      "Alert": "triangle-alert",
+      "Info": "info",
+      "Close": "x",
+      "ChevronRight": "chevron-right",
+      "ChevronDown": "chevron-down",
+      "Eye": "eye",
+      "Link": "link",
+      "Image": "image",
+      "Music": "music",
+      "Mountain": "mountain",
+      "Shield": "shield",
+      "Home": "home",
+      "User": "user",
+      "Users": "users",
+      "Crown": "crown",
+      "Hammer": "hammer",
+      "Layers": "layers",
+      "Grid": "grid-3x3",
+      "Brush": "brush",
+      "Drop": "droplet",
+      "Clock": "clock",
+      "Filter": "filter",
+      "Star": "star",
+      "Grip": "grip",
+      "Terminal": "terminal",
+      "Mic": "mic",
+      "Camera": "camera",
+      "Book": "book",
+      "Cpu": "cpu",
+      "Sword": "sword",
+      "Flag": "flag"
+    }
+  },
+  "spellforce": {
+    "Faction": {
+      "file": "faction.svg",
+      "codepoint": 61712
+    },
+    "Spell": {
+      "file": "spell.svg",
+      "codepoint": 61713
+    },
+    "Rune": {
+      "file": "rune.svg",
+      "codepoint": 61714
+    },
+    "Monument": {
+      "file": "monument.svg",
+      "codepoint": 61715
+    },
+    "RaceCrest": {
+      "file": "race-crest.svg",
+      "codepoint": 61716
+    },
+    "Worker": {
+      "file": "worker.svg",
+      "codepoint": 61717
+    },
+    "Hero": {
+      "file": "hero.svg",
+      "codepoint": 61718
+    },
+    "Unit": {
+      "file": "unit.svg",
+      "codepoint": 61719
+    },
+    "Building": {
+      "file": "building.svg",
+      "codepoint": 61720
+    },
+    "Item": {
+      "file": "item.svg",
+      "codepoint": 61721
+    },
+    "Mana": {
+      "file": "mana.svg",
+      "codepoint": 61722
+    },
+    "Gold": {
+      "file": "gold.svg",
+      "codepoint": 61723
+    },
+    "Wood": {
+      "file": "wood.svg",
+      "codepoint": 61724
+    },
+    "Food": {
+      "file": "food.svg",
+      "codepoint": 61725
+    },
+    "Portal": {
+      "file": "portal.svg",
+      "codepoint": 61726
+    }
+  }
+}

@@ -1,0 +1,51 @@
+# walk_smooth: the hero walks a slanted line around obstacles in the Greyfell start valley, with
+# a right click (to cell 63,269: the click must land above the HUD panel at the window bottom, or
+# the HUD takes it and the hero never walks). The sim steps cell to cell in eight directions; the
+# drawing object draws the walk
+# on the engine's curve through the cells and turns the figure toward its drawn motion
+# (FIG-JOB-T7). So while it walks at about 60 degrees the drawn facing is not one of the eight
+# step directions (`hero.off45`, degrees from the nearest), the figure never stands on a blocked
+# cell, and it arrives.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+# Real time from here: the captures show the walk as the player sees it.
+speed 1
+wait 1s
+# A fixture stands the hero at the north end of the valley (the walk itself is a click).
+setup hero_at 75 249
+key space
+wait 1s
+capture start
+pan_to cell 69 259
+rclick cell 63 269
+wait 1s
+key space
+capture walking_1
+wait_until hero.off45 >= 8 within 20s
+key space
+capture walking_slanted
+print hero
+expect hero.on_blocked == false
+wait 1s
+key space
+capture walking_2
+print hero
+expect hero.on_blocked == false
+wait 1s
+key space
+capture walking_3
+print hero
+expect hero.on_blocked == false
+wait_until hero.cell == [63, 269] within 40s
+wait 1s
+key space
+capture arrived
+print hero

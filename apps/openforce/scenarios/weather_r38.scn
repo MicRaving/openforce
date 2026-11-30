@@ -1,0 +1,93 @@
+# weather_r38: the environment director's live review (H12, RENDER-03-18). Weather, wind, water
+# and foliage as one system: the camera holds Greyfell's largest lake with the trees on its bank
+# while the weather and the wind change; each state is held 25-45 s so the motion can be judged.
+# Run realtime through preview-weather-r38.bat (borderless fullscreen, the sim clock live).
+#
+# What to look for, state by state:
+#   STILL     - near-still air: the lake is a clean mirror of the sky, the crowns barely move.
+#   CLEAR     - the director's own wind (the shipped 6 u/s, gustiness 0.35): the shipped look.
+#   OVERCAST  - the deck thickens on Weather1's own layer (sky_layer3, C7), the light turns
+#               diffuse (fainter shadows, no cloud shade), the wind rises to 9 u/s.
+#   RAIN      - the lake beats with rain ripples, the ground darkens over ~20 s (wetness), the
+#               body greys; the drops themselves stay withheld (RENDER-03-17).
+#   STORM     - the front: the wind overshoots past the storm's 12 u/s mid-ramp, the crowns lean
+#               and gust, the lake's chop and train grow and break the mirror, sky_layer2.
+#   AFTER     - clear again: the wind settles over seconds, the ground stays wet for minutes.
+#   PRIORITY  - a script's rain (`weather rain 600`) under the dev menu's fog pin: the fog wins;
+#               the pin lets go and the script's rain takes back over.
+#   ORIGINAL  - the data's rules only: the storm ramps 30 s linear, no front, the shipped
+#               water and light; then modern again.
+set covers render
+set windowmode borderless
+set daylight on
+set wallclock on
+set autostart on
+set speed 3
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+wait 1s
+setup reveal all
+
+# The lake from its west bank, low, across the water to the far trees.
+view 448.0,32.0,364.0,483.0,27.6,362.0
+
+# STILL - a breath of air from the south: the mirror.
+wind 90 1.5 0.1
+wait 30s
+capture r38_still
+
+# CLEAR - the override off: the director's own clear wind.
+wind off
+wait 25s
+capture r38_clear
+
+# OVERCAST
+weather overcast
+wait 30s
+capture r38_overcast
+
+# RAIN
+weather rain
+wait 40s
+capture r38_rain
+
+# STORM - the front arrives with the ramp.
+weather storm
+wait 6s
+capture r38_storm_front
+wait 39s
+capture r38_storm
+
+# AFTER - clear, the ground still wet.
+weather clear
+wait 40s
+capture r38_after
+
+# PRIORITY - the dev pin beats the script; the script returns when the pin lets go.
+weather rain 600
+wait 3s
+devweather fog
+wait 25s
+capture r38_dev_fog
+devweather off
+wait 25s
+capture r38_script_rain
+
+# ORIGINAL - the same storm on the data's rules, then modern again (the front returns).
+environment original
+weather storm
+wait 45s
+capture r38_original_storm
+environment modern
+wait 30s
+capture r38_modern_storm
+weather clear
+wait 25s

@@ -1,0 +1,62 @@
+# weather25r_chain: the whole rain chain over Greyfell, stage by stage, at 1280x720 (round 25,
+# lane weather25r). Run it with `--realtime` (the water, wind and rain clock then runs): stage 1
+# the director's rain share (`print weather`), stage 2 the drops (`print render.rain`), stage 3
+# the rings on the water and the crowns on the ground (two captures 200 ms apart), stage 4 the
+# wet ground and the puddles after a held rain (the wet maps step on the sim clock, run 6x).
+set retired evidence only: needs --realtime, whose stills are not comparable; run it with `openforce run --scenario weather25r_chain --realtime`
+set covers render
+set windowmode windowed
+set window 1280 720
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 1
+set timeout 1200
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+setup reveal all
+
+# Dry: no rain share, no drops, no wet ground, no pools.
+view 448.0,32.0,364.0,483.0,27.6,362.0
+wait 3s
+print weather
+print render.rain
+capture dry
+
+# Stages 1 and 2: the rain's share rises and the drops draw.
+weather rain
+wait 12s
+print weather
+print render.rain
+
+# Stage 3: the shore from low over the water, twice.
+view 461.0,31.0,328.0,461.0,27.0,308.0
+wait 6s
+capture splash_a
+wait 200ms
+capture splash_b
+wait 8s
+print weather
+
+# Stage 4: hold the rain (the sim clock 6x: the wet maps step on it).
+view 448.0,32.0,364.0,483.0,27.6,362.0
+speed 6
+wait 30s
+speed 1
+print weather
+speed 6
+wait 60s
+speed 1
+wait 3s
+print weather
+print render.rain
+capture soaked
+view 461.0,31.0,328.0,461.0,27.0,308.0
+wait 2s
+capture soaked_shore

@@ -1,0 +1,94 @@
+# savemenu_r70: the owner's three save-menu items (docs/UNIMPLEMENTED.md, 11-18).
+#   1. The save/load lists show the newest save on top (not the folder's name order).
+#   2. The hero played last is preselected in the campaign screen's hero list (OpenForce's own
+#      setting `Game.LastAvatar`, never the game's files).
+#   3. The main menu's Quickload button loads the newest save of any campaign or free game.
+# Since savechunk25 the return to the menu writes the session-end AUTOSAVE (SAVE-01-19).
+# A throwaway hero "Zork" is made through the real creation screen, saved twice into this run's own
+# save folder - the quicksave first, then "SecondSave" written two seconds later - and left to the
+# menu. The shipped saves of the install (MicRaving, older) are in the lists too; their hero sorts
+# before Zork, so on the old code the campaign screen opened on MicRaving, not on Zork.
+set covers ui,save
+set window 1280 720
+set intro off
+set scripts off
+set timeout 900
+set speed 4
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 24 key backspace
+text Zork
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button ToggleSkipPrologue
+click button Accept
+wait_until phase == InGame within 300s
+wait 3s
+expect hero.exists == true
+
+# The first save (F7), then a second one under a typed name, two seconds later.
+key f7
+wait 2s
+key escape
+wait_until options.open == true within 10s
+click options menu 1
+wait_until phase == SaveLoad within 30s
+text SecondSave
+wait 2f
+click saveload ok
+wait 5f
+expect phase == InGame
+wait 2s
+
+# 1. The in-game load window: Zork's saves, the later one on top.
+key f10
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 2 within 30s
+print saveload.rows
+expect saveload.rows.0.0 contains SecondSave
+expect saveload.rows.0.2 > 0
+capture load_list_newest_first
+key escape
+wait 1s
+
+# Back to the menu through the game menu's Main Menu button and its confirm.
+key escape
+wait_until options.open == true within 10s
+click options menu 3
+wait 3f
+click options ok
+wait_until phase == MainMenu within 30s
+wait 20f
+capture menu_quickload
+
+# 2. The campaign screen opens on the hero played last, not on the first hero of the list.
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 15s
+wait_until pregame.rows >= 2 within 30s
+wait 20f
+print pregame.list
+print pregame.hero
+expect pregame.hero == "Zork"
+print saveload.rows
+# Leaving through Main Menu ends the session, which writes the AUTOSAVE (SAVE-01-19, engine
+# 0x00583660): it is the newest row, above SecondSave, which stays above the older quicksave.
+expect saveload.rows.0.0 == "AUTOSAVE"
+expect saveload.rows.1.0 contains SecondSave
+expect saveload.rows.2.0 contains QUICKSAVE
+expect saveload.rows.0.2 >= @saveload.rows.1.2
+expect saveload.rows.1.2 >= @saveload.rows.2.2
+capture pregame_last_avatar
+click button Back
+wait_until phase == MainMenu within 15s
+wait 10f
+
+# 3. Quickload from the menu lands in the game (the newest save: the session's AUTOSAVE).
+click button Quickload
+wait_until phase == InGame within 300s
+wait 3s
+expect hero.exists == true
+capture quickload_in_game

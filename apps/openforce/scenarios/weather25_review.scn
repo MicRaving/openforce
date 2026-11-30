@@ -1,0 +1,57 @@
+# weather25_review: the live review of lane weather25 (round 25) - borderless at the monitor's
+# resolution, each state held 20 s or more so the motion can be judged: the three weathers'
+# skies over the lake and its far bank, the drops' depth against the hill and the water
+# (RND-05/RND-06), the deck drifting with the map's own wind and then with a gale set for the
+# run (RND-07), and the far meadow, whose objects have no distance fade (owner 2026-11-29).
+set covers render
+set windowmode borderless
+set autostart on
+set map map/campaign/000_Greyfell.map
+set speed 1
+set wallclock on
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+key space
+weather clear
+setup reveal all
+
+# 1. Clear over the lake: the data's weather 0, the deck's sparse cirrus.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+wait 24s
+capture live_clear
+print weather
+
+# 2. Overcast: the deck closes and the sky greys.
+weather overcast
+wait 24s
+capture live_overcast
+
+# 3. Rain: the drops sheared with the wind, landing on the water and the far bank; the hill
+# hides the drops behind it.
+weather rain
+wait 24s
+capture live_rain
+print weather
+
+# 4. The deck and the map's wind (RND-07): a gale from the east for the rest of the run; the
+# deck turns with it, and the clouds travel the way the grass leans.
+weather clear
+wait 24s
+capture live_calm
+wind 90 16
+wait 24s
+capture live_wind
+print weather
+
+# 5. The far meadow: a low line down it. The map's objects stand whole to the fog (no object
+# distance fade, owner 2026-11-29).
+view 480.0,45.0,420.0,300.0,10.0,300.0
+wait 24s
+capture live_far
+wind off

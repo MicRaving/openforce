@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net25_place_join: the join side of net25_place (the host run spawns it hidden). It joins, takes
+# team 2, readies; once the session runs it prints the same start hash, orders its own avatar (the
+# cell is the one mp_play's joiner uses on this map) and asserts that the worlds agree at every
+# compared hash up to tick 400 (no desync), so the command travelled.
+set covers ui,rts
+set retired a child scenario: the run of net25_place starts it and it cannot play alone
+set window 1280 720
+set mp_controls on
+set mp_port 25434
+set speed 6
+set timeout 600s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.me >= 2 within 60s
+click button Box(Team(1))
+click button Pick(Team(1),2)
+wait 2s
+click button Ready
+wait_until mp.waiting == "" within 60s
+wait_until mp.session.on == true within 240s
+expect mp.session.me == 2
+wait_until mp.session.start != "" within 60s
+print mp.session.start
+wait_until mp.session.tick >= 32 within 120s
+print mp.session.digest.32
+print hero.cell
+rclick cell 176 440
+wait_until mp.session.tick >= 400 within 600s
+print hero.cell
+print mp.session.tick
+print mp.session.hashed
+print mp.session.digest.400
+print mp.session.figures
+expect mp.session.desync == 0
+expect errors.total == 0
+capture net25_place_join

@@ -1,0 +1,91 @@
+# campaign_messenger (diagnostic): the Greyfell messenger chain — the messenger spawns and
+# follows after the intro, the Dark Rohen betrayal cutscene turns it hostile with one life, it
+# dies, and Randolf's "search the traitor" cutscene plays once (the round-33 loop).
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until phase == InGame within 300s
+# The Greyfell intro plays; wait for its BEGIN this time, then for its end.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 6
+capture 01_after_intro
+print script.flags.gfBotenSpawnFlag
+print script.flags.gfFollowSummoner
+
+# The messenger (npc 2916) spawned behind the hut and follows the avatar.
+wait_until near.len >= 1 within 60s
+print companions
+print near
+capture 02_messenger
+
+# Walk to the betrayal scene (Dark Rohen at (129,242)); the cutscene begins on its own. Two walk
+# orders are queued first — outside the cutscene's trigger range, or its own Stop would eat
+# them at once — and the cutscene's begin runs `Stop{NpcId = Avatar}`, which drops the pending
+# order and the queue (0x006FA3CE): when the cutscene ends, the avatar must stand in the scene,
+# not walk off to the clicks from before it.
+setup hero_at 160 260
+pan_to cell 160 260
+speed 1
+rclick cell 166 264
+wait 100ms
+keydown shift
+rclick cell 172 268
+wait 100ms
+keyup shift
+speed 6
+wait_until hero.queued >= 1 within 30s
+setup hero_at 126 240
+key space
+wait 2s
+wait_until cutscene == true within 240s
+wait 3s
+capture 03_dark_rohen_begin
+speed 12
+wait_until cutscene == false within 900s
+speed 6
+capture 04_dark_rohen_end
+expect hero.queued == 0
+expect hero.job == 42
+print script.flags.gfDarkRohenDisappeared
+print script.flags.gfBoteMustAttackAvatar
+print script.quest.426
+
+# The messenger turned hostile with one life and attacked; the avatar's own defence kills it.
+wait 20s
+print near
+capture 05_after_betrayal
+
+# Randolf I ("search the traitor") begins once the avatar stands at the monument.
+setup hero_at 134 246
+key space
+wait 1s
+wait_until cutscene == true within 240s
+wait 2s
+capture 06_randolf_begin
+speed 12
+wait_until cutscene == false within 900s
+speed 6
+capture 07_randolf_end
+# The loop check: with the casket not looted, the cutscene must still not begin again
+# (PlayOnlyOnce removes the begin transition after its use).
+wait 40s
+expect cutscene == false
+capture 08_randolf_not_looping
+# And a save made after the scene, loaded back, does not replay it either: the save's machine
+# table carries no removed transition, so the restored machine cannot re-begin.
+key f7
+wait 2s
+key f9
+wait_until phase == InGame within 600s
+wait 5s
+expect cutscene == false
+wait 30s
+expect cutscene == false
+capture 09_after_reload
+print map.platform

@@ -1,0 +1,68 @@
+# decal_r45_before: the ground decals the owner's captures show as solid black patches (round 45): the
+# rocks, the monoliths and the portal gate on Kathai (campaign 3, P209) and the meadow rock on
+# Greyfell. Each shot pins the camera (`view`, renderer space = cell * 1.4) so the ground inside a
+# decal and the ground beside it are both in frame; the luminance pair is measured from the PNGs.
+# Borderless at the monitor's size (a demo, not a golden); every state held to be judged.
+set covers render
+set hdtextures off
+set windowmode borderless
+set autostart on
+set map map/campaign3/P209_Kathai.map
+set speed 6
+set timeout 1500
+
+wait_until phase == InGame within 300s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+weather clear
+wait 2s
+setup reveal all
+wait 2s
+# The hero's shine-through silhouette (UI-01, ours) tints the ground around him; the views below
+# are far from it, but a hero who walked on would not be.
+print hero
+
+# The opening hill: the hero monument (168,201) and the monolith beside it, from the south-east.
+view 219.0,40.0,268.0,235.2,28.0,281.4
+wait 20s
+capture monument
+# The same hill from the south, lower: the rocks on its slope and the monument's decal.
+view 200.0,34.0,250.0,235.2,28.0,281.4
+wait 20s
+capture hill_low
+
+# The hill straight from above: the hero monument (168,201) at the centre, the stone wall the
+# owner's capture shows black around it (the wall's own ground decal), and the rocks beside it.
+view 235.2,70.0,281.4,235.2,28.0,281.3
+wait 20s
+capture hill_top
+
+# A stone gate (0x085d at 357,395) with its own decal quad.
+view 470.0,42.0,530.0,499.8,28.0,553.0
+wait 20s
+capture gate
+
+# Greyfell's meadow: the elf tree with its decal (cell 425,276) and the greenland rock (314,255),
+# the two the owner's captures show bare. (`set map` swaps the world in place: Greyfell's own
+# opening runs its cutscene on its own.)
+set map map/campaign/000_Greyfell.map
+wait_until phase == InGame within 300s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+weather clear
+wait 2s
+setup reveal all
+wait 2s
+view 587.2,67.4,378.6,595.7,60.4,387.1
+wait 20s
+capture greyfell_elftree
+view 431.8,36.4,349.2,440.3,29.4,357.7
+wait 20s
+capture greyfell_rock

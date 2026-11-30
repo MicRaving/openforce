@@ -1,0 +1,23 @@
+set covers ui
+# enh_reset_r60 (lang-r60 part 3): the options' tab row without Reset and Expand; Reset is the General tab's last row (r70) and resets every tab; the Reset
+# button on the Enhancements page, which puts its rows back to their defaults (ours).
+set window 1280 720
+set timeout 200
+
+wait_until phase == MainMenu within 90s
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+capture 01_enhancements_page
+click options row 13
+wait 3f
+wait 3f
+expect options.value.Graphic.ClassicWater == 1
+capture 02_enhancements_changed
+click options mode 0
+click options reset
+wait 3f
+expect options.value.Graphic.ClassicWater == 0
+capture 03_enhancements_reset

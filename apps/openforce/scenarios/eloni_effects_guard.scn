@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# eloni_effects_guard (eloni19, owner 2026-11-24: "all lights broken, building fire missing, the gates'
+# effects, spawn point effects, goblin camps missing, decals flicker" on Eloni in the packed install):
+# Eloni at night with counted expectations, so a build or an install layout that loses the effect art,
+# the light table, the map scripts (the camps) or the decals fails here instead of in the owner's hands.
+# Every number is what the build draws today (eloni19 probe); the camp counts are the map's own Init
+# groups and the camps' spawn burst (SCRIPT-02-30/33), the effects are the object registrations of
+# object_nature_init.lua (StoneGate, LootTreasure light) and the monument claim's effect.
+# Each stop pins the camera over a cell: renderer x/z = cell * 1.4, eye 45 up and 30 back.
+# Run it against the packed layout too: SPELLFORCE_INSTALL = a folder with only the .ofpak packs.
+set covers render,script
+set window 1600 900
+set autostart on
+set map map/campaign/002_eloni.map
+set hour 22
+set speed 8
+set timeout 900
+
+wait_until phase == InGame within 300s
+wait_until cutscene == false within 300s
+setup peace
+setup reveal all
+setup claim 1117 for 1
+
+# The map scripts ran: the camps' Init groups and the platform burst stand (63 -> 130 monsters).
+wait 110s
+expect monsters_alive >= 100
+expect script.machines >= 50
+
+# The goblin camp with the treasure chest (184,281): the chest's light is a night light source.
+setup hero_at 184 281
+wait 2s
+view 257.6,45.0,363.4,257.6,20.0,393.4
+wait 2s
+clock 30
+wait 3f
+capture 01_camp_night
+expect render.effects.named contains LootTreasure
+expect render.effects.light_summary.count >= 1
+expect render.effects.instances >= 5
+
+# The stone gate (278,166): its closing effect and the ground decals around it.
+setup hero_at 276 166
+wait 2s
+view 389.2,45.0,202.4,389.2,20.0,232.4
+wait 2s
+clock 30
+wait 3f
+capture 02_gate_night
+expect render.effects.named contains StoneGateSmallClose
+expect render.effects.instances >= 5
+expect render.decals.drawn >= 1
+
+# The ruin camp (242,146) after the monument claim: the claim effect is drawn.
+setup hero_at 244 150
+wait 2s
+view 338.8,45.0,196.4,338.8,20.0,226.4
+wait 2s
+clock 30
+wait 3f
+capture 03_ruin_camp
+expect render.effects.named contains HumanMonumentClaimed
+

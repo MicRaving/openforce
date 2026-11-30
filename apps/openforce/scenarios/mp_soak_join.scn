@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_soak_join: the join side of mp_soak (the host run spawns it hidden): joins, readies, plays to
+# tick 6,608 with the host and asserts no desync, its digest printed.
+set covers ui
+set retired a child scenario: the run of mp_soak starts it and it cannot play alone
+set window 1280 720
+set mp_controls on
+set mp_port 25431
+set speed 4
+set timeout 2400s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.me >= 2 within 60s
+click button Box(Team(1))
+click button Pick(Team(1),1)
+wait 2s
+click button Ready
+wait_until mp.waiting == "" within 60s
+wait_until mp.session.on == true within 300s
+expect mp.session.me == 2
+expect mp.session.epoch == 0
+wait_until mp.session.tick >= 64 within 600000s
+rclick cell 176 440
+wait_until mp.session.tick >= 1200 within 600000s
+rclick cell 170 445
+wait_until mp.session.tick >= 2400 within 600000s
+rclick cell 180 435
+wait_until mp.session.tick >= 3600 within 600000s
+rclick cell 174 442
+wait_until mp.session.tick >= 4800 within 600000s
+rclick cell 178 438
+wait_until mp.session.tick >= 6608 within 600000s
+print mp.session.tick
+print mp.session.hashed
+print mp.session.digest.6608
+print mp.session.figures
+print mp.session.waited
+print mp.session.stats
+expect mp.session.desync == 0
+expect errors.total == 0
+capture mp_soak_join
+# Linger so the host gets this peer's last hashes and acks.
+wait 3s

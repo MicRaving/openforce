@@ -1,0 +1,62 @@
+# campaign_respawn: the avatar dies and comes back at its bind point (CAMPAIGN-01-16).
+#
+# A new Greyfell game starts with the map's first start point as the bind point
+# (`DB 0x815` v4, entry {63, 62, 249}; CAMPAIGN-01-04/-13). The death camera orbits the corpse
+# (radius 8, height 5, one turn per 1.5 s); the screen takes a click after the first turn and
+# sends `0xFF1`, which makes the sim's pending respawn entry due. The world's next death pass
+# places the avatar on the active bind point with its life, mana and stamina filled again.
+set covers campaign,ui,save
+set window 1280 720
+set autostart on
+set speed 8
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 8
+
+# The bind point the map gave the player is Greyfell's first start point.
+expect map.platform == 63
+expect bind.count >= 1
+expect bind.last == [62, 249]
+capture before_death
+expect hero.dead == false
+
+# A save made before the death still loads afterwards (F7 here, F9 at the end).
+key f7
+wait 2s
+
+# Kill the avatar through the game's own damage and death path, then look at the corpse.
+setup kill
+wait_until post_mortem == true within 10s
+wait 3t
+capture post_mortem
+expect hero.dead == true
+
+# The death camera orbits the corpse (`CameraPlayerDeath.lua`): another angle a moment later, and
+# the screen takes no click before the first 1.5 s turn is over.
+wait 7t
+capture post_mortem_turn
+wait 2s
+
+# Any press closes the death screen (the pixel is not read), and the avatar's emptied corpse is no
+# object a pointer can be aimed at (r47): the click goes to the middle of the window.
+click left px 640 400
+wait_until post_mortem == false within 10s
+wait 1s
+capture respawned
+expect hero.dead == false
+# The stone's own cell (62, 249) is blocked by its footprint; the free-place search puts the
+# avatar on (61, 248), the first passable cell of the ring scan around the bind point.
+expect hero.cell == [61, 248]
+expect hero.life > 0
+
+# The save from before the death loads: the avatar is alive and back where it saved.
+key f9
+wait_until phase == InGame within 600s
+wait 3s
+capture respawn_reloaded
+expect map.stem == "000_Greyfell"
+expect hero.dead == false
+expect hero.cell == [69, 265]

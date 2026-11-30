@@ -1,0 +1,60 @@
+# weather_kinds: the weather orchestrator's review walk (RENDER-03). Borderless per the
+# review rule, 20 s + per state; the pinned clock keeps the stills comparable (the light at
+# the golden hour, the deck's drift and the drops' fall pinned). Clear (the data's weather 0),
+# overcast, rain and the snow ask in one camera over the meadow by the monument - one capture
+# each settled, one blend mid-shot (4 sim s into the 8 s ramp) beside its settled shot; then
+# the storm over the sea.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 3
+wait 1s
+setup peace
+key space
+wait 1s
+
+# The same camera for the four kinds: the meadow east of the monument.
+pan_to cell 80 255
+clock 30
+wait 20s
+
+# 1. Clear: the data's weather 0, untouched.
+capture w1_clear
+
+# 2. Overcast: the deck closes, the light greys. The blend mid-shot (4 s into the 8 s ramp)
+# and settled.
+weather overcast
+wait 4s
+capture w2_overcast_mid
+wait 16s
+capture w3_overcast
+
+# 3. Rain: the drops over the camera sheared with the wind, splashes where they land, the
+# ground and the pond darkened.
+weather rain
+wait 20s
+capture w4_rain
+
+# 4. Snow on Greyfell: its palette carries no snowy grounds (the corpus print: cover
+# 0.00 against the 0.12 gate), so the ask clamps to rain (RENDER-03-09's rule in view). The
+# flakes themselves play on Icegate Marsh in weather_snow.scn - the demo after the walk.
+weather snow
+wait 26s
+capture w5_snow_clamped
+
+# The storm over the sea (wild_sea's shot), mid-blend and settled: a black deck, a gale, the
+# sea dark under the rain.
+view 820,12,500,650,0,500
+wait 2s
+weather storm
+wait 4s
+capture w6_sea_storm_mid
+wait 16s
+capture w7_sea_storm

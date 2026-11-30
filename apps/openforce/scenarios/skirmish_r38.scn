@@ -1,0 +1,58 @@
+# skirmish_r38: the live review of H14 (ai-r38): two computer players of the free game (AI-02,
+# crate sf-ai) play The Pit against each other through the player's commands, each seeing only
+# its own fog. The dark elves (owner 2, Hard) start in the west, the orcs (owner 3, Hard) in
+# the south-east; the human hero stands aside, left alone by fights, and the map is revealed
+# for the watcher; the camera is pinned by `view` (renderer space, a cell is 1.4). Run realtime through preview-skirmish-r38.bat. No captures; for watching.
+#
+#   1. Opening (game speed 4): each avatar claims its race monument and bindstone, workers are
+#      queued, the gatherers' huts, the producers and the food go up.
+#   2. The west base close (speed 1), then the east base.
+#   3. Speed 6 until the first wave marches; the camera follows the fighting in the middle.
+#   4. The end: one seat takes the other's monuments and the referee's defeat test ends it.
+set covers rts
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set map map/lan/The_Pit.map
+set scripts off
+set speed 1
+set timeout 3600s
+
+wait_until phase == InGame within 120s
+wait 2s
+setup hero_at 120 300
+setup peace
+setup reveal all
+setup computer 2 6 64 353 hard
+setup computer 3 5 176 443 hard
+
+# 1. The opening.
+view 63.1,80.0,474.7,93.1,30.0,504.7
+speed 4
+wait 60s
+view 211.5,80.0,583.9,241.5,30.0,613.9
+wait 60s
+
+# 2. The bases close.
+speed 1
+view 63.1,80.0,477.5,93.1,30.0,507.5
+wait 20s
+view 205.9,80.0,583.9,235.9,30.0,613.9
+wait 20s
+
+# 3. The armies.
+speed 6
+wait_until computer.1.waves >= 1 within 900s
+view 124.7,80.0,523.7,154.7,30.0,553.7
+wait 60s
+view 82.7,80.0,481.7,112.7,30.0,511.7
+wait 60s
+view 194.7,80.0,579.7,224.7,30.0,609.7
+wait 60s
+
+# 4. The end: on The Pit the orcs usually take the west within the hour.
+view 63.1,80.0,474.7,93.1,30.0,504.7
+wait 600s
+speed 1
+wait 15s

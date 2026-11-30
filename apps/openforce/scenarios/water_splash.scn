@@ -1,0 +1,28 @@
+# water_splash: the hero walks from the shore into the pond at (183, 272) north of Greyfell's human monument; a
+# figure's first step into water starts a splash in the renderer (RENDER-01-15). The scene's
+# splash counter is the proof the game asked for it; look at the captures for the ripples.
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+setup hero_at 184 276
+key space
+wait 1s
+capture on_shore
+expect scene.splashes == 0
+
+# Right click on the pond at (183, 272), reachable from the shore: the hero wades in.
+pan_to cell 183 272
+rclick cell 183 272
+wait 6s
+capture wading
+print scene
+expect scene.splashes >= 1

@@ -1,0 +1,49 @@
+# hud_r66_summon: the hero monument's places (0x00A4FBB0, UI-01-114). A place holding a rune shows
+# the hero's face dressed in the character's worn items and follows a change of them; it is
+# enabled while the hero is not out and disabled once it is summoned.
+# Base (before r66): the place of a summoned hero stayed enabled (rts.claim_enabled reads true
+# after the summon). The face's re-cut on an outfit change has no scenario (dressing a waiting hero
+# goes through the inventory's hero buttons).
+set covers rts,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+wait 1s
+click cell 131 124
+wait 10f
+expect rts.claim_enabled == true
+capture place_bare
+
+click rts SummonHero(0)
+wait 5f
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+pan_to cell 131 124
+click cell 131 124
+wait 10f
+expect rts.claim_enabled == false
+capture place_out

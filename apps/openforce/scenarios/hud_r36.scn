@@ -1,0 +1,66 @@
+# hud_r36: the live review of the round-36 HUD findings (lane hud-r36). Run realtime through
+# preview-hud-r36.bat: borderless fullscreen at the monitor's resolution, one state at a time,
+# each held 20-30 s so it can be judged live. No captures (the golden runs keep their fixed window
+# size; this file is for watching, not for comparing pixels).
+#
+# The states:
+#   1. the bottom spell row with the avatar **unselected** (empty, no spells, no error line);
+#   2. the same row with the avatar **selected** (its memorised spells);
+#   3. the global build button hanging under the worker icon (claim the monument, produce four
+#      workers so the human worker sits in the race row's last slot);
+#   4. the attack cursor over a hostile;
+#   5. the in-game **Save Game** opening the CUiSave window (not a quicksave).
+set covers ui
+set window 1280 720
+set windowmode borderless
+set wallclock on
+set autostart on
+set speed 6
+set timeout 900s
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+
+# 1. The bottom spell row with **nothing selected** (empty, no spells, no error line). The map
+#    start selects the avatar (INPUT-01-22, owner finding 11-06), so the player clears the
+#    selection with a click on empty ground first: the bottom spell row belongs to the selected
+#    figure, and the round-36 finding was that it used to keep the avatar's spells and answer a
+#    click with an error line.
+setup hero_at 190 297
+key space
+click px 80 450
+wait 25s
+
+# 2. Selecting the avatar fills the row with its memorised spells (CUiMain's QS-sub update
+#    0x009E3550).
+setup select_hero
+wait 25s
+
+# 3. The global build button: claim the human monument and produce four workers, so the worker
+#    icon is in the race row's last slot (x = 967) and the build button hangs centred under it.
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+click monument
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+click rts QueueWorker
+wait_until rts.workers >= 4 within 300s
+wait 25s
+
+# 4. The attack cursor over a hostile: the reticle sits at the pointer (the round-36 fix: the
+#    hotspot is the picture's centre, not the 64-px canvas's).
+setup spawn 1002 189 297 0
+wait 3s
+move cell 189 297
+wait 25s
+
+# 5. The in-game Save Game: the menu's first button opens the CUiSave window (not a quicksave).
+move frac 0.5 0.5
+key escape
+wait 2s
+click options menu 1
+wait 30s

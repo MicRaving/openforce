@@ -1,0 +1,38 @@
+# addon_start: the Breath of Winter from the menu (PLAY-01-01, -06, -07): the Aryn Campaign
+# button (tag 1) opens the slot-1 pre-game screen, Accept plays the slot's intro (intro2, never
+# the tutorial: the addon slots have no Skip-Prologue box, PLAY-01-06), the loading screen shows
+# the addon picture, and the game starts on P101_Mirraw_Thur with the addon campaign kit
+# (SK_all_addoncampaign.des) and its saves in save\campaign2.
+set covers ui
+set window 1280 720
+set intro on
+set timeout 600
+set speed 4
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(BreathOfWinter)
+wait_until phase == PreGame within 10s
+click button NewCharacter
+wait_until phase == CharCreate within 10s
+capture creation
+
+# Spend the 30 stat points the creation screen offers, accept.
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+
+# The slot's intro movie; any key skips it.
+wait_until phase == Video within 30s
+wait 2s
+capture intro2
+key space
+wait_until phase == Loading within 20s
+capture loading
+wait_until phase == InGame within 300s
+
+# The addon campaign's first map (PLAY-01-06's table), a fresh level-1 hero.
+expect map.stem == P101_Mirraw_Thur
+expect hero.level == 1
+wait 2s
+capture hud
+expect hero.exists == true

@@ -1,0 +1,70 @@
+# shift_select: Shift + left click toggles one figure in the selection and Shift + box adds the
+# box's figures (INPUT-01-12 applies modifiers on the left release; the manual's "toggle picked in
+# the selection"). A plain click and a plain box replace the selection. The hover ring and the
+# portraits follow the result.
+# Fixtures: three bowmen (unit 1402) beside the monument.
+set covers input,sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+setup hero_at 190 297
+setup vip
+setup spawn 1402 186 300 1 3
+key space
+wait 1s
+let a = nearest ally
+print figure.$a
+
+# The hero alone, then Shift + click a bowman adds it.
+click hero
+wait 10f
+expect selection.len == 1
+keydown shift
+click figure $a
+keyup shift
+wait 10f
+expect selection.len == 2
+expect figure.$a.selected == true
+capture shift_added
+
+# Shift + click the same figure again toggles it out.
+keydown shift
+click figure $a
+keyup shift
+wait 10f
+expect selection.len == 1
+expect figure.$a.selected == false
+capture shift_removed
+
+# Shift + a box over the cluster adds the box's figures to the hero.
+click hero
+wait 10f
+expect selection.len == 1
+keydown shift
+drag left frac 0.25 0.25 to frac 0.75 0.65
+keyup shift
+wait 10f
+expect selection.len >= 2
+capture shift_box_added
+
+# A plain box replaces the selection (the player's own figures only, INPUT-01-12).
+click px 80 450
+wait 1s
+expect selection.len == 0
+drag left frac 0.25 0.25 to frac 0.75 0.65
+wait 10f
+expect selection.len >= 1
+expect hero.selected == true
+capture box_only

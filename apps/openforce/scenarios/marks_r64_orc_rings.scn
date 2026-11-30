@@ -1,0 +1,69 @@
+# marks_r64_orc_rings (marks-r64, the owner's fourth report on the building rings): Eloni's own orc
+# buildings, which the map places turned - boar breeding 109 (190,279) at 45 degrees, forge 112
+# (184,281) at 110, small headquarters 106 (251,279) at 25. The ring stands at the mesh origin
+# (0x0086E740 kind 2 + 0x0086ED90), which is on the drawn body; the base's rule (the centre of
+# the body's lowest vertices, r62) put it 7.07 / 2.59 / 1.32 units off the body
+# (`ring_probe.lowest_to_body`; the owner's detached_circle, two_circles, building_selection).
+# The body hides the ring only where it stands: the base's footprint column reached past the
+# ring (reach + 0.5 cells) and hid its whole back half. 1080p captures for the crop pairs.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 3
+set timeout 900s
+set map map/campaign/002_eloni.map
+
+wait_until phase == InGame within 180s
+wait 2s
+setup vip
+setup peace
+setup reveal all
+setup hero_at 190 290
+wait 1s
+key space
+pan_to cell 190 280
+wait 1s
+move cell 192 281
+wait 1s
+capture 01_boar_hover
+click cell 192 281
+wait 1s
+print rts
+expect rts.ring.kind == 109
+expect rts.ring_probe.to_body < 1
+expect rts.ring_probe.to_cells < 0.8
+expect rts.ring_probe.occluder_foot < 4.9
+capture 02_boar
+pan_to cell 181 281
+wait 1s
+move building 112
+wait 1s
+capture 03_forge_hover
+click building 112
+wait 1s
+print rts
+expect rts.ring.kind == 112
+expect rts.ring_probe.to_body < 1.5
+expect rts.ring_probe.to_cells < 0.8
+expect rts.ring_probe.occluder_foot < 3.5
+capture 04_forge
+# A hurt forge: the bar stands over the same centre.
+setup building_damage 112 48
+wait 1s
+move cell 181 280
+wait 1s
+capture 05_forge_hurt_hover
+setup hero_at 251 290
+wait 1s
+pan_to cell 250 281
+wait 1s
+move cell 250 281
+wait 1s
+capture 06_hut_hover
+click cell 250 281
+wait 1s
+print rts
+expect rts.ring.kind == 106
+expect rts.ring_probe.to_body < 0.8
+expect rts.ring_probe.to_cells < 0.8
+capture 07_hut

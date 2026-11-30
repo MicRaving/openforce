@@ -1,0 +1,115 @@
+# hero_summon: a rune hero summoned at the hero monument of Liannon (001_liannon.map, the hero
+# monument 0x309 at (131, 124), HERO-01-04..-08). The avatar claims the monument with a right
+# click, a hero rune (fixture: rune 776, Warrior Cord, creature 130, level 1) is put on the rune
+# board by a click, the monument's command row offers the board's hero places and summons the
+# hero: 100 ticks (2005 CastTime 10000 ms at full rune power), then it appears and walks to the
+# monument's exit. Ordered to follow the avatar (Shift + right click), it keeps by it, and it
+# fights a monster that fights the avatar.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+# (no fixture: the avatar may be fought)
+setup rune 776
+key space
+wait 1s
+
+# The rune onto the board.
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+capture runeboard_with_hero
+click hud Inventory
+wait 10f
+
+# The avatar claims the hero monument.
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+wait 1s
+click cell 131 124
+wait 10f
+capture hero_monument_panel
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+expect heroes.summoned.0 != 0
+# The hero monument's Summoning state: the claim banners plus the materialize effect.
+expect rts.monument_banners >= 2
+expect rts.monument_clip == Summoning
+capture summoning
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+pan_to cell 131 124
+capture hero_out
+
+# Follow: select the hero, Shift + right click on the avatar; the avatar walks away.
+let h = nearest runehero
+click figure $h
+wait 5f
+keydown shift
+rclick hero
+keyup shift
+wait 5f
+click hero
+wait 5f
+pan_to cell 128 128
+rclick cell 122 122
+wait 6s
+key space
+wait 1s
+expect figure.$h.distance <= 8
+pan_to figure $h
+capture hero_follows
+
+# A fight: the HERO fights, the avatar stays out of it. Round 70 finding (herosummon-r70): since
+# round 66 the avatar's search keeps its line through an idle crowd (PARITY "Avatar and crowds",
+# owner 2026-11-15, 4fc335531), so a walk to (140, 140) and a goblin attack ordered by the avatar
+# ended with the passive avatar killed by the goblin group at tick 753 ("You have fallen"); the
+# old expects ran before that and passed. The follow walk goes to (122, 122), away from the goblin
+# camp (it stands around (145, 142)); the hero is then ordered at the nearest goblin swordfighter
+# (unit 783). A direct order replaces the follow, so the hero is told to follow again afterwards.
+let m = nearest hostile
+print figure.$m.unit
+pan_to figure $h
+click figure $h
+wait 5f
+pan_to figure $m
+rclick figure $m
+wait_until figure.$h.job == 40 within 60s
+capture hero_fights
+wait_until figure.$m.dead == true within 120s
+expect figure.$m.dead == true
+expect hero.dead == false
+expect heroes.alive == 1
+# Since COMBAT-01-35 (ba622ee2c, rtsfix10) every unit-table figure is born with the engine's kind
+# 11, so the camp's goblins help each other (the friend-help pass 0x0075B7CE, 35-cell bound; the
+# whole camp is within 35 cells of the monument) and the level-1 hero, once the first goblin is
+# down, is killed by the rest. The scenario proves the summon, the follow and the fight, not the
+# survival of a lone hero against a camp, so the camp's survivors are taken out here (the script
+# vanish, `setup clear`) and the hero is checked afterwards.
+setup clear figure $h
+
+# After the fight (the return-to-master of round 35, 0x006DF040, needs the avatar in the fight
+# and has its own scenario/tests; here the avatar stays out of it): the hero stands alive, the
+# avatar alive far from the camp, one hero summoned.
+wait_until figure.$h.job != 40 within 60s
+wait 10s
+expect heroes.alive == 1
+expect hero.dead == false
+expect figure.$h.dead == false
+expect figure.$m.dead == true
+capture hero_after_fight

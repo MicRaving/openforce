@@ -1,0 +1,71 @@
+# hud_r63c_portraits: the top bar's hero quick-select buttons (UI-01-79) follow the hero.
+# The set-up is hero_summon's (rune 776 on the board, the hero monument of Liannon, the summon).
+# The button's unit selection is the engine's own: one button per summoned hero place, shown only
+# while the place holds one (Eng_Menu_QuickslotHeroGfx 0x009EA3C0; the face is the figure's own
+# gfx, re-made from the record on every update, 0x009F28A0) - so the face follows the figure's
+# current model: an outfit change rebuilds it (the r60 avatar rule, applied to the hero buttons).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set map map/campaign/001_liannon.map
+set hero 131,131
+set scripts off
+set speed 4
+set timeout 500
+
+wait_until phase == InGame within 180s
+setup select_hero
+wait 2s
+setup rune 776
+key space
+wait 1s
+
+# The rune onto the board.
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+click right charwin bag 0
+wait 10f
+expect heroes.board.0 == 836
+click hud Inventory
+wait 10f
+
+# The avatar claims the hero monument and summons the hero.
+pan_to cell 131 124
+rclick cell 131 124
+wait_until rts.claimed >= 1 within 60s
+expect rts.hero_monument != null
+wait 1s
+click cell 131 124
+wait 10f
+click rts SummonHero(0)
+wait 5f
+expect heroes.queue == 1
+wait_until heroes.alive >= 1 within 60s
+wait 2s
+
+# The top bar shows one hero button, for the summoned figure, with a face that matches the
+# figure's live model. No button for the empty place 1.
+expect heroes.summoned.0 != 0
+expect ui.hero_buttons.0.fig != null
+expect ui.hero_buttons.0.fresh == true
+expect ui.hero_buttons.1.fig == null
+print ui.hero_buttons
+pan_to cell 131 124
+capture hero_button
+
+# The hero changes its outfit: the model's shape changes and the button's face must follow the
+# new model (without the staleness check the button kept the bust it was summoned with, and
+# fresh stayed false). Item 701, the shield, rides the model visibly.
+# The shape is PRINTED, not asserted: the counts are the model own (they differ between installs
+# and whenever the art changes; r63c 4018/18552 never reproduced in the gate, in the lane or here).
+# fresh is what pins the rebuild: without the staleness check the button kept the summoned bust.
+setup wear_hero 0 1 701
+wait 2s
+print ui.hero_buttons
+# The outfit changed the model (the shield's vertices joined it): the face matches the NEW
+# model only when the staleness check rebuilt the bust - without it fresh stayed false here.
+expect ui.hero_buttons.0.fresh == true
+pan_to cell 131 124
+capture hero_button_outfit

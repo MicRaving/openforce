@@ -1,0 +1,91 @@
+# object_rings: the original's selection ring on world objects (0x00887F30's mouse-over effect,
+# sized by the object's select size: sql_object.lua's `selectionscaling` and the deposits'
+# `SetSelectSize(shadow)` from object/object_resource_init.lua). A selected monument, deposit and
+# portal get the blue object ring (Side::Object, `kUi_csFacAllied` 0x63C6FF); a bindstone's own
+# ring and its claim picture (`ui_btn_bottom_bindmonument`) are the last two captures.
+# Fixtures: peace (the roaming monsters stay away), the hero beside the Greyfell monument, a
+# bindstone spawned as the script's AddBindPoint does.
+set covers rts,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 190 297
+key space
+wait 1s
+
+# The monument: a left click selects it and its ring is drawn (select size 15 -> 7.5 world units).
+pan_to cell 194 293
+wait 10f
+click monument
+wait 10f
+expect rts.monument != null
+expect selection.len == 0
+capture monument_ring
+
+# A tree: select size 2.0..3.2 for the tree ids (0x200..), the ring 1.0..1.6 world units.
+# The nearest tree to the monument stands inside the monument's drawn box, where the click picks the stone (L3-8, 5f534c9db): stand where a tree is clear of it.
+setup hero_at 205 285
+key space
+wait 1s
+pan_to resource tree
+wait 10f
+click resource tree
+wait 10f
+expect rts.object != null
+expect rts.object.kind == resource
+expect rts.object.ring > 0.9
+# The deposit has no panel in the original; ours shows its amount left in the detail window
+# (owner-requested deviation). On the base the panel title and lines are empty.
+expect rts.panel_lines contains Left:
+capture tree_ring
+
+# A crushable stone would use object_resource_init.lua's SetSelectSize(2.5) (ring 1.25), but
+# Greyfell carries no 0x14 stones; the tree covers the deposit path and the unit test pins the
+# stone size. The world portal at (470, 340) is the next object: select size 8
+# (`worlditem_portal`), the ring 4. The hero stands beside it first, as portal_effect does.
+setup hero_at 466 340
+key space
+wait 1s
+pan_to cell 470 340
+wait 1s
+click cell 470 340
+wait 10f
+expect rts.object != null
+expect rts.object.kind == portal
+expect rts.object.ring > 3.9
+capture portal_ring
+
+# A bindstone: the script's AddBindPoint spawns one on the nearest free standing cell; the left
+# click selects it and the unclaimed bindstone's command row shows its own claim picture
+# (`ui_btn_bottom_bindmonument`, ActionIcon::ClaimBindstone).
+setup bindpoint 150 270
+wait 1s
+setup hero_at 152 272
+key space
+wait 1s
+pan_to lastbindstone
+wait 10f
+click lastbindstone
+wait 10f
+expect rts.monument != null
+expect rts.claim_icon == ClaimBindstone
+capture bindstone_ring
+
+# The same stone claimed: the bind-point window's first button is the bind art too (CAMPAIGN-01-14).
+key space
+wait 1s
+rclick lastbindstone
+wait_until rts.claimed >= 1 within 240s
+click lastbindstone
+wait 10f
+expect rts.claim_icon == BindPoint
+capture bindstone_claimed

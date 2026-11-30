@@ -1,0 +1,39 @@
+# perf_ab (perf2-r39): a shorter perf_longrun for A/B runs of the same build: the opening
+# cutscene fast, then at one tick per frame the hero idles and fights four monsters.
+set window 1920 1080
+set autostart on
+set speed 1
+set timeout 3600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 900s
+speed 1
+setup vip
+setup select_hero
+key space
+wait 60s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 5f
+rclick figure $m
+wait 40s

@@ -1,0 +1,100 @@
+# water_r45: the distant ocean's shimmer and the planar reflection's reach (RENDER-01-23, round 45).
+#
+# Findings: (1) the distant ocean flickers fast; (2) the reflection loses the environment at the
+# frame's edges in the RPG camera. A still camera is captured ten times, one second apart, with
+# the water's clock running; the high-frequency detail must fade with distance so the stills agree
+# apart from the slow swell. Run live (daylight on = the clock runs).
+set covers render
+set window 1280 720
+set daylight on
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup peace
+weather clear
+setup reveal all
+key space
+wait 1s
+
+# RTS-like height, looking out over the open sea towards the horizon.
+view 700,45,608,780,3,700
+wait 3s
+capture rts_0
+wait 1s
+capture rts_1
+wait 1s
+capture rts_2
+wait 1s
+capture rts_3
+wait 1s
+capture rts_4
+wait 1s
+capture rts_5
+
+# RPG-like: low over the water, a long grazing view.
+view 700,7,608,780,3,690
+wait 3s
+capture rpg_0
+wait 1s
+capture rpg_1
+wait 1s
+capture rpg_2
+wait 1s
+capture rpg_3
+wait 1s
+capture rpg_4
+wait 1s
+capture rpg_5
+
+# The coast from over the water, low: the reflection of the cliffs and the sky at the edges.
+view 700,6,608,658,5,525
+wait 3s
+capture coast_0
+wait 1s
+capture coast_1
+
+# Fast series: eight captures two frames apart, a still camera (the flicker's own time scale).
+view 700,45,608,780,3,700
+wait 3s
+capture frts_0
+wait 2f
+capture frts_1
+wait 2f
+capture frts_2
+wait 2f
+capture frts_3
+wait 2f
+capture frts_4
+wait 2f
+capture frts_5
+wait 2f
+capture frts_6
+wait 2f
+capture frts_7
+wait 2f
+
+view 700,7,608,780,3,690
+wait 3s
+capture frpg_0
+wait 2f
+capture frpg_1
+wait 2f
+capture frpg_2
+wait 2f
+capture frpg_3
+wait 2f
+capture frpg_4
+wait 2f
+capture frpg_5
+wait 2f
+capture frpg_6
+wait 2f
+capture frpg_7
+wait 2f
+
