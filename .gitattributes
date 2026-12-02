@@ -1,0 +1,4 @@
+# The shipped mod is embedded in the setup byte for byte: its files keep LF on every platform, so the
+# Windows, Linux and macOS builds carry the same mod (the same hash) whatever core.autocrlf says.
+assets/mods/** text eol=lf
+*.ofpak binary
