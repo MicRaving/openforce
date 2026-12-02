@@ -156,8 +156,8 @@ jobs:
 
       - name: Build both architectures
         run: |
-          cargo build --release --locked -p openforce -p openforce-setup --target aarch64-apple-darwin
-          cargo build --release --locked -p openforce -p openforce-setup --target x86_64-apple-darwin
+          cargo build --release --locked -p openforce -p openforce-setup -p editor --target aarch64-apple-darwin
+          cargo build --release --locked -p openforce -p openforce-setup -p editor --target x86_64-apple-darwin
 
       - name: Bundle (one universal .app)
         run: bash packaging/macos/make-app.sh "${GITHUB_REF_NAME#v}"

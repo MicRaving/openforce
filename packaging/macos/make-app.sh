@@ -15,7 +15,8 @@ app="dist/OpenForce.app"
 arm="target/aarch64-apple-darwin/release"
 intel="target/x86_64-apple-darwin/release"
 
-for binary in openforce openforce-setup; do
+# The editor is built as `editor` and ships as `openforce-editor`, as in the Windows zip.
+for binary in openforce openforce-setup editor; do
   for dir in "$arm" "$intel"; do
     if [ ! -f "$dir/$binary" ]; then
       echo "make-app: $dir/$binary is missing; build both architectures first" >&2
@@ -30,7 +31,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # One universal executable per tool, so the bundle is the same on Apple silicon and Intel.
 lipo -create -output "$app/Contents/MacOS/openforce" "$arm/openforce" "$intel/openforce"
 lipo -create -output "$app/Contents/MacOS/openforce-setup" "$arm/openforce-setup" "$intel/openforce-setup"
-chmod +x "$app/Contents/MacOS/openforce" "$app/Contents/MacOS/openforce-setup"
+lipo -create -output "$app/Contents/MacOS/openforce-editor" "$arm/editor" "$intel/editor"
+chmod +x "$app/Contents/MacOS/openforce" "$app/Contents/MacOS/openforce-setup" "$app/Contents/MacOS/openforce-editor"
 
 # The version is the one the tag carries; `sed` fills the template so there is one source.
 sed "s/__VERSION__/${version}/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"

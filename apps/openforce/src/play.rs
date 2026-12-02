@@ -806,10 +806,6 @@ impl Game {
     /// attached (`MP-01-20b`; the "runs alone" line).
     pub(crate) fn keep_session(&mut self, session: bool) {
         self.session = session;
-        // A network game's world runs the session's rules: its fog fades on the LAN timer
-        // (NET-03, `0x0089A3B1`: `SetLANMode` sets +0x18 to 0x1E), a single game keeps 0x96.
-        // Every peer takes it from the same lobby value, before the first fog pass.
-        self.world.set_lan_mode(session);
     }
 
     /// Whether this world is one peer of a lockstep session.

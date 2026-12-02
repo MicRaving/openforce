@@ -17,15 +17,16 @@ The release workflow runs on a `v*` tag and attaches three artifacts to the GitH
   that ships with the program; the Flatpak and the macOS app carry the same folder in
   `share/openforce/` and `Contents/Resources/`; never copied into a player's `mods` folder by the
   packages, `xtask/src/package.rs` `INCLUDED_MODS`);
-* `openforce-<tag>-linux-x86_64.flatpak` - the game and the setup programme inside the
+* `openforce-<tag>-linux-x86_64.flatpak` - the game, the setup programme and the editor inside the
   `org.freedesktop.Platform` runtime;
-* `openforce-<tag>-macos-universal.dmg` - one universal (`arm64` + `x86_64`) `OpenForce.app`.
+* `openforce-<tag>-macos-universal.dmg` - one universal (`arm64` + `x86_64`) `OpenForce.app` with the same three programs.
 
 ## By hand
 
 Windows: `cargo build --release -p openforce -p openforce-setup -p editor`, then copy the three
 executables (the editor's `editor.exe` ships as `openforce-editor.exe`). macOS: `cargo build
---release -p openforce -p openforce-setup`, then copy the two executables. The game binary is
+--release -p openforce -p openforce-setup -p editor`, then copy the three executables (`editor` as
+`openforce-editor`). The game binary is
 installed as `openforce`.
 
 macOS bundle (after building both architectures):

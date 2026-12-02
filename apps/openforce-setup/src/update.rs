@@ -40,7 +40,11 @@ pub use sf_install::AUTOMATIC_KEY;
 /// The platform suffix of the zip asset.
 #[cfg(target_os = "windows")]
 pub const PLATFORM: &str = "windows-x86_64";
-#[cfg(not(target_os = "windows"))]
+/// A Mac has no program zip: the release carries its programs in the `.dmg`, and the check
+/// says that the release has none for this platform.
+#[cfg(target_os = "macos")]
+pub const PLATFORM: &str = "macos-universal";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub const PLATFORM: &str = "linux-x86_64";
 /// The most a release listing may be (a bound on what the API can make us read).
 const MAX_JSON_BYTES: u64 = 4 << 20;

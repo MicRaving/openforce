@@ -38,10 +38,12 @@ modules:
       env:
         CARGO_HOME: /run/build/openforce/cargo
     build-commands:
-      - cargo build --release --offline --locked -p openforce -p openforce-setup
+      - cargo build --release --offline --locked -p openforce -p openforce-setup -p editor
       # The product's name is OpenForce (D1): the game binary installs as `openforce`.
       - install -Dm755 target/release/openforce /app/bin/openforce
       - install -Dm755 target/release/openforce-setup /app/bin/openforce-setup
+      # The modding suite, under the name the Windows package gives it.
+      - install -Dm755 target/release/editor /app/bin/openforce-editor
       - install -Dm644 packaging/flatpak/com.openforce.OpenForce.desktop
         /app/share/applications/com.openforce.OpenForce.desktop
       - install -Dm644 packaging/flatpak/com.openforce.OpenForce.metainfo.xml

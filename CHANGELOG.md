@@ -93,7 +93,8 @@ fixes for combat, the computer player, saves and what you see on screen.
 ### Known issues
 - Two computers on a real network are not yet tested; only two games on one machine are.
 - With three or more players in a LAN game, a chat line can arrive twice, once under the host's name.
-- The Linux and macOS packages are built for this release but were never played.
+- The Linux and macOS packages (game, setup and editor) are built for this release but were never played; the
+  setup updates the programs on Windows only (Linux and macOS update by downloading the new package).
 - See `docs/MISSING.md` for what is not built yet.
 
 ## 0.1.9 - 2026-11-28

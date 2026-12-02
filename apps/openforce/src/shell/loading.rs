@@ -2708,6 +2708,11 @@ impl Shell {
         let networked =
             game.mp().is_some() || self.free_start.as_ref().is_some_and(|s| s.mp.is_some());
         game.keep_session(networked);
+        // A network game's world runs the session's rules: its fog fades on the LAN timer
+        // (NET-03, `0x0089A3B1`: `SetLANMode` sets +0x18 to 0x1E), a single game keeps 0x96.
+        // Every peer takes it from the same lobby value at the install, before the first fog
+        // pass (session setup, like the auto-attack pin below).
+        game.world_for_script().set_lan_mode(networked);
         // The owner's rule (2026-11-28): a networked session plays the avatar's auto-attack OFF,
         // whatever this player's row says - the byte is hashed world state, so a session must not
         // differ by a peer's row. Pinned here, at the install, so the first tick already runs on
