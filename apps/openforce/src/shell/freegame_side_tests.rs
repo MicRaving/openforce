@@ -862,6 +862,7 @@ fn a_right_click_on_an_enemy_building_orders_an_attack() {
     let mut hits: Vec<((f32, f32), Cell)> = Vec::new();
     {
         let game = shell.game.as_deref().unwrap();
+        let _scan = game.pixel_scan_caches();
         let mut y = 0.0f32;
         while y < f32::from(u16::try_from(viewport.1).unwrap_or(1080)) {
             let mut x = 0.0f32;
@@ -1862,6 +1863,7 @@ fn a_right_click_on_a_tower_beside_its_monument_attacks_the_tower() {
     {
         let game = shell.game.as_deref().unwrap();
         let w = game.world_ref();
+        let _scan = game.pixel_scan_caches();
         let mut y = 0.0f32;
         while y < f32::from(u16::try_from(viewport.1).unwrap_or(1080)) {
             let mut x = 0.0f32;

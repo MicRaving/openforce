@@ -558,7 +558,7 @@ impl Skin {
                     u1: 1.0,
                     v0: 1.0,
                     v1: 0.0,
-                    texture: Some(Arc::new(cropped.upscaled(tex.upscale_factor()))),
+                    texture: Some(Arc::new(cropped.upscaled(tex.upscale_factor()).packed())),
                     texture_stem: if q.texture_stem.is_empty() {
                         String::new()
                     } else {

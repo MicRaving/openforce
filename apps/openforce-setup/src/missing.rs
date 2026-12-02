@@ -448,7 +448,15 @@ mod tests {
         let dir = scratch("miss-launcher");
         let mut launcher = Launcher::new(&dir, &dir, false);
         launcher.set_here(None);
-        launcher.set_http(Arc::new(network("v0.2.1", &zip, &sha_hex(&zip), true)));
+        // The launcher asks for the release of its own version (the package's), so the fake
+        // serves that tag under that tag's URL, whatever this module's fixed `VERSION` is.
+        let own_tag = format!("v{}", crate::manifest::SETUP_VERSION);
+        let mut net = network(&own_tag, &zip, &sha_hex(&zip), true);
+        net.texts.insert(
+            own_url(LATEST_URL, crate::manifest::SETUP_VERSION),
+            listing(&own_tag, zip.len() as u64),
+        );
+        launcher.set_http(Arc::new(net));
         launcher.poll(&dir, false);
         assert!(!launcher.busy(), "off until the window turns it on");
         launcher.enable_fetch(LATEST_URL.to_string());

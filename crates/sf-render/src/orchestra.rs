@@ -444,6 +444,16 @@ impl Director {
         self.sim = weather;
     }
 
+    /// The sim scheduler's slot and ramp last handed over.
+    pub fn sim_weather(&self) -> Option<(u8, f32)> {
+        self.sim
+    }
+
+    /// The sim second of the last [`Orchestra::step`] (`None` before the first).
+    pub fn last_step(&self) -> Option<f32> {
+        self.last
+    }
+
     /// One step at the sim second `now` (RENDER-03-18's order). Called once per rendered frame
     /// with the sim's clock: a frame that sees no tick advance recomputes the frame without
     /// integrating.
@@ -460,7 +470,10 @@ impl Director {
         } else {
             self.frozen = 0;
         }
-        let snap = settle || self.frozen > FROZEN_SNAP_FRAMES;
+        // A fixed clock's frames are the script's: how many stood on one tick is not a pause
+        // the player held, and counting them made the followers snap in one run and not in
+        // another that drew fewer frames (nondet28).
+        let snap = settle || (self.frozen > FROZEN_SNAP_FRAMES && crate::frame_tick_budget() == 0);
         self.last = Some(now);
 
         // 1. The kind: the machine ticks, then the sources by priority.

@@ -134,9 +134,9 @@ impl Game {
         viewport: (u32, u32),
         origin: Vec3,
         dir: Vec3,
+        cap: &std::cell::OnceCell<f32>,
     ) -> Vec<Hit> {
         use sf_game::figure::figure_flags;
-        let cap = self.pick_cap(origin, dir);
         let _ = (at, viewport);
         let solids: std::collections::BTreeMap<u16, sf_render::scene::Solid> = self
             .live
@@ -188,7 +188,7 @@ impl Game {
                         ground + tall + fat,
                     )
                 }?;
-                (distance <= cap).then_some(Hit {
+                (distance <= *cap.get_or_init(|| self.pick_cap(origin, dir))).then_some(Hit {
                     what: Picked::Figure(slot),
                     distance,
                 })
@@ -358,14 +358,18 @@ impl Game {
     /// RTS-01-105).
     pub(super) fn building_hits(&self, at: (f32, f32), viewport: (u32, u32)) -> Vec<Hit> {
         let (origin, dir) = self.view.pick_ray(at.0, at.1, viewport.0, viewport.1);
-        self.building_hits_upto(origin, dir)
+        self.building_hits_upto(origin, dir, &std::cell::OnceCell::new())
     }
 
     /// [`Game::building_hits`] for a ray already built.
-    fn building_hits_upto(&self, origin: Vec3, dir: Vec3) -> Vec<Hit> {
+    fn building_hits_upto(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        cap: &std::cell::OnceCell<f32>,
+    ) -> Vec<Hit> {
         use sf_render::std_camera::CELL_SIZE;
         let half = CELL_SIZE * 0.5;
-        let cap = self.pick_cap(origin, dir);
         self.world
             .rts
             .records
@@ -438,7 +442,7 @@ impl Game {
                         .min_by(f32::total_cmp)
                         .unwrap_or(broad),
                 };
-                (distance <= cap).then_some(Hit {
+                (distance <= *cap.get_or_init(|| self.pick_cap(origin, dir))).then_some(Hit {
                     what: Picked::Building(*index),
                     distance,
                 })
@@ -450,12 +454,11 @@ impl Game {
     /// bounds ([`Game::chest_boxes`]), widened by the ray's tolerance.
     pub(super) fn chest_hits(&self, at: (f32, f32), viewport: (u32, u32)) -> Vec<Hit> {
         let (origin, dir) = self.view.pick_ray(at.0, at.1, viewport.0, viewport.1);
-        self.chest_hits_upto(origin, dir)
+        self.chest_hits_upto(origin, dir, &std::cell::OnceCell::new())
     }
 
     /// [`Game::chest_hits`] for a ray already built.
-    fn chest_hits_upto(&self, origin: Vec3, dir: Vec3) -> Vec<Hit> {
-        let cap = self.pick_cap(origin, dir);
+    fn chest_hits_upto(&self, origin: Vec3, dir: Vec3, cap: &std::cell::OnceCell<f32>) -> Vec<Hit> {
         let Some(ui) = self.ui.as_ref() else {
             return Vec::new();
         };
@@ -466,7 +469,7 @@ impl Game {
             .filter_map(|(i, c)| {
                 let (min, max) = self.chest_box(i, c.cell);
                 let distance = pickrule::ray_fat_box(origin, dir, min, max)?;
-                (distance <= cap).then_some(Hit {
+                (distance <= *cap.get_or_init(|| self.pick_cap(origin, dir))).then_some(Hit {
                     what: Picked::Chest(i),
                     distance,
                 })
@@ -482,9 +485,11 @@ impl Game {
             return hits.as_ref().clone();
         }
         let (origin, dir) = self.view.pick_ray(at.0, at.1, viewport.0, viewport.1);
-        let mut hits = self.figure_hits_upto(at, viewport, origin, dir);
-        hits.extend(self.building_hits_upto(origin, dir));
-        hits.extend(self.chest_hits_upto(origin, dir));
+        // The terrain march that caps the ray runs once, and only when a body is near enough to ask.
+        let cap = std::cell::OnceCell::new();
+        let mut hits = self.figure_hits_upto(at, viewport, origin, dir, &cap);
+        hits.extend(self.building_hits_upto(origin, dir, &cap));
+        hits.extend(self.chest_hits_upto(origin, dir, &cap));
         self.store_hits(at, viewport, &hits);
         hits
     }
@@ -1268,6 +1273,53 @@ mod tests {
             own.click_cell(at, VIEWPORT, Some(Picked::Building(2))),
             Some(Cell::new(32, 33)),
             "an own building is no attack target; the click orders the ground"
+        );
+    }
+
+    /// A scan of many pixels with the caches open (`pixel_scan_caches`, testspeed28b) answers
+    /// every pixel exactly as the uncached calls do: the hits, the building under the pixel and
+    /// the figure under it, over a sweep that meets a figure and a building; and the closed guard
+    /// leaves no store behind.
+    #[test]
+    fn a_pixel_scan_with_the_caches_open_answers_as_the_uncached_calls() {
+        let mut game = game_of(1, &[(1, 1, Cell::new(30, 32)), (3, 0, Cell::new(32, 34))]);
+        game.world
+            .rts
+            .records
+            .insert(2, hostile_building(Cell::new(32, 33)));
+        let pixels: Vec<(f32, f32)> = (0..45)
+            .flat_map(|j| (0..80).map(move |i| (i as f32 * 16.0, j as f32 * 16.0)))
+            .collect();
+        let ask = |game: &Game| -> Vec<(Vec<Hit>, Option<u16>, bool)> {
+            pixels
+                .iter()
+                .map(|&at| {
+                    (
+                        game.pick_hits(at, VIEWPORT),
+                        game.building_under(at, VIEWPORT),
+                        game.picks_figure(at, VIEWPORT),
+                    )
+                })
+                .collect()
+        };
+        let plain = ask(&game);
+        assert!(
+            plain.iter().any(|(_, b, _)| b.is_some()) && plain.iter().any(|(_, _, f)| *f),
+            "the sweep meets a building and a figure"
+        );
+        let scanned = {
+            let _scan = game.pixel_scan_caches();
+            ask(&game)
+        };
+        assert_eq!(plain, scanned, "the scan answers the same");
+        assert!(
+            game.cached_hits((0.0, 0.0), VIEWPORT).is_none(),
+            "the guard closed the store"
+        );
+        assert_eq!(
+            ask(&game),
+            plain,
+            "and the uncached calls still answer the same"
         );
     }
 

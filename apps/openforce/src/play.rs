@@ -330,6 +330,9 @@ pub struct Game {
     /// A scenario capture is pending: this frame settles the HUD's bust pictures after the
     /// frame's own step is chosen, before the HUD is painted (r47).
     capture_settle: bool,
+    /// This game has handed a frame to the renderer (the weather's tick gap is then its own
+    /// run of ticks, [`LiveFrame::weather_origin`]).
+    drawn_before: bool,
     started: Instant,
     fixed: FixedStep,
     last: Instant,
@@ -752,6 +755,7 @@ impl Game {
             skip_cutscene: false,
             pose_all: false,
             capture_settle: false,
+            drawn_before: false,
             figure_art: None,
             rts: RtsUi::default(),
             building_portrait_worker: sf_ui::bustjob::BustWorker::new(),
@@ -1702,17 +1706,49 @@ impl Game {
         &self.world
     }
 
+    /// A scenario's fast-forward through a cutscene (`docs/TESTING.md`, "Fast-forward"): the
+    /// ticks the fixed clock would run, `chunk` per frame, without drawing the frames in between.
+    /// It stops after the first chunk boundary at which the cutscene is over (the very tick the
+    /// frame-by-frame wait would have seen it end on) or after `max_chunks`. Returns the ticks run.
+    pub fn fast_forward_cutscene(&mut self, chunk: u32, max_chunks: u32) -> u64 {
+        if self.menu_open() || self.mp.is_some() || !self.in_cutscene() {
+            return 0;
+        }
+        let before = self.sim_tick();
+        for _ in 0..max_chunks {
+            for _ in 0..chunk.max(1) {
+                self.step_once();
+            }
+            if !self.in_cutscene() {
+                break;
+            }
+        }
+        self.sim_tick().saturating_sub(before)
+    }
+
     /// Run one sim tick: the window's pre-step, the core, then the window half.
     pub fn step_once(&mut self) {
         if !self.pre_tick() {
             return;
         }
+        let profile = crate::perf_probe::tick_profile_every().is_some();
+        let mut at = Instant::now();
         let computer = self.computer.as_mut();
         tick::run_core(&mut self.world, computer);
+        if profile {
+            at = crate::perf_probe::tick_part("  run_core", at);
+            crate::perf_probe::lap_reset();
+        }
         self.post_tick();
+        if profile {
+            at = crate::perf_probe::tick_part("  post_tick", at);
+        }
         // What the commands answered goes to the window's own state (a refused claim's note).
         let answers = self.take_answers();
         self.absorb_answers(answers);
+        if profile {
+            crate::perf_probe::tick_part("  answers", at);
+        }
     }
 
     /// The window's part of a tick that comes before the world's step (the third-person walk
@@ -2872,6 +2908,7 @@ impl Game {
         self.sync_hero_buttons();
         let strip = self.strip_state();
         let bust_tick = self.sim_tick();
+
         let settle_busts = std::mem::take(&mut self.capture_settle);
         if settle_busts {
             // A capture shows the selected building's rendered portrait too (r48).
@@ -3004,6 +3041,12 @@ impl Game {
             }),
             weather_hold: crate::scenario::weather_hold(),
             tick: self.sim_tick(),
+            // A scenario run steps the cloth by its own clock, not by the frames drawn.
+            weather_origin: Some((
+                self.sim_tick().saturating_sub(self.ticks_run),
+                std::mem::replace(&mut self.drawn_before, true),
+            )),
+            cloth_clock: crate::scenario::is_pinned().then(|| self.sim_tick() as f64 * 0.1),
             precipitation: Some(sf_ui::options_levels::Graphics::of(&self.settings).weather),
             // The sim's weather scheduler (RENDER-03-19, chunk `0x2B`): the render director
             // follows its slot and ramp instead of its own picks.

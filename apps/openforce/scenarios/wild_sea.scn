@@ -18,6 +18,9 @@ speed 3
 wait 1s
 setup peace
 key space
+# The far island is unexplored land under the fog of war (a flat dark slab): explore it, so the
+# study shows the sea against the real coast (render28).
+setup reveal all
 wait 1s
 
 # Low over the open sea at the south-east border, looking west across the water.

@@ -131,7 +131,10 @@ pub fn reject_lines(rejected: &[String]) -> Vec<String> {
     if rejected.is_empty() {
         return Vec::new();
     }
-    let mut lines = vec![format!("Not registered ({}):", rejected.len())];
+    let mut lines = vec![crate::own_text::tr_with(
+        NOT_REGISTERED,
+        &rejected.len().to_string(),
+    )];
     for text in rejected.iter().take(REJECT_SHOWN) {
         let cut: String = text.chars().take(REJECT_CHARS).collect();
         if text.chars().count() > REJECT_CHARS {
@@ -144,13 +147,23 @@ pub fn reject_lines(rejected: &[String]) -> Vec<String> {
         }
     }
     if rejected.len() > REJECT_SHOWN {
-        lines.push(format!("... and {} more", rejected.len() - REJECT_SHOWN));
+        lines.push(crate::own_text::tr_with(
+            AND_MORE,
+            &(rejected.len() - REJECT_SHOWN).to_string(),
+        ));
     }
     lines
 }
 
 /// The detail label the framework seeds with a space before a row is picked.
 const PLACEHOLDER: &str = " ";
+/// The play button, the author line and the rejected-manifest lines (ours; translated by
+/// [`crate::own_text`], UI-01-R26-lang28).
+pub const PLAY_LABEL: &str = "Play";
+pub const BY_AUTHOR: &str = "by {}";
+pub const UNKNOWN_AUTHOR: &str = "Unknown";
+pub const NOT_REGISTERED: &str = "Not registered ({}):";
+pub const AND_MORE: &str = "... and {} more";
 
 /// What a click on the screen asks the app for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -273,7 +286,7 @@ impl CustomCampaigns {
                 TITLE_OFFSET.2,
                 TITLE_OFFSET.3,
             ),
-            text: "CUSTOM CAMPAIGNS".to_string(),
+            text: crate::own_text::tr(crate::main_menu::CUSTOM_CAMPAIGNS_LABEL).to_uppercase(),
             font: LABEL_FONT,
             align: Align::Centre,
             colour: TITLE_COLOUR,
@@ -369,7 +382,7 @@ impl CustomCampaigns {
                 PLAY_RECT.h,
             ),
             skins: Arc::clone(&skins),
-            caption: "PLAY".to_string(),
+            caption: crate::own_text::tr(PLAY_LABEL).to_uppercase(),
             font: BUTTON_FONT,
             colour: CAPTION_COLOUR,
             action: CustomCampaignsAction::Start,
@@ -534,7 +547,12 @@ impl CustomCampaigns {
         tree.add(
             root,
             "lbTitle",
-            Kind::text("CUSTOM CAMPAIGNS", LABEL_FONT, Align::Centre, TITLE_COLOUR),
+            Kind::text(
+                crate::own_text::tr(crate::main_menu::CUSTOM_CAMPAIGNS_LABEL).to_uppercase(),
+                LABEL_FONT,
+                Align::Centre,
+                TITLE_COLOUR,
+            ),
         )
         .map_err(refuse)?;
         let skins = Arc::new(ButtonSkins {
@@ -604,7 +622,7 @@ impl CustomCampaigns {
             "btPlay",
             ButtonSpec {
                 skins: Arc::clone(&skins),
-                caption: "PLAY".to_string(),
+                caption: crate::own_text::tr(PLAY_LABEL).to_uppercase(),
                 font: BUTTON_FONT,
                 colour: CAPTION_COLOUR,
                 action: CustomCampaignsAction::Start,
@@ -703,13 +721,13 @@ fn details(rows: &[CampaignRow], selected: Option<usize>) -> (String, String, St
     match selected.and_then(|i| rows.get(i)) {
         Some(row) => (
             row.name.clone(),
-            format!(
-                "by {}",
-                if row.author.is_empty() {
-                    "Unknown"
+            crate::own_text::tr_with(
+                BY_AUTHOR,
+                &if row.author.is_empty() {
+                    crate::own_text::tr(UNKNOWN_AUTHOR)
                 } else {
-                    &row.author
-                }
+                    row.author.clone()
+                },
             ),
             row.description.clone(),
         ),

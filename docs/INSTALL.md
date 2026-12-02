@@ -291,10 +291,10 @@ A release can be tried before it is published. The default feed is
 ```
 # a "new" release: the programmes zipped, its hash, and a release listing
 Compress-Archive -Path target\debug\openforce-setup.exe,target\debug\openforce.exe `
-                 -DestinationPath feed\openforce-v0.2.1-windows-x86_64.zip
-(Get-FileHash feed\openforce-v0.2.1-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower() `
-  + "  openforce-v0.2.1-windows-x86_64.zip" | Set-Content feed\SHA256SUMS
-# release.json: tag_name v0.2.1, the zip and SHA256SUMS as assets with their real sizes
+                 -DestinationPath feed\openforce-v0.2.2-windows-x86_64.zip
+(Get-FileHash feed\openforce-v0.2.2-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower() `
+  + "  openforce-v0.2.2-windows-x86_64.zip" | Set-Content feed\SHA256SUMS
+# release.json: tag_name v0.2.2, the zip and SHA256SUMS as assets with their real sizes
 # (and, when a setup stage changed, a stages.json asset built like packaging/windows/stages.json)
 python -m http.server 8765 --bind 127.0.0.1 --directory feed
 ```

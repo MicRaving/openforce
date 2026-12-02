@@ -802,6 +802,115 @@ fn cargo(args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+/// The in-process source scans of `ci` (layers, run directories, test targets, clean room,
+/// determinism, world writes, editor style, assets): about 25 s together, independent of the
+/// cargo steps. Returns whether every scan was clean; the report lines go to `out`.
+fn source_scans(out: &mut Vec<String>) -> bool {
+    let line = |name: &str, result: &str, ok: bool| {
+        if ok {
+            format!("[{name}] OK {result}")
+        } else {
+            format!("[{name}] FAIL {result}")
+        }
+    };
+    let root = rust_root();
+    let mut ok = true;
+    match layers::check_workspace(&root) {
+        Ok(()) => out.push("[layers] OK".into()),
+        Err(e) => {
+            out.push(format!("[layers] FAIL {e}"));
+            ok = false;
+        }
+    }
+    let rundir_violations = rundirs::scan_path(&root);
+    let clean = rundir_violations.is_empty();
+    out.push(line(
+        "rundirs",
+        &format!("{} findings", rundir_violations.len()),
+        clean,
+    ));
+    ok &= clean;
+    let test_target_findings = testtargets::scan(&root);
+    let clean = test_target_findings.is_empty();
+    out.push(line(
+        "tests",
+        &format!("{} findings", test_target_findings.len()),
+        clean,
+    ));
+    out.extend(
+        test_target_findings
+            .iter()
+            .take(50)
+            .map(|v| format!("    {v}")),
+    );
+    if test_target_findings.len() > 50 {
+        out.push(format!(
+            "    . and {} more",
+            test_target_findings.len().saturating_sub(50)
+        ));
+    }
+    ok &= clean;
+    let cleanroom_violations = cleanroom::scan_path(&root);
+    let clean = cleanroom_violations.is_empty();
+    out.push(line(
+        "cleanroom",
+        &format!("{} findings", cleanroom_violations.len()),
+        clean,
+    ));
+    ok &= clean;
+    let determinism_findings = determinism::scan_path(&root);
+    let clean = determinism_findings.is_empty();
+    out.push(line(
+        "determinism",
+        &format!("{} findings", determinism_findings.len()),
+        clean,
+    ));
+    out.extend(
+        determinism_findings
+            .iter()
+            .take(20)
+            .map(|f| format!("    {f}")),
+    );
+    ok &= clean;
+    let world_write_findings = world_writes::scan_path(&root);
+    let clean = world_write_findings.is_empty();
+    out.push(line(
+        "world-writes",
+        &format!("{} findings", world_write_findings.len()),
+        clean,
+    ));
+    out.extend(
+        world_write_findings
+            .iter()
+            .take(40)
+            .map(|f| format!("    {f}")),
+    );
+    ok &= clean;
+    let editor_style_violations = editor_style::scan_path(&root);
+    let clean = editor_style_violations.is_empty();
+    out.push(line(
+        "editor-style",
+        &format!("{} findings", editor_style_violations.len()),
+        clean,
+    ));
+    out.extend(
+        editor_style_violations
+            .iter()
+            .take(40)
+            .map(|f| format!("    {}:{}: {}", f.path, f.line, f.what)),
+    );
+    ok &= clean;
+    let asset_violations = assets::scan_path(&root);
+    let clean = asset_violations.is_empty();
+    out.push(line(
+        "assets",
+        &format!("{} findings", asset_violations.len()),
+        clean,
+    ));
+    ok &= clean;
+    ok
+}
+
 /// `packages`: `None` tests the whole workspace; `Some(list)` only those packages (the packages
 /// a change touched and everything that depends on them, `relevance::test_packages`); an empty
 /// list tests nothing. Format, lints and the source scans always cover the whole tree: they are
@@ -829,6 +938,13 @@ fn ci(packages: Option<&[String]>) -> i32 {
     let test_refs: Vec<&str> = test_args.iter().map(String::as_str).collect();
     let skip_tests = packages.is_some_and(<[String]>::is_empty);
     println!("[ci] root {}", rust_root().display());
+    // The source scans read files only; they run beside the cargo steps (they hold no cargo
+    // lock) and their lines are printed at the end, where they always were.
+    let scans = std::thread::spawn(|| {
+        let mut lines = Vec::new();
+        let ok = source_scans(&mut lines);
+        (ok, lines)
+    });
     let fmt_ok = fmt_check(&rust_root());
     report("fmt", if fmt_ok { "ok" } else { "failed" }, fmt_ok);
     if !fmt_ok {
@@ -861,73 +977,15 @@ fn ci(packages: Option<&[String]>) -> i32 {
             return 1;
         }
     }
-    let mut ok = true;
-    match layers::check_workspace(&rust_root()) {
-        Ok(()) => println!("[layers] OK"),
-        Err(e) => {
-            println!("[layers] FAIL {e}");
-            ok = false;
-        }
+    let (mut ok, lines) = scans.join().unwrap_or_else(|_| {
+        (
+            false,
+            vec!["[scans] FAIL a source scan panicked".to_string()],
+        )
+    });
+    for line in lines {
+        println!("{line}");
     }
-    let rundir_violations = rundirs::scan_path(&rust_root());
-    report(
-        "rundirs",
-        &format!("{} findings", rundir_violations.len()),
-        rundir_violations.is_empty(),
-    );
-    ok &= rundir_violations.is_empty();
-    let test_target_findings = testtargets::scan(&rust_root());
-    report(
-        "tests",
-        &format!("{} findings", test_target_findings.len()),
-        test_target_findings.is_empty(),
-    );
-    print_violations(&test_target_findings);
-    ok &= test_target_findings.is_empty();
-    let cleanroom_violations = cleanroom::scan_path(&rust_root());
-    report(
-        "cleanroom",
-        &format!("{} findings", cleanroom_violations.len()),
-        cleanroom_violations.is_empty(),
-    );
-    ok &= cleanroom_violations.is_empty();
-    let determinism_findings = determinism::scan_path(&rust_root());
-    report(
-        "determinism",
-        &format!("{} findings", determinism_findings.len()),
-        determinism_findings.is_empty(),
-    );
-    for f in determinism_findings.iter().take(20) {
-        println!("    {f}");
-    }
-    ok &= determinism_findings.is_empty();
-    let world_write_findings = world_writes::scan_path(&rust_root());
-    report(
-        "world-writes",
-        &format!("{} findings", world_write_findings.len()),
-        world_write_findings.is_empty(),
-    );
-    for f in world_write_findings.iter().take(40) {
-        println!("    {f}");
-    }
-    ok &= world_write_findings.is_empty();
-    let editor_style_violations = editor_style::scan_path(&rust_root());
-    report(
-        "editor-style",
-        &format!("{} findings", editor_style_violations.len()),
-        editor_style_violations.is_empty(),
-    );
-    for finding in editor_style_violations.iter().take(40) {
-        println!("    {}:{}: {}", finding.path, finding.line, finding.what);
-    }
-    ok &= editor_style_violations.is_empty();
-    let asset_violations = assets::scan_path(&rust_root());
-    report(
-        "assets",
-        &format!("{} findings", asset_violations.len()),
-        asset_violations.is_empty(),
-    );
-    ok &= asset_violations.is_empty();
     let kb_ok = kb::check(&rust_root());
     ok &= kb_ok;
     let json = corpus_json();

@@ -94,6 +94,9 @@ pub struct ModsPanel {
 /// The screen's name, the first segment of every path.
 pub const SCREEN_NAME: &str = "UiMods";
 
+/// The line shown when no active mod offers options (ours; translated by `own_text`).
+pub const EMPTY_TEXT: &str = "No active mod offers options.";
+
 /// One line of the page: a mod's heading or one of its options.
 enum Line {
     Heading(usize),
@@ -112,8 +115,8 @@ impl ModsPanel {
             gold: trio(loader, "ui_btn_standardgold")?,
             back: trio(loader, "ui_btn_nav_back")?,
             accept: trio(loader, "ui_btn_nav_accept")?,
-            title: "Mods".to_string(),
-            empty: "No active mod offers options.".to_string(),
+            title: crate::own_text::tr("Mods"),
+            empty: crate::own_text::tr(EMPTY_TEXT),
             kept: Kept::new(Tree::new(SCREEN_NAME)),
         };
         panel.kept = Kept::new(panel.build_tree()?);
@@ -439,7 +442,8 @@ impl ModsPanel {
     /// The text a row's value shows.
     pub fn value_text(row: &OptionRow) -> String {
         match &row.kind {
-            RowKind::Bool => if row.value != 0 { "On" } else { "Off" }.to_string(),
+            // Rows 4535 / 25425 of the text table, in the text language (own_text).
+            RowKind::Bool => crate::own_text::tr(if row.value != 0 { "On" } else { "Off" }),
             RowKind::Int { .. } => row.value.to_string(),
             RowKind::Choice(c) => usize::try_from(row.value)
                 .ok()

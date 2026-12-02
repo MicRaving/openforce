@@ -231,7 +231,10 @@ pub fn is_pinned() -> bool {
 /// The seconds an animation has run for: in a scenario run the sim clock (`tick` at the fixed
 /// 10 Hz), so the same steps give the same pose; otherwise the wall time since `started`.
 pub fn animation_seconds(started: std::time::Instant, tick: u64) -> f32 {
-    if is_pinned() {
+    // A scenario's fixed clock (one frame, a fixed count of ticks) also drives the animation of a
+    // `daylight`/`wallclock` scenario: its wall time made two runs pose a figure differently
+    // (nondet28). After the hand-over the frame budget is 0 and the wall time returns.
+    if is_pinned() || sf_render::frame_tick_budget() > 0 {
         tick as f32 * 0.1
     } else {
         started.elapsed().as_secs_f32()

@@ -74,6 +74,7 @@ pub mod options_language;
 pub mod options_levels;
 pub mod options_mods;
 pub mod options_statusicons;
+pub mod own_text;
 pub mod paint;
 pub mod pregame;
 pub mod questbook;
@@ -101,8 +102,9 @@ use sf_render::R;
 
 pub use addons::AddOns;
 pub use assets::{
-    hd_sheet_cost, hd_sheet_counts, hd_sheet_matches, texture_candidates, AssetLoader, AssetSource,
-    DirSource, HdSheets, OverlaySource, SheetCache, Texture,
+    band_stats, hd_sheet_cost, hd_sheet_counts, hd_sheet_matches, texture_bytes,
+    texture_candidates, trim_bands, AssetLoader, AssetSource, DirSource, HdSheets, OverlaySource,
+    SheetCache, Texture,
 };
 pub use buildmenu::{BuildEntry, BuildMenuArt, BuildMenuView};
 pub use bust::Bust;

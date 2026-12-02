@@ -918,6 +918,12 @@ fn play_group(
     group: &[(usize, &String)],
     jobs: usize,
 ) -> Vec<(usize, Outcome)> {
+    // Longest first (`docs/TESTING.md`, "Slot use"): the long scenarios start while every slot is
+    // busy, so the run does not end on one 130 s window with three idle slots. The order is the
+    // last measured wall time of each; a scenario never seen keeps its place at the end.
+    let known = load_durations(rust_root);
+    let ordered = longest_first(group, &known);
+    let group = &ordered[..];
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<(usize, Outcome)>> = Mutex::new(Vec::with_capacity(group.len()));
     let workers = jobs.min(group.len().max(1)).max(1);
@@ -951,6 +957,9 @@ fn play_group(
                 if let Some(why) = outcome.environment {
                     outcome.line = format!("{why} (twice; not a failure of the code under test)");
                 }
+                if outcome.environment.is_none() && matches!(outcome.verdict, Verdict::Pass) {
+                    record_duration(rust_root, name, outcome.seconds);
+                }
                 if let Ok(mut out) = results.lock() {
                     out.push((i, outcome));
                 }
@@ -958,6 +967,45 @@ fn play_group(
         }
     });
     results.into_inner().unwrap_or_default()
+}
+
+/// `group` with the scenarios of the longest last wall time first; the unmeasured ones last, in
+/// their given order (the sort is stable).
+fn longest_first<'a>(
+    group: &[(usize, &'a String)],
+    known: &std::collections::BTreeMap<String, f64>,
+) -> Vec<(usize, &'a String)> {
+    let mut ordered = group.to_vec();
+    ordered.sort_by(|a, b| {
+        let (da, db) = (known.get(a.1.as_str()), known.get(b.1.as_str()));
+        db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    ordered
+}
+
+/// Where each scenario's last measured wall time is kept (the schedule's order).
+fn durations_path(rust_root: &Path) -> PathBuf {
+    rust_root.join("target").join("scenario-durations.json")
+}
+
+/// The last wall time of each scenario, seconds; empty when nothing was measured yet.
+fn load_durations(rust_root: &Path) -> std::collections::BTreeMap<String, f64> {
+    std::fs::read_to_string(durations_path(rust_root))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Remember `seconds` as `name`'s wall time. Several scenarios finish at once, so the file is
+/// re-read and written under one lock; a failed write only costs the next run its order.
+fn record_duration(rust_root: &Path, name: &str, seconds: f64) {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock();
+    let mut all = load_durations(rust_root);
+    all.insert(name.to_string(), (seconds * 10.0).round() / 10.0);
+    if let Ok(text) = serde_json::to_string_pretty(&all) {
+        let _ = std::fs::write(durations_path(rust_root), text);
+    }
 }
 
 /// How long a scenario may run beyond its own `set timeout` before it is killed.
@@ -2309,6 +2357,21 @@ fn approve(rust_root: &Path, runs: &Path, list: &str, only_listed: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The schedule starts the longest scenario first and keeps unmeasured ones at the end in
+    /// their given order.
+    #[test]
+    fn the_longest_scenario_starts_first() {
+        let names: Vec<String> = ["a", "b", "c", "d"].map(String::from).into();
+        let group: Vec<(usize, &String)> = names.iter().enumerate().collect();
+        let known =
+            std::collections::BTreeMap::from([("c".to_string(), 90.0), ("b".to_string(), 12.0)]);
+        let order: Vec<&str> = longest_first(&group, &known)
+            .iter()
+            .map(|(_, n)| n.as_str())
+            .collect();
+        assert_eq!(order, ["c", "b", "a", "d"]);
+    }
 
     /// kb-r63c item 1: the fixture recipes copy the retail saves they need into a folder under
     /// `target/` and the scenario then reads only those files; a machine without the retail saves

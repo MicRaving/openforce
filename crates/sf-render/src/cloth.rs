@@ -49,6 +49,28 @@ pub fn set_fixed_step(seconds: Option<f32>) {
     );
 }
 
+/// A scenario's own clock for the cloth, seconds as `f64` bits (`u64::MAX`: none, the wall clock
+/// of the game's frames). The solver then steps by the clock's advance - 1/60 s a step - and not
+/// by the frames the window happened to draw, so two runs of one scenario hold the same cloth
+/// (nondet28: the step count a capture's cloth had seen followed the machine's frame times).
+static SCENARIO_CLOCK: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Give the cloth the scenario's clock (`Some(seconds)`, called every frame), or the wall clock
+/// back (`None`).
+pub fn set_scenario_clock(seconds: Option<f64>) {
+    SCENARIO_CLOCK.store(seconds.map_or(u64::MAX, f64::to_bits), Ordering::Relaxed);
+}
+
+fn scenario_clock() -> Option<f64> {
+    match SCENARIO_CLOCK.load(Ordering::Relaxed) {
+        u64::MAX => None,
+        bits => Some(f64::from_bits(bits)),
+    }
+}
+
+/// The solver's step length under a scenario clock.
+const SCENARIO_STEP: f64 = 1.0 / 60.0;
+
 fn fixed_step() -> Option<f32> {
     match FIXED_STEP.load(Ordering::Relaxed) {
         0 => None,
@@ -1423,6 +1445,8 @@ pub struct GpuCloth {
     meshes: BTreeMap<usize, MeshCloth>,
     jobs: Option<(wgpu::Buffer, u64)>,
     clock: Option<std::time::Instant>,
+    /// The scenario clock's step count at the last frame ([`set_scenario_clock`]).
+    scenario_steps: Option<i64>,
     seconds: f64,
 }
 
@@ -1505,6 +1529,7 @@ impl GpuCloth {
             meshes: BTreeMap::new(),
             jobs: None,
             clock: None,
+            scenario_steps: None,
             seconds: 0.0,
         }
     }
@@ -1529,15 +1554,28 @@ impl GpuCloth {
             return;
         }
         let now = std::time::Instant::now();
-        let dt = fixed_step()
-            .unwrap_or_else(|| {
-                self.clock
-                    .map_or(1.0 / 60.0, |c| now.duration_since(c).as_secs_f32())
-            })
-            .clamp(0.002, 0.05);
+        let (dt, steps) = if let Some(clock) = scenario_clock() {
+            // A scenario's clock: as many steps as the clock advanced by since the last frame
+            // (none on a frame inside one clock step; the shader then only poses), never as
+            // many as the frames the machine drew.
+            let total = (clock / SCENARIO_STEP).floor() as i64;
+            let n = match self.scenario_steps.replace(total) {
+                Some(before) => (total - before).clamp(0, 36) as u32,
+                None => 1,
+            };
+            (n as f32 * SCENARIO_STEP as f32, n)
+        } else {
+            self.scenario_steps = None;
+            let dt = fixed_step()
+                .unwrap_or_else(|| {
+                    self.clock
+                        .map_or(1.0 / 60.0, |c| now.duration_since(c).as_secs_f32())
+                })
+                .clamp(0.002, 0.05);
+            (dt, ((dt * 60.0).round() as u32).clamp(1, 3))
+        };
         self.clock = Some(now);
         self.seconds += f64::from(dt);
-        let steps = ((dt * 60.0).round() as u32).clamp(1, 3);
         // The figures this frame: every cloth figure, then the plain bodies near one (a cloth
         // meets the bodies of the figures within reach, RENDER-10-J).
         let extras = extra_collision();
@@ -1680,11 +1718,17 @@ impl GpuCloth {
                 // starts again from its pose.
                 if len(d) < 4.0 && self.seconds - at < 0.5 {
                     reset = false;
-                    delta = d;
-                    carry = carried_turn(heading - last_heading, dt);
+                    // A scenario clock's frame inside one clock step moves nothing and turns
+                    // nothing: the move and the turn are taken at the step that integrates
+                    // them, whole, with that step's time (the carried turn's lag is per time,
+                    // so frames that split it differently gave other cloth; nondet28).
+                    if steps > 0 || scenario_clock().is_none() {
+                        delta = d;
+                        carry = carried_turn(heading - last_heading, dt);
+                    }
                 }
             }
-            if slot < cloth_count {
+            if slot < cloth_count && (steps > 0 || scenario_clock().is_none()) {
                 if let Some(entry) = self.meshes.get_mut(&job.mesh) {
                     entry.last = Some((position, self.seconds, heading));
                 }

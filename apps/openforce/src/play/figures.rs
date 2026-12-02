@@ -646,7 +646,14 @@ impl Game {
     /// took over a freed slot): the old node of a taken-over slot is hidden. The new nodes are
     /// drawn once the renderer is rebuilt ([`Game::take_scene_change`]).
     pub(super) fn sync_figures(&mut self) {
-        self.sync_figures_within(SYNC_FIGURES_BUDGET);
+        // A scenario's fixed clock builds every new figure in its tick: the wall-clock budget
+        // made the tick a figure appeared in depend on the machine (nondet28).
+        let budget = if sf_render::frame_tick_budget() > 0 {
+            std::time::Duration::MAX
+        } else {
+            SYNC_FIGURES_BUDGET
+        };
+        self.sync_figures_within(budget);
     }
 
     /// [Game::sync_figures] with the tick's budget given (the test's lever).

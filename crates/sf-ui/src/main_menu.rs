@@ -247,7 +247,7 @@ pub fn build(
             skins: Arc::clone(&skins),
             // MOD-02-16: slot 4 carries OpenForce's literal label, not the Multiplayer string.
             caption: if action == MenuAction::CustomCampaigns {
-                CUSTOM_CAMPAIGNS_LABEL.to_uppercase()
+                crate::own_text::tr(CUSTOM_CAMPAIGNS_LABEL).to_uppercase()
             } else {
                 strings.get(planned.caption_id).to_uppercase()
             },
@@ -271,7 +271,7 @@ pub fn build(
                 BUTTON_H,
             ),
             skins: Arc::clone(&skins),
-            caption: QUICKLOAD_LABEL.to_uppercase(),
+            caption: crate::own_text::tr(QUICKLOAD_LABEL).to_uppercase(),
             font: BUTTON_FONT,
             colour: CAPTION_COLOUR,
             action: MenuAction::Quickload,
@@ -389,7 +389,7 @@ pub fn build_tree(
         };
         // MOD-02-16: slot 4 carries OpenForce's literal label, not the Multiplayer string.
         let caption = if action == MenuAction::CustomCampaigns {
-            CUSTOM_CAMPAIGNS_LABEL.to_uppercase()
+            crate::own_text::tr(CUSTOM_CAMPAIGNS_LABEL).to_uppercase()
         } else {
             strings.get(planned.caption_id).to_uppercase()
         };
@@ -406,7 +406,7 @@ pub fn build_tree(
             group,
             &format!("btMenu{QUICKLOAD_TAG}"),
             spec(
-                QUICKLOAD_LABEL.to_uppercase(),
+                crate::own_text::tr(QUICKLOAD_LABEL).to_uppercase(),
                 MenuAction::Quickload,
                 true,
                 None,

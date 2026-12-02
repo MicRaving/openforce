@@ -754,3 +754,10 @@ controls that change**, by the control's stable name:
   applies its screen's entry (`apply_registered`, the HUD through `Hud::apply_layout`). The editor
   writes the files (Mod settings, "UI layouts": a screen picker over the HUD, Main menu and Custom
   campaigns, drawn with the game's own art).
+- **OpenForce's own texts** (UI-01-R26-lang28): the labels the original's text table has no row for
+  (the General / Graphics tabs, our extra options, the Controls page, Custom Campaigns, Quickload,
+  the Mods page) are written in the seven languages of the release in
+  `crates/sf-ui/assets/own_text.json`, keyed by their English text. A mod or a player corrects one
+  with `ui/text/own_text.json` in the mod's tree: `{"format": 1, "texts": {"General": {"ger":
+  "Allgemeines"}}}` (language tags `ger eng fra spa ita rus pol`; only the entries that change;
+  `ui_loader` registers it with the layouts; a bad file is logged and ignored).

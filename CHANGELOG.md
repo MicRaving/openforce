@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.2.2 - 2026-12-02
+
+A short follow-up to 0.2.1: OpenForce's own texts in every language, faster map starts, less memory
+with large saves, and steadier, faster tests for the project itself.
+
+### New
+- **OpenForce's own texts in every language the game ships** (German, French, Spanish, Italian, Polish and
+  Russian beside English): the General, Graphics and Mods pages, our extra options and their values (window
+  modes, health bars, AI knowledge, ...), the Controls page's actions and key names, the reset button's
+  tip, Custom Campaigns and Quickload. Where the original has a matching word it is used (Allgemein, Grafik,
+  ...). A mod can correct any of them with `ui/text/own_text.json`.
+
+### Faster and lighter
+- **Maps start faster:** the map's textures reach the graphics card in about 3 s instead of 5 (Greyfell),
+  and the materials' shaders are built on four threads (about 1 s instead of 2).
+- **Less memory with large saves:** the interface's art is kept compressed and released when unused; the
+  large Sharrowdale save peaks at about 3.7 GB instead of 4.1-5.1 GB.
+- Pointing at things costs less: the ground under the mouse is only computed when a figure is near.
+
+### Fixed
+- The HUD portrait of a tall figure with spikes above its head (item 2644) shows the head and chest again
+  instead of an empty black box.
+
+### For developers
+- Test captures repeat byte for byte: cloth, weather, wind, the fog veil and faces follow the game's clock
+  in scenario runs, not the frames drawn (29 of 30 sampled scenarios that differed now match).
+- Faster tests: the slowest game tests run 8-12 times faster (their pixel scans reuse the frame caches);
+  the scenario suite starts the longest scenarios first; `tools/golden/suite_profile.py` shows where a run's
+  time goes; an opt-in intro fast-forward (`OPENFORCE_SCENARIO_FFWD=1`, not capture-neutral yet).
+- The shared build cache restarts itself when its server lost its temp folder.
+
+### Known
+- The Linux and macOS packages are built but still were never played.
+- The setup's downloads of the texture upscaler and the face template were not yet run against the real
+  sources.
+
 ## 0.2.1 - 2026-12-02
 
 The first public release. The source is now public with the player and modder documentation, and

@@ -37,7 +37,7 @@ work lands; the changelog says what each release brought closer.
 - High-resolution hair can look perforated at the strand edges, and a few slivers remain at the parting of a modelled face.
 - A high-resolution model's load still hitches, and walls can show streaks.
 - The camera's eye smoothing on sloped ground, the third-person pivot and the terrain average around the focus are incomplete.
-- Loading a large saved game with high-resolution textures takes about 15 seconds, and it can use about 5 GB of memory.
+- Loading a large saved game with high-resolution textures takes about 15 seconds, and it can use about 4 GB of memory.
 - At 4K the cloth physics option still costs noticeable frame time close up; figures that are small or out of sight no longer pay for it.
 
 ## Sound

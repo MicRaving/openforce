@@ -17,7 +17,15 @@
 use super::osinput::Os;
 use super::probe;
 use super::remote::{self, Recording, Serve};
-use super::script::{parse_session_line, Btn, Cond, Op, Scenario, Setup, Step, Target, Wait};
+use super::script::{parse_session_line, Btn, Cmp, Cond, Op, Scenario, Setup, Step, Target, Wait};
+
+/// Whether the cutscene fast-forward is on (`OPENFORCE_SCENARIO_FFWD=1`). Off by default: the
+/// sim ticks are the same, but the renderer builds its picture frame by frame (the weather's
+/// followed wind, the fog veil's fade, the held light), so a capture after fewer drawn frames is
+/// not the golden. For probes and `expect`s, never for a golden comparison (`docs/TESTING.md`).
+fn ffwd_enabled() -> bool {
+    std::env::var_os("OPENFORCE_SCENARIO_FFWD").is_some_and(|v| !v.is_empty() && v != "0")
+}
 use crate::shell::Shell;
 use serde_json::{json, Value};
 use sf_render::{LiveApp, LiveButton, LiveEvent, LiveFrame, LiveKey};
@@ -452,6 +460,27 @@ impl<'a> Driver<'a> {
 
     fn tick(&self) -> u64 {
         self.shell.game().map_or(0, |g| g.tick())
+    }
+
+    /// `wait_until cutscene == false` (the intro every autostart scenario waits out): the sim
+    /// runs the frames' ticks, `speed` per frame as before, but the frames between are not drawn
+    /// (only with `OPENFORCE_SCENARIO_FFWD=1`; see [`ffwd_enabled`]).
+    /// The wait ends on the same tick: the condition is looked at after every chunk of ticks.
+    fn fast_forward_cutscene_wait(&mut self) {
+        if self.clock != Clock::Fixed || self.remote.is_some() || !ffwd_enabled() {
+            return;
+        }
+        let Some(Block::Cond(cond, ..)) = &self.block else {
+            return;
+        };
+        if cond.path != "cutscene" || cond.cmp != Cmp::Eq || cond.value != serde_json::json!(false)
+        {
+            return;
+        }
+        let chunk = self.ticks_per_frame();
+        if let Some(game) = self.shell.game_mut() {
+            game.fast_forward_cutscene(chunk, 4000);
+        }
     }
 
     /// A wait of `secs` on the run's clock: ticks (10 a second) on the fixed clock, wall time
@@ -1810,6 +1839,7 @@ impl LiveApp for Driver<'_> {
             crate::ledger::sync_text();
         }
         if self.closing.is_none() {
+            self.fast_forward_cutscene_wait();
             self.advance();
         } else if self
             .closing_since

@@ -67,6 +67,9 @@ speed 1
 wait 1s
 setup peace
 key space
+# The new map starts unexplored: its fog of war veils the whole view (render28: the snow capture
+# was an almost black screen, not a weather defect). Explore it, as the Greyfell part above does.
+setup reveal all
 weather snow
 wait 14s
 capture r44_snow_falling
@@ -93,6 +96,7 @@ speed 1
 wait 1s
 setup peace
 key space
+setup reveal all
 weather rain
 wait 16s
 capture r44_lava_rain

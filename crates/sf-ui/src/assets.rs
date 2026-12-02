@@ -199,14 +199,353 @@ impl AssetSource for Vfs {
 }
 
 /// One decoded texture: RGBA8, row 0 on top.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Texture {
     width: u32,
     height: u32,
-    rgba: Vec<u8>,
+    rgba: Pixels,
     /// For an HD sheet ([`AssetLoader::skin_texture`]), its texels per shipped texel along
     /// each axis (2 or more); 0 for the art as it ships.
     upscale: u32,
+}
+
+impl PartialEq for Texture {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.upscale == other.upscale
+            && self.rgba() == other.rgba()
+    }
+}
+
+impl Eq for Texture {}
+
+/// How a texture holds its texels (UI-MEM-01): as they are, or compressed in bands of rows that
+/// are inflated by the first read of a texel in them.
+#[derive(Clone, Debug)]
+enum Pixels {
+    Raw(RawPixels),
+    Banded(Banded),
+}
+
+/// Texels as they are, counted while they live ([`texture_bytes`]).
+#[derive(Debug)]
+struct RawPixels(Vec<u8>);
+
+impl RawPixels {
+    fn new(v: Vec<u8>) -> Self {
+        BAND_STATS[5].fetch_add(v.len() as u64, Ordering::Relaxed);
+        Self(v)
+    }
+}
+
+impl Clone for RawPixels {
+    fn clone(&self) -> Self {
+        Self::new(self.0.clone())
+    }
+}
+
+impl Drop for RawPixels {
+    fn drop(&mut self) {
+        BAND_STATS[5].fetch_sub(self.0.len() as u64, Ordering::Relaxed);
+    }
+}
+
+/// The smallest texture ([`Texture::packed`]) worth holding compressed, in RGBA8 bytes.
+const PACK_MIN_BYTES: usize = 32 * 1024;
+/// About this many RGBA8 bytes in a band: a window's quads span a part of a sheet, and only the
+/// bands they sample are ever inflated.
+const BAND_BYTES: usize = 1 << 20;
+/// The zstd level of a band: the sheets are mostly flat colour and transparency, level 1 is
+/// several hundred MB/s a thread and already a multiple smaller.
+const BAND_ZSTD_LEVEL: i32 = 1;
+
+/// Bands counted in the process: (inflated, inflate ns, texels' RGBA8 bytes of all packed
+/// textures, bytes they hold packed).
+static BAND_STATS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+
+/// The bytes the interface's textures hold now: `(raw texels, compressed plus inflated bands)`,
+/// in MiB.
+pub fn texture_bytes() -> (f64, f64) {
+    let at = |i: usize| BAND_STATS.get(i).map_or(0, |a| a.load(Ordering::Relaxed));
+    (at(5) as f64 / 1_048_576.0, at(6) as f64 / 1_048_576.0)
+}
+
+/// `(bands inflated, ms spent inflating, MiB packed textures would take as RGBA8, MiB they hold
+/// compressed)` since the process started (the load's profile line).
+pub fn band_stats() -> (u64, f64, f64, f64, f64) {
+    let at = |i: usize| BAND_STATS.get(i).map_or(0, |a| a.load(Ordering::Relaxed));
+    (
+        at(0),
+        at(1) as f64 / 1.0e6,
+        at(2) as f64 / 1_048_576.0,
+        at(3) as f64 / 1_048_576.0,
+        at(4) as f64 / 1_048_576.0,
+    )
+}
+
+/// A texture's texels as compressed bands of whole rows. Clones of a texture share the bands.
+#[derive(Clone)]
+struct Banded(Arc<BandedShared>);
+
+struct BandedShared {
+    rows_per_band: u32,
+    bands: Vec<Band>,
+}
+
+struct Band {
+    /// A number of its own, for [`LAST_BAND`].
+    id: u64,
+    packed: Box<[u8]>,
+    /// The band's RGBA8 while somebody reads it: inflated by the first reader, dropped by
+    /// [`trim_bands`] once nobody has for a while.
+    live: std::sync::RwLock<Option<Arc<[u8]>>>,
+    /// The last time (ms since the first band was made) a reader asked for the band.
+    stamp: AtomicU64,
+}
+
+/// Every banded texture alive, for [`trim_bands`].
+static REGISTRY: Mutex<Vec<Weak<BandedShared>>> = Mutex::new(Vec::new());
+static NEXT_BAND: AtomicU64 = AtomicU64::new(1);
+
+fn clock_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
+thread_local! {
+    /// The band this thread read last: a draw reads texels row by row, and the next texel is
+    /// nearly always in the same band, so it costs no lock.
+    static LAST_BAND: std::cell::RefCell<Option<(u64, Arc<[u8]>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+impl Band {
+    /// The band's RGBA8 (`want` bytes), inflated now if it is not live.
+    fn data(&self, want: usize) -> Arc<[u8]> {
+        self.stamp.store(clock_ms(), Ordering::Relaxed);
+        if let Ok(live) = self.live.read() {
+            if let Some(data) = live.as_ref() {
+                return Arc::clone(data);
+            }
+        }
+        let mut live = self
+            .live
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(data) = live.as_ref() {
+            return Arc::clone(data);
+        }
+        let clock = std::time::Instant::now();
+        let mut out = zstd::bulk::decompress(&self.packed, want).unwrap_or_default();
+        out.resize(want, 0);
+        let data: Arc<[u8]> = out.into();
+        BAND_STATS[0].fetch_add(1, Ordering::Relaxed);
+        BAND_STATS[4].fetch_add(want as u64, Ordering::Relaxed);
+        BAND_STATS[6].fetch_add(want as u64, Ordering::Relaxed);
+        BAND_STATS[1].fetch_add(clock.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        *live = Some(Arc::clone(&data));
+        data
+    }
+
+    /// Let go of the inflated texels when nobody asked since `before`; true when it did.
+    fn evict(&self, before: u64) -> bool {
+        if self.stamp.load(Ordering::Relaxed) >= before {
+            return false;
+        }
+        let Ok(mut live) = self.live.try_write() else {
+            return false;
+        };
+        match live.take() {
+            Some(data) => {
+                BAND_STATS[6].fetch_sub(data.len() as u64, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn held(&self) -> u64 {
+        let live = self
+            .live
+            .read()
+            .ok()
+            .and_then(|l| l.as_ref().map(|d| d.len()))
+            .unwrap_or(0);
+        (self.packed.len() + live) as u64
+    }
+}
+
+impl Drop for Band {
+    fn drop(&mut self) {
+        BAND_STATS[6].fetch_sub(self.held(), Ordering::Relaxed);
+    }
+}
+
+/// How long a band's texels stay inflated after the last read.
+const BAND_IDLE_MS: u64 = 4_000;
+
+/// Drop the inflated texels of every band nobody has read for a few seconds (UI-MEM-02): a
+/// finished window's art is drawn from its kept grids, and the sheet behind it is inflated again
+/// only if a resize or a new window asks. Cheap when called every frame: it looks at the clock
+/// first and works about once a second.
+pub fn trim_bands() {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = clock_ms();
+    let last = LAST.load(Ordering::Relaxed);
+    if now < last + 1_000
+        || LAST
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+    let Some(before) = now.checked_sub(BAND_IDLE_MS) else {
+        return;
+    };
+    let Ok(mut registry) = REGISTRY.lock() else {
+        return;
+    };
+    registry.retain(|w| match w.upgrade() {
+        Some(shared) => {
+            for band in &shared.bands {
+                band.evict(before);
+            }
+            true
+        }
+        None => false,
+    });
+}
+
+impl std::fmt::Debug for Banded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Banded({} bands of {} rows)",
+            self.0.bands.len(),
+            self.0.rows_per_band
+        )
+    }
+}
+
+impl Banded {
+    /// `rgba` (`width` x `height` texels) in bands, or `None` when it does not shrink enough to
+    /// be worth the inflate on use.
+    fn pack(width: u32, height: u32, rgba: &[u8]) -> Option<Banded> {
+        let row_bytes = (width as usize).checked_mul(4)?.max(1);
+        let rows_per_band = (BAND_BYTES / row_bytes).clamp(1, height.max(1) as usize);
+        let chunks: Vec<&[u8]> = rgba.chunks(rows_per_band * row_bytes).collect();
+        let compress = |chunk: &&[u8]| zstd::bulk::compress(chunk, BAND_ZSTD_LEVEL).ok();
+        let threads = if chunks.len() >= 8 {
+            std::thread::available_parallelism()
+                .map_or(1, std::num::NonZeroUsize::get)
+                .min(4)
+        } else {
+            1
+        };
+        let packed: Vec<Option<Vec<u8>>> = if threads == 1 {
+            chunks.iter().map(compress).collect()
+        } else {
+            let per = chunks.len().div_ceil(threads);
+            std::thread::scope(|scope| {
+                let jobs: Vec<_> = chunks
+                    .chunks(per)
+                    .map(|part| scope.spawn(move || part.iter().map(compress).collect::<Vec<_>>()))
+                    .collect();
+                jobs.into_iter()
+                    .flat_map(|job| job.join().unwrap_or_default())
+                    .collect()
+            })
+        };
+        let held: Option<usize> = packed
+            .iter()
+            .map(|p| p.as_ref().map(Vec::len))
+            .sum::<Option<usize>>();
+        let held = held?;
+        // Less than a third saved: keep the texels as they are.
+        if held * 3 > rgba.len() * 2 {
+            return None;
+        }
+        let stamp = clock_ms();
+        let bands: Vec<Band> = packed
+            .into_iter()
+            .flatten()
+            .map(|p| Band {
+                id: NEXT_BAND.fetch_add(1, Ordering::Relaxed),
+                packed: p.into_boxed_slice(),
+                live: std::sync::RwLock::new(None),
+                stamp: AtomicU64::new(stamp),
+            })
+            .collect();
+        BAND_STATS[2].fetch_add(rgba.len() as u64, Ordering::Relaxed);
+        BAND_STATS[3].fetch_add(held as u64, Ordering::Relaxed);
+        BAND_STATS[6].fetch_add(held as u64, Ordering::Relaxed);
+        let shared = Arc::new(BandedShared {
+            rows_per_band: rows_per_band as u32,
+            bands,
+        });
+        if let Ok(mut registry) = REGISTRY.lock() {
+            registry.push(Arc::downgrade(&shared));
+        }
+        Some(Banded(shared))
+    }
+
+    /// The RGBA8 of the band that holds row `y` and the first row of that band.
+    fn band_of(&self, y: u32, width: u32, height: u32) -> Option<(Arc<[u8]>, u32)> {
+        let rows = self.0.rows_per_band.max(1);
+        let index = (y / rows) as usize;
+        let band = self.0.bands.get(index)?;
+        let first = index as u32 * rows;
+        let want = rows.min(height.saturating_sub(first)) as usize * width as usize * 4;
+        Some((band.data(want), first))
+    }
+
+    /// Let go of every inflated band (the tests, and a texture that is done being read).
+    fn evict_all(&self) {
+        for band in &self.0.bands {
+            band.evict(u64::MAX);
+        }
+    }
+
+    /// One texel; consecutive reads in one band take no lock.
+    fn texel(&self, x: usize, y: u32, width: u32, height: u32) -> [u8; 4] {
+        let rows = self.0.rows_per_band.max(1);
+        let index = (y / rows) as usize;
+        let Some(band) = self.0.bands.get(index) else {
+            return [0, 0, 0, 0];
+        };
+        let first = index as u32 * rows;
+        let at = ((y - first) as usize * width as usize + x) * 4;
+        let read = |data: &[u8]| match data.get(at..at + 4) {
+            Some([r, g, b, a]) => [*r, *g, *b, *a],
+            _ => [0, 0, 0, 0],
+        };
+        LAST_BAND
+            .try_with(|last| {
+                let Ok(mut last) = last.try_borrow_mut() else {
+                    return None;
+                };
+                if let Some((id, data)) = last.as_ref() {
+                    if *id == band.id {
+                        return Some(read(data));
+                    }
+                }
+                let want = rows.min(height.saturating_sub(first)) as usize * width as usize * 4;
+                let data = band.data(want);
+                let texel = read(&data);
+                *last = Some((band.id, data));
+                Some(texel)
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| {
+                let want = rows.min(height.saturating_sub(first)) as usize * width as usize * 4;
+                read(&band.data(want))
+            })
+    }
 }
 
 impl Texture {
@@ -218,9 +557,41 @@ impl Texture {
         (want == rgba.len() && width > 0 && height > 0).then_some(Self {
             width,
             height,
-            rgba,
+            rgba: Pixels::Raw(RawPixels::new(rgba)),
             upscale: 0,
         })
+    }
+
+    /// The same texture holding its texels compressed, inflated band by band by the first read
+    /// of each (UI-MEM-01). The texels read are the same ones. A small texture, or one that does
+    /// not shrink, stays as it is. Reading **every** texel (a check over the whole sheet) is
+    /// done before this, or it inflates every band.
+    #[must_use]
+    pub(crate) fn packed(mut self) -> Self {
+        if let Pixels::Raw(RawPixels(rgba)) = &self.rgba {
+            if rgba.len() >= PACK_MIN_BYTES {
+                if let Some(banded) = Banded::pack(self.width, self.height, rgba) {
+                    self.rgba = Pixels::Banded(banded);
+                }
+            }
+        }
+        self
+    }
+
+    /// Let go of the inflated bands of this texture (they inflate again when read).
+    pub fn release_bands(&self) {
+        if let Pixels::Banded(b) = &self.rgba {
+            b.evict_all();
+        }
+    }
+
+    /// The bytes this texture holds now: the raw texels, or the compressed bands plus the bands
+    /// inflated so far.
+    pub fn resident_bytes(&self) -> usize {
+        match &self.rgba {
+            Pixels::Raw(v) => v.0.len(),
+            Pixels::Banded(b) => b.0.bands.iter().map(|band| band.held() as usize).sum(),
+        }
     }
 
     /// Whether the texels are an HD sheet's: a skin then filters even a 1:1 draw, which would
@@ -249,17 +620,33 @@ impl Texture {
         self.height
     }
 
-    /// The decoded RGBA8 bytes, row 0 on top.
-    pub fn rgba(&self) -> &[u8] {
-        &self.rgba
+    /// The decoded RGBA8 bytes, row 0 on top (a compressed texture inflates all of them into a
+    /// copy: a caller that needs a few texels reads [`Texture::texel`]).
+    pub fn rgba(&self) -> std::borrow::Cow<'_, [u8]> {
+        match &self.rgba {
+            Pixels::Raw(v) => std::borrow::Cow::Borrowed(v.0.as_slice()),
+            Pixels::Banded(b) => {
+                let mut out = Vec::with_capacity(self.width as usize * self.height as usize * 4);
+                let mut y = 0;
+                while let Some((band, first)) = b.band_of(y, self.width, self.height) {
+                    out.extend_from_slice(&band);
+                    y = first + b.0.rows_per_band;
+                }
+                std::borrow::Cow::Owned(out)
+            }
+        }
     }
 
     /// The texel at integer coordinates (clamped to the edge).
     pub fn texel(&self, x: u32, y: u32) -> [u8; 4] {
         let x = x.min(self.width.saturating_sub(1)) as usize;
-        let y = y.min(self.height.saturating_sub(1)) as usize;
-        let at = (y * self.width as usize + x) * 4;
-        match self.rgba.get(at..at + 4) {
+        let y = y.min(self.height.saturating_sub(1));
+        let data = match &self.rgba {
+            Pixels::Raw(v) => v.0.as_slice(),
+            Pixels::Banded(b) => return b.texel(x, y, self.width, self.height),
+        };
+        let at = (y as usize * self.width as usize + x) * 4;
+        match data.get(at..at + 4) {
             Some([r, g, b, a]) => [*r, *g, *b, *a],
             _ => [0, 0, 0, 0],
         }
@@ -612,9 +999,10 @@ impl AssetLoader {
         let clock = std::time::Instant::now();
         let matched = decoded.filter(|hd| hd_sheet_matches(original, hd));
         hd_lap(2, clock.elapsed().as_nanos() as u64);
+        // Held compressed from here on (UI-MEM-01): the coverage check above read every texel.
         let hd = matched.map(|hd| {
             let factor = hd.width / original.width.max(1);
-            hd.upscaled(factor)
+            hd.upscaled(factor).packed()
         });
         if hd.is_none() {
             note_refused(&stem);
@@ -698,6 +1086,93 @@ fn flip_rows(pixels: &[u8], width: u32, height: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sheet like the UI's: flat panels, a gradient, see-through gaps.
+    fn sheet(width: u32, height: u32) -> Texture {
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let panel = (x / 64 + y / 64) % 3 == 0;
+                rgba.extend_from_slice(&if panel {
+                    [(x % 251) as u8, (y % 241) as u8, 90, 255]
+                } else {
+                    [0, 0, 0, 0]
+                });
+            }
+        }
+        Texture::from_rgba(width, height, rgba).expect("sized")
+    }
+
+    #[test]
+    fn a_packed_sheet_reads_the_same_texels_and_inflates_only_the_bands_it_reads() {
+        let raw = sheet(1024, 1024);
+        let packed = raw.clone().packed();
+        assert!(
+            matches!(packed.rgba, Pixels::Banded(_)),
+            "the sheet is packed"
+        );
+        let before = packed.resident_bytes();
+        assert!(before * 4 < raw.resident_bytes(), "{before} bytes held");
+        // One texel in the top rows inflates one band.
+        assert_eq!(packed.texel(70, 3), raw.texel(70, 3));
+        let one = packed.resident_bytes();
+        assert!(one > before && one < before + 2 * BAND_BYTES, "{one}");
+        // Every texel, the clamped edge and the bilinear taps agree.
+        for y in (0..1024).step_by(7) {
+            for x in (0..1024).step_by(5) {
+                assert_eq!(packed.texel(x, y), raw.texel(x, y));
+            }
+        }
+        assert_eq!(packed.texel(5000, 5000), raw.texel(5000, 5000));
+        assert_eq!(
+            packed.sample_linear(0.31, 0.77),
+            raw.sample_linear(0.31, 0.77)
+        );
+        assert_eq!(packed.sample_area(0.31, 0.77), raw.sample_area(0.31, 0.77));
+        assert_eq!(packed.rgba(), raw.rgba());
+        assert_eq!(packed, raw);
+        // Released, it holds the compressed bands only and reads the same again.
+        packed.release_bands();
+        assert_eq!(packed.resident_bytes(), before);
+        assert_eq!(packed.texel(70, 3), raw.texel(70, 3));
+        assert_eq!(packed.texel(900, 1000), raw.texel(900, 1000));
+    }
+
+    /// What a packed sheet costs a draw: the same sampling over a sheet's region, raw and
+    /// packed (cold: every band inflates once; warm: they are live). Prints the times.
+    #[test]
+    #[ignore = "bench: prints the cost of reading a packed sheet, about a second"]
+    fn a_packed_sheet_costs_a_draw_little() {
+        let raw = sheet(2048, 2048);
+        let packed = raw.clone().packed();
+        let run = |t: &Texture| {
+            let clock = std::time::Instant::now();
+            let mut sum = 0u64;
+            for row in 0..1500u32 {
+                let v = 1.0 - (row as f32 + 0.5) / 1500.0;
+                let taps = t.area_row(v);
+                for col in 0..1500u32 {
+                    let u = (col as f32 + 0.5) / 1500.0;
+                    let px = t.sample_area_taps(&t.area_column(u), &taps);
+                    sum += u64::from(px[0]) + u64::from(px[3]);
+                }
+            }
+            (clock.elapsed().as_secs_f64() * 1000.0, sum)
+        };
+        let (raw_ms, a) = run(&raw);
+        let (cold_ms, b) = run(&packed);
+        let (warm_ms, c) = run(&packed);
+        assert_eq!((a, a), (b, c));
+        println!(
+            "2.25 M area samples: raw {raw_ms:.0} ms, packed cold {cold_ms:.0} ms, warm {warm_ms:.0} ms"
+        );
+    }
+
+    #[test]
+    fn a_small_texture_stays_as_it_is() {
+        let tiny = sheet(64, 64).packed();
+        assert!(matches!(tiny.rgba, Pixels::Raw(_)));
+    }
 
     /// The area sample as it was written before perf-r68 (four bilinear taps, each preparing
     /// its own row and column and dividing every alpha): the prepared taps must equal it.

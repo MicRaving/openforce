@@ -495,6 +495,10 @@ pub(super) fn ui_loader(install: &Path, corpus: Option<&Path>) -> AssetLoader {
     for line in sf_ui::mod_layout::register_all(|path| tree.read_virtual(path).ok()) {
         eprintln!("spellforce: mod ui layout: {line}");
     }
+    // A mod's corrections of OpenForce's own texts (`ui/text/own_text.json`, UI-01-R26-lang28).
+    for line in sf_ui::own_text::register_overrides(|path| tree.read_virtual(path).ok()) {
+        eprintln!("spellforce: mod ui text: {line}");
+    }
     art_loader(install, corpus)
 }
 
@@ -1187,6 +1191,11 @@ impl Shell {
         self.game.as_deref()
     }
 
+    /// The running game, for the scenario driver's fast-forward.
+    pub(crate) fn game_mut(&mut self) -> Option<&mut Game> {
+        self.game.as_deref_mut()
+    }
+
     /// The save/load window, while it is up.
     pub(crate) fn save_load_window(&self) -> Option<&sf_ui::SaveLoadWindow> {
         self.saveload.as_ref().map(|u| &u.window)
@@ -1396,14 +1405,29 @@ impl Shell {
         let Some(game) = self.game.as_deref_mut() else {
             return false;
         };
+        let profile = crate::perf_probe::tick_profile_every();
+        let mut at = Instant::now();
         game.step_once();
+        if profile.is_some() {
+            at = crate::perf_probe::tick_part("step_once", at);
+        }
         game.refresh_view();
+        if profile.is_some() {
+            at = crate::perf_probe::tick_part("refresh_view", at);
+        }
         // The sounds the tick started go into the game's own queue, where the mixer reads them.
         self.check_free_outcome();
         self.dialog_audio();
         self.fight_audio();
+        if profile.is_some() {
+            at = crate::perf_probe::tick_part("outcome_dialog_fight_audio", at);
+        }
         self.update_sound(play::TICK);
         self.advance_offline_audio();
+        if let Some(every) = profile {
+            crate::perf_probe::tick_part("sound", at);
+            crate::perf_probe::tick_done(every);
+        }
         true
     }
 }
@@ -1440,6 +1464,9 @@ impl LiveApp for Shell {
     }
 
     fn frame(&mut self, viewport: (u32, u32)) -> LiveFrame {
+        // The interface sheets nobody has read for a few seconds go back to their compressed
+        // bands (UI-MEM-02); it looks at the clock and works about once a second.
+        sf_ui::trim_bands();
         // A lost GPU device (ROBUST-01-04) leaves nothing to draw but everything to save: the game
         // writes its emergency save (ROBUST-01-06), the hook's wait takes the outcome into its
         // dialog and crash file, and the process ends with the error's own code so the harness

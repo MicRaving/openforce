@@ -23,6 +23,8 @@ sf-assets = { path = "../sf-assets" }
 sf-image = { path = "../sf-image" }
 # The CPU surface, the font atlas and the PNG capture path the screens are drawn through.
 sf-render = { path = "../sf-render" }
+# The HD sheets and icon cuts are held in compressed bands (UI-MEM-01).
+zstd = "0.14.3"
 # Mod UI layouts (ui/layout/*.json, M-E8); serde_json is already in the workspace.
 serde_json = "1"
 

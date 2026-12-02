@@ -333,8 +333,13 @@ pub fn mark(label: &str) {
             .ok()
             .and_then(|b| b.as_ref().map(|b| b.values().cloned().collect()))
             .unwrap_or_default();
+        let (bands, band_ms, packed_raw, packed_held, inflated) = sf_ui::band_stats();
+        let (raw_now, banded_now) = sf_ui::texture_bytes();
         let line = format!(
-            "== {label}: live {:.1} MiB (peak {:.1}), working set {:.1} MiB, private {:.1} MiB",
+            "== {label}: live {:.1} MiB (peak {:.1}), working set {:.1} MiB, private {:.1} MiB; \
+             UI textures held compressed {packed_raw:.0} MiB as RGBA8 -> {packed_held:.0} MiB, \
+             {bands} bands ({inflated:.0} MiB) inflated in {band_ms:.0} ms; \
+             UI textures held now: {raw_now:.0} MiB raw + {banded_now:.0} MiB banded",
             mib(live),
             mib(peak),
             mib(ws),

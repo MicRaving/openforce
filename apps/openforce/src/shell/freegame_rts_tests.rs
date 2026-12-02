@@ -1118,6 +1118,7 @@ fn workers_ordered_onto_a_finished_building_fill_its_places() {
     let mut hits: Vec<(f32, f32)> = Vec::new();
     {
         let game = shell.game.as_deref().unwrap();
+        let _scan = game.pixel_scan_caches();
         let mut y = 0.0f32;
         while y < f32::from(u16::try_from(viewport.1).unwrap_or(1080)) {
             let mut x = 0.0f32;
@@ -2207,6 +2208,7 @@ fn a_left_click_on_a_building_beside_a_stone_selects_the_building() {
         let game = shell.game.as_deref().unwrap();
         let w = game.world_ref();
         let mut found = None;
+        let _scan = game.pixel_scan_caches();
         let mut y = 0.0f32;
         while y < 720.0 && found.is_none() {
             let mut x = 0.0f32;

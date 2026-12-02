@@ -3058,6 +3058,32 @@ fn cached_pipelines(
     built
 }
 
+/// The streamed upload's queued writes are submitted after every this many MiB instead of once
+/// per slice (`OPENFORCE_EARLY_SUBMIT_MB=n`; 0 submits once per slice, the A/B). The one submit
+/// at the end of a slice took 2-4 s on the first slice of a map (112 MiB of 637 textures in one
+/// batch) and 20 ms on the later ones; in steps of 4 MiB the whole streamed upload of Greyfell
+/// went from 5.0-5.6 s to 2.8-3.1 s (testspeed28a). The data written is the same.
+fn early_submit_bytes() -> Option<u64> {
+    static V: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *V.get_or_init(|| {
+        let mb = std::env::var("OPENFORCE_EARLY_SUBMIT_MB")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(4);
+        (mb > 0).then_some(mb << 20)
+    })
+}
+
+/// How many threads build the material pipelines together: `OPENFORCE_PIPELINE_THREADS` (1 builds
+/// them one after another, the A/B), else the machine's parallelism up to 4.
+fn build_threads() -> usize {
+    std::env::var("OPENFORCE_PIPELINE_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get().min(4)))
+        .max(1)
+}
+
 /// The render pipelines and the layouts they bind, built once per target format and sample
 /// count (perf-r47): they are a function of the device and the surface, not of the scene - a
 /// map change used to build them again (the 1-2.4 s "renderer rebuilt" line).
@@ -3344,30 +3370,47 @@ fn build_pipelines(
             })
         };
     // Two sets ([`pipeline_for`]): both sides, then back faces culled (RENDER-01-29 4d).
-    let mut pipelines: Vec<wgpu::RenderPipeline> = Vec::with_capacity(FADE_PIPELINE + 2);
+    // The order is the pipelines' index ([`pipeline_for`]); the wanted ones are listed first and
+    // built together: wgpu translates the shader once per pipeline (the single largest cost of
+    // a start, testspeed28a), the device takes pipelines from several threads, and the answers
+    // are joined in the listed order, so the set is the one built one after another before.
+    let mut wanted: Vec<(Blend, bool, f64, bool, bool)> = Vec::with_capacity(FADE_PIPELINE + 2);
     for cull_back in [false, true] {
         for b in Blend::ALL {
-            pipelines.push(make_pipeline_with(b, false, 1.0, cull_back, false));
-            pipelines.push(make_pipeline_with(b, true, 1.0, cull_back, false));
+            wanted.push((b, false, 1.0, cull_back, false));
+            wanted.push((b, true, 1.0, cull_back, false));
         }
         // The black sheets' coverage pipeline, at [`SHEET_PIPELINE`] (render2-r64 item 2).
-        pipelines.push(make_pipeline_with(
-            Blend::Opaque,
-            true,
-            2.0,
-            cull_back,
-            false,
-        ));
+        wanted.push((Blend::Opaque, true, 2.0, cull_back, false));
     }
     for cull_back in [false, true] {
-        pipelines.push(make_pipeline_with(
-            Blend::Opaque,
-            true,
-            0.0,
-            cull_back,
-            true,
-        ));
+        wanted.push((Blend::Opaque, true, 0.0, cull_back, true));
     }
+    let pipelines: Vec<wgpu::RenderPipeline> = if build_threads() > 1 {
+        let make = &make_pipeline_with;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = wanted
+                .chunks(wanted.len().div_ceil(build_threads()))
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|&(b, write, a2c, cull, fade)| make(b, write, a2c, cull, fade))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        })
+    } else {
+        wanted
+            .iter()
+            .map(|&(b, write, a2c, cull, fade)| make_pipeline_with(b, write, a2c, cull, fade))
+            .collect()
+    };
     let terrain_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("sf-render terrain pipeline"),
         layout: Some(&terrain_layout),
@@ -4772,6 +4815,7 @@ impl GpuRenderer {
         let started = std::time::Instant::now();
         let mut uploaded = 0u64;
         let mut flush = crate::vram::UploadFlush::default();
+        let mut since_submit = 0u64;
         let len = scene.textures.len();
         let first = *at;
         for (index, texture) in scene.textures.iter().enumerate().skip(*at) {
@@ -4781,8 +4825,20 @@ impl GpuRenderer {
                 && ((budget.bytes > 0 && uploaded >= budget.bytes)
                     || (budget.ms > 0.0 && started.elapsed().as_secs_f64() * 1000.0 >= budget.ms))
             {
+                let submit_clock = std::time::Instant::now();
                 queue.submit(std::iter::empty());
+                let submitted = submit_clock.elapsed();
                 let _ = device.poll(wgpu::PollType::Poll);
+                if std::env::var_os("OPENFORCE_PROFILE").is_some() {
+                    eprintln!(
+                        "profile: boot, upload slice (budget): loop {:.1} ms (of it reading {:.1}, filling {:.1}), submit {:.1} ms, poll {:.1} ms",
+                        (submit_clock - started).as_secs_f64() * 1000.0,
+                        Self::stream_split_ms().0,
+                        Self::stream_split_ms().1,
+                        submitted.as_secs_f64() * 1000.0,
+                        (submit_clock.elapsed() - submitted).as_secs_f64() * 1000.0
+                    );
+                }
                 return (uploaded, false);
             }
             *at = index + 1;
@@ -4869,12 +4925,29 @@ impl GpuRenderer {
             }
             uploaded = uploaded.saturating_add(crate::vram::texture_bytes(gpu));
             flush.wrote(device, queue, crate::vram::texture_bytes(gpu));
+            if let Some(step) = early_submit_bytes() {
+                since_submit = since_submit.saturating_add(crate::vram::texture_bytes(gpu));
+                if since_submit >= step {
+                    queue.submit(std::iter::empty());
+                    since_submit = 0;
+                }
+            }
         }
         // The slice's writes are submitted now and finished ones retired, without waiting: each
         // slice has its own `UploadFlush`, so the 256 MiB flush never saw the sum of many small
         // slices and a loading burst held up to 2.4 GiB of staging (gpumem-r60).
+        let submit_clock = std::time::Instant::now();
         queue.submit(std::iter::empty());
+        let submitted = submit_clock.elapsed();
         let _ = device.poll(wgpu::PollType::Poll);
+        if std::env::var_os("OPENFORCE_PROFILE").is_some() && uploaded > 0 {
+            eprintln!(
+                "profile: boot, upload slice: loop {:.1} ms, submit {:.1} ms, poll {:.1} ms",
+                (submit_clock - started).as_secs_f64() * 1000.0,
+                submitted.as_secs_f64() * 1000.0,
+                (submit_clock.elapsed() - submitted).as_secs_f64() * 1000.0
+            );
+        }
         (uploaded, *at >= len)
     }
 
@@ -8002,11 +8075,55 @@ impl GpuRenderer {
         }
     }
 
+    /// The tick the game's own clock began at, handed before the first [`Self::set_weather_clock`]:
+    /// the weather machine starts there, as it did for a game drawn from its first tick, and the
+    /// ticks the game ran before its first drawn frame (a fast-forwarded intro) are integrated by
+    /// the next call (nondet28). Only the first step of a renderer reads it.
+    pub fn set_weather_origin(&mut self, origin: u64) {
+        if self.weather.last_step().is_none() {
+            self.step_weather_to(origin as f32 * 0.1);
+        }
+    }
+
     /// The sim's seconds (the game tick at its fixed 10 Hz): the weather machine's clock —
     /// its picks, the snow cover and the overrides' expiry run on it, so a replay replays
     /// (RENDER-03, ours).
     pub fn set_weather_clock(&mut self, tick: u64) {
-        self.sim = tick as f32 * 0.1;
+        self.set_weather_clock_from(tick, false);
+    }
+
+    /// [`Self::set_weather_clock`] for a game that says its clock ran on without a gap since its
+    /// last drawn frame (`continuous`): any number of ticks in between are integrated, not
+    /// taken as a load's jump.
+    pub fn set_weather_clock_from(&mut self, tick: u64, continuous: bool) {
+        // A frame that stands several ticks past the last one (a fixed clock at `speed N`, a
+        // fast-forward, a hitch) integrates the ticks in between one by one, so the weather,
+        // the wind's followers, the cloud drift and the surface wetness are the same however
+        // the ticks were split into frames (nondet28). The sim's scheduler is handed only for
+        // the frame's own tick, so the ticks in between follow the machine's own state.
+        if let Some(last) = self.weather.last_step() {
+            let from = (last / 0.1).round() as i64;
+            let to = tick as i64;
+            if last.is_finite()
+                && (last - from as f32 * 0.1).abs() < 1e-3
+                && to > from + 1
+                && to - from <= if continuous { 20_000 } else { 1200 }
+            {
+                let held = self.weather.sim_weather();
+                self.weather.set_sim_weather(None);
+                for t in from + 1..to {
+                    let now = t as f32 * 0.1;
+                    self.step_weather_to(now);
+                }
+                self.weather.set_sim_weather(held);
+            }
+        }
+        self.step_weather_to(tick as f32 * 0.1);
+    }
+
+    /// One weather step at the sim second `now`, and the surface maps' step with its frame.
+    fn step_weather_to(&mut self, now: f32) {
+        self.sim = now;
         self.weather
             .step(self.sim, &crate::orchestra::Overrides::current());
         // The surface maps (RENDER-09-02) integrate the director's frame: its rain and snow

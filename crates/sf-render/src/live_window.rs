@@ -418,6 +418,16 @@ pub struct LiveFrame {
     /// The game's sim tick: the weather machine's own clock (its picks and the snow cover
     /// (RENDER-03-10, ours). 0 before the game runs.
     pub tick: u64,
+    /// A scenario's clock for the cloth solver, seconds (`None`: the wall clock of the game's
+    /// frames). It rides with the frame: the render half may draw a frame later or skip one, and
+    /// a clock read from a shared cell then gave the solver another count of steps each run
+    /// (nondet28; [`crate::cloth::set_scenario_clock`]).
+    pub cloth_clock: Option<f64>,
+    /// The tick this game's clock began at (`None`: unknown), and whether this game drew a frame
+    /// before: the weather machine of a renderer's first frame starts at the origin
+    /// ([`crate::GpuRenderer::set_weather_origin`]), and the ticks a game ran between two of
+    /// its drawn frames (a fast-forward) are integrated, however many (nondet28).
+    pub weather_origin: Option<(u64, bool)>,
     /// Whether precipitation draws at all (the video setting's "weather effects" row,
     /// RENDER-03-11). `None` keeps the renderer's last; the setting reads each time the game
     /// applies its settings.
@@ -470,6 +480,8 @@ impl LiveFrame {
             weather: None,
             weather_hold: 0.0,
             tick: 0,
+            cloth_clock: None,
+            weather_origin: None,
             precipitation: None,
             sim_weather: None,
             silhouette: Vec::new(),
@@ -772,6 +784,8 @@ struct PoseInput {
     weather: Option<crate::weather::WeatherKind>,
     weather_hold: f32,
     tick: u64,
+    cloth_clock: Option<f64>,
+    weather_origin: Option<(u64, bool)>,
     clock: Option<f32>,
     sea: Option<(crate::fluid::SeaLook, f32)>,
     precipitation: Option<bool>,
@@ -946,6 +960,16 @@ impl Prefetch {
     /// The file of `name` when a reader has it or is on it (waits for that); `None` when no
     /// reader claimed it (the caller reads it itself).
     fn take(&self, name: &str) -> Option<Option<Vec<u8>>> {
+        let began = std::time::Instant::now();
+        let out = self.take_inner(name);
+        STREAM_WAIT_NS.fetch_add(
+            began.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        out
+    }
+
+    fn take_inner(&self, name: &str) -> Option<Option<Vec<u8>>> {
         let (lock, wake) = &*self.shared;
         let mut state = lock.lock().ok()?;
         loop {
@@ -977,6 +1001,21 @@ impl Drop for Prefetch {
 
 /// A streamed texture's file as the GPU upload reads it.
 fn read_streamed(art: &crate::art::Art, name: &str) -> Option<Vec<u8>> {
+    let began = std::time::Instant::now();
+    let out = read_streamed_inner(art, name);
+    STREAM_READ_NS.fetch_add(
+        began.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    out
+}
+
+/// What the streamed textures' file reads (all threads summed) and the render thread's waits for
+/// them cost, ns: the boot trace's split of the upload (`OPENFORCE_PROFILE`).
+static STREAM_READ_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STREAM_WAIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn read_streamed_inner(art: &crate::art::Art, name: &str) -> Option<Vec<u8>> {
     match art.source_bytes(name) {
         Ok(crate::texture_source::Fetched::Raw(bytes)) => Some(bytes),
         Ok(crate::texture_source::Fetched::Blocks(blocks)) => {
@@ -1565,7 +1604,12 @@ impl RenderHost {
         self.renderer.set_sim_weather(input.sim_weather);
         // The weather machine's ticking first: a `weather` step forced this frame lands on the
         // sim second it reads (RENDER-03-10).
-        self.renderer.set_weather_clock(input.tick);
+        let continuous = input.weather_origin.is_some_and(|(_, drawn)| drawn);
+        if let Some((origin, _)) = input.weather_origin.filter(|(o, _)| *o < input.tick) {
+            self.renderer.set_weather_origin(origin);
+        }
+        self.renderer.set_weather_clock_from(input.tick, continuous);
+        crate::cloth::set_scenario_clock(input.cloth_clock);
         if let Some(kind) = input.weather {
             self.renderer.set_weather_for(kind, input.weather_hold);
         }
@@ -2043,6 +2087,15 @@ impl RenderHost {
         // the slices take more at a time. A grown or still-drawing renderer keeps the small ones.
         let cold = !pending.extended && !pending.keep_old;
         let budget = |max_ms: f64| {
+            if frame_tick_budget() > 0 {
+                // A scenario's fixed clock draws a frame per tick: how many frames a hand-over
+                // took (a wall-clock slice) was how many ticks a new outfit's figure came late
+                // by, so two runs of one scenario drew different ticks (nondet28). One slice.
+                return crate::vram::SliceBudget {
+                    bytes: 0,
+                    ms: f64::INFINITY,
+                };
+            }
             let mut budget = slice_budget(max_ms);
             if cold {
                 if std::env::var_os("OPENFORCE_UPLOAD_SLICE_MS").is_none() {
@@ -2073,9 +2126,19 @@ impl RenderHost {
         };
         // The rebuild left the terrain's ground layers out (perf-r48): they come first, one
         // layer per step, under the same budget.
-        if !target.fill_ground(&state.device, &state.queue, scene, budget(max_ms)) {
+        let ground_clock = std::time::Instant::now();
+        let ground_done = target.fill_ground(&state.device, &state.queue, scene, budget(max_ms));
+        if self.profile {
+            eprintln!(
+                "profile: boot, ground layers slice {:.1} ms ({})",
+                ms_since(ground_clock),
+                if ground_done { "done" } else { "more to come" }
+            );
+        }
+        if !ground_done {
             return Ok(None);
         }
+        let slice_clock = std::time::Instant::now();
         // Face heads' textures that joined as placeholders are filled by the same slices
         // (FACE-02-36).
         let (bytes, done) = if streamed == 0 && !target.deferred_heads_from(pending.upload_at) {
@@ -2091,6 +2154,13 @@ impl RenderHost {
             )
         };
         pending.uploaded = pending.uploaded.saturating_add(bytes);
+        if self.profile {
+            eprintln!(
+                "profile: boot, texture slice {:.1} ms, {:.1} MiB",
+                ms_since(slice_clock),
+                bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
         if !done {
             return Ok(None);
         }
@@ -2104,6 +2174,11 @@ impl RenderHost {
                 ms_since(pending.started),
                 GpuRenderer::stream_split_ms().0,
                 GpuRenderer::stream_split_ms().1
+            );
+            eprintln!(
+                "profile: boot, streamed upload: file reads and block conversion {:.0} ms summed over the reader threads, render thread waited {:.0} ms for them",
+                STREAM_READ_NS.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6,
+                STREAM_WAIT_NS.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1e6
             );
         }
         vram_log(&self.context.device, "streamed upload done");
@@ -2999,6 +3074,8 @@ impl Host<'_> {
             weather,
             weather_hold,
             tick,
+            cloth_clock,
+            weather_origin,
             precipitation,
             sim_weather,
             silhouette,
@@ -3063,6 +3140,8 @@ impl Host<'_> {
                 weather,
                 weather_hold,
                 tick,
+                cloth_clock,
+                weather_origin,
                 clock,
                 sea,
                 precipitation,
@@ -3691,12 +3770,21 @@ fn build_state(
             window.request_inner_size(winit::dpi::PhysicalSize::new(options.width, options.height));
     }
     let size = window.inner_size();
+    let boot_trace = std::env::var_os("OPENFORCE_PROFILE").is_some();
+    let boot_began = std::time::Instant::now();
     let Some(context) = GpuContext::create()? else {
         return Err(err(
             ErrorKind::Unsupported,
             "no wgpu adapter is available on this machine",
         ));
     };
+    if boot_trace {
+        eprintln!(
+            "profile: boot, window opened; adapter and device ready in {:.1} ms ({})",
+            boot_began.elapsed().as_secs_f64() * 1000.0,
+            context.description()
+        );
+    }
     let surface = context
         .instance
         .create_surface(window.clone())
@@ -3763,7 +3851,19 @@ fn build_state(
     let render_format = hdr
         .as_ref()
         .map_or(format, |_| wgpu::TextureFormat::Rgba16Float);
+    if boot_trace {
+        eprintln!(
+            "profile: boot, surface configured at {:.1} ms",
+            boot_began.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     let renderer = GpuRenderer::new(&context, &scene, render_format)?;
+    if boot_trace {
+        eprintln!(
+            "profile: boot, first renderer built at {:.1} ms",
+            boot_began.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     let depth = create_depth(&context.device, width, height);
     let screen = Screen {
         window,

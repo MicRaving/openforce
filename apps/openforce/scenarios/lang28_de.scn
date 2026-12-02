@@ -1,0 +1,60 @@
+set covers ui
+# lang28_de (lang28, UI-01-R26-lang28): OpenForce's own labels in German. The text language is picked on
+# the General page, then the main menu (the Custom Campaigns button), every page of the settings
+# (General, Graphics, Game, Controls with its action names, Mods) and the Custom Campaigns screen
+# are captured. Looked at for: every own label reads in the language, nothing clipped or overlapping.
+set window 1280 720
+set campaigns crates/sf-mod/tests/fixtures/campaigns
+set mods apps/openforce/scenarios/fixtures/mods_r59
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Language.Text == 0
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+capture menu_german
+expect settings_file.Language.Text == 0
+
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 0
+wait 3f
+capture general_german
+move options reset
+wait 25f
+capture reset_tip
+click options mode 1
+wait 3f
+capture graphics_german
+click options mode 2
+wait 3f
+capture game_german
+click options mode 3
+wait 3f
+capture controls_german
+click options mode 4
+wait 3f
+capture mods_tab_german
+click options accept
+wait_until phase == MainMenu within 10s
+wait 5f
+
+click button CustomCampaigns
+wait_until custom_list == true within 30s
+click button Select(0)
+wait 10f
+capture custom_german
+click button Back
+wait 10f
+expect phase == MainMenu

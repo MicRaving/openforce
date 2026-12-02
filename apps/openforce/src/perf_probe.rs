@@ -54,6 +54,77 @@ fn sim_hook(stage: Stage, enter: bool) {
     });
 }
 
+thread_local! {
+    static TICK_PARTS: RefCell<(u32, BTreeMap<&'static str, f64>)> =
+        const { RefCell::new((0, BTreeMap::new())) };
+}
+
+thread_local! {
+    static TICK_LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Start the lap clock of the tick profile (the laps inside `post_tick` read it).
+pub fn lap_reset() {
+    TICK_LAST.with(|l| l.set(Some(Instant::now())));
+}
+
+/// `OPENFORCE_TICK_PROFILE=<n>`: the headless `Shell::tick` adds each part's milliseconds, and
+/// every `n` ticks one line with the parts and the sim's stages goes to stderr (testspeed28b).
+/// Unset costs one cached lookup per tick.
+pub fn tick_profile_every() -> Option<u32> {
+    static N: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *N.get_or_init(|| {
+        let n = std::env::var("OPENFORCE_TICK_PROFILE")
+            .ok()?
+            .parse::<u32>()
+            .ok()?;
+        Some(n.max(1))
+    })
+}
+
+/// Add the time since `since` to the tick part `name` and return the new instant.
+pub fn tick_part(name: &'static str, since: Instant) -> Instant {
+    let now = Instant::now();
+    TICK_PARTS.with(|p| *p.borrow_mut().1.entry(name).or_insert(0.0) += ms(since, now));
+    now
+}
+
+/// One finished tick: print and clear the sums every `every` ticks.
+pub fn tick_done(every: u32) {
+    // The sim's stage hook is per thread: switch it on for the thread that ticks.
+    thread_local! { static HOOKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    if !HOOKED.with(|h| h.replace(true)) {
+        start_sim();
+    }
+    let line = TICK_PARTS.with(|p| {
+        let mut p = p.borrow_mut();
+        p.0 += 1;
+        if p.0 % every != 0 {
+            return None;
+        }
+        let parts = std::mem::take(&mut p.1);
+        Some((p.0, parts))
+    });
+    if let Some((n, parts)) = line {
+        let (stages, calls) = take_sim();
+        let fmt = |m: Vec<(String, f64)>| {
+            m.into_iter()
+                .map(|(k, v)| format!("{k} {:.1}", v / f64::from(every)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        eprintln!(
+            "tickprofile: tick {n}, ms per tick: parts [{}] sim stages [{}] (stage calls {})",
+            fmt(parts.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
+            fmt(stages
+                .into_iter()
+                .map(|(k, v)| (k.name().to_string(), v))
+                .collect()),
+            calls.values().sum::<u32>()
+        );
+    }
+}
+
 /// Measure the sim's stages on this thread from now on.
 pub fn start_sim() {
     SIM.with(|r| *r.borrow_mut() = SimRecord::default());
@@ -98,6 +169,14 @@ pub fn begin_frame() {
 
 /// Close the span `name` of the frame being recorded (nothing when none is).
 pub fn lap(name: &'static str) {
+    if tick_profile_every().is_some() {
+        let now = Instant::now();
+        TICK_LAST.with(|l| {
+            if let Some(since) = l.replace(Some(now)) {
+                TICK_PARTS.with(|p| *p.borrow_mut().1.entry(name).or_insert(0.0) += ms(since, now));
+            }
+        });
+    }
     FRAME.with(|f| {
         if let Some(rec) = f.borrow_mut().as_mut() {
             let now = Instant::now();

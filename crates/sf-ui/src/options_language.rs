@@ -50,6 +50,13 @@ pub const AUDIO_SPEC: Spec = Spec {
     honour: Honour::Now,
 };
 
+/// The reasons a language is greyed (ours; translated by `own_text`).
+pub const NEEDS_FONTS: &str =
+    "Needs the {} language files: the font sheets with its letters are not installed.";
+pub const NO_TEXT_ROWS: &str = "This install's text table has no {} rows.";
+pub const NO_SPEECH: &str =
+    "No {} speech on this machine: put its files in languages\\{}\\ beside the game.";
+
 /// The name the list shows for entry `n`.
 pub fn entry_name(n: usize) -> String {
     LANGUAGES
@@ -79,16 +86,12 @@ pub fn disabled_reason(list: List, n: usize) -> Option<String> {
         List::TextLanguage
             if language::text_present(l.index) && !language::font_present(l.index) =>
         {
-            format!(
-                "Needs the {} language files: the font sheets with its letters are not installed.",
-                l.name
-            )
+            crate::own_text::tr_with(NEEDS_FONTS, l.name)
         }
-        List::TextLanguage => format!("This install's text table has no {} rows.", l.name),
-        _ => format!(
-            "No {} speech on this machine: put its files in languages\\{}\\ beside the game.",
-            l.name, l.tag
-        ),
+        List::TextLanguage => crate::own_text::tr_with(NO_TEXT_ROWS, l.name),
+        _ => crate::own_text::tr(NO_SPEECH)
+            .replacen("{}", l.name, 1)
+            .replacen("{}", l.tag, 1),
     })
 }
 

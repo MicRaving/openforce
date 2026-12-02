@@ -24,7 +24,8 @@ expect hero.exists == true
 setup hero_at 190 297
 setup bow 1402
 setup vip
-setup spawn 1002 185 294 0
+# On the hero's own row (as ranged_arrow): the shaft crosses open ground, not the tree canopy.
+setup spawn 1002 182 297 0
 key space
 wheel 3
 wait 1s
@@ -41,11 +42,11 @@ capture aiming
 speed 0.1
 wait_until fx.arrows >= 1 within 60s
 capture arrow_a
-wait 1s
+wait 1f
 capture arrow_b
-wait 1s
+wait 1f
 capture arrow_c
-wait 1s
+wait 1f
 capture arrow_d
 speed 3
 wait_until figure.$m.life < @figure.$m.life_max within 90s

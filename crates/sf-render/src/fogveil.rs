@@ -664,7 +664,15 @@ impl FogVeilGpu {
         // clock made two runs of one scenario draw the mist at different phases and the fade at
         // different points, so `--twice` saw a level of difference over the whole frame. `sim`
         // advances with the sim tick, which a scenario pins (`set_weather_clock`).
-        let dt = (sim - inner.time).clamp(0.0, 0.1);
+        // The fade runs by the sim's seconds, whole: capped at a tenth of a second a frame it
+        // took as many frames as ticks, so a clock that ran several ticks a frame (or a
+        // fast-forward) faded later (nondet28). A fixed clock takes all of the time; the game
+        // keeps the cap against a jump.
+        let dt = if crate::frame_tick_budget() > 0 {
+            (sim - inner.time).clamp(0.0, 120.0)
+        } else {
+            (sim - inner.time).clamp(0.0, 0.1)
+        };
         inner.time = sim;
         let (Some(map), Some(light)) = (map, light) else {
             inner.strength = 0.0;

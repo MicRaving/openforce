@@ -22,7 +22,8 @@ expect hero.exists == true
 
 setup hero_at 190 297
 setup bow 1402
-setup spawn 1997 185 294 0
+# On the hero's own row (as ranged_arrow): the shaft crosses open ground, not the tree canopy.
+setup spawn 1997 182 297 0
 key space
 wait 1s
 let m = nearest hostile
@@ -43,7 +44,7 @@ capture archer_aims
 speed 0.1
 wait_until fx.arrows >= 1 within 60s
 capture arrow_a
-wait 1s
+wait 1f
 capture arrow_b
 speed 3
 wait_until fx.shots >= 4 within 90s

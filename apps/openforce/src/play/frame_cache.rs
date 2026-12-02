@@ -132,6 +132,32 @@ impl FrameCache {
     }
 }
 
+/// Keeps the frame caches open while a test scans many pixels of one unchanged world; closes
+/// them when dropped ([`Game::pixel_scan_caches`]).
+#[cfg(test)]
+pub(crate) struct PixelScanCaches<'a>(&'a Game);
+
+#[cfg(test)]
+impl Drop for PixelScanCaches<'_> {
+    fn drop(&mut self) {
+        self.0.frame_caches.borrow_mut().end();
+    }
+}
+
+#[cfg(test)]
+impl Game {
+    /// Open the frame caches for a scan of window pixels (testspeed28b). A drawn frame does this
+    /// itself; a headless test that asks the pick rule for tens of thousands of pixels between
+    /// two ticks used to redo every building's footprint raster and mesh-height search for each
+    /// of them (about 2 ms a pixel, 234 s for one scan). The caches hold exactly what the
+    /// uncached calls return for an unchanged world (see the module note), so a scan answers
+    /// the same; the world must not tick while the guard lives.
+    pub(crate) fn pixel_scan_caches(&self) -> PixelScanCaches<'_> {
+        self.frame_caches.borrow_mut().begin();
+        PixelScanCaches(self)
+    }
+}
+
 impl Game {
     /// The pick this frame already took at this pixel and viewport: `Some` (which may hold
     /// `None`, a pick of nothing) when it was asked, `None` otherwise.

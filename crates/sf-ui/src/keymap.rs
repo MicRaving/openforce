@@ -130,6 +130,27 @@ impl Binding {
         out
     }
 
+    /// The text form as the options page draws it: the modifier and key words in the text language
+    /// (`own_text`; the settings file keeps [`Binding::text`]).
+    pub fn display(&self) -> String {
+        use crate::own_text::tr;
+        let mut out = String::new();
+        if self.ctrl {
+            out.push_str(&tr("Ctrl"));
+            out.push('+');
+        }
+        if self.shift {
+            out.push_str(&tr("Shift"));
+            out.push('+');
+        }
+        if self.alt {
+            out.push_str(&tr("Alt"));
+            out.push('+');
+        }
+        out.push_str(&tr(key_name(self.key)));
+        out
+    }
+
     /// Parse the text form back; `None` for anything unrecognised.
     pub fn parse(text: &str) -> Option<Binding> {
         let mut out = Binding::key(LiveKey::Escape);
@@ -854,6 +875,30 @@ pub fn action_name(action: Action) -> &'static str {
 pub fn action_label(action: Action) -> &'static str {
     info(action).map_or("", |i| i.label)
 }
+
+/// The key and modifier words the options page translates (the other names are letters, digits and
+/// `F1`..`F12`, the same in every language; `Numpad n` is a template).
+pub const DISPLAY_WORDS: [&str; 19] = [
+    "Ctrl",
+    "Shift",
+    "Alt",
+    "Up",
+    "Down",
+    "Left",
+    "Right",
+    "PgUp",
+    "PgDn",
+    "Escape",
+    "Space",
+    "Enter",
+    "Backspace",
+    "Insert",
+    "Tab",
+    "Home",
+    "End",
+    "Delete",
+    "Pause",
+];
 
 /// The binding text of a key (without modifiers): the engine's own short names where it has them
 /// (`KC_*`, `KeyCodeToString` 0x00af3590), ours for the rest.

@@ -20,9 +20,13 @@ setup hero_at 172 278
 setup building 13 180 286 complete
 wait 1s
 pan_to cell 183 289
+wheel 3
 wait 1s
 setup spawn 161 186 291 0
-wait_until render.effects.named contains "ArrowTower" within 20s
+# The flight is a few ticks: slow the clock so a frame catches the arrow (render28: at speed 1 the
+# captures came after it had landed).
+speed 0.1
+wait_until render.effects.named contains "ArrowTower" within 60s
 print render.effects.light_summary
 expect render.effects.light_summary.max_range < 8
 capture crossbow_shot

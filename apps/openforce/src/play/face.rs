@@ -823,7 +823,7 @@ impl Game {
                 }
             }
         };
-        let since = self.started.elapsed().as_secs_f32();
+        let since = self.face_seconds();
         for path in &candidates {
             // The install's own tree first (the shipped MP3, exactly as before a folder was
             // converted), then the game folder's sources - `audio.ofpak` is one of them and the
@@ -1012,7 +1012,7 @@ impl Game {
     /// This frame's face commands: the speaker's pose and the blinks of the figures near the eye;
     /// the shipped face is put back where a command ran last frame and none runs now.
     pub(super) fn face_updates(&mut self) -> Vec<MeshUpdate> {
-        let now = self.started.elapsed().as_secs_f32();
+        let now = self.face_seconds();
         if self.face.line.is_some() && !self.face.speaking(now) {
             self.face.line = None;
         }
@@ -1235,7 +1235,7 @@ impl Game {
 
     /// What the face director is doing, for the scenario probes.
     pub fn face_probe(&self) -> serde_json::Value {
-        let now = self.started.elapsed().as_secs_f32();
+        let now = self.face_seconds();
         serde_json::json!({
             "mode": self.face.mode,
             "enabled": self.face.mode > 0,
@@ -1522,12 +1522,33 @@ impl Game {
         }
     }
 
+    /// The seconds the faces' idle life (blinks, gaze, a line's visemes) runs on: the game's own
+    /// run time, and under a scenario's fixed clock the sim's - the wall time made two runs
+    /// blink in different frames (nondet28).
+    fn face_seconds(&self) -> f32 {
+        if sf_render::frame_tick_budget() > 0 {
+            self.sim_tick() as f32 * 0.1
+        } else {
+            self.started.elapsed().as_secs_f32()
+        }
+    }
+
     /// Adopt the headed models whose load finished.
     fn face_collect_loads(&mut self) {
         let mut done = Vec::new();
         for (plain, headed) in &self.face.live.models {
             if let Headed::Loading(receive, since) = headed {
-                match receive.try_recv() {
+                // A scenario's fixed clock waits for the load: which frame (tick) a head came
+                // in at was the thread's wall time, and everything built on the head from
+                // then on (hair, cloth) followed it (nondet28).
+                let got = if sf_render::frame_tick_budget() > 0 {
+                    receive
+                        .recv()
+                        .map_err(|_| std::sync::mpsc::TryRecvError::Disconnected)
+                } else {
+                    receive.try_recv()
+                };
+                match got {
                     Ok(model) => done.push((*plain, model, since.elapsed())),
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                         done.push((*plain, None, since.elapsed()))

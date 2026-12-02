@@ -1692,7 +1692,7 @@ impl OptionsWindow {
     fn caption(&self, id: u16) -> String {
         match self.words.map.get(&id) {
             Some(text) => text.clone(),
-            None => our_label(id).map_or_else(String::new, str::to_string),
+            None => our_label_text(id).unwrap_or_default(),
         }
     }
 
@@ -2086,7 +2086,7 @@ impl OptionsWindow {
                 id => Tip::new("", self.words.get(id)),
             },
             // Reset goes to the defaults of the page, not to the saved values (ours).
-            Hit::Reset => Tip::new("", "Puts all settings back to their defaults."),
+            Hit::Reset => Tip::new("", crate::own_text::tr(RESET_TIP)),
             // A greyed language says why (ours, LANG-01).
             Hit::Entry(n) => {
                 let reason = crate::options_language::disabled_reason(self.open_list()?, n)?;
@@ -2420,7 +2420,7 @@ impl OptionsWindow {
                 6,
                 a.0,
                 a.1 + (a.3 as i32 - lh) / 2,
-                info.label,
+                &crate::own_text::tr(info.label),
                 GOLD,
                 TextAlign::Left,
             );
@@ -2434,7 +2434,7 @@ impl OptionsWindow {
                     6,
                     bx + bw as i32 / 2,
                     a.1 + (a.3 as i32 - lh) / 2,
-                    "press a key",
+                    &crate::own_text::tr(PRESS_A_KEY),
                     ORANGE,
                     TextAlign::Centre,
                 );
@@ -2448,8 +2448,8 @@ impl OptionsWindow {
                 .keys
                 .get(info.action)
                 .first()
-                .map(Binding::text)
-                .unwrap_or_else(|| "(none)".to_string());
+                .map(Binding::display)
+                .unwrap_or_else(|| crate::own_text::tr(NO_KEY));
             paint.text(
                 6,
                 bx + 6,
@@ -2484,6 +2484,12 @@ impl OptionsWindow {
                 format!("{w}x{h}")
             }
             List::TextLanguage | List::AudioLanguage => crate::options_language::entry_name(n),
+            // The window modes: the original's rows 48283-48285 (English in its German table),
+            // ours in German (UI-01-R26-lang28).
+            List::WindowMode => WINDOW_MODE_NAMES
+                .get(n)
+                .map(|english| crate::own_text::tr(english))
+                .unwrap_or_default(),
             other => other
                 .strings()
                 .get(n)
@@ -2623,15 +2629,47 @@ impl OptionsWindow {
     }
 }
 
-/// The text of one of our labels (the engine's UI-2 table has no string for them).
+/// The English text of one of our labels (the engine's UI-2 table has no string for them).
 fn our_label(id: u16) -> Option<&'static str> {
+    builtin_label(id).or_else(|| crate::options_mods::label_text(id))
+}
+
+/// The English text of a label OpenForce itself adds (not a mod's): the key of its texts in
+/// [`crate::own_text`].
+fn builtin_label(id: u16) -> Option<&'static str> {
     OUR_LABELS
         .iter()
         .find(|(our, _)| *our == id)
         .map(|(_, t)| *t)
         .or_else(|| crate::options_levels::label_text(id))
-        .or_else(|| crate::options_mods::label_text(id))
 }
+
+/// What the dialog draws for one of our labels: the text language's own text for a label of
+/// OpenForce's (UI-01-R26-lang28), a mod's label as the mod wrote it.
+fn our_label_text(id: u16) -> Option<String> {
+    match builtin_label(id) {
+        Some(english) => Some(crate::own_text::tr(english)),
+        None => crate::options_mods::label_text(id).map(str::to_string),
+    }
+}
+
+/// The English text of every label of ours the dialog draws (the keys of `own_text`).
+pub fn own_label_texts() -> Vec<&'static str> {
+    OUR_LABELS
+        .iter()
+        .map(|(_, t)| *t)
+        .chain(crate::options_levels::LABELS.iter().map(|(_, t)| *t))
+        .collect()
+}
+
+/// The window modes of the Graphics page, in list order (English keys of `own_text`).
+pub const WINDOW_MODE_NAMES: [&str; 3] = ["Windowed", "Borderless", "Fullscreen"];
+/// The tip of the Reset button (ours; translated by `own_text`).
+pub const RESET_TIP: &str = "Puts all settings back to their defaults.";
+/// The Controls page's prompt while a row waits for a key (ours; translated by `own_text`).
+pub const PRESS_A_KEY: &str = "press a key";
+/// The Controls page's text for an action with no key (ours).
+pub const NO_KEY: &str = "(none)";
 
 /// The ink of titles and labels (palette entry 0x100, read from the exe's table at 0xC0A4F8).
 pub const GOLD: [u8; 3] = [232, 186, 76];

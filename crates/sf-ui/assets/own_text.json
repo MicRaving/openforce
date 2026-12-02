@@ -1,0 +1,1592 @@
+{
+ "format": 1,
+ "note": "OpenForce's own texts (UI-01-R26-lang28): the labels the original's text table has no row for, in the languages the game ships. English is the key and the fallback. A mod or a player can correct any of them: ui/text/own_text.json in a mod, same shape, only the entries that change.",
+ "texts": {
+  "Controls": {
+   "ger": "Steuerung",
+   "fra": "Commandes",
+   "spa": "Controles",
+   "ita": "Comandi",
+   "rus": "Управление",
+   "pol": "Sterowanie",
+   "row": 25422
+  },
+  "Off": {
+   "ger": "Aus",
+   "fra": "Désactivé",
+   "spa": "Desactivado",
+   "ita": "Off",
+   "rus": "Откл.",
+   "pol": "Wył.",
+   "row": 4535
+  },
+  "On": {
+   "ger": "Ein",
+   "fra": "Activé",
+   "spa": "Activado",
+   "ita": "On",
+   "rus": "Вкл.",
+   "pol": "Wł.",
+   "row": 25425
+  },
+  "Texture quality": {
+   "ger": "Textur Qualität",
+   "fra": "Qualité des textures",
+   "spa": "Calidad texturas",
+   "ita": "Qualità texture",
+   "rus": "Качество текстур",
+   "pol": "Poziom tekstur",
+   "row": 26036
+  },
+  "Low": {
+   "ger": "Niedrig",
+   "fra": "Bas",
+   "spa": "Bajo",
+   "ita": "Bassa",
+   "rus": "Низк.",
+   "pol": "Niski",
+   "row": 26039
+  },
+  "Medium": {
+   "ger": "Mittel",
+   "fra": "Moyen",
+   "spa": "Medio",
+   "ita": "Media",
+   "rus": "Средн.",
+   "pol": "Średni",
+   "row": 26040
+  },
+  "Middle": {
+   "ger": "Mittel",
+   "fra": "Moyen",
+   "spa": "Medio",
+   "ita": "Media",
+   "rus": "Средн.",
+   "pol": "Średni",
+   "row": 26040
+  },
+  "Normal": {
+   "ger": "Normal",
+   "fra": "Normal",
+   "spa": "Normal",
+   "ita": "Normale",
+   "rus": "Обычн.",
+   "pol": "Normalny",
+   "row": 26029
+  },
+  "High": {
+   "ger": "Hoch",
+   "fra": "Elevé",
+   "spa": "Alto",
+   "ita": "Elevata",
+   "rus": "Высок.",
+   "pol": "Dokładny",
+   "row": 26030
+  },
+  "Unknown": {
+   "ger": "Unbekannt",
+   "fra": "Inconnu",
+   "spa": "Desconocido",
+   "ita": "Ignoto",
+   "rus": "Неизвестно",
+   "pol": "Nieznane",
+   "row": 37080
+  },
+  "General": {
+   "ger": "Allgemein",
+   "fra": "Général",
+   "spa": "General",
+   "ita": "Generale",
+   "rus": "Общие",
+   "pol": "Ogólne"
+  },
+  "Graphics": {
+   "ger": "Grafik",
+   "fra": "Graphismes",
+   "spa": "Gráficos",
+   "ita": "Grafica",
+   "rus": "Графика",
+   "pol": "Grafika",
+   "from": "26832 (Grafik / graphiques / gráficos / grafica / изображение / grafiki)"
+  },
+  "Interface": {
+   "ger": "Oberfläche",
+   "fra": "Interface",
+   "spa": "Interfaz",
+   "ita": "Interfaccia",
+   "rus": "Интерфейс",
+   "pol": "Interfejs"
+  },
+  "Mods": {
+   "ger": "Mods",
+   "fra": "Mods",
+   "spa": "Mods",
+   "ita": "Mod",
+   "rus": "Моды",
+   "pol": "Mody"
+  },
+  "Text language": {
+   "ger": "Textsprache",
+   "fra": "Langue du texte",
+   "spa": "Idioma del texto",
+   "ita": "Lingua del testo",
+   "rus": "Язык текста",
+   "pol": "Język tekstów"
+  },
+  "Speech language": {
+   "ger": "Sprechersprache",
+   "fra": "Langue des voix",
+   "spa": "Idioma de diálogos",
+   "ita": "Lingua del parlato",
+   "rus": "Язык речи",
+   "pol": "Język mowy",
+   "from": "26075 (Speech: Sprache / Voix / Diálogos / Parlato / Речь / Mowa)"
+  },
+  "HD textures": {
+   "ger": "HD-Texturen",
+   "fra": "Textures HD",
+   "spa": "Texturas HD",
+   "ita": "Texture HD",
+   "rus": "HD-текстуры",
+   "pol": "Tekstury HD"
+  },
+  "Global building menu": {
+   "ger": "Globales Baumenü",
+   "fra": "Menu de construction global",
+   "spa": "Menú de obras global",
+   "ita": "Menu costruzioni globale",
+   "rus": "Общее меню построек",
+   "pol": "Globalne menu budowy"
+  },
+  "Command bar": {
+   "ger": "Befehlsleiste",
+   "fra": "Barre de commandes",
+   "spa": "Barra de órdenes",
+   "ita": "Barra dei comandi",
+   "rus": "Панель команд",
+   "pol": "Pasek poleceń"
+  },
+  "Weather effects": {
+   "ger": "Wettereffekte",
+   "fra": "Effets météo",
+   "spa": "Efectos del clima",
+   "ita": "Effetti meteo",
+   "rus": "Погодные эффекты",
+   "pol": "Efekty pogodowe"
+  },
+  "Units behind objects": {
+   "ger": "Einheiten hinter Objekten",
+   "fra": "Unités derrière les objets",
+   "spa": "Unidades tras objetos",
+   "ita": "Unità dietro gli oggetti",
+   "rus": "Войска за объектами",
+   "pol": "Jednostki za obiektami"
+  },
+  "Ragdoll corpses": {
+   "ger": "Ragdoll-Leichen",
+   "fra": "Cadavres ragdoll",
+   "spa": "Cadáveres ragdoll",
+   "ita": "Cadaveri ragdoll",
+   "rus": "Трупы (ragdoll)",
+   "pol": "Zwłoki ragdoll",
+   "from": "9890 (Corpse)"
+  },
+  "Classic water (original look)": {
+   "ger": "Klassisches Wasser (Original)",
+   "fra": "Eau classique (original)",
+   "spa": "Agua clásica (original)",
+   "ita": "Acqua classica (originale)",
+   "rus": "Вода как в оригинале",
+   "pol": "Klasyczna woda (oryginał)"
+  },
+  "Classic sky (original look)": {
+   "ger": "Klassischer Himmel (Original)",
+   "fra": "Ciel classique (original)",
+   "spa": "Cielo clásico (original)",
+   "ita": "Cielo classico (originale)",
+   "rus": "Небо как в оригинале",
+   "pol": "Klasyczne niebo (oryginał)"
+  },
+  "Classic lighting (original look)": {
+   "ger": "Klass. Beleuchtung (Original)",
+   "fra": "Éclairage classique (original)",
+   "spa": "Luz clásica (original)",
+   "ita": "Luce classica (originale)",
+   "rus": "Свет как в оригинале",
+   "pol": "Klasyczne światło (oryginał)"
+  },
+  "Facial animation": {
+   "ger": "Gesichtsanimation",
+   "fra": "Animation faciale",
+   "spa": "Animación facial",
+   "ita": "Animazione facciale",
+   "rus": "Мимика",
+   "pol": "Animacja twarzy"
+  },
+  "HD models (subdivided)": {
+   "ger": "HD-Modelle (unterteilt)",
+   "fra": "Modèles HD (subdivisés)",
+   "spa": "Modelos HD (subdivididos)",
+   "ita": "Modelli HD (suddivisi)",
+   "rus": "HD-модели (разбиение)",
+   "pol": "Modele HD (podzielone)"
+  },
+  "HDR output": {
+   "ger": "HDR-Ausgabe",
+   "fra": "Sortie HDR",
+   "spa": "Salida HDR",
+   "ita": "Uscita HDR",
+   "rus": "Вывод HDR",
+   "pol": "Wyjście HDR"
+  },
+  "Auto": {
+   "ger": "Automatisch",
+   "fra": "Automatique",
+   "spa": "Auto",
+   "ita": "Auto",
+   "rus": "Авто",
+   "pol": "Automatycznie",
+   "from": "4511 (Automatisch / Automatique / Automatycznie)"
+  },
+  "Always": {
+   "ger": "Immer",
+   "fra": "Toujours",
+   "spa": "Siempre",
+   "ita": "Sempre",
+   "rus": "Всегда",
+   "pol": "Zawsze"
+  },
+  "When hurt": {
+   "ger": "Bei Verletzung",
+   "fra": "Si blessé",
+   "spa": "Si herido",
+   "ita": "Se ferito",
+   "rus": "При ранении",
+   "pol": "Gdy ranny"
+  },
+  "On key (Alt)": {
+   "ger": "Per Taste (Alt)",
+   "fra": "Touche (Alt)",
+   "spa": "Con tecla (Alt)",
+   "ita": "Con tasto (Alt)",
+   "rus": "По клавише (Alt)",
+   "pol": "Klawisz (Alt)"
+  },
+  "Never": {
+   "ger": "Nie",
+   "fra": "Jamais",
+   "spa": "Nunca",
+   "ita": "Mai",
+   "rus": "Никогда",
+   "pol": "Nigdy"
+  },
+  "Cloth physics (capes, robes)": {
+   "ger": "Stoffphysik (Umhänge)",
+   "fra": "Physique des tissus (capes)",
+   "spa": "Física de telas (capas)",
+   "ita": "Fisica stoffe (mantelli)",
+   "rus": "Физика ткани (плащи)",
+   "pol": "Fizyka tkanin (peleryny)"
+  },
+  "Dialog countershot camera": {
+   "ger": "Gegenschuss im Dialog",
+   "fra": "Contrechamp en dialogue",
+   "spa": "Contraplano en diálogos",
+   "ita": "Controcampo nei dialoghi",
+   "rus": "Контраплан в диалогах",
+   "pol": "Przeciwujęcie w dialogach"
+  },
+  "Anisotropic filtering": {
+   "ger": "Anisotrope Filterung",
+   "fra": "Filtrage anisotrope",
+   "spa": "Filtrado anisotrópico",
+   "ita": "Filtro anisotropico",
+   "rus": "Анизотропная фильтр.",
+   "pol": "Filtrowanie anizotrop."
+  },
+  "Half-size water reflections": {
+   "ger": "Wasserspiegel halb groß",
+   "fra": "Reflets d'eau demi-taille",
+   "spa": "Reflejos de agua a mitad",
+   "ita": "Riflessi acqua a metà",
+   "rus": "Отражения воды вполовину",
+   "pol": "Odbicia wody w połowie"
+  },
+  "Health bars": {
+   "ger": "Lebensbalken",
+   "fra": "Barres de vie",
+   "spa": "Barras de vida",
+   "ita": "Barre della salute",
+   "rus": "Полоски здоровья",
+   "pol": "Paski zdrowia"
+  },
+  "Building collapse": {
+   "ger": "Gebäudeeinsturz",
+   "fra": "Effondrement",
+   "spa": "Derrumbe de edificios",
+   "ita": "Crollo degli edifici",
+   "rus": "Обрушение зданий",
+   "pol": "Zawalenie budynków"
+  },
+  "Classic (sink)": {
+   "ger": "Klassisch (Versinken)",
+   "fra": "Classique (affaissement)",
+   "spa": "Clásico (hundir)",
+   "ita": "Classico (affondare)",
+   "rus": "Классика (оседание)",
+   "pol": "Klasyczne (zapadanie)"
+  },
+  "Pieces": {
+   "ger": "Trümmer",
+   "fra": "Morceaux",
+   "spa": "Pedazos",
+   "ita": "Frammenti",
+   "rus": "Обломки",
+   "pol": "Odłamki"
+  },
+  "Show where workers deliver": {
+   "ger": "Abgabeort der Arbeiter zeigen",
+   "fra": "Montrer où les ouvriers livrent",
+   "spa": "Mostrar dónde entregan",
+   "ita": "Mostra dove consegnano",
+   "rus": "Показать место доставки",
+   "pol": "Pokaż miejsce dostawy"
+  },
+  "AI knowledge": {
+   "ger": "KI-Wissen",
+   "fra": "Savoir de l'IA",
+   "spa": "Saber de la IA",
+   "ita": "Conoscenza dell'IA",
+   "rus": "Знание ИИ",
+   "pol": "Wiedza SI"
+  },
+  "Fair (own sight)": {
+   "ger": "Fair (eigene Sicht)",
+   "fra": "Équitable (vue propre)",
+   "spa": "Justo (vista propia)",
+   "ita": "Equo (vista propria)",
+   "rus": "Честно (свой обзор)",
+   "pol": "Uczciwa (własny wzrok)"
+  },
+  "Faithful (through the fog)": {
+   "ger": "Treu (durch den Nebel)",
+   "fra": "Fidèle (à travers le brouillard)",
+   "spa": "Fiel (a través de niebla)",
+   "ita": "Fedele (oltre la nebbia)",
+   "rus": "Точно (сквозь туман)",
+   "pol": "Wierna (przez mgłę)",
+   "from": "37074 (Fog)"
+  },
+  "Avatar fights on its own": {
+   "ger": "Avatar kämpft selbstständig",
+   "fra": "L'avatar se bat seul",
+   "spa": "El avatar lucha solo",
+   "ita": "L'avatar combatte da solo",
+   "rus": "Аватар дерется сам",
+   "pol": "Awatar walczy sam",
+   "from": "none (Avatar is the original's own word)"
+  },
+  "Heroes fight on their own": {
+   "ger": "Helden kämpfen selbstständig",
+   "fra": "Les héros se battent seuls",
+   "spa": "Los héroes luchan solos",
+   "ita": "Gli eroi combattono da soli",
+   "rus": "Герои дерутся сами",
+   "pol": "Bohaterowie walczą sami",
+   "from": "4393 (Hero)"
+  },
+  "Attack only": {
+   "ger": "Nur Angriff",
+   "fra": "Attaque seulement",
+   "spa": "Solo atacar",
+   "ita": "Solo attacco",
+   "rus": "Только атака",
+   "pol": "Tylko atak",
+   "from": "4552 (Attack)"
+  },
+  "Attack and cast": {
+   "ger": "Angriff und Zauber",
+   "fra": "Attaque et sorts",
+   "spa": "Atacar y conjurar",
+   "ita": "Attacco e incantesimi",
+   "rus": "Атака и магия",
+   "pol": "Atak i magia",
+   "from": "4552 + 4494 (Attack, Cast)"
+  },
+  "Units call out enemy scouts": {
+   "ger": "Einheiten melden Späher",
+   "fra": "Unités signalent éclaireurs",
+   "spa": "Unidades avisan exploradores",
+   "ita": "Unità segnalano esploratori",
+   "rus": "Войска сообщают о следопытах",
+   "pol": "Jednostki zgłaszają zwiadowców",
+   "from": "2225 (Scout)"
+  },
+  "Units answer attack orders": {
+   "ger": "Einheiten bestätigen Angriff",
+   "fra": "Unités confirment l'attaque",
+   "spa": "Unidades confirman ataque",
+   "ita": "Unità confermano l'attacco",
+   "rus": "Войска подтверждают атаку",
+   "pol": "Jednostki potwierdzają atak"
+  },
+  "Extended status icons": {
+   "ger": "Erweiterte Statussymbole",
+   "fra": "Icônes d'état étendues",
+   "spa": "Iconos de estado ampliados",
+   "ita": "Icone di stato estese",
+   "rus": "Расширенные значки статуса",
+   "pol": "Rozszerzone ikony stanu",
+   "from": "18312 (Status)"
+  },
+  "Friendly auras on allies": {
+   "ger": "Freundliche Auren bei Verbündeten",
+   "fra": "Auras amicales sur alliés",
+   "spa": "Auras amigas en aliados",
+   "ita": "Aure amiche sugli alleati",
+   "rus": "Дружеские ауры у союзников",
+   "pol": "Przyjazne aury u sojuszników"
+  },
+  "Spread large group orders over ticks": {
+   "ger": "Große Gruppenbefehle verteilen",
+   "fra": "Étaler ordres de grands groupes",
+   "spa": "Repartir órdenes a grupos",
+   "ita": "Distribuire ordini ai gruppi",
+   "rus": "Растягивать приказы группам",
+   "pol": "Rozkładaj rozkazy grup"
+  },
+  "Figure detail needs the setup: run openforce-setup again": {
+   "ger": "Figurendetails brauchen das Setup: openforce-setup erneut starten",
+   "fra": "Détail des figures : relancer openforce-setup",
+   "spa": "Detalle de figuras: ejecuta openforce-setup de nuevo",
+   "ita": "Dettaglio figure: rilancia openforce-setup",
+   "rus": "Детали фигур: запустите openforce-setup снова",
+   "pol": "Szczegóły postaci: uruchom openforce-setup ponownie"
+  },
+  "Reflections": {
+   "ger": "Spiegelungen",
+   "fra": "Reflets",
+   "spa": "Reflejos",
+   "ita": "Riflessi",
+   "rus": "Отражения",
+   "pol": "Odbicia"
+  },
+  "Model quality": {
+   "ger": "Modell Qualität",
+   "fra": "Qualité des modèles",
+   "spa": "Calidad modelos",
+   "ita": "Qualità modelli",
+   "rus": "Качество моделей",
+   "pol": "Poziom modeli",
+   "from": "26036 (the pattern of 'Texture quality')"
+  },
+  "Lighting": {
+   "ger": "Beleuchtung",
+   "fra": "Éclairage",
+   "spa": "Iluminación",
+   "ita": "Illuminazione",
+   "rus": "Освещение",
+   "pol": "Oświetlenie"
+  },
+  "Shadows": {
+   "ger": "Schatten",
+   "fra": "Ombres",
+   "spa": "Sombras",
+   "ita": "Ombre",
+   "rus": "Тени",
+   "pol": "Cienie",
+   "from": "6793 (Schatten / Ombre / Sombra / Ombra / Тень / Cień), plural where the language needs it"
+  },
+  "General volume": {
+   "ger": "Gesamt Lautstärke",
+   "fra": "Volume général",
+   "spa": "Volumen general",
+   "ita": "Volume generale",
+   "rus": "Общая громкость",
+   "pol": "Głośność główna",
+   "from": "26062 (Music Volume: the pattern Lautstärke / Volume / Volumen / Громкость / Głośność)"
+  },
+  "Building destruction": {
+   "ger": "Gebäudezerstörung",
+   "fra": "Destruction des bâtiments",
+   "spa": "Destrucción de edificios",
+   "ita": "Distruzione edifici",
+   "rus": "Разрушение зданий",
+   "pol": "Niszczenie budynków"
+  },
+  "Classic sky": {
+   "ger": "Klassischer Himmel",
+   "fra": "Ciel classique",
+   "spa": "Cielo clásico",
+   "ita": "Cielo classico",
+   "rus": "Классическое небо",
+   "pol": "Klasyczne niebo"
+  },
+  "Classic water": {
+   "ger": "Klassisches Wasser",
+   "fra": "Eau classique",
+   "spa": "Agua clásica",
+   "ita": "Acqua classica",
+   "rus": "Классическая вода",
+   "pol": "Klasyczna woda"
+  },
+  "Environment volume": {
+   "ger": "Umgebung Lautstärke",
+   "fra": "Volume ambiant",
+   "spa": "Volumen ambiental",
+   "ita": "Volume ambiente",
+   "rus": "Громкость окружения",
+   "pol": "Głośność otoczenia",
+   "from": "26062 (Volume pattern), 26045 (Environment: Окружение)"
+  },
+  "Simple": {
+   "ger": "Einfach",
+   "fra": "Simple",
+   "spa": "Simple",
+   "ita": "Semplice",
+   "rus": "Простое",
+   "pol": "Proste"
+  },
+  "Half": {
+   "ger": "Halb",
+   "fra": "Moitié",
+   "spa": "Mitad",
+   "ita": "Metà",
+   "rus": "Половина",
+   "pol": "Połowa"
+  },
+  "Full": {
+   "ger": "Voll",
+   "fra": "Complet",
+   "spa": "Completo",
+   "ita": "Completo",
+   "rus": "Полное",
+   "pol": "Pełne"
+  },
+  "High (HD)": {
+   "ger": "Hoch (HD)",
+   "fra": "Élevé (HD)",
+   "spa": "Alto (HD)",
+   "ita": "Elevata (HD)",
+   "rus": "Высок. (HD)",
+   "pol": "Dokładny (HD)"
+  },
+  "High (subdivided)": {
+   "ger": "Hoch (unterteilt)",
+   "fra": "Élevé (subdivisé)",
+   "spa": "Alto (subdividido)",
+   "ita": "Elevata (suddivisa)",
+   "rus": "Высок. (разбиение)",
+   "pol": "Dokładny (podzielony)"
+  },
+  "Extreme (4-segment figures)": {
+   "ger": "Extrem (4 Segmente)",
+   "fra": "Extrême (4 segments)",
+   "spa": "Extremo (4 segmentos)",
+   "ita": "Estrema (4 segmenti)",
+   "rus": "Экстрим (4 сегмента)",
+   "pol": "Ekstremalny (4 segmenty)"
+  },
+  "Simple (classic)": {
+   "ger": "Einfach (klassisch)",
+   "fra": "Simple (classique)",
+   "spa": "Simple (clásico)",
+   "ita": "Semplice (classico)",
+   "rus": "Простое (классика)",
+   "pol": "Proste (klasyczne)"
+  },
+  "Moderate": {
+   "ger": "Mäßig",
+   "fra": "Modéré",
+   "spa": "Moderado",
+   "ita": "Moderato",
+   "rus": "Умеренное",
+   "pol": "Umiarkowane"
+  },
+  "High (modern light)": {
+   "ger": "Hoch (modernes Licht)",
+   "fra": "Élevé (lumière moderne)",
+   "spa": "Alto (luz moderna)",
+   "ita": "Elevata (luce moderna)",
+   "rus": "Высок. (совр. свет)",
+   "pol": "Dokładny (nowe światło)"
+  },
+  "Simple (blobs)": {
+   "ger": "Einfach (Flecken)",
+   "fra": "Simple (taches)",
+   "spa": "Simple (manchas)",
+   "ita": "Semplice (macchie)",
+   "rus": "Простые (пятна)",
+   "pol": "Proste (plamy)"
+  },
+  "No active mod offers options.": {
+   "ger": "Keine aktive Mod bietet Optionen.",
+   "fra": "Aucun mod actif n'offre d'options.",
+   "spa": "Ningún mod activo ofrece opciones.",
+   "ita": "Nessuna mod attiva offre opzioni.",
+   "rus": "Ни один активный мод не имеет настроек.",
+   "pol": "Żaden aktywny mod nie ma opcji."
+  },
+  "Custom Campaigns": {
+   "ger": "Eigene Kampagnen",
+   "fra": "Campagnes perso.",
+   "spa": "Campañas propias",
+   "ita": "Campagne proprie",
+   "rus": "Свои кампании",
+   "pol": "Własne kampanie"
+  },
+  "Quickload": {
+   "ger": "Schnellladen",
+   "fra": "Charg. rapide",
+   "spa": "Carga rápida",
+   "ita": "Carica veloce",
+   "rus": "Быстрая загрузка",
+   "pol": "Szybki odczyt"
+  },
+  "Play": {
+   "ger": "Spielen",
+   "fra": "Jouer",
+   "spa": "Jugar",
+   "ita": "Gioca",
+   "rus": "Играть",
+   "pol": "Graj"
+  },
+  "by {}": {
+   "ger": "von {}",
+   "fra": "par {}",
+   "spa": "por {}",
+   "ita": "di {}",
+   "rus": "автор: {}",
+   "pol": "autor: {}"
+  },
+  "Not registered ({}):": {
+   "ger": "Nicht registriert ({}):",
+   "fra": "Non enregistrées ({}) :",
+   "spa": "No registradas ({}):",
+   "ita": "Non registrate ({}):",
+   "rus": "Не зарегистрировано ({}):",
+   "pol": "Niezarejestrowane ({}):"
+  },
+  "... and {} more": {
+   "ger": "... und {} weitere",
+   "fra": "... et {} de plus",
+   "spa": "... y {} más",
+   "ita": "... e altre {}",
+   "rus": "... и еще {}",
+   "pol": "... i {} więcej"
+  },
+  "press a key": {
+   "ger": "Taste drücken",
+   "fra": "Presser touche",
+   "spa": "Pulsa tecla",
+   "ita": "Premi tasto",
+   "rus": "Нажмите клав.",
+   "pol": "Naciśnij klaw."
+  },
+  "(none)": {
+   "ger": "(keine)",
+   "fra": "(aucune)",
+   "spa": "(ninguna)",
+   "ita": "(nessuno)",
+   "rus": "(нет)",
+   "pol": "(brak)"
+  },
+  "Scroll forward": {
+   "ger": "Kamera vor",
+   "fra": "Caméra avant",
+   "spa": "Cámara adelante",
+   "ita": "Camera avanti",
+   "rus": "Камера вперед",
+   "pol": "Kamera w przód"
+  },
+  "Scroll back": {
+   "ger": "Kamera zurück",
+   "fra": "Caméra arrière",
+   "spa": "Cámara atrás",
+   "ita": "Camera indietro",
+   "rus": "Камера назад",
+   "pol": "Kamera w tył"
+  },
+  "Scroll left": {
+   "ger": "Kamera links",
+   "fra": "Caméra gauche",
+   "spa": "Cámara izquierda",
+   "ita": "Camera sinistra",
+   "rus": "Камера влево",
+   "pol": "Kamera w lewo"
+  },
+  "Scroll right": {
+   "ger": "Kamera rechts",
+   "fra": "Caméra droite",
+   "spa": "Cámara derecha",
+   "ita": "Camera destra",
+   "rus": "Камера вправо",
+   "pol": "Kamera w prawo"
+  },
+  "Turn view left": {
+   "ger": "Ansicht links drehen",
+   "fra": "Pivoter à gauche",
+   "spa": "Girar a la izquierda",
+   "ita": "Ruota a sinistra",
+   "rus": "Поворот влево",
+   "pol": "Obrót w lewo"
+  },
+  "Turn view right": {
+   "ger": "Ansicht rechts drehen",
+   "fra": "Pivoter à droite",
+   "spa": "Girar a la derecha",
+   "ita": "Ruota a destra",
+   "rus": "Поворот вправо",
+   "pol": "Obrót w prawo"
+  },
+  "Zoom in": {
+   "ger": "Heranzoomen",
+   "fra": "Zoom avant",
+   "spa": "Acercar",
+   "ita": "Zoom avanti",
+   "rus": "Приблизить",
+   "pol": "Przybliż"
+  },
+  "Zoom out": {
+   "ger": "Herauszoomen",
+   "fra": "Zoom arrière",
+   "spa": "Alejar",
+   "ita": "Zoom indietro",
+   "rus": "Отдалить",
+   "pol": "Oddal"
+  },
+  "Camera north": {
+   "ger": "Kamera nach Norden",
+   "fra": "Caméra au nord",
+   "spa": "Cámara al norte",
+   "ita": "Camera a nord",
+   "rus": "Камера на север",
+   "pol": "Kamera na północ"
+  },
+  "Walk lock (shoulder view)": {
+   "ger": "Gehsperre (Schulter)",
+   "fra": "Marche fixe (épaule)",
+   "spa": "Fijar paso (hombro)",
+   "ita": "Blocco passo (spalla)",
+   "rus": "Блок ходьбы (плечо)",
+   "pol": "Blokada kroku (ramię)"
+  },
+  "Inventory": {
+   "ger": "Inventar",
+   "fra": "Inventaire",
+   "spa": "Inventario",
+   "ita": "Inventario",
+   "rus": "Инвентарь",
+   "pol": "Ekwipunek",
+   "from": "24011 (Inventory full: Inventar / Inventaire / Inventario / Inventario / Инвентарь / Ekwipunek)"
+  },
+  "Monument": {
+   "ger": "Monument",
+   "fra": "Monument",
+   "spa": "Monumento",
+   "ita": "Monumento",
+   "rus": "Монумент",
+   "pol": "Monument"
+  },
+  "Stop": {
+   "ger": "Stopp",
+   "fra": "Arrêt",
+   "spa": "Parar",
+   "ita": "Stop",
+   "rus": "Стоп",
+   "pol": "Stój"
+  },
+  "Hold position": {
+   "ger": "Position halten",
+   "fra": "Tenir la position",
+   "spa": "Mantener posición",
+   "ita": "Mantieni posizione",
+   "rus": "Держать позицию",
+   "pol": "Utrzymaj pozycję"
+  },
+  "Pause": {
+   "ger": "Pause",
+   "fra": "Pause",
+   "spa": "Pausa",
+   "ita": "Pausa",
+   "rus": "Пауза",
+   "pol": "Pauza"
+  },
+  "Quicksave": {
+   "ger": "Schnellspeichern",
+   "fra": "Sauvegarde rapide",
+   "spa": "Guardado rápido",
+   "ita": "Salvataggio veloce",
+   "rus": "Быстрое сохр.",
+   "pol": "Szybki zapis"
+  },
+  "Save menu": {
+   "ger": "Speichermenü",
+   "fra": "Menu sauvegarde",
+   "spa": "Menú guardar",
+   "ita": "Menu salvataggio",
+   "rus": "Меню сохранения",
+   "pol": "Menu zapisu"
+  },
+  "Load menu": {
+   "ger": "Lademenü",
+   "fra": "Menu chargement",
+   "spa": "Menú cargar",
+   "ita": "Menu caricamento",
+   "rus": "Меню загрузки",
+   "pol": "Menu wczytania"
+  },
+  "Select avatar": {
+   "ger": "Avatar wählen",
+   "fra": "Choisir l'avatar",
+   "spa": "Elegir avatar",
+   "ita": "Scegli avatar",
+   "rus": "Выбрать аватара",
+   "pol": "Wybierz awatara"
+  },
+  "Strongest enemy": {
+   "ger": "Stärkster Feind",
+   "fra": "Ennemi le plus fort",
+   "spa": "Enemigo más fuerte",
+   "ita": "Nemico più forte",
+   "rus": "Сильнейший враг",
+   "pol": "Najsilniejszy wróg"
+  },
+  "Jump to battle": {
+   "ger": "Zum Kampf springen",
+   "fra": "Aller au combat",
+   "spa": "Ir al combate",
+   "ita": "Vai alla battaglia",
+   "rus": "К месту боя",
+   "pol": "Do walki"
+  },
+  "Minimap signal": {
+   "ger": "Minikarten-Signal",
+   "fra": "Signal minicarte",
+   "spa": "Señal minimapa",
+   "ita": "Segnale minimappa",
+   "rus": "Сигнал на карте",
+   "pol": "Sygnał minimapy"
+  },
+  "Player list": {
+   "ger": "Spielerliste",
+   "fra": "Liste des joueurs",
+   "spa": "Lista de jugadores",
+   "ita": "Elenco giocatori",
+   "rus": "Список игроков",
+   "pol": "Lista graczy"
+  },
+  "Destroy own units": {
+   "ger": "Eigene Einheiten zerstören",
+   "fra": "Détruire ses unités",
+   "spa": "Destruir mis unidades",
+   "ita": "Distruggi mie unità",
+   "rus": "Уничтожить своих",
+   "pol": "Zniszcz swoich"
+  },
+  "Health bars (hold)": {
+   "ger": "Lebensbalken (halten)",
+   "fra": "Barres de vie (tenir)",
+   "spa": "Barras de vida (mantener)",
+   "ita": "Barre salute (tenere)",
+   "rus": "Здоровье (удерж.)",
+   "pol": "Paski zdrowia (trzymaj)"
+  },
+  "Save shortcut list (debug)": {
+   "ger": "Tastenliste sichern (Debug)",
+   "fra": "Enreg. raccourcis (debug)",
+   "spa": "Guardar atajos (debug)",
+   "ita": "Salva scorciatoie (debug)",
+   "rus": "Сохр. клавиши (отладка)",
+   "pol": "Zapisz skróty (debug)"
+  },
+  "Screenshot without UI (debug)": {
+   "ger": "Screenshot ohne UI (Debug)",
+   "fra": "Capture sans UI (debug)",
+   "spa": "Captura sin UI (debug)",
+   "ita": "Screenshot senza UI (debug)",
+   "rus": "Снимок без UI (отладка)",
+   "pol": "Zrzut bez UI (debug)"
+  },
+  "Print screen (debug)": {
+   "ger": "Druck-Taste (Debug)",
+   "fra": "Impr. écran (debug)",
+   "spa": "Imprimir pantalla (debug)",
+   "ita": "Stampa schermo (debug)",
+   "rus": "Печать экрана (отладка)",
+   "pol": "Zrzut ekranu (debug)"
+  },
+  "Toggle tooltips (debug)": {
+   "ger": "Tooltips umschalten (Debug)",
+   "fra": "Infobulles on/off (debug)",
+   "spa": "Alternar tooltips (debug)",
+   "ita": "Attiva tooltip (debug)",
+   "rus": "Подсказки вкл/выкл (отладка)",
+   "pol": "Przełącz podpowiedzi (debug)"
+  },
+  "Teleport avatar (debug)": {
+   "ger": "Avatar teleportieren (Debug)",
+   "fra": "Téléporter avatar (debug)",
+   "spa": "Teletransportar (debug)",
+   "ita": "Teletrasporta avatar (debug)",
+   "rus": "Телепорт аватара (отладка)",
+   "pol": "Teleport awatara (debug)"
+  },
+  "Toggle debug mode (debug)": {
+   "ger": "Debug-Modus umschalten",
+   "fra": "Mode debug on/off",
+   "spa": "Alternar modo debug",
+   "ita": "Attiva modalità debug",
+   "rus": "Режим отладки вкл/выкл",
+   "pol": "Przełącz tryb debug"
+  },
+  "Windowed": {
+   "ger": "Fenster",
+   "fra": "Fenêtré",
+   "spa": "Ventana",
+   "ita": "Finestra",
+   "rus": "Оконный",
+   "pol": "W oknie"
+  },
+  "Borderless": {
+   "ger": "Rahmenlos",
+   "fra": "Sans bordure",
+   "spa": "Ventana sin bordes",
+   "ita": "Senza bordi",
+   "rus": "Без рамки",
+   "pol": "Bez ramki"
+  },
+  "Fullscreen": {
+   "ger": "Vollbild",
+   "fra": "Plein écran",
+   "spa": "Pantalla completa",
+   "ita": "Schermo intero",
+   "rus": "Полный",
+   "pol": "Pełny ekran"
+  },
+  "Puts all settings back to their defaults.": {
+   "ger": "Setzt alle Einstellungen auf ihre Standardwerte zurück.",
+   "fra": "Rétablit tous les réglages par défaut.",
+   "spa": "Restablece todos los ajustes a sus valores predeterminados.",
+   "ita": "Riporta tutte le impostazioni ai valori predefiniti.",
+   "rus": "Возвращает все настройки к значениям по умолчанию.",
+   "pol": "Przywraca wszystkie ustawienia domyślne."
+  },
+  "Needs the {} language files: the font sheets with its letters are not installed.": {
+   "ger": "Benötigt die Sprachdateien für {}: Die Schriftblätter mit den Buchstaben sind nicht installiert.",
+   "fra": "Nécessite les fichiers de langue {} : les polices contenant ses lettres ne sont pas installées.",
+   "spa": "Requiere los archivos del idioma {}: las fuentes con sus letras no están instaladas.",
+   "ita": "Richiede i file della lingua {}: i font con le sue lettere non sono installati.",
+   "rus": "Нужны языковые файлы ({}): шрифты с его буквами не установлены.",
+   "pol": "Wymaga plików języka {}: czcionki z jego literami nie są zainstalowane."
+  },
+  "This install's text table has no {} rows.": {
+   "ger": "Die Textdatei dieser Installation enthält keine Zeilen für {}.",
+   "fra": "La table de textes de cette installation n'a aucune ligne en {}.",
+   "spa": "La tabla de textos de esta instalación no tiene filas en {}.",
+   "ita": "La tabella dei testi di questa installazione non ha righe per {}.",
+   "rus": "В таблице текстов этой установки нет строк для языка {}.",
+   "pol": "Tabela tekstów tej instalacji nie ma wierszy dla języka {}."
+  },
+  "No {} speech on this machine: put its files in languages\\{}\\ beside the game.": {
+   "ger": "Keine Sprachausgabe für {} auf diesem Rechner: Dateien in languages\\{}\\ neben dem Spiel ablegen.",
+   "fra": "Pas de voix {} sur cet ordinateur : placez ses fichiers dans languages\\{}\\ à côté du jeu.",
+   "spa": "No hay diálogos en {} en este equipo: coloca sus archivos en languages\\{}\\ junto al juego.",
+   "ita": "Nessun parlato {} su questo computer: metti i file in languages\\{}\\ accanto al gioco.",
+   "rus": "Речь ({}) на этом компьютере не найдена: положите файлы в languages\\{}\\ рядом с игрой.",
+   "pol": "Brak mowy {} na tym komputerze: umieść pliki w languages\\{}\\ obok gry."
+  },
+  "Ctrl": {
+   "ger": "Strg",
+   "fra": "Ctrl",
+   "spa": "Ctrl",
+   "ita": "Ctrl",
+   "rus": "Ctrl",
+   "pol": "Ctrl"
+  },
+  "Shift": {
+   "ger": "Umsch",
+   "fra": "Maj",
+   "spa": "Mayús",
+   "ita": "Maiusc",
+   "rus": "Shift",
+   "pol": "Shift"
+  },
+  "Alt": {
+   "ger": "Alt",
+   "fra": "Alt",
+   "spa": "Alt",
+   "ita": "Alt",
+   "rus": "Alt",
+   "pol": "Alt"
+  },
+  "Up": {
+   "ger": "Hoch",
+   "fra": "Haut",
+   "spa": "Arriba",
+   "ita": "Su",
+   "rus": "Вверх",
+   "pol": "Góra"
+  },
+  "Down": {
+   "ger": "Runter",
+   "fra": "Bas",
+   "spa": "Abajo",
+   "ita": "Giù",
+   "rus": "Вниз",
+   "pol": "Dół"
+  },
+  "Left": {
+   "ger": "Links",
+   "fra": "Gauche",
+   "spa": "Izquierda",
+   "ita": "Sinistra",
+   "rus": "Влево",
+   "pol": "Lewo"
+  },
+  "Right": {
+   "ger": "Rechts",
+   "fra": "Droite",
+   "spa": "Derecha",
+   "ita": "Destra",
+   "rus": "Вправо",
+   "pol": "Prawo"
+  },
+  "PgUp": {
+   "ger": "BildAuf",
+   "fra": "PgPréc",
+   "spa": "RePág",
+   "ita": "PagSu",
+   "rus": "PgUp",
+   "pol": "PgUp"
+  },
+  "PgDn": {
+   "ger": "BildAb",
+   "fra": "PgSuiv",
+   "spa": "AvPág",
+   "ita": "PagGiù",
+   "rus": "PgDn",
+   "pol": "PgDn"
+  },
+  "Escape": {
+   "ger": "Esc",
+   "fra": "Échap",
+   "spa": "Esc",
+   "ita": "Esc",
+   "rus": "Esc",
+   "pol": "Esc"
+  },
+  "Space": {
+   "ger": "Leertaste",
+   "fra": "Espace",
+   "spa": "Espacio",
+   "ita": "Spazio",
+   "rus": "Пробел",
+   "pol": "Spacja"
+  },
+  "Enter": {
+   "ger": "Eingabe",
+   "fra": "Entrée",
+   "spa": "Intro",
+   "ita": "Invio",
+   "rus": "Ввод",
+   "pol": "Enter"
+  },
+  "Backspace": {
+   "ger": "Rücktaste",
+   "fra": "Retour",
+   "spa": "Retroceso",
+   "ita": "Indietro",
+   "rus": "Backspace",
+   "pol": "Backspace"
+  },
+  "Insert": {
+   "ger": "Einfg",
+   "fra": "Inser",
+   "spa": "Ins",
+   "ita": "Ins",
+   "rus": "Ins",
+   "pol": "Ins"
+  },
+  "Tab": {
+   "ger": "Tab",
+   "fra": "Tab",
+   "spa": "Tab",
+   "ita": "Tab",
+   "rus": "Tab",
+   "pol": "Tab"
+  },
+  "Home": {
+   "ger": "Pos1",
+   "fra": "Début",
+   "spa": "Inicio",
+   "ita": "Home",
+   "rus": "Home",
+   "pol": "Home"
+  },
+  "End": {
+   "ger": "Ende",
+   "fra": "Fin",
+   "spa": "Fin",
+   "ita": "Fine",
+   "rus": "End",
+   "pol": "End"
+  },
+  "Delete": {
+   "ger": "Entf",
+   "fra": "Suppr",
+   "spa": "Supr",
+   "ita": "Canc",
+   "rus": "Del",
+   "pol": "Del"
+  },
+  "Numpad 0": {
+   "ger": "Num 0",
+   "fra": "Num 0",
+   "spa": "Num 0",
+   "ita": "Num 0",
+   "rus": "Num 0",
+   "pol": "Num 0"
+  },
+  "Numpad 1": {
+   "ger": "Num 1",
+   "fra": "Num 1",
+   "spa": "Num 1",
+   "ita": "Num 1",
+   "rus": "Num 1",
+   "pol": "Num 1"
+  },
+  "Numpad 2": {
+   "ger": "Num 2",
+   "fra": "Num 2",
+   "spa": "Num 2",
+   "ita": "Num 2",
+   "rus": "Num 2",
+   "pol": "Num 2"
+  },
+  "Numpad 3": {
+   "ger": "Num 3",
+   "fra": "Num 3",
+   "spa": "Num 3",
+   "ita": "Num 3",
+   "rus": "Num 3",
+   "pol": "Num 3"
+  },
+  "Numpad 4": {
+   "ger": "Num 4",
+   "fra": "Num 4",
+   "spa": "Num 4",
+   "ita": "Num 4",
+   "rus": "Num 4",
+   "pol": "Num 4"
+  },
+  "Numpad 5": {
+   "ger": "Num 5",
+   "fra": "Num 5",
+   "spa": "Num 5",
+   "ita": "Num 5",
+   "rus": "Num 5",
+   "pol": "Num 5"
+  },
+  "Numpad 6": {
+   "ger": "Num 6",
+   "fra": "Num 6",
+   "spa": "Num 6",
+   "ita": "Num 6",
+   "rus": "Num 6",
+   "pol": "Num 6"
+  },
+  "Numpad 7": {
+   "ger": "Num 7",
+   "fra": "Num 7",
+   "spa": "Num 7",
+   "ita": "Num 7",
+   "rus": "Num 7",
+   "pol": "Num 7"
+  },
+  "Numpad 8": {
+   "ger": "Num 8",
+   "fra": "Num 8",
+   "spa": "Num 8",
+   "ita": "Num 8",
+   "rus": "Num 8",
+   "pol": "Num 8"
+  },
+  "Numpad 9": {
+   "ger": "Num 9",
+   "fra": "Num 9",
+   "spa": "Num 9",
+   "ita": "Num 9",
+   "rus": "Num 9",
+   "pol": "Num 9"
+  },
+  "Select hero 1": {
+   "ger": "Held 1 wählen",
+   "fra": "Choisir héros 1",
+   "spa": "Elegir héroe 1",
+   "ita": "Scegli eroe 1",
+   "rus": "Выбрать героя 1",
+   "pol": "Wybierz bohatera 1"
+  },
+  "Select hero 2": {
+   "ger": "Held 2 wählen",
+   "fra": "Choisir héros 2",
+   "spa": "Elegir héroe 2",
+   "ita": "Scegli eroe 2",
+   "rus": "Выбрать героя 2",
+   "pol": "Wybierz bohatera 2"
+  },
+  "Select hero 3": {
+   "ger": "Held 3 wählen",
+   "fra": "Choisir héros 3",
+   "spa": "Elegir héroe 3",
+   "ita": "Scegli eroe 3",
+   "rus": "Выбрать героя 3",
+   "pol": "Wybierz bohatera 3"
+  },
+  "Select hero 4": {
+   "ger": "Held 4 wählen",
+   "fra": "Choisir héros 4",
+   "spa": "Elegir héroe 4",
+   "ita": "Scegli eroe 4",
+   "rus": "Выбрать героя 4",
+   "pol": "Wybierz bohatera 4"
+  },
+  "Select hero 5": {
+   "ger": "Held 5 wählen",
+   "fra": "Choisir héros 5",
+   "spa": "Elegir héroe 5",
+   "ita": "Scegli eroe 5",
+   "rus": "Выбрать героя 5",
+   "pol": "Wybierz bohatera 5"
+  },
+  "Toggle group 1": {
+   "ger": "Gruppe 1 umschalten",
+   "fra": "Basculer groupe 1",
+   "spa": "Alternar grupo 1",
+   "ita": "Attiva gruppo 1",
+   "rus": "Группа 1 вкл/выкл",
+   "pol": "Przełącz grupę 1"
+  },
+  "Toggle group 2": {
+   "ger": "Gruppe 2 umschalten",
+   "fra": "Basculer groupe 2",
+   "spa": "Alternar grupo 2",
+   "ita": "Attiva gruppo 2",
+   "rus": "Группа 2 вкл/выкл",
+   "pol": "Przełącz grupę 2"
+  },
+  "Toggle group 3": {
+   "ger": "Gruppe 3 umschalten",
+   "fra": "Basculer groupe 3",
+   "spa": "Alternar grupo 3",
+   "ita": "Attiva gruppo 3",
+   "rus": "Группа 3 вкл/выкл",
+   "pol": "Przełącz grupę 3"
+  },
+  "Toggle group 4": {
+   "ger": "Gruppe 4 umschalten",
+   "fra": "Basculer groupe 4",
+   "spa": "Alternar grupo 4",
+   "ita": "Attiva gruppo 4",
+   "rus": "Группа 4 вкл/выкл",
+   "pol": "Przełącz grupę 4"
+  },
+  "Toggle group 5": {
+   "ger": "Gruppe 5 umschalten",
+   "fra": "Basculer groupe 5",
+   "spa": "Alternar grupo 5",
+   "ita": "Attiva gruppo 5",
+   "rus": "Группа 5 вкл/выкл",
+   "pol": "Przełącz grupę 5"
+  },
+  "Toggle group 6": {
+   "ger": "Gruppe 6 umschalten",
+   "fra": "Basculer groupe 6",
+   "spa": "Alternar grupo 6",
+   "ita": "Attiva gruppo 6",
+   "rus": "Группа 6 вкл/выкл",
+   "pol": "Przełącz grupę 6"
+  },
+  "Spell slot 1": {
+   "ger": "Zauberplatz 1",
+   "fra": "Emplacement sort 1",
+   "spa": "Ranura hechizo 1",
+   "ita": "Slot incantesimo 1",
+   "rus": "Заклинание 1",
+   "pol": "Miejsce zaklęcia 1"
+  },
+  "Spell slot 2": {
+   "ger": "Zauberplatz 2",
+   "fra": "Emplacement sort 2",
+   "spa": "Ranura hechizo 2",
+   "ita": "Slot incantesimo 2",
+   "rus": "Заклинание 2",
+   "pol": "Miejsce zaklęcia 2"
+  },
+  "Spell slot 3": {
+   "ger": "Zauberplatz 3",
+   "fra": "Emplacement sort 3",
+   "spa": "Ranura hechizo 3",
+   "ita": "Slot incantesimo 3",
+   "rus": "Заклинание 3",
+   "pol": "Miejsce zaklęcia 3"
+  },
+  "Spell slot 4": {
+   "ger": "Zauberplatz 4",
+   "fra": "Emplacement sort 4",
+   "spa": "Ranura hechizo 4",
+   "ita": "Slot incantesimo 4",
+   "rus": "Заклинание 4",
+   "pol": "Miejsce zaklęcia 4"
+  },
+  "Spell slot 5": {
+   "ger": "Zauberplatz 5",
+   "fra": "Emplacement sort 5",
+   "spa": "Ranura hechizo 5",
+   "ita": "Slot incantesimo 5",
+   "rus": "Заклинание 5",
+   "pol": "Miejsce zaklęcia 5"
+  },
+  "Spell slot 6": {
+   "ger": "Zauberplatz 6",
+   "fra": "Emplacement sort 6",
+   "spa": "Ranura hechizo 6",
+   "ita": "Slot incantesimo 6",
+   "rus": "Заклинание 6",
+   "pol": "Miejsce zaklęcia 6"
+  },
+  "Spell slot 7": {
+   "ger": "Zauberplatz 7",
+   "fra": "Emplacement sort 7",
+   "spa": "Ranura hechizo 7",
+   "ita": "Slot incantesimo 7",
+   "rus": "Заклинание 7",
+   "pol": "Miejsce zaklęcia 7"
+  },
+  "Spell slot 8": {
+   "ger": "Zauberplatz 8",
+   "fra": "Emplacement sort 8",
+   "spa": "Ranura hechizo 8",
+   "ita": "Slot incantesimo 8",
+   "rus": "Заклинание 8",
+   "pol": "Miejsce zaklęcia 8"
+  },
+  "Spell slot 9": {
+   "ger": "Zauberplatz 9",
+   "fra": "Emplacement sort 9",
+   "spa": "Ranura hechizo 9",
+   "ita": "Slot incantesimo 9",
+   "rus": "Заклинание 9",
+   "pol": "Miejsce zaklęcia 9"
+  },
+  "Spell slot 10": {
+   "ger": "Zauberplatz 10",
+   "fra": "Emplacement sort 10",
+   "spa": "Ranura hechizo 10",
+   "ita": "Slot incantesimo 10",
+   "rus": "Заклинание 10",
+   "pol": "Miejsce zaklęcia 10"
+  },
+  "Target spell 1": {
+   "ger": "Zielzauber 1",
+   "fra": "Sort ciblé 1",
+   "spa": "Hechizo objetivo 1",
+   "ita": "Incantesimo mirato 1",
+   "rus": "Заклинание 1 (цель)",
+   "pol": "Zaklęcie celowane 1"
+  },
+  "Target spell 2": {
+   "ger": "Zielzauber 2",
+   "fra": "Sort ciblé 2",
+   "spa": "Hechizo objetivo 2",
+   "ita": "Incantesimo mirato 2",
+   "rus": "Заклинание 2 (цель)",
+   "pol": "Zaklęcie celowane 2"
+  },
+  "Target spell 3": {
+   "ger": "Zielzauber 3",
+   "fra": "Sort ciblé 3",
+   "spa": "Hechizo objetivo 3",
+   "ita": "Incantesimo mirato 3",
+   "rus": "Заклинание 3 (цель)",
+   "pol": "Zaklęcie celowane 3"
+  },
+  "Target spell 4": {
+   "ger": "Zielzauber 4",
+   "fra": "Sort ciblé 4",
+   "spa": "Hechizo objetivo 4",
+   "ita": "Incantesimo mirato 4",
+   "rus": "Заклинание 4 (цель)",
+   "pol": "Zaklęcie celowane 4"
+  },
+  "Target spell 5": {
+   "ger": "Zielzauber 5",
+   "fra": "Sort ciblé 5",
+   "spa": "Hechizo objetivo 5",
+   "ita": "Incantesimo mirato 5",
+   "rus": "Заклинание 5 (цель)",
+   "pol": "Zaklęcie celowane 5"
+  },
+  "Target spell 6": {
+   "ger": "Zielzauber 6",
+   "fra": "Sort ciblé 6",
+   "spa": "Hechizo objetivo 6",
+   "ita": "Incantesimo mirato 6",
+   "rus": "Заклинание 6 (цель)",
+   "pol": "Zaklęcie celowane 6"
+  },
+  "Target spell 7": {
+   "ger": "Zielzauber 7",
+   "fra": "Sort ciblé 7",
+   "spa": "Hechizo objetivo 7",
+   "ita": "Incantesimo mirato 7",
+   "rus": "Заклинание 7 (цель)",
+   "pol": "Zaklęcie celowane 7"
+  },
+  "Target spell 8": {
+   "ger": "Zielzauber 8",
+   "fra": "Sort ciblé 8",
+   "spa": "Hechizo objetivo 8",
+   "ita": "Incantesimo mirato 8",
+   "rus": "Заклинание 8 (цель)",
+   "pol": "Zaklęcie celowane 8"
+  },
+  "Target spell 9": {
+   "ger": "Zielzauber 9",
+   "fra": "Sort ciblé 9",
+   "spa": "Hechizo objetivo 9",
+   "ita": "Incantesimo mirato 9",
+   "rus": "Заклинание 9 (цель)",
+   "pol": "Zaklęcie celowane 9"
+  },
+  "Target spell 10": {
+   "ger": "Zielzauber 10",
+   "fra": "Sort ciblé 10",
+   "spa": "Hechizo objetivo 10",
+   "ita": "Incantesimo mirato 10",
+   "rus": "Заклинание 10 (цель)",
+   "pol": "Zaklęcie celowane 10"
+  },
+  "Hero 1 spell 1": {
+   "ger": "Held 1 Zauber 1",
+   "fra": "Héros 1 sort 1",
+   "spa": "Héroe 1 hechizo 1",
+   "ita": "Eroe 1 incant. 1",
+   "rus": "Герой 1 закл. 1",
+   "pol": "Bohater 1 zakl. 1"
+  },
+  "Hero 1 spell 2": {
+   "ger": "Held 1 Zauber 2",
+   "fra": "Héros 1 sort 2",
+   "spa": "Héroe 1 hechizo 2",
+   "ita": "Eroe 1 incant. 2",
+   "rus": "Герой 1 закл. 2",
+   "pol": "Bohater 1 zakl. 2"
+  },
+  "Hero 1 spell 3": {
+   "ger": "Held 1 Zauber 3",
+   "fra": "Héros 1 sort 3",
+   "spa": "Héroe 1 hechizo 3",
+   "ita": "Eroe 1 incant. 3",
+   "rus": "Герой 1 закл. 3",
+   "pol": "Bohater 1 zakl. 3"
+  },
+  "Hero 2 spell 1": {
+   "ger": "Held 2 Zauber 1",
+   "fra": "Héros 2 sort 1",
+   "spa": "Héroe 2 hechizo 1",
+   "ita": "Eroe 2 incant. 1",
+   "rus": "Герой 2 закл. 1",
+   "pol": "Bohater 2 zakl. 1"
+  },
+  "Hero 2 spell 2": {
+   "ger": "Held 2 Zauber 2",
+   "fra": "Héros 2 sort 2",
+   "spa": "Héroe 2 hechizo 2",
+   "ita": "Eroe 2 incant. 2",
+   "rus": "Герой 2 закл. 2",
+   "pol": "Bohater 2 zakl. 2"
+  },
+  "Hero 2 spell 3": {
+   "ger": "Held 2 Zauber 3",
+   "fra": "Héros 2 sort 3",
+   "spa": "Héroe 2 hechizo 3",
+   "ita": "Eroe 2 incant. 3",
+   "rus": "Герой 2 закл. 3",
+   "pol": "Bohater 2 zakl. 3"
+  },
+  "Hero 3 spell 1": {
+   "ger": "Held 3 Zauber 1",
+   "fra": "Héros 3 sort 1",
+   "spa": "Héroe 3 hechizo 1",
+   "ita": "Eroe 3 incant. 1",
+   "rus": "Герой 3 закл. 1",
+   "pol": "Bohater 3 zakl. 1"
+  },
+  "Hero 3 spell 2": {
+   "ger": "Held 3 Zauber 2",
+   "fra": "Héros 3 sort 2",
+   "spa": "Héroe 3 hechizo 2",
+   "ita": "Eroe 3 incant. 2",
+   "rus": "Герой 3 закл. 2",
+   "pol": "Bohater 3 zakl. 2"
+  },
+  "Hero 3 spell 3": {
+   "ger": "Held 3 Zauber 3",
+   "fra": "Héros 3 sort 3",
+   "spa": "Héroe 3 hechizo 3",
+   "ita": "Eroe 3 incant. 3",
+   "rus": "Герой 3 закл. 3",
+   "pol": "Bohater 3 zakl. 3"
+  },
+  "Hero 4 spell 1": {
+   "ger": "Held 4 Zauber 1",
+   "fra": "Héros 4 sort 1",
+   "spa": "Héroe 4 hechizo 1",
+   "ita": "Eroe 4 incant. 1",
+   "rus": "Герой 4 закл. 1",
+   "pol": "Bohater 4 zakl. 1"
+  },
+  "Hero 4 spell 2": {
+   "ger": "Held 4 Zauber 2",
+   "fra": "Héros 4 sort 2",
+   "spa": "Héroe 4 hechizo 2",
+   "ita": "Eroe 4 incant. 2",
+   "rus": "Герой 4 закл. 2",
+   "pol": "Bohater 4 zakl. 2"
+  },
+  "Hero 4 spell 3": {
+   "ger": "Held 4 Zauber 3",
+   "fra": "Héros 4 sort 3",
+   "spa": "Héroe 4 hechizo 3",
+   "ita": "Eroe 4 incant. 3",
+   "rus": "Герой 4 закл. 3",
+   "pol": "Bohater 4 zakl. 3"
+  },
+  "Hero 5 spell 1": {
+   "ger": "Held 5 Zauber 1",
+   "fra": "Héros 5 sort 1",
+   "spa": "Héroe 5 hechizo 1",
+   "ita": "Eroe 5 incant. 1",
+   "rus": "Герой 5 закл. 1",
+   "pol": "Bohater 5 zakl. 1"
+  },
+  "Hero 5 spell 2": {
+   "ger": "Held 5 Zauber 2",
+   "fra": "Héros 5 sort 2",
+   "spa": "Héroe 5 hechizo 2",
+   "ita": "Eroe 5 incant. 2",
+   "rus": "Герой 5 закл. 2",
+   "pol": "Bohater 5 zakl. 2"
+  },
+  "Hero 5 spell 3": {
+   "ger": "Held 5 Zauber 3",
+   "fra": "Héros 5 sort 3",
+   "spa": "Héroe 5 hechizo 3",
+   "ita": "Eroe 5 incant. 3",
+   "rus": "Герой 5 закл. 3",
+   "pol": "Bohater 5 zakl. 3"
+  }
+ }
+}

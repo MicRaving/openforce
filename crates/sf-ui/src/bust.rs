@@ -200,6 +200,16 @@ pub fn window_for(view: f32, class: FigureClass) -> Option<(f32, f32)> {
     Some((bottom, top - lower))
 }
 
+/// The crown of a posed figure: the 98th percentile of its vertex heights (see `Bust::crown`).
+fn crown_of(vertices: &[Vertex]) -> f32 {
+    let mut ys: Vec<f32> = vertices.iter().map(|v| v.position[1]).collect();
+    if ys.is_empty() {
+        return 0.0;
+    }
+    ys.sort_by(|a, b| a.total_cmp(b));
+    ys.get(ys.len() * 98 / 100).copied().unwrap_or(0.0)
+}
+
 fn framing_in(min: [f32; 3], max: [f32; 3], aspect: f32, close: f32, class: FigureClass) -> f32 {
     let height = (max[1] - min[1]).max(0.0);
     let width = (max[0] - min[0]).max(0.0);
@@ -334,6 +344,10 @@ pub struct Bust {
     textures: Vec<std::sync::Arc<LazyTex>>,
     min: [f32; 3],
     max: [f32; 3],
+    /// The height the r62 lift keeps inside the detail window: the figure's crown, the 98th
+    /// percentile of its vertex heights, not its highest vertex (render28, ours): a spike or a
+    /// plume of an item is a few vertices, and lifting to it showed the empty air above a head.
+    crown: f32,
     /// The model is a map object (a building portrait): its meshes stood upright here, so the
     /// render centres on the whole model instead of a figure's head.
     object: bool,
@@ -615,6 +629,7 @@ impl Bust {
                 entry
             })
             .collect();
+        let crown = crown_of(&vertices);
         let mut min = [f32::MAX; 3];
         let mut max = [f32::MIN; 3];
         for v in &vertices {
@@ -629,6 +644,7 @@ impl Bust {
             textures,
             min,
             max,
+            crown,
             object: false,
             face: None,
             shape: (model.mesh.vertices.len(), model.mesh.indices.len()),
@@ -810,6 +826,7 @@ impl Bust {
             textures,
             min,
             max,
+            crown: max[1],
             object: true,
             face: None,
             shape: (0, 0),
@@ -875,6 +892,7 @@ impl Bust {
             textures: self.textures.clone(),
             min: self.min,
             max: self.max,
+            crown: self.crown,
             object: self.object,
             face: self.face.clone(),
             shape: self.shape,
@@ -941,7 +959,7 @@ impl Bust {
             return None;
         }
         window_bust_camera(
-            self.max[1],
+            self.crown,
             view,
             self.window_class(),
             DEFAULT_VIEW_CANVAS.1 as f32,
@@ -1094,7 +1112,7 @@ impl Bust {
             None
         } else {
             window_bust_camera(
-                self.max[1],
+                self.crown,
                 view,
                 self.window_class(),
                 canvas_h,
@@ -1307,6 +1325,7 @@ mod tests {
             textures: Vec::new(),
             min: [-0.4, 0.0, -0.2],
             max: [0.4, 1.9, 0.2],
+            crown: 1.9,
             object: false,
             face: None,
             shape: (0, 0),
@@ -1648,5 +1667,20 @@ mod tests {
         assert!(t > 3.0, "the head is inside the frame");
         assert!(b > bottom, "the window moved up with the head");
         assert!((t - b - (top - bottom)).abs() < 1e-4, "the height is kept");
+    }
+
+    /// The lift follows the crown, not an item's spikes (render28): a figure of a thousand
+    /// vertices at head height and a few spikes above it keeps its window at the head.
+    #[test]
+    fn a_few_spikes_do_not_lift_the_window() {
+        let at = |y: f32| Vertex {
+            position: [0.0, y, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+        };
+        let mut v: Vec<Vertex> = (0..1000).map(|i| at(1.0 + i as f32 * 0.001)).collect();
+        v.extend((0..5).map(|_| at(3.4)));
+        let crown = crown_of(&v);
+        assert!(crown < 2.1, "the spikes are not the crown: {crown}");
     }
 }

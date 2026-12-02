@@ -330,10 +330,19 @@ fn sccache_answers(
     Err(format!("a test compile exited {}: {why}", out.status))
 }
 
+/// Starts the sccache server with `tmp` as its temp folder (a running server stays as it is: the
+/// call then fails quietly, and the probe that follows decides).
+fn start_server(wrapper: &Path, dir: &Path, root: &Path, tmp: &Path) {
+    let mut start = Command::new(wrapper);
+    start.arg("--start-server").env("TMP", tmp).env("TEMP", tmp);
+    sccache_env(&mut start, dir, root);
+    let _ = start.output();
+}
+
 /// The compile cache: sccache when the main checkout has it and the caller did not choose
 /// otherwise, nothing when it does not. Returns the line to print; a sccache that does not answer
 /// prints a warning and this run compiles without the cache.
-fn cache_env(command: &mut Command, target: &Path, root: &Path, tmp: &Path) -> String {
+fn cache_env(command: &mut Command, target: &Path, root: &Path) -> String {
     let wrapper = target.join("tools").join("sccache").join("sccache.exe");
     let have_wrapper = wrapper.is_file();
     let caller = caller_wrapper(std::env::var_os("RUSTC_WRAPPER").as_deref());
@@ -341,8 +350,30 @@ fn cache_env(command: &mut Command, target: &Path, root: &Path, tmp: &Path) -> S
         .filter(|v| !v.is_empty())
         .map_or_else(|| target.join("sccache-cache"), PathBuf::from);
     let mut sccache = have_wrapper && caller == Caller::Unset;
+    // The server lives on after the slot that started it, and keeps that process's temp folder.
+    // A lane's own temp folder goes when the lane is cleaned up, and the server then fails every
+    // compile with `Failed to create temp dir` for all lanes (2026-12-02, twice). So the server is
+    // started, and the probe runs, with a temp folder beside the shared cache that no lane owns.
+    let server_tmp = target.join("sccache-tmp");
     if sccache {
-        if let Err(why) = sccache_answers(&wrapper, &dir, root, tmp, None) {
+        let _ = std::fs::create_dir_all(&server_tmp);
+        start_server(&wrapper, &dir, root, &server_tmp);
+        let mut answer = sccache_answers(&wrapper, &dir, root, &server_tmp, None);
+        if answer
+            .as_ref()
+            .is_err_and(|why| why.contains("Failed to create temp dir"))
+        {
+            // A server started before this rule, or by hand, with a temp folder that is gone: it
+            // fails every compile already, so replacing it costs nothing that still works.
+            println!(
+                "[slot] sccache server has lost its temp folder: restarting it with {}",
+                server_tmp.display()
+            );
+            let _ = Command::new(&wrapper).arg("--stop-server").output();
+            start_server(&wrapper, &dir, root, &server_tmp);
+            answer = sccache_answers(&wrapper, &dir, root, &server_tmp, None);
+        }
+        if let Err(why) = answer {
             println!(
                 "[slot] warning: sccache at {} did not answer ({why}); this run compiles without the shared cache. A stale server: `{} --stop-server`.",
                 wrapper.display(),
@@ -404,7 +435,7 @@ pub fn run(root: &Path, command: &[String]) -> i32 {
     // The temp folder exists before the cache is probed: the probe then sees what the build sees.
     let tmp = target_dir.join("tmp");
     let tmp_made = std::fs::create_dir_all(&tmp).is_ok();
-    let cache = cache_env(&mut child, &target, root, &tmp);
+    let cache = cache_env(&mut child, &target, root);
     let cold = !target_dir.join(".rustc_info.json").is_file();
     let mut jobs = None;
     if std::env::var_os("CARGO_BUILD_JOBS").is_none_or(|v| v.is_empty()) {
