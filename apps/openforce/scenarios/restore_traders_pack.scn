@@ -1,0 +1,40 @@
+# restore_traders_pack: the same run as restore_traders, with the mod installed the way the setup installs it - one package, mods/restored-content.ofpak (fixtures/mods_restore27_pack) - not the folder. No captures: the expectations are the proof; restore_traders holds the pictures.
+# restore_traders: the restored-content layer `dwarf-traders` on the Wildland Pass
+# (RESTORE-02-29): Talira Blackhead (unit 1032, in no map) stands beside the
+# trader Karel Borgson, a right click opens her shop and its stock is hers. With the
+# restored-wares data mod on, nothing here changes but the stock rows.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore27_pack
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set map map/campaign/005_wildland_pass.map
+set config apps/openforce/scenarios/fixtures/restore26c_layers.cfg.txt
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 300s
+expect map.platform == 6
+wait 2s
+wait 5s
+speed 12
+wait_until cutscene == false within 300s
+speed 4
+setup peace
+setup reveal all
+setup hero_at 101 303
+setup copper 2000000
+wait 3s
+pan_to hero
+wait 1s
+let m = nearest merchant
+print figure.$m
+expect figure.$m.unit == 1032
+rclick figure $m
+wait_until trade.open == true within 40s
+expect trade.goods > 15
+click trade tab buy 0
+wait 1s
+wait 10f
+key escape
+wait 1s
+expect trade.open == false

@@ -7,6 +7,8 @@ and on any `fixtures/` file not listed here.
 
 | path | kind | author | licence | notes |
 |---|---|---|---|---|
+| apps/openforce/scenarios/fixtures/mods_restore27_pack/restored-content.ofpak | fixture | OpenForce project | GPL-3.0-or-later | authored: `assets/mods/restored-content` (our own scripts and tables, no game data) packed as the setup installs it; `openforce-setup` `included` tests keep it equal to the embedded mod |
+| apps/openforce/scenarios/fixtures/mods_restore27_pack/mods.json | fixture | OpenForce project | GPL-3.0-or-later | authored: the mod list of that fixture (restored-content enabled, every option off) |
 | crates/sf-io/tests/fixtures/cursor_minimal.chunk | fixture | OpenForce project | MIT OR Apache-2.0 | authored: 7 bytes `01..07`, cursor LE-read golden |
 | crates/sf-io/tests/fixtures/cursor_truncated.chunk | fixture | OpenForce project | MIT OR Apache-2.0 | authored: 2 bytes, the negative control for truncated reads |
 | crates/sf-mod/tests/fixtures/campaigns/greyfell_demo.json | fixture | OpenForce project | GPL-3.0-or-later | authored: the custom-campaign record of the Greyfell Demo test campaign |

@@ -4493,3 +4493,94 @@ fn an_avatar_set_up_on_a_rune_stone_stands_beside_it_and_walks_away() {
         );
     }
 }
+
+/// The restored-content mod as the setup installs it - one package, listed enabled - in a scratch
+/// install root; `None` for the same root with no mods list at all.
+fn root_with_included_mod(name: &str, with_mod: bool) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/mods/restored-content");
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, base, out);
+            } else {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let root = std::env::temp_dir().join(format!("openforce-inert-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("mods")).unwrap();
+    if with_mod {
+        let mut files = Vec::new();
+        walk(&folder, &folder, &mut files);
+        let manifest = sf_mod::manifest::ModManifest::load(&folder)
+            .unwrap()
+            .unwrap();
+        let bytes = sf_mod::package::build(
+            "restored-content",
+            &manifest.version.to_string(),
+            None,
+            files,
+        )
+        .unwrap();
+        std::fs::write(root.join("mods/restored-content.ofpak"), bytes).unwrap();
+        std::fs::write(
+            root.join("mods.json"),
+            r#"{ "mods": [ { "id": "restored-content", "path": "mods/restored-content.ofpak", "enabled": true } ] }"#,
+        )
+        .unwrap();
+    }
+    root
+}
+
+/// Owner 2026-12-02: an enabled mod whose every switch is off is no difference. A game with it
+/// records and reports the same as a game without it, so a save made by the other loads with no
+/// mod warning, and a retail / 0.1.9 save (no tuning record) is not flagged in a default install.
+#[test]
+fn an_enabled_mod_with_every_option_off_is_no_difference_to_a_save() {
+    let (with, without) = (
+        root_with_included_mod("with", true),
+        root_with_included_mod("without", false),
+    );
+    let mut a = bare_shell(None);
+    a.options.install = with.clone();
+    a.load_tuning();
+    let mut b = bare_shell(None);
+    b.options.install = without.clone();
+    b.load_tuning();
+    // The mod is loaded (the Mods page lists it) but does not count.
+    assert!(sf_mod::ModSet::resolve(&with)
+        .ids()
+        .contains(&"restored-content".to_string()));
+    assert_eq!(a.tuning_mods, b.tuning_mods);
+    assert!(a.tuning_mods.is_empty());
+    assert_eq!(a.mods_hash(), b.mods_hash());
+    assert_eq!(a.mods_hash(), "");
+    // Nothing is recorded in a save, so a retail / 0.1.9-style save (no record) meets no warning
+    // and a save made by the other install does not either.
+    assert_eq!(a.my_tuning(), None);
+    assert_eq!(a.my_tuning(), b.my_tuning());
+    assert!(sf_ui::mod_mismatch(a.my_tuning().as_ref(), b.my_tuning().as_ref()).is_none());
+    assert!(sf_ui::mod_mismatch(None, a.my_tuning().as_ref()).is_none());
+
+    // One option on: the mod counts, the hash differs, and the warning appears against a save
+    // made without it.
+    let on = sf_mod::ModSet::resolve(&with).with_option("restored-content", "hirin-epilogue", 1);
+    assert!(on.counts("restored-content"));
+    assert_ne!(on.hash(), "");
+    let tuning = sf_ui::SaveTuning {
+        mods: on.counted_ids(),
+        rules_hash: sf_game::Rules::default().hash(),
+        mods_hash: on.hash(),
+    };
+    assert!(sf_ui::mod_mismatch(Some(&tuning), None).is_some());
+    assert!(sf_ui::mod_mismatch(None, Some(&tuning)).is_some());
+    let _ = std::fs::remove_dir_all(&with);
+    let _ = std::fs::remove_dir_all(&without);
+}

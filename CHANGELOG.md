@@ -7,6 +7,15 @@ this round brings multiplayer over IPv4 and IPv6, a much larger editor, and many
 fixes for combat, the computer player, saves and what you see on screen.
 
 ### New
+- **The setup completes itself:** download only `openforce-<tag>-windows-x86_64-setup.exe` (or the zip).
+  When the game or the editor is missing in the setup's folder or the install location, the setup
+  downloads them from the release of its own version (size and checksum checked, nothing present is
+  replaced, progress on its page). The texture upscaler (Real-ESRGAN) and the face template
+  (ICT-FaceKit) are no longer shipped: the setup downloads each from its own repository when you
+  upscale the textures or fit the speaking heads yourself (checked against pinned checksums).
+- **Restored content is installed and active, every switch off:** the mod is inside the setup and every
+  install writes it as one file (`mods\restored-content.ofpak`), listed switched on with all ten options off;
+  switch parts on in Options > Mods. No `mods-included` folder any more.
 - **Multiplayer:** IPv4 and IPv6, LAN discovery on both. A player whose game files differ from
   the host's is refused at the door, with the difference named. A player who stops answering leaves their
   seat. In-game chat, and a player list with ping times. An imported hero can join a LAN game.

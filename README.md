@@ -104,6 +104,7 @@ when those variables are missing, so a plain `cargo test` works without the game
 OpenForce is free software under the **GNU General Public License v3.0 or later** (see
 [`LICENSE`](LICENSE)). Code adapted from SFSF (GPL-3.0) carries an attribution line. No
 SpellForce game data is part of this repository or of any release. Third-party material that
-ships with a release (the MIT-licensed ICT-FaceKit face template, used by the setup to fit the
-speaking heads) is listed with its licence in [`NOTICE`](NOTICE).
+the setup downloads on demand from its own repository (the MIT-licensed ICT-FaceKit face template,
+used to fit the speaking heads, and the BSD-3-Clause Real-ESRGAN upscaler) is listed with its licence in
+[`NOTICE`](NOTICE).
 

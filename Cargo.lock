@@ -5162,7 +5162,6 @@ dependencies = [
  "sf-install",
  "sf-pack",
  "sf-testkit",
- "sha2",
 ]
 
 [[package]]

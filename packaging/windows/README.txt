@@ -7,9 +7,17 @@ This folder holds three programs:
   openforce-setup.exe   the setup programme
   openforce-editor.exe  the modding editor (maps, data, campaigns, scripts; packs mods)
 
-and two data files the setup reads: ict-facekit.ofpak (the face template the setup fits the
-modelled speaking heads from; ICT-FaceKit, MIT licence, see NOTICE.txt - keep it beside
-openforce-setup.exe) and the notices in NOTICE.txt.
+and the notices in NOTICE.txt.
+
+You can also download only openforce-<version>-windows-x86_64-setup.exe (the setup on its own):
+when the game or the editor is missing beside it or in the install location, it downloads
+them from the release of its own version. It never replaces a file that is there.
+
+The mod that ships with OpenForce (restored content) is inside the setup: an install adds it to
+your mods folder as one file, switched on with every option off; switch parts on in the game's
+Options > Mods. The texture upscaler (Real-ESRGAN) and the face template (ICT-FaceKit) are not
+included: the setup downloads them from their own repositories when you upscale or fit heads
+yourself.
 
 OpenForce does not contain any game data. It plays the SpellForce: Platinum Edition (v1.66)
 installation you already own, so keep that installation where it is; it is only ever read.

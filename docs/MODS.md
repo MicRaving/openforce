@@ -215,14 +215,16 @@ the machine. Code: `sf-mod` `ModAddon` / `ModSet::addon_layers`,
 `sf-scriptapi` `ScriptApi::set_addon_scripts` / `run_addon_scripts`,
 `apps/openforce/src/shell/loading.rs`.
 
-**The mod** comes with OpenForce. The Windows zip carries it as `mods-included/restored-content/` beside the
-programs (the Flatpak under `share/openforce/mods-included`, the macOS app under `Contents/Resources/mods-included`),
-never inside your `mods` folder, so an update can never overwrite a folder of yours. To use it, open the setup's **Mods**
-page: the group **Included with OpenForce** lists it (name, description, version) with **Add**, which copies it into
-`<install>/mods/restored-content` and lists it switched off; tick it, then switch the layers you want on in the game's
-Mods page. When a newer version comes with a later update the button reads **Update** (asked once more first) and keeps the
-mod's place and tick. In the repository it lives at `assets/mods/restored-content/` (our own Lua, our own data overlays and a manifest; no
-game data - the top-level `mods/` is a local, ignored folder).
+**The mod** comes with OpenForce, **inside the setup**: its build embeds `assets/mods/restored-content/` (our own
+Lua, our own data overlays and a manifest; no game data), and every install writes it into your mods folder as one
+package, `<install>/mods/restored-content.ofpak`, listed in `mods.json` **switched on** - with all ten options off, so
+the game is the original byte for byte until you switch parts on in the game's Options > Mods. An entry your install
+already has is your choice and is kept as it is (switched on or off, in its place in the load order); a newer version
+of the mod replaces the file on the next install and keeps the entry's place and switch; a mod you removed from the Mods
+page is not put back by an install (the setup's Mods page, group **Included with OpenForce**, has **Add** for that, and
+**Update** for a newer file). The packaged mod does everything the folder did (the add-on script layers, the options page,
+the bound `data/wares` overlay): `crates/sf-mod/tests/restored_wares.rs` and the scenarios `restore_wares_pack` and
+`restore_traders_pack` prove it. The folder is only the source: `xtask` and the packages carry no `mods-included` folder.
 **The layers, in the player's words** (each is a switch on the Mods page, off by default; ten in all):
 
 | option | what the player gets | platform |

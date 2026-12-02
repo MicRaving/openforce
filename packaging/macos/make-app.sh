@@ -38,12 +38,6 @@ chmod +x "$app/Contents/MacOS/openforce" "$app/Contents/MacOS/openforce-setup" "
 sed "s/__VERSION__/${version}/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 
-# The mod that ships with the program (our own scripts and data, no game data), beside it and
-# never in the player's mods folder: the setup's Mods page copies one over on Add
-# (`xtask/src/package.rs`, INCLUDED_MODS).
-mkdir -p "$app/Contents/Resources/mods-included"
-cp -R assets/mods/restored-content "$app/Contents/Resources/mods-included/restored-content"
-
 # The usual ad-hoc signature: the bundle is not notarised, and a signed-with-nothing bundle
 # starts on the player's machine with the same right-click-open prompt as any unsigned build.
 if command -v codesign >/dev/null 2>&1; then

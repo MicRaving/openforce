@@ -49,11 +49,6 @@ modules:
       - install -Dm644 packaging/flatpak/com.openforce.OpenForce.metainfo.xml
         /app/share/metainfo/com.openforce.OpenForce.metainfo.xml
       - install -Dm644 LICENSE /app/share/licenses/com.openforce.OpenForce/LICENSE
-      # The mod that ships with the program (our own scripts and data, no game data). They sit
-      # beside the program, never in the player's mods folder: the setup's Mods page copies one
-      # over when the player presses Add (`xtask/src/package.rs`, INCLUDED_MODS).
-      - install -d /app/share/openforce/mods-included
-      - cp -r assets/mods/restored-content /app/share/openforce/mods-included/restored-content
     sources:
       - type: dir
         path: ../..

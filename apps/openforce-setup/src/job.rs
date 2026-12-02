@@ -1061,6 +1061,19 @@ fn run(
             };
         }
     }
+    // The mod that ships inside the setup (restored-content, every option off): written as one
+    // package into <location>/mods and listed switched on for an install never offered it; an
+    // entry the install has is the player's choice and stays (`crate::included`). Before the
+    // manifest is read, so the record that it was offered is part of this run's own.
+    if !settings.dry_run {
+        match crate::included::install_default(&gamedata) {
+            Ok(Some(line)) => say(format!("mods: {line}")),
+            Ok(None) => {}
+            Err(e) => say(format!(
+                "warning: mods: the included mod could not be added: {e}"
+            )),
+        }
+    }
     let mut manifest = Manifest::load(&gamedata);
     // The record as this run found it: a stage whose tool and settings still match may trust its
     // outputs while the converter's own record is missing (see `Shared::previous`).
@@ -1089,6 +1102,31 @@ fn run(
         }
     }
 
+    // A lone setup completes the location first (the game, the editor, the face template, the
+    // upscaler, the included mods the release zip carries), so the stages find them. It never
+    // blocks the run: a failure is a line in the log and the stages that need a part say so.
+    if !settings.dry_run && crate::missing::CAN_FETCH {
+        if let Some(feed) = crate::missing::job_feed() {
+            let here = crate::missing::here();
+            let said = |line: &str| say(line.to_string());
+            match crate::missing::fetch_missing(
+                &crate::update::UreqHttp,
+                feed,
+                manifest::SETUP_VERSION,
+                &gamedata,
+                here.as_deref(),
+                &|_, _| {},
+                &said,
+            ) {
+                Ok(done) if !done.tag.is_empty() => say(done.line()),
+                Ok(_) => {}
+                Err(e) => say(format!(
+                    "warning: could not download the missing programs: {e} (see {})",
+                    crate::missing::release_page(manifest::SETUP_VERSION)
+                )),
+            }
+        }
+    }
     let stages = settings.plan.stages();
     let dry = settings.dry_run;
     let shared = Arc::new(Shared::new(
@@ -1851,6 +1889,51 @@ fn upscaler_source() -> Option<PathBuf> {
         .find(|dir| is_upscaler_dir(dir))
 }
 
+/// The player upscales the textures himself and no Real-ESRGAN is beside the setup or in the
+/// install: download it from its own repository (pinned, checked, `crate::tools`). Only in a real
+/// run (the network switch is the one the program fetch uses); a failure is a log line and the
+/// converter decides on the work as before.
+fn fetch_upscaler(shared: &Shared, rep: &Reporter, gamedata: &Path) {
+    if crate::missing::job_feed().is_none() || upscaler_source().is_some() {
+        return;
+    }
+    let Some(tool) = crate::tools::esrgan_for_platform() else {
+        return;
+    };
+    let work = gamedata.join(WORK_DIR).join("downloads");
+    let progress = |done: u64, total: u64| {
+        rep.progress(
+            if total == 0 {
+                0.0
+            } else {
+                done as f64 / total as f64
+            },
+            format!(
+                "downloading Real-ESRGAN: {:.0} of {:.0} MB",
+                done as f64 / 1e6,
+                total as f64 / 1e6
+            ),
+        );
+    };
+    let result = crate::tools::ensure_upscaler(
+        &crate::update::UreqHttp,
+        gamedata,
+        &work,
+        &tool,
+        &progress,
+        &|line| shared.say(line.to_string()),
+    );
+    // The archive is gone after a success; its empty folder goes too (scratch rule).
+    let _ = std::fs::remove_dir(&work);
+    match result {
+        Ok(true) => shared.say("textures: Real-ESRGAN is in place".to_string()),
+        Ok(false) => {}
+        Err(e) => shared.say(format!(
+            "warning: textures: Real-ESRGAN could not be downloaded: {e}"
+        )),
+    }
+}
+
 /// Put the carried Real-ESRGAN build where `assets.convert` looks for it
 /// (`<gamedata>/tools/realesrgan`; `gpu_upscale::find_tool`). A file is copied when the
 /// destination is missing, of another size, or older than its source, so an upgraded setup's
@@ -1959,6 +2042,7 @@ fn textures(shared: &Shared, rep: &Reporter) -> R<Ended> {
         };
         let upscale = plan.upscale;
         if upscale.is_some() && !shared.dry() {
+            fetch_upscaler(shared, rep, &gamedata);
             match place_upscaler(&gamedata) {
                 Ok(Some(line)) => shared.say(line),
                 Ok(None) => {}
@@ -2526,6 +2610,7 @@ fn bundled_template(location: &Path) -> Option<PathBuf> {
         .map(|d| d.join(pack))
         .into_iter()
         .chain(std::iter::once(location.join(pack)))
+        .chain(std::iter::once(location.join(WORK_DIR).join(pack)))
         .find(|p| p.is_file())
 }
 
@@ -2586,7 +2671,26 @@ fn face_params(
 /// that fails its gate is not written: the game keeps the basic face. A stop leaves
 /// `faces/manifest.json` current, so the next run continues with the heads not yet done.
 fn faces(shared: &Shared, rep: &Reporter) -> R<Ended> {
-    faces_with(shared, rep, &FACE_TOOLS)
+    let ended = faces_with(shared, rep, &FACE_TOOLS);
+    drop_made_template(
+        &shared.settings.gamedata(),
+        matches!(ended, Ok(Ended::Finished(_))),
+    );
+    ended
+}
+
+/// The face template the stage made from ICT-FaceKit (`<work>/ict-facekit.ofpak`) follows the
+/// rule of every scratch file (`finish_scratch`): a stage that finished removes it (a run that
+/// finished leaves nothing behind), one that stopped or failed keeps it, so the next run resumes
+/// without downloading the archive again.
+fn drop_made_template(gamedata: &Path, finished: bool) {
+    if finished {
+        let _ = std::fs::remove_file(
+            gamedata
+                .join(WORK_DIR)
+                .join(sfkit::face_template::PACK_NAME),
+        );
+    }
 }
 
 fn faces_with(shared: &Shared, rep: &Reporter, tools: &FaceTools) -> R<Ended> {
@@ -2676,9 +2780,50 @@ fn faces_with(shared: &Shared, rep: &Reporter, tools: &FaceTools) -> R<Ended> {
         }
         return Ok(Ended::Stopped);
     }
-    // The template, in this order: the packed one shipped with the setup (unpacked beside the work
-    // files for this stage only), then `ICT_FACEKIT`, then the development checkout (the last two
-    // are the fitter's own lookup, which a call without `ict` uses).
+    // No template anywhere and the player fits the heads himself: make it from ICT-FaceKit, the
+    // pinned commit's archive from its own repository (`crate::tools`), into the work folder.
+    // Only in a real run; a failure is a log line and the check below ends the stage as before.
+    // (Not when every head is already current: nothing would use the template.)
+    if !shared.dry()
+        && !stage_current
+        && crate::missing::job_feed().is_some()
+        && (tools.bundled)(&settings.location).is_none()
+        && !(tools.template)(None)
+    {
+        let work = gamedata.join(WORK_DIR);
+        let progress = |done: u64, total: u64| {
+            rep.progress(
+                FACE_TRACKS_SHARE
+                    + if total == 0 {
+                        0.0
+                    } else {
+                        (done as f64 / total as f64) * 0.01
+                    },
+                format!(
+                    "downloading ICT-FaceKit: {:.0} of {:.0} MB",
+                    done as f64 / 1e6,
+                    total as f64 / 1e6
+                ),
+            );
+        };
+        match crate::tools::ensure_facekit(
+            &crate::update::UreqHttp,
+            &work,
+            &crate::tools::ict_pin(),
+            &progress,
+            &|line| shared.say(line.to_string()),
+        ) {
+            Ok(Some(_)) => shared.say("faces: the face template is made".to_string()),
+            Ok(None) => {}
+            Err(e) => shared.say(format!(
+                "warning: faces: the face template could not be downloaded: {e}"
+            )),
+        }
+    }
+    // The template, in this order: the packed one (beside the setup, in the install, or the one
+    // made from ICT-FaceKit in the work folder; unpacked beside the work files for this stage
+    // only), then `ICT_FACEKIT`, then the development checkout (the last two are the fitter's own
+    // lookup, which a call without `ict` uses).
     let mut _unpacked = None;
     if let (Some(pack), false) = ((tools.bundled)(&settings.location), shared.dry()) {
         let dir = gamedata.join(WORK_DIR).join("ict-facekit");
@@ -4374,6 +4519,31 @@ mod tests {
         assert!(!work.exists());
         // Removing what is not there is fine.
         remove_scratch(&loose).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The face template the stage made follows the scratch rule: a finished stage removes it
+    /// (and the empty `.work` goes), a stopped or failed one keeps it for the next run.
+    #[test]
+    fn the_made_face_template_is_scratch_removed_when_the_stage_finished() {
+        let root = scratch_dir("made-template");
+        let pack = root.join(WORK_DIR).join(sfkit::face_template::PACK_NAME);
+        std::fs::create_dir_all(pack.parent().unwrap()).unwrap();
+        std::fs::write(&pack, b"pack").unwrap();
+        drop_made_template(&root, false);
+        assert!(pack.is_file(), "an unfinished stage keeps it");
+        assert_eq!(
+            finish_scratch(&root),
+            vec![sfkit::face_template::PACK_NAME.to_string()],
+            "and the log names it"
+        );
+        drop_made_template(&root, true);
+        assert!(!pack.exists());
+        assert!(finish_scratch(&root).is_empty());
+        assert!(
+            !root.join(WORK_DIR).exists(),
+            "a finished run leaves nothing"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

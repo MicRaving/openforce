@@ -79,12 +79,14 @@ The fifteen original SpellForce glyphs are OpenForce project work under GPL-3.0-
 ICT-FaceKit (face template data)
 --------------------------------
 
-`ict-facekit.ofpak`, shipped beside `openforce-setup`, holds the files of the ICT-FaceKit
-"FaceXModel" template that the face fitter reads (`generic_neutral_mesh.obj`, the 100 identity
-and the 53 expression `.obj` files, `vertex_indices.json`), unchanged, with the project's
-LICENSE and CREDITS.md. The setup uses them to fit the modelled speaking heads of the
-characters; they are unpacked for that step only and removed afterwards. The heads the setup
-writes are derived from this template.
+OpenForce does not ship this data. When the player fits the speaking heads himself (the faces
+stage without a ready-made `faces.ofpak`), the setup downloads the pinned commit's archive from the
+project's own repository (`codeload.github.com/ICT-VGL/ICT-FaceKit`, `apps/openforce-setup/src/tools.rs`,
+checked against a pinned length and SHA-256) and makes `ict-facekit.ofpak` in its work folder from
+the files the face fitter reads (`generic_neutral_mesh.obj`, the 100 identity and the 53 expression
+`.obj` files, `vertex_indices.json`), unchanged, with the project's LICENSE and CREDITS.md, which
+travel with the pack. The files are unpacked for the fit only. The heads the setup writes are
+derived from this template.
 
     ICT-FaceKit Light, (c) 2020 USC Institute for Creative Technologies
     https://github.com/ICT-VGL/ICT-FaceKit
@@ -118,13 +120,15 @@ The credits of the project (core contributors and internships) are in its CREDIT
 Real-ESRGAN (the texture upscaler)
 ----------------------------------
 
-The Windows package carries `tools/realesrgan/` (`realesrgan-ncnn-vulkan.exe`, its two ncnn models
-`realesrgan-x4plus` and `realesrgan-x4plus-anime`, Microsoft's Visual C++ OpenMP runtime
-`vcomp140.dll` the executable links, and this licence as `LICENSE.txt`). `cargo xtask package` and
-the release workflow fetch it from the pinned release (the URL and its SHA-256 are in
-`xtask/src/package.rs`), unpack it and lay it out; the setup copies it into the player's game folder,
-where `assets.convert` runs it for the HD texture upscale (and falls back to its own CPU Lanczos
-filter when the tool is missing or no Vulkan device answers). The binary is never committed.
+OpenForce does not ship this tool. When the player upscales the textures himself (the HD texture
+stage without a ready-made pack), the setup downloads the pinned release archive of the player's
+platform from the project's own repository (`github.com/xinntao/Real-ESRGAN`, release v0.2.5.0; the
+URL and SHA-256 are in `apps/openforce-setup/src/tools.rs`) into `<install>/tools/realesrgan/`:
+`realesrgan-ncnn-vulkan` (`.exe` on Windows), its two ncnn models `realesrgan-x4plus` and
+`realesrgan-x4plus-anime`, Microsoft's Visual C++ OpenMP runtime `vcomp140.dll` the Windows
+executable links, and this licence as `LICENSE.txt`. `assets.convert` runs it for the HD texture
+upscale (and falls back to its own CPU Lanczos filter when the tool is missing or no Vulkan device
+answers).
 
     Real-ESRGAN, (c) 2021 Xintao Wang
     https://github.com/xinntao/Real-ESRGAN (release v0.2.5.0)

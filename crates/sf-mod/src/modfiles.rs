@@ -185,6 +185,24 @@ impl ModFiles {
         Ok(rels)
     }
 
+    /// The relative path of every file of the mod (`/` separators, the package's own index file
+    /// left out), sorted by their lower-case key, so a folder and a package list alike.
+    pub fn all_files(&self) -> Result<Vec<String>, String> {
+        let mut rels: Vec<String> = match self {
+            ModFiles::Folder(root) => {
+                let mut found: Vec<PathBuf> = Vec::new();
+                collect(root, &mut found, 0);
+                found
+                    .iter()
+                    .filter_map(|p| p.strip_prefix(root).ok())
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .collect()
+            }
+            ModFiles::Package(p) => p.index.files.iter().map(|f| f.rel.clone()).collect(),
+        };
+        rels.sort_by_key(|r| r.to_lowercase());
+        Ok(rels)
+    }
     /// The canonical hash of the mod's files: the count, the total size and the FNV-1a 64 over
     /// every file in path order, each fed as `relative path NUL size(le64) bytes`. For a folder
     /// this is [`hash_dir`]; a package answers from the index's `stream` line, which

@@ -90,6 +90,11 @@ pub struct Manifest {
     /// the pairs themselves, so an older manifest's missing field changes nothing.
     #[serde(default)]
     pub video_codec: String,
+    /// The mods that ship inside the setup and were already offered to this install (listed
+    /// switched on by a run, or added from the Mods page): a run does not add one back after the
+    /// player removed it (`crate::included`).
+    #[serde(default)]
+    pub included_offered: Vec<String>,
 }
 
 impl Manifest {

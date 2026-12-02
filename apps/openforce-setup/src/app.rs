@@ -359,6 +359,19 @@ impl Setup {
             setup.apply_request(Request::File(pack.clone()));
         }
         setup.saved_choices = setup.sel.to_json();
+        // A game or editor missing from the install folder is fetched from the release of this
+        // setup's own version, by itself. Not in a headless run (it does that after the run), a
+        // dry run or a test; a capture only with a feed pointed elsewhere (a fake release).
+        let pointed = options.feed.is_some()
+            || std::env::var(crate::update::FEED_ENV).is_ok_and(|v| !v.trim().is_empty());
+        if !cfg!(test) && !options.dry_run && (options.capture.is_none() || pointed) {
+            let feed = crate::update::feed(options.feed.as_deref());
+            // The install run (also `--run`) completes the folder before its stages need it.
+            crate::missing::set_job_feed(feed.clone());
+            if !options.run {
+                setup.launcher.enable_fetch(feed);
+            }
+        }
         // The original's speech language (SETUP-01-16): read once here, again when the folder changes.
         setup.speech.refresh(&setup.original);
         // A program a previous update moved aside goes now.
@@ -912,6 +925,9 @@ impl Setup {
         let running = self.running();
         self.launcher
             .poll(&PathBuf::from(self.location.trim()), running);
+        for line in std::mem::take(&mut self.launcher.fetch_notes) {
+            self.note(line);
+        }
         self.say_launcher();
         if self.launcher.take_restart() {
             self.relaunch();
@@ -1259,12 +1275,48 @@ impl Setup {
     fn launcher_notices(&mut self, ui: &mut egui::Ui) {
         let root = PathBuf::from(self.location.trim());
         let anything = self.launcher.pending.is_some()
+            || !self.launcher.fetch_line.is_empty()
+            || !self.launcher.fetch_error.is_empty()
             || !self.launcher.error.is_empty()
             || (!self.launcher.writable && launcher::healthy(&root));
         if !anything {
             return;
         }
         ui.add_space(6.0);
+        // The programs this folder lacks, fetched from the release (or, where the package
+        // carries them, only reported). Shown while it runs and after, with a retry on failure.
+        if !self.launcher.fetch_line.is_empty() || !self.launcher.fetch_error.is_empty() {
+            Self::full_box(ui, |ui| {
+                if !self.launcher.fetch_line.is_empty() {
+                    ui.label(egui::RichText::new(&self.launcher.fetch_line).small());
+                }
+                if self.launcher.fetching() {
+                    let text = self.launcher.progress_line().unwrap_or_default();
+                    ui.add(
+                        egui::ProgressBar::new(self.launcher.progress_fraction())
+                            .desired_height(16.0)
+                            .text(text),
+                    );
+                }
+                if !self.launcher.fetch_error.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&self.launcher.fetch_error)
+                            .small()
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Retry").clicked() {
+                            self.launcher.retry_fetch();
+                        }
+                        ui.hyperlink_to(
+                            "Open the release page",
+                            crate::missing::release_page(crate::manifest::SETUP_VERSION),
+                        );
+                    });
+                }
+            });
+            ui.add_space(8.0);
+        }
         // The pending update: the marker the game's background check wrote (or the Update
         // button's own check). Program updates apply after the game quits unless the player
         // turned that off; setup stages are only ever listed here and downloaded by a click.
@@ -2240,7 +2292,9 @@ impl Setup {
             } else {
                 // An update being applied restarts the setup: no run starts under it.
                 let applying = self.launcher.applying();
-                let enabled = !self.extras.queue_busy() && !applying;
+                // The programs and parts the folder lacks are fetched first: the stages need them.
+                let fetching = self.launcher.fetching();
+                let enabled = !self.extras.queue_busy() && !applying && !fetching;
                 if ui
                     .add_enabled(
                         enabled,
@@ -2253,6 +2307,8 @@ impl Setup {
                     )
                     .on_disabled_hover_text(if applying {
                         "An update is being installed: the setup restarts when it is done"
+                    } else if fetching {
+                        "The missing programs are being downloaded: Install is ready when that is done"
                     } else {
                         "Mods are being imported: wait for them or press Stop"
                     })

@@ -318,3 +318,305 @@ fn restored_runes_carry_the_installs_russian_and_polish_names() {
         );
     }
 }
+
+// --- the mod as one `.ofpak` (owner 2026-12-02): the setup embeds the mod and writes it as one
+// package; it must do everything the folder did. --------------------------------------------------
+
+/// The mod folder's files as `(path under the mod, bytes)`.
+fn folder_files() -> (PathBuf, Vec<(String, Vec<u8>)>) {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, base, out);
+            } else {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((rel, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/mods/restored-content");
+    let mut files = Vec::new();
+    walk(&folder, &folder, &mut files);
+    (folder, files)
+}
+
+/// An install root whose `mods.json` lists the mod from the folder, or from a package written
+/// into `mods/` the way the setup writes it.
+fn root_with(packaged: bool) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let (folder, files) = folder_files();
+    let root = std::env::temp_dir().join(format!(
+        "openforce-wares-pack-{}-{}-{}",
+        std::process::id(),
+        packaged,
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("mods")).unwrap();
+    let path = if packaged {
+        let manifest = sf_mod::manifest::ModManifest::load(&folder)
+            .unwrap()
+            .unwrap();
+        let bytes = sf_mod::package::build(
+            "restored-content",
+            &manifest.version.to_string(),
+            None,
+            files,
+        )
+        .unwrap();
+        std::fs::write(root.join("mods/restored-content.ofpak"), bytes).unwrap();
+        "mods/restored-content.ofpak".to_string()
+    } else {
+        folder
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .replace('\\', "/")
+    };
+    std::fs::write(
+        root.join("mods.json"),
+        format!(
+            r#"{{ "mods": [ {{ "id": "restored-content", "path": "{path}", "enabled": true }} ] }}"#
+        ),
+    )
+    .unwrap();
+    root
+}
+
+#[test]
+fn the_mod_as_one_package_answers_every_question_as_the_folder_does() {
+    let (folder_root, pack_root) = (root_with(false), root_with(true));
+    let (by_folder, by_pack) = (
+        ModSet::resolve_with(&folder_root, None),
+        ModSet::resolve_with(&pack_root, None),
+    );
+    assert_eq!(
+        by_pack.ids(),
+        vec!["restored-content".to_string()],
+        "{:?}",
+        by_pack.notes()
+    );
+    assert_eq!(by_pack.ids(), by_folder.ids());
+    // The mod set's identity does not depend on how the mod is packed (saves record it, a LAN
+    // game compares it).
+    assert_eq!(by_pack.hash(), by_folder.hash());
+
+    // The options page and the add-on layers: every platform's layers, with the defaults (all off:
+    // no layer runs) and with every option switched on.
+    let manifest = sf_mod::manifest::ModManifest::load(&folder_files().0)
+        .unwrap()
+        .unwrap();
+    assert!(!manifest.options.is_empty());
+    let defaults = |_: &str, _: &str| None;
+    let all_on = |_: &str, _: &str| Some(1);
+    for option in &manifest.options {
+        assert_eq!(
+            by_pack.option_value("restored-content", &option.key, &defaults),
+            by_folder.option_value("restored-content", &option.key, &defaults),
+            "{}",
+            option.key
+        );
+        assert_eq!(
+            by_pack.option_value("restored-content", &option.key, &defaults),
+            Some(0),
+            "{} is off by default",
+            option.key
+        );
+    }
+    let platforms: BTreeSet<u32> = manifest.addons.iter().map(|a| a.platform).collect();
+    assert!(
+        platforms.len() >= 9,
+        "the add-on script layers: {platforms:?}"
+    );
+    for platform in platforms {
+        let (a, b) = (
+            by_pack.addon_layers(platform, &defaults),
+            by_folder.addon_layers(platform, &defaults),
+        );
+        assert!(!a.is_empty(), "platform {platform} has layers");
+        assert_eq!(
+            a.iter().map(|l| (&l.key, l.enabled)).collect::<Vec<_>>(),
+            b.iter().map(|l| (&l.key, l.enabled)).collect::<Vec<_>>(),
+            "platform {platform}"
+        );
+        assert!(a.iter().all(|l| !l.enabled), "all off by default");
+        assert!(
+            by_pack.addon_scripts(platform, &defaults).is_empty(),
+            "no add-on machine is made"
+        );
+        let (on_pack, on_folder) = (
+            by_pack.addon_layers(platform, &all_on),
+            by_folder.addon_layers(platform, &all_on),
+        );
+        assert_eq!(
+            on_pack
+                .iter()
+                .map(|l| (&l.key, l.enabled))
+                .collect::<Vec<_>>(),
+            on_folder
+                .iter()
+                .map(|l| (&l.key, l.enabled))
+                .collect::<Vec<_>>()
+        );
+        assert!(on_pack.iter().all(|l| l.enabled));
+    }
+
+    // The scripts the mod mounts (the nine layers' files and the platform scripts it replaces)
+    // read the same bytes from the package and from the folder.
+    let (mut vfs_pack, mut vfs_folder) = (sf_io::vfs::Vfs::new(), sf_io::vfs::Vfs::new());
+    assert!(by_pack.mount_scripts(&mut vfs_pack).is_empty());
+    assert!(by_folder.mount_scripts(&mut vfs_folder).is_empty());
+    let scripts: Vec<(String, Vec<u8>)> = folder_files()
+        .1
+        .into_iter()
+        .filter(|(rel, _)| rel.starts_with("script/"))
+        .collect();
+    assert!(scripts.len() >= 9);
+    for (rel, bytes) in scripts {
+        assert_eq!(
+            vfs_pack.read_virtual(&rel).unwrap(),
+            bytes,
+            "{rel} by package"
+        );
+        assert_eq!(
+            vfs_folder.read_virtual(&rel).unwrap(),
+            bytes,
+            "{rel} by folder"
+        );
+    }
+
+    // The bound overlay folder: the data/wares rows read the same.
+    let pack_files =
+        sf_mod::ModFiles::open(&pack_root.join("mods/restored-content.ofpak")).unwrap();
+    let dir_files = sf_mod::ModFiles::open(&folder_files().0).unwrap();
+    let wares = dir_files.list_dir("data/wares").unwrap();
+    assert_eq!(pack_files.list_dir("data/wares").unwrap(), wares);
+    assert!(
+        !wares.is_empty(),
+        "the scrolls option's data folder is in the package"
+    );
+    let _ = std::fs::remove_dir_all(&folder_root);
+    let _ = std::fs::remove_dir_all(&pack_root);
+}
+
+#[test]
+fn the_packaged_mod_gives_the_same_database_off_and_on() {
+    let Some(install) = install() else {
+        println!("skip: install absent");
+        return;
+    };
+    let cff = install.join("data/GameData.cff");
+    let base = Database::load(&cff).unwrap();
+    let (folder_root, pack_root) = (root_with(false), root_with(true));
+    let by_pack = ModSet::resolve_with(&pack_root, None);
+    let by_folder = ModSet::resolve_with(&folder_root, None);
+    // Enabled with every option off: the database is the install's own, byte for byte.
+    assert_eq!(
+        sf_data::dump::dump_string(&by_pack.load_database(&cff).unwrap()),
+        sf_data::dump::dump_string(&base),
+        "off is the install's own database"
+    );
+    // The scrolls option on: the package merges the same rows as the folder.
+    let on_pack = by_pack
+        .clone()
+        .with_option("restored-content", "restored-wares", 1);
+    let on_folder = by_folder
+        .clone()
+        .with_option("restored-content", "restored-wares", 1);
+    assert_eq!(on_pack.hash(), on_folder.hash());
+    let (a, b) = (
+        on_pack.load_database(&cff).unwrap(),
+        on_folder.load_database(&cff).unwrap(),
+    );
+    assert_eq!(
+        sf_data::dump::dump_string(&a),
+        sf_data::dump::dump_string(&b)
+    );
+    assert_ne!(
+        sf_data::dump::dump_string(&a),
+        sf_data::dump::dump_string(&base)
+    );
+    let _ = std::fs::remove_dir_all(&folder_root);
+    let _ = std::fs::remove_dir_all(&pack_root);
+}
+
+/// Owner 2026-12-02: a mod whose every contribution is bound to an option that is off is inert -
+/// no difference to the set's identity - and counts again the moment any option is on or a file
+/// is not bound. The rule is computed from the content, never from a flag.
+#[test]
+fn an_inert_mod_is_left_out_of_the_identity_and_counts_when_it_contributes() {
+    let (folder_root, pack_root) = (root_with(false), root_with(true));
+    let none_root =
+        std::env::temp_dir().join(format!("openforce-inert-none-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&none_root);
+    std::fs::create_dir_all(&none_root).unwrap();
+    let none = ModSet::resolve_with(&none_root, None);
+    for root in [&folder_root, &pack_root] {
+        let set = ModSet::resolve_with(root, None);
+        assert_eq!(
+            set.ids(),
+            vec!["restored-content".to_string()],
+            "still loaded"
+        );
+        assert!(!set.counts("restored-content"), "every option off: inert");
+        assert!(set.counted_ids().is_empty());
+        assert_eq!(
+            set.hash(),
+            none.hash(),
+            "equal to an install without the mod"
+        );
+        assert_eq!(set.hash(), "");
+        // One option on - a script layer, the data overlay, any of them: the mod counts.
+        for key in ["hirin-epilogue", "restored-wares", "fixed-flags"] {
+            let on = set.clone().with_option("restored-content", key, 1);
+            assert!(on.counts("restored-content"), "{key} on");
+            assert_ne!(on.hash(), "", "{key} on");
+            assert_ne!(on.hash(), set.hash());
+        }
+    }
+    // Two default installs agree, whatever the mod is packed as.
+    assert_eq!(
+        ModSet::resolve_with(&folder_root, None).hash(),
+        ModSet::resolve_with(&pack_root, None).hash()
+    );
+    // A file that no option binds makes it count: a second copy of the package with one more
+    // data file (the mod's own, always-loaded `data/` folder).
+    let (folder, mut files) = folder_files();
+    files.push(("data/9999.json".to_string(), b"{}".to_vec()));
+    let manifest = sf_mod::manifest::ModManifest::load(&folder)
+        .unwrap()
+        .unwrap();
+    let bytes = sf_mod::package::build(
+        "restored-content",
+        &manifest.version.to_string(),
+        None,
+        files,
+    )
+    .unwrap();
+    // (a package that was opened stays open for the process: write another root.)
+    let loud_root =
+        std::env::temp_dir().join(format!("openforce-inert-loud-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&loud_root);
+    std::fs::create_dir_all(loud_root.join("mods")).unwrap();
+    std::fs::write(loud_root.join("mods/loud.ofpak"), bytes).unwrap();
+    std::fs::write(
+        loud_root.join("mods.json"),
+        r#"{ "mods": [ { "id": "restored-content", "path": "mods/loud.ofpak", "enabled": true } ] }"#,
+    )
+    .unwrap();
+    let loud = ModSet::resolve_with(&loud_root, None);
+    assert!(
+        loud.counts("restored-content"),
+        "an unbound file contributes"
+    );
+    assert_ne!(loud.hash(), "");
+    let _ = std::fs::remove_dir_all(&folder_root);
+    let _ = std::fs::remove_dir_all(&pack_root);
+    let _ = std::fs::remove_dir_all(&none_root);
+}

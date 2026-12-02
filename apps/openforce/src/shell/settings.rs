@@ -297,7 +297,16 @@ impl Shell {
         let variant_mark = resolved.session_ids();
         match sf_mod::LoadPlan::build(&mods_root) {
             Ok(Ok(plan)) => {
-                mods = plan.ids().into_iter().map(str::to_string).collect();
+                // An inert mod (every contribution bound to an option that is off) is no
+                // difference: a save does not name it and a load does not warn about it
+                // (`sf_mod::ModSet::counts`). Its tuning files, if it had any, are not inert,
+                // so it would count by the rule.
+                mods = plan
+                    .ids()
+                    .into_iter()
+                    .filter(|id| resolved.counts(id))
+                    .map(str::to_string)
+                    .collect();
                 let tuning = sf_mod::tuning_layers(&plan);
                 for note in &tuning.notes {
                     self.note(format!("tuning: {note}"));

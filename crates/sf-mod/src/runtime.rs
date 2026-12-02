@@ -607,11 +607,23 @@ impl ModSet {
     /// are a save, the options page and a report; the boot does not ask, because hashing a package
     /// made before the `stream` line means reading every entry of it.
     pub fn hash(&self) -> String {
-        if self.mods.is_empty() {
+        // An inert mod (every contribution bound to an option that is off) is no difference
+        // ([`ModSet::counts`]): it is left out, and the others are numbered as if it were absent.
+        let counted: Vec<LoadedMod> = self
+            .mods
+            .iter()
+            .filter(|m| self.counts_loaded(m))
+            .cloned()
+            .enumerate()
+            .map(|(i, mut m)| {
+                m.order = i;
+                m
+            })
+            .collect();
+        if counted.is_empty() {
             return String::new();
         }
-        let hashes: Vec<String> = self
-            .mods
+        let hashes: Vec<String> = counted
             .iter()
             .map(|m| {
                 if m.hash.is_empty() {
@@ -624,15 +636,83 @@ impl ModSet {
         // A bound overlay option is part of the identity: a peer with it on must differ from one
         // with it off, whatever the folder's files are. Only mods that bind an option carry it,
         // so a set without bound overlays hashes as before.
-        let mut canonical_extra: Vec<String> = vec![String::new(); self.mods.len()];
+        let mut canonical_extra: Vec<String> = vec![String::new(); counted.len()];
         for (id, key, on) in self.overlay_options() {
-            if let Some(at) = self.mods.iter().position(|m| m.id == id) {
+            if let Some(at) = counted.iter().position(|m| m.id == id) {
                 if let Some(slot) = canonical_extra.get_mut(at) {
                     slot.push_str(&format!("overlay:{key}={}\n", u8::from(on)));
                 }
             }
         }
-        mod_set_hash_with(&self.mods, &hashes, &canonical_extra)
+        mod_set_hash_with(&counted, &hashes, &canonical_extra)
+    }
+
+    /// Whether the mod `id` counts towards the set's identity: the hash, the ids a save records and
+    /// the mismatch warning. A mod that contributes nothing under its current option values is inert
+    /// and does not (owner 2026-12-02: all switches off is no difference). An id the set does not
+    /// hold counts.
+    pub fn counts(&self, id: &str) -> bool {
+        self.mods
+            .iter()
+            .find(|m| m.id == id)
+            .is_none_or(|m| self.counts_loaded(m))
+    }
+
+    /// The ids of the mods that count ([`ModSet::counts`]), in load order.
+    pub fn counted_ids(&self) -> Vec<String> {
+        self.mods
+            .iter()
+            .filter(|m| self.counts_loaded(m))
+            .map(|m| m.id.clone())
+            .collect()
+    }
+
+    /// The rule behind [`ModSet::counts`], computed from the mod's own content and the option
+    /// values in force (never from a flag the mod declares): a session layer (a variant or a
+    /// campaign) always counts; so does a mod with no manifest or no options, one with any option
+    /// on (stored value, else its default), and one with any file that no off option binds - a
+    /// data file outside the bound overlay folders, a script that is not an add-on script, any
+    /// other file. Only a mod whose every file is the manifest, an add-on script or a bound overlay
+    /// file, with every option off, is inert.
+    fn counts_loaded(&self, m: &LoadedMod) -> bool {
+        if m.order < self.session_layers {
+            return true;
+        }
+        let Ok(files) = ModFiles::open(&m.directory) else {
+            return true;
+        };
+        let Ok(Some(manifest)) = files.manifest() else {
+            return true;
+        };
+        if manifest.options.is_empty() {
+            return true;
+        }
+        let on = manifest
+            .options
+            .iter()
+            .any(|o| o.clamp(self.stored(&m.id, &o.key).unwrap_or(o.default)) != 0);
+        if on {
+            return true;
+        }
+        let Ok(all) = files.all_files() else {
+            return true;
+        };
+        let scripts: Vec<String> = manifest
+            .addons
+            .iter()
+            .map(|a| sf_io::vfs::normalise(&a.script))
+            .collect();
+        let folders: Vec<String> = manifest
+            .overlays
+            .iter()
+            .map(|b| format!("{}/", sf_io::vfs::normalise(b.data.trim_end_matches('/'))))
+            .collect();
+        all.iter().any(|rel| {
+            let key = sf_io::vfs::normalise(rel);
+            key != "sfmod.json"
+                && !scripts.contains(&key)
+                && !folders.iter().any(|f| key.starts_with(f))
+        })
     }
 
     /// The mount root the set was resolved from.

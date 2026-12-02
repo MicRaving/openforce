@@ -1,0 +1,41 @@
+# restore_inert_nowarn: the restored-content mod installed the way the setup installs it (one package,
+# listed enabled, fixtures/mods_restore27_pack) with every option off is no difference (owner 2026-12-02):
+# the game records no mod and no tuning, a quicksave of it loads in the list with no mod-mismatch warning,
+# exactly as a game without the mod. The load list is captured with the mod enabled.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore27_pack
+set covers save,ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 3
+setup select_hero
+wait 1s
+
+# The list over the save folder as it stands, a previous pass's save included.
+key f10
+wait 2s
+expect saveload.open == true
+print saveload.warning
+wait 10f
+key escape
+wait 1s
+expect saveload.open == false
+
+# This pass's quicksave: its tuning record is this run's.
+key f7
+wait 0.5s
+expect ui.notice contains "Quicksaved"
+
+# The list beside the new save: the newest row is this run's and carries no warning.
+expect tuning.mods_hash == ""
+print tuning.mods
+key f10
+# The rows are parsed on the warm worker (J6); after a save the list waits for that reply.
+wait_until saveload.count >= 1 within 90s
+expect saveload.warning == ""
+capture inert_list_no_warning

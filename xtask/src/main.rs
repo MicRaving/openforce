@@ -263,8 +263,8 @@ enum Cmd {
         #[arg(long)]
         deliberate: bool,
     },
-    /// Lay out the Windows release folder the way `release.yml` does (build, face template,
-    /// notices); no game data. `cargo xtask package <out-dir>` (`docs/RELEASE.md`). With
+    /// Lay out the Windows release folder the way `release.yml` does (build, notices,
+    /// the included mods); no game data. `cargo xtask package <out-dir>` (`docs/RELEASE.md`). With
     /// `--patch-from`/`--patch-to` it writes a delta patch between two game-folder states instead
     /// (`docs/spec/ASSETS-04-PACK.md`, ASSETS-04-PACK-10), and `out` is then the `.ofpak`.
     Package {
@@ -273,21 +273,6 @@ enum Cmd {
         /// Do not build; use the release binaries already under the target dir.
         #[arg(long)]
         no_build: bool,
-        /// An ICT-FaceKit `FaceXModel` folder (default: ICT_FACEKIT, the development checkout,
-        /// else a clone of the pinned commit).
-        #[arg(long)]
-        ict: Option<PathBuf>,
-        /// The pinned Real-ESRGAN archive (or its unpacked folder) to use instead of the
-        /// download (default: REALESRGAN_ASSET, else the pinned release, cached under target/).
-        #[arg(long)]
-        realesrgan: Option<PathBuf>,
-        /// Only lay the texture upscaler out (the release workflow's step; no build).
-        #[arg(long)]
-        esrgan_only: bool,
-        /// Only lay the included mods out as `mods-included/<id>/` (the release workflow's
-        /// step for the Windows zip; no build).
-        #[arg(long)]
-        mods_only: bool,
         /// Write a delta patch instead: the state the patch is against (a game folder: loose
         /// files and the `.ofpak`s at its top level). Needs --patch-to, --patch-id and
         /// --patch-version; `out` is then the `.ofpak` to write.
@@ -440,10 +425,6 @@ fn main() -> ExitCode {
         Cmd::Package {
             out,
             no_build,
-            ict,
-            realesrgan,
-            esrgan_only,
-            mods_only,
             patch_from,
             patch_to,
             patch_id,
@@ -471,10 +452,6 @@ fn main() -> ExitCode {
                 let options = package::Options {
                     out: &out,
                     no_build,
-                    ict,
-                    esrgan: realesrgan,
-                    esrgan_only,
-                    mods_only,
                 };
                 match package::run_package(&rust_root(), &options) {
                     Ok(()) => 0,

@@ -819,7 +819,7 @@ impl Extras {
         // The details are read on a worker: a package is opened, a database may be parsed.
         let rows = library.rows.clone();
         self.library = Some(library);
-        self.included = included::find(&root, sf_install::exe_dir().as_deref())
+        self.included = included::embedded()
             .into_iter()
             .map(|item| {
                 let state = included::state(&root, &item);
@@ -1173,8 +1173,10 @@ impl Extras {
         ui.label(egui::RichText::new("Included with OpenForce").strong());
         ui.label(
             egui::RichText::new(
-                "These come with the program and are not switched on. Add copies one into your \
-                 mods folder (listed below, switched off); tick it there to play with it.",
+                "This comes with the program: an install adds it to your mods folder, switched on \
+                 with every option off, so nothing changes until you switch a part on in the \
+                 game's Options > Mods. Add puts it back if you removed it; Update replaces the \
+                 file with a newer one.",
             )
             .small()
             .weak(),
@@ -1195,7 +1197,9 @@ impl Extras {
                     IncludedState::NotAdded => {
                         if ui
                             .button("Add")
-                            .on_hover_text("Copy it into your mods folder, switched off")
+                            .on_hover_text(
+                                "Write it into your mods folder, switched on (every option off)",
+                            )
                             .clicked()
                         {
                             pressed = Some((item.clone(), true));

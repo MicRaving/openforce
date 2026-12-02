@@ -14,9 +14,11 @@ const DENY_EXTENSIONS: &[&str] = &[
     "mss", "a3d",
 ];
 
-/// Permitted fixture extensions when the file is small and registered.
+/// Permitted fixture extensions when the file is small and registered. `ofpak` is a package of the
+/// project's own files (the shipped mod, packed the way the setup installs it); its registration row
+/// names the folder it is packed from and the test that keeps the two equal.
 const FIXTURE_EXTENSIONS: &[&str] = &[
-    "chunk", "json", "jsonl", "txt", "md", "bin", "sample", "h264",
+    "chunk", "json", "jsonl", "txt", "md", "bin", "sample", "h264", "ofpak",
 ];
 
 /// Files above this size are refused regardless of extension.

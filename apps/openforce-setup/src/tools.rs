@@ -1,0 +1,625 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Third-party tools, downloaded **on demand from their own repositories** (owner 2026-12-02):
+//! neither is in the release zip, and neither is fetched unless the player started the conversion
+//! that needs it.
+//!
+//! * **Real-ESRGAN** (`realesrgan-ncnn-vulkan`, BSD-3-Clause): the pinned release archive of the
+//!   platform, into `<location>/tools/realesrgan` with its licence, when the player upscales the
+//!   textures himself (the HD texture stage without a ready-made pack). [`ensure_upscaler`].
+//! * **ICT-FaceKit** (the face template, MIT): the archive of the pinned commit from
+//!   `codeload.github.com`; the template pack is made from it with the same library code as
+//!   `face.template_pack` (`sfkit::face_template::pack_template`) and kept in the work folder,
+//!   when the player fits the speaking heads himself (the faces stage without a ready-made
+//!   `faces.ofpak`). [`ensure_facekit`].
+//! * A ready-made pack from Nexus Mods needs neither.
+//!
+//! Every download is anonymous (user agent `openforce-setup`), checked against the pinned length
+//! and SHA-256 before anything is unpacked, and restartable: a finished download that is already
+//! in the work folder is reused, a partial one is fetched again. A failure names the
+//! repository to get the tool from by hand. All network access is behind [`Http`].
+
+use std::path::{Path, PathBuf};
+
+use crate::update::{sha256_file, Http};
+
+/// Real-ESRGAN's release page (the link a failure names).
+pub const ESRGAN_PAGE: &str = "https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0";
+/// ICT-FaceKit's repository (the link a failure names).
+pub const ICT_PAGE: &str = "https://github.com/ICT-VGL/ICT-FaceKit";
+/// The ICT-FaceKit commit the template is made from.
+pub const ICT_COMMIT: &str = "da5f95a607f5e6b37755b38d3385d7f2853732e5";
+/// The Real-ESRGAN licence (BSD-3-Clause), written beside the tool.
+const ESRGAN_LICENSE: &str = include_str!("../../../packaging/realesrgan/LICENSE.txt");
+
+/// One pinned download.
+#[derive(Clone, Debug)]
+pub struct Pin {
+    /// The file name in the work folder.
+    pub name: String,
+    pub url: String,
+    /// The exact byte length.
+    pub bytes: u64,
+    /// The SHA-256, lower-case hex.
+    pub sha256: String,
+    /// The page to get it from by hand.
+    pub page: &'static str,
+}
+
+/// The Real-ESRGAN archive of a platform and what is kept of it.
+#[derive(Clone, Debug)]
+pub struct Esrgan {
+    pub pin: Pin,
+    /// The executable, in the archive and in the folder.
+    pub exe: &'static str,
+    /// Files kept beside it (the Windows build links Microsoft's OpenMP runtime).
+    pub siblings: &'static [&'static str],
+    /// Model names, kept as `models/<name>.param` + `.bin` (the two the converter asks for).
+    pub models: &'static [&'static str],
+}
+
+const MODELS: [&str; 2] = ["realesrgan-x4plus", "realesrgan-x4plus-anime"];
+
+fn esrgan(
+    asset: &str,
+    bytes: u64,
+    sha256: &str,
+    exe: &'static str,
+    siblings: &'static [&'static str],
+) -> Esrgan {
+    Esrgan {
+        pin: Pin {
+            name: asset.to_string(),
+            url: format!(
+                "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/{asset}"
+            ),
+            bytes,
+            sha256: sha256.to_string(),
+            page: ESRGAN_PAGE,
+        },
+        exe,
+        siblings,
+        models: &MODELS,
+    }
+}
+
+/// The pinned archive of this platform (the release's v0.2.5.0 builds); none elsewhere.
+pub fn esrgan_for_platform() -> Option<Esrgan> {
+    match std::env::consts::OS {
+        "windows" => Some(esrgan(
+            "realesrgan-ncnn-vulkan-20220424-windows.zip",
+            45_474_481,
+            "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d",
+            "realesrgan-ncnn-vulkan.exe",
+            &["vcomp140.dll"],
+        )),
+        "linux" => Some(esrgan(
+            "realesrgan-ncnn-vulkan-20220424-ubuntu.zip",
+            46_931_474,
+            "e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96",
+            "realesrgan-ncnn-vulkan",
+            &[],
+        )),
+        "macos" => Some(esrgan(
+            "realesrgan-ncnn-vulkan-20220424-macos.zip",
+            51_817_124,
+            "e0ad05580abfeb25f8d8fb55aaf7bedf552c375b5b4d9bd3c8d59764d2cc333a",
+            "realesrgan-ncnn-vulkan",
+            &[],
+        )),
+        _ => None,
+    }
+}
+
+/// The pinned ICT-FaceKit archive (`codeload.github.com`, the commit's zip). `root` is the
+/// folder the archive keeps everything under.
+#[derive(Clone, Debug)]
+pub struct Ict {
+    pub pin: Pin,
+    pub root: String,
+}
+
+/// The ICT-FaceKit archive of [`ICT_COMMIT`].
+pub fn ict_pin() -> Ict {
+    Ict {
+        pin: Pin {
+            name: format!("ICT-FaceKit-{ICT_COMMIT}.zip"),
+            url: format!("https://codeload.github.com/ICT-VGL/ICT-FaceKit/zip/{ICT_COMMIT}"),
+            bytes: 133_056_316,
+            sha256: "4977943e45e9e421c2b94fa8a0538eb9e4f9cc93123bc96bab753e5c26a6b27c".to_string(),
+            page: ICT_PAGE,
+        },
+        root: format!("ICT-FaceKit-{ICT_COMMIT}"),
+    }
+}
+
+/// Download `pin` into `dest`, checked by length and SHA-256. A finished, matching file already
+/// at `dest` is reused (no request: the restart after an interrupted run); anything else is
+/// fetched again into `<dest>.part` and only a verified download takes the name. The error names
+/// the page to get it from by hand.
+pub fn download_checked(
+    http: &dyn Http,
+    pin: &Pin,
+    dest: &Path,
+    progress: &dyn Fn(u64, u64),
+) -> Result<(), String> {
+    let matches = |path: &Path| {
+        std::fs::metadata(path).is_ok_and(|m| m.len() == pin.bytes)
+            && sha256_file(path).is_ok_and(|h| h == pin.sha256)
+    };
+    if matches(dest) {
+        return Ok(());
+    }
+    let fail = |what: String| format!("{what} (get it from {})", pin.page);
+    if let Some(dir) = dest.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| fail(format!("{}: {e}", dir.display())))?;
+    }
+    let part = dest.with_extension("part");
+    let size = http
+        .download(&pin.url, &part, progress)
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })
+        .map_err(fail)?;
+    if size != pin.bytes {
+        let _ = std::fs::remove_file(&part);
+        return Err(fail(format!(
+            "{} is {size} bytes; the pinned file is {}",
+            pin.name, pin.bytes
+        )));
+    }
+    if !sha256_file(&part).is_ok_and(|h| h == pin.sha256) {
+        let _ = std::fs::remove_file(&part);
+        return Err(fail(format!("{} failed its checksum", pin.name)));
+    }
+    std::fs::rename(&part, dest).map_err(|e| fail(format!("{}: {e}", dest.display())))
+}
+
+/// Whether `<location>/tools/realesrgan` holds the tool.
+pub fn has_upscaler(location: &Path) -> bool {
+    let dir = location.join("tools").join("realesrgan");
+    dir.join("realesrgan-ncnn-vulkan.exe").is_file() || dir.join("realesrgan-ncnn-vulkan").is_file()
+}
+
+/// Download Real-ESRGAN into `<location>/tools/realesrgan` when it is not there. `Ok(false)`:
+/// nothing to do (present: no request). The archive goes into `work`, is checked before it is
+/// unpacked, and the folder appears whole or not at all.
+pub fn ensure_upscaler(
+    http: &dyn Http,
+    location: &Path,
+    work: &Path,
+    tool: &Esrgan,
+    progress: &dyn Fn(u64, u64),
+    say: &dyn Fn(&str),
+) -> Result<bool, String> {
+    if has_upscaler(location) {
+        return Ok(false);
+    }
+    say(&format!(
+        "textures: downloading the upscaler, Real-ESRGAN v0.2.5.0 ({}), from {} ...",
+        tool.pin.name, ESRGAN_PAGE
+    ));
+    let zip_path = work.join(&tool.pin.name);
+    download_checked(http, &tool.pin, &zip_path, progress)?;
+    let fail = |what: String| format!("{what} (get it from {ESRGAN_PAGE})");
+    let mut zip =
+        sf_pack::zip::Zip::open(&zip_path).map_err(|e| fail(format!("{}: {e}", tool.pin.name)))?;
+    let tools = location.join("tools");
+    let staging = tools.join("realesrgan.part");
+    let target = tools.join("realesrgan");
+    let _ = std::fs::remove_dir_all(&staging);
+    let mut wanted: Vec<String> = vec![tool.exe.to_string()];
+    wanted.extend(tool.siblings.iter().map(|s| (*s).to_string()));
+    for model in tool.models {
+        for ext in ["param", "bin"] {
+            wanted.push(format!("models/{model}.{ext}"));
+        }
+    }
+    for name in &wanted {
+        let member = zip
+            .members
+            .iter()
+            .find(|m| &m.name == name)
+            .cloned()
+            .ok_or_else(|| fail(format!("{} has no {name}", tool.pin.name)))?;
+        let bytes = zip
+            .read(&member)
+            .map_err(|e| fail(format!("{}: {e}", tool.pin.name)))?;
+        let path = staging.join(name);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| fail(format!("{}: {e}", dir.display())))?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| fail(format!("{}: {e}", path.display())))?;
+    }
+    std::fs::write(staging.join("LICENSE.txt"), ESRGAN_LICENSE)
+        .map_err(|e| fail(format!("LICENSE.txt: {e}")))?;
+    std::fs::write(
+        staging.join("SOURCE.txt"),
+        format!(
+            "Real-ESRGAN (realesrgan-ncnn-vulkan), BSD-3-Clause, see LICENSE.txt.\n\
+             Downloaded by the OpenForce setup from {}\n\
+             {} (SHA-256 {})\n",
+            tool.pin.url, tool.pin.name, tool.pin.sha256
+        ),
+    )
+    .map_err(|e| fail(format!("SOURCE.txt: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = staging.join(tool.exe);
+        if let Ok(meta) = std::fs::metadata(&exe) {
+            let mut permissions = meta.permissions();
+            permissions.set_mode(0o755);
+            let _ = std::fs::set_permissions(&exe, permissions);
+        }
+    }
+    // A folder without the tool (an earlier failed attempt) gives way to the whole one.
+    let _ = std::fs::remove_dir_all(&target);
+    std::fs::rename(&staging, &target).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&staging);
+        fail(format!("cannot place {}: {e}", target.display()))
+    })?;
+    let _ = std::fs::remove_file(&zip_path);
+    Ok(true)
+}
+
+/// Make the face template pack from ICT-FaceKit when the player fits the heads himself:
+/// download the commit's archive, take the files the fitter reads and the licence notices out of
+/// it, and pack them with `sfkit::face_template::pack_template` (the library code behind
+/// `face.template_pack`) into `<work>/ict-facekit.ofpak`. `Ok(None)`: the pack is already there
+/// (no request). The pack stays in the work folder; the archive and the unpacked files go.
+pub fn ensure_facekit(
+    http: &dyn Http,
+    work: &Path,
+    ict: &Ict,
+    progress: &dyn Fn(u64, u64),
+    say: &dyn Fn(&str),
+) -> Result<Option<PathBuf>, String> {
+    let pack = work.join(sfkit::face_template::PACK_NAME);
+    if pack.is_file() {
+        return Ok(None);
+    }
+    say(&format!(
+        "faces: downloading the face template, ICT-FaceKit {} ({:.0} MB), from {} ...",
+        &ICT_COMMIT[..8],
+        ict.pin.bytes as f64 / 1e6,
+        ICT_PAGE
+    ));
+    let zip_path = work.join(&ict.pin.name);
+    download_checked(http, &ict.pin, &zip_path, progress)?;
+    let fail = |what: String| format!("{what} (get it from {ICT_PAGE})");
+    let mut zip =
+        sf_pack::zip::Zip::open(&zip_path).map_err(|e| fail(format!("{}: {e}", ict.pin.name)))?;
+    let src = work.join("ict-src");
+    let _ = std::fs::remove_dir_all(&src);
+    let mut wanted: Vec<(String, PathBuf)> = Vec::new();
+    for name in sfkit::face_template::required_names()
+        .into_iter()
+        .chain(std::iter::once("vertex_indices.json".to_string()))
+    {
+        wanted.push((
+            format!("{}/FaceXModel/{name}", ict.root),
+            src.join("FaceXModel").join(&name),
+        ));
+    }
+    for notice in ["LICENSE", "CREDITS.md"] {
+        wanted.push((format!("{}/{notice}", ict.root), src.join(notice)));
+    }
+    for (member_name, path) in &wanted {
+        let member = zip
+            .members
+            .iter()
+            .find(|m| &m.name == member_name)
+            .cloned()
+            .ok_or_else(|| fail(format!("{} has no {member_name}", ict.pin.name)));
+        let member = match member {
+            Ok(member) => member,
+            // `vertex_indices.json` only enters the template hash; the packer takes it when there.
+            Err(_) if member_name.ends_with("vertex_indices.json") => continue,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&src);
+                return Err(e);
+            }
+        };
+        let bytes = zip
+            .read(&member)
+            .map_err(|e| fail(format!("{}: {e}", ict.pin.name)))?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| fail(format!("{}: {e}", dir.display())))?;
+        }
+        std::fs::write(path, bytes).map_err(|e| fail(format!("{}: {e}", path.display())))?;
+    }
+    let made = sfkit::face_template::pack_template(&src.join("FaceXModel"), &pack)
+        .map_err(|e| fail(format!("the template pack: {e}")));
+    let _ = std::fs::remove_dir_all(&src);
+    made?;
+    let _ = std::fs::remove_file(&zip_path);
+    Ok(Some(pack))
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+mod tests {
+    use super::*;
+    use crate::update::tests::{scratch, sha_hex, stored_zip, Fake};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    struct Never;
+    impl Http for Never {
+        fn get_text(&self, url: &str) -> Result<String, String> {
+            panic!("a request was made: {url}")
+        }
+        fn download(&self, url: &str, _: &Path, _: &dyn Fn(u64, u64)) -> Result<u64, String> {
+            panic!("a download was made: {url}")
+        }
+    }
+
+    fn fake(url: &str, bytes: &[u8]) -> Fake {
+        let mut files = HashMap::new();
+        files.insert(url.to_string(), bytes.to_vec());
+        Fake {
+            texts: HashMap::new(),
+            files,
+        }
+    }
+
+    /// A stand-in archive of the tool with its own pin (the real pins are for the real archives).
+    fn tool_zip() -> (Vec<u8>, Esrgan) {
+        let exe = if cfg!(windows) {
+            "realesrgan-ncnn-vulkan.exe"
+        } else {
+            "realesrgan-ncnn-vulkan"
+        };
+        let mut members: Vec<(String, Vec<u8>)> = vec![(exe.to_string(), b"EXE".to_vec())];
+        for model in MODELS {
+            for ext in ["param", "bin"] {
+                members.push((format!("models/{model}.{ext}"), b"M".to_vec()));
+            }
+        }
+        members.push(("README.txt".to_string(), b"not kept".to_vec()));
+        let refs: Vec<(&str, &[u8])> = members
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        let zip = stored_zip(&refs);
+        let tool = Esrgan {
+            pin: Pin {
+                name: "tool.zip".to_string(),
+                url: "http://x/tool.zip".to_string(),
+                bytes: zip.len() as u64,
+                sha256: sha_hex(&zip),
+                page: ESRGAN_PAGE,
+            },
+            exe: if cfg!(windows) {
+                "realesrgan-ncnn-vulkan.exe"
+            } else {
+                "realesrgan-ncnn-vulkan"
+            },
+            siblings: &[],
+            models: &MODELS,
+        };
+        (zip, tool)
+    }
+
+    #[test]
+    fn the_upscaler_is_downloaded_checked_and_laid_out_with_its_licence() {
+        let (zip, tool) = tool_zip();
+        let net = fake("http://x/tool.zip", &zip);
+        let location = scratch("tools-esrgan");
+        let work = location.join(".work");
+        let said = RefCell::new(Vec::new());
+        let done = ensure_upscaler(&net, &location, &work, &tool, &|_, _| {}, &|l| {
+            said.borrow_mut().push(l.to_string())
+        })
+        .unwrap();
+        assert!(done && has_upscaler(&location));
+        let dir = location.join("tools/realesrgan");
+        assert!(dir.join("models/realesrgan-x4plus.param").is_file());
+        assert!(dir.join("models/realesrgan-x4plus-anime.bin").is_file());
+        assert!(dir.join("LICENSE.txt").is_file() && dir.join("SOURCE.txt").is_file());
+        assert!(
+            !dir.join("README.txt").exists(),
+            "only what the converter reads"
+        );
+        assert!(!location.join("tools/realesrgan.part").exists());
+        assert!(!work.join("tool.zip").exists(), "the archive is removed");
+        assert!(said.borrow()[0].contains("Real-ESRGAN") && said.borrow()[0].contains(ESRGAN_PAGE));
+        // Present: no request at all.
+        assert!(!ensure_upscaler(&Never, &location, &work, &tool, &|_, _| {}, &|_| {}).unwrap());
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn a_changed_upscaler_archive_is_refused_and_nothing_is_placed() {
+        let (zip, mut tool) = tool_zip();
+        let location = scratch("tools-esrgan-bad");
+        let work = location.join(".work");
+        // Same length, other bytes: the hash refuses it.
+        let mut forged = zip.clone();
+        forged[10] ^= 0xff;
+        let err = ensure_upscaler(
+            &fake("http://x/tool.zip", &forged),
+            &location,
+            &work,
+            &tool,
+            &|_, _| {},
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("checksum") && err.contains(ESRGAN_PAGE),
+            "{err}"
+        );
+        assert!(!location.join("tools").exists());
+        assert!(!work.join("tool.part").exists() && !work.join("tool.zip").exists());
+        // Another length: refused by the length.
+        tool.pin.bytes += 1;
+        let err = ensure_upscaler(
+            &fake("http://x/tool.zip", &zip),
+            &location,
+            &work,
+            &tool,
+            &|_, _| {},
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("bytes"), "{err}");
+        assert!(!has_upscaler(&location));
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn offline_names_the_repository_and_leaves_the_setup_usable() {
+        let (_, tool) = tool_zip();
+        let location = scratch("tools-offline");
+        let net = Fake {
+            texts: HashMap::new(),
+            files: HashMap::new(),
+        };
+        let err = ensure_upscaler(
+            &net,
+            &location,
+            &location.join(".work"),
+            &tool,
+            &|_, _| {},
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("404") && err.contains("get it from https://github.com/xinntao"),
+            "{err}"
+        );
+        assert!(!has_upscaler(&location));
+        let ict = Ict {
+            pin: Pin {
+                name: "ict.zip".to_string(),
+                url: "http://x/ict.zip".to_string(),
+                bytes: 1,
+                sha256: "0".repeat(64),
+                page: ICT_PAGE,
+            },
+            root: "ICT".to_string(),
+        };
+        let err =
+            ensure_facekit(&net, &location.join(".work"), &ict, &|_, _| {}, &|_| {}).unwrap_err();
+        assert!(err.contains(ICT_PAGE), "{err}");
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    /// A stand-in ICT-FaceKit archive: every file the fitter reads, the notices, and files it
+    /// does not read.
+    fn ict_zip() -> (Vec<u8>, Ict) {
+        let root = "ICT-FaceKit-test";
+        let mut members: Vec<(String, Vec<u8>)> = Vec::new();
+        for name in sfkit::face_template::required_names() {
+            members.push((
+                format!("{root}/FaceXModel/{name}"),
+                format!("v 0 0 0 {name}\n").into_bytes(),
+            ));
+        }
+        members.push((
+            format!("{root}/FaceXModel/vertex_indices.json"),
+            b"{}".to_vec(),
+        ));
+        members.push((format!("{root}/FaceXModel/texture.png"), b"PNG".to_vec()));
+        members.push((format!("{root}/LICENSE"), b"MIT".to_vec()));
+        members.push((format!("{root}/CREDITS.md"), b"credits".to_vec()));
+        members.push((format!("{root}/Scripts/x.py"), b"py".to_vec()));
+        let refs: Vec<(&str, &[u8])> = members
+            .iter()
+            .map(|(n, b)| (n.as_str(), b.as_slice()))
+            .collect();
+        let zip = stored_zip(&refs);
+        let ict = Ict {
+            pin: Pin {
+                name: "ict.zip".to_string(),
+                url: "http://x/ict.zip".to_string(),
+                bytes: zip.len() as u64,
+                sha256: sha_hex(&zip),
+                page: ICT_PAGE,
+            },
+            root: root.to_string(),
+        };
+        (zip, ict)
+    }
+
+    #[test]
+    fn the_face_template_is_made_from_the_pinned_archive_and_kept_in_the_work_folder() {
+        let (zip, ict) = ict_zip();
+        let net = fake("http://x/ict.zip", &zip);
+        let location = scratch("tools-ict");
+        let work = location.join(".work");
+        let pack = ensure_facekit(&net, &work, &ict, &|_, _| {}, &|_| {})
+            .unwrap()
+            .expect("a pack was made");
+        assert_eq!(pack, work.join("ict-facekit.ofpak"));
+        // The pack reads back as a template the fitter can load.
+        let out = work.join("check");
+        let dir = sfkit::face_template::unpack_template(&pack, &out).unwrap();
+        assert!(sfkit::face_template::is_template(&dir));
+        assert_eq!(std::fs::read(dir.join("LICENSE")).unwrap(), b"MIT");
+        assert!(!work.join("ict-src").exists() && !work.join("ict.zip").exists());
+        // Present: no request at all.
+        assert_eq!(
+            ensure_facekit(&Never, &work, &ict, &|_, _| {}, &|_| {}).unwrap(),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn a_changed_template_archive_makes_no_pack() {
+        let (zip, mut ict) = ict_zip();
+        ict.pin.sha256 = "0".repeat(64);
+        let location = scratch("tools-ict-bad");
+        let work = location.join(".work");
+        let err = ensure_facekit(
+            &fake("http://x/ict.zip", &zip),
+            &work,
+            &ict,
+            &|_, _| {},
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("checksum") && err.contains(ICT_PAGE), "{err}");
+        assert!(!work.join("ict-facekit.ofpak").exists() && !work.join("ict.zip").exists());
+        // An archive that lacks the notices is no template either (the licence travels with it).
+        let (_, good) = ict_zip();
+        let bare = stored_zip(&[(
+            "ICT-FaceKit-test/FaceXModel/generic_neutral_mesh.obj",
+            b"v 0 0 0\n",
+        )]);
+        let mut ict = good;
+        ict.pin.bytes = bare.len() as u64;
+        ict.pin.sha256 = sha_hex(&bare);
+        let err = ensure_facekit(
+            &fake("http://x/ict.zip", &bare),
+            &work,
+            &ict,
+            &|_, _| {},
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("has no"), "{err}");
+        assert!(!work.join("ict-facekit.ofpak").exists());
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn the_pins_are_the_pinned_ones() {
+        assert_eq!(ICT_COMMIT.len(), 40);
+        let ict = ict_pin();
+        assert!(ict.pin.url.ends_with(ICT_COMMIT));
+        assert_eq!(ict.pin.sha256.len(), 64);
+        assert_eq!(ict.root, format!("ICT-FaceKit-{ICT_COMMIT}"));
+        if let Some(tool) = esrgan_for_platform() {
+            assert!(tool.pin.url.contains("/v0.2.5.0/"));
+            assert_eq!(tool.pin.sha256.len(), 64);
+        }
+    }
+}

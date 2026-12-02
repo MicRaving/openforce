@@ -7,10 +7,9 @@
 //!   `openforce-<tag>-windows-x86_64.zip`; `SHA256SUMS` (attached by `release.yml`) holds its hash.
 //! * The download is checked against the size the release lists **and** the `SHA256SUMS` line; a
 //!   mismatch is refused and nothing is replaced.
-//! * Only the programs ([`crate::copy::PROGRAM_STEMS`]) are replaced, and the zip's
-//!   `mods-included/` folder (the mods that ship with the program, [`crate::included`]) is put
-//!   beside them as a whole; the player's `mods/` folder is never written. A 0.1.9 updater
-//!   takes only top-level programs and skips every folder member, so it ignores that folder
+//! * Only the programs ([`crate::copy::PROGRAM_STEMS`]) are replaced. The mod that ships with the
+//!   program is inside the setup ([`crate::included`]), so a zip's `mods-included/` folder (an older
+//!   release's) is ignored, like every member that is not a top-level program
 //!   (`the_019_updater_skips_the_included_folder_without_failing`). Saves, the settings file,
 //!   mods and the converted game folders are never touched. A program that is running (the
 //!   updater itself) is renamed to `<name>.old` first and the new file copied in its place -
@@ -813,55 +812,6 @@ pub fn wait_until_quiet(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Replaced {
     pub programs: Vec<String>,
-    /// The ids of the mods the zip carried under `mods-included/` and that now sit beside the
-    /// programs (modship27). The player's own `mods/` folder is never written.
-    pub included: Vec<String>,
-}
-
-/// The name of the folder the packages carry the included mods under.
-const INCLUDED: &str = crate::included::INCLUDED_DIR;
-
-/// The path under `mods-included/` a zip member names (`<id>/<file>`), or `None` when the member
-/// is not one of them or its path would leave the folder (an absolute path, `..`, a drive).
-fn included_member(name: &str) -> Option<String> {
-    let name = name.replace('\\', "/");
-    let rest = name.strip_prefix(INCLUDED)?.strip_prefix('/')?;
-    let parts: Vec<&str> = rest.split('/').collect();
-    let safe = parts.len() >= 2
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && *p != "." && *p != ".." && !p.contains(':'));
-    safe.then(|| rest.to_string())
-}
-
-/// Put the zip's included mods beside the programs: the whole folder is written next to its
-/// target first and swapped in, so a failure leaves the old one. Returns the mod ids placed.
-fn place_included(install: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    let staging = install.join(format!("{INCLUDED}.new"));
-    let target = install.join(INCLUDED);
-    let _ = std::fs::remove_dir_all(&staging);
-    let mut ids: Vec<String> = Vec::new();
-    for (rel, bytes) in files {
-        let path = staging.join(rel);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        if let Some(id) = rel.split('/').next() {
-            if !ids.iter().any(|i| i == id) {
-                ids.push(id.to_string());
-            }
-        }
-    }
-    let _ = std::fs::remove_dir_all(&target);
-    std::fs::rename(&staging, &target).map_err(|e| {
-        let _ = std::fs::remove_dir_all(&staging);
-        format!("cannot place {}: {e}", target.display())
-    })?;
-    Ok(ids)
 }
 
 /// Replace the programs in `install` with those in the verified `zip`. Nothing outside the
@@ -874,15 +824,34 @@ fn place_included(install: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<Str
 /// half-applied update can never be run. The setup (the running updater) is replaced last. An
 /// archive does not carry Unix permission bits, so a placed program is made executable there.
 pub fn install(zip: &Path, install: &Path) -> Result<Replaced, String> {
+    install_from(zip, install, None)
+}
+
+/// What a fetch of what a folder lacks places, from the same zip: only these program stems, and
+/// only where the target is absent.
+pub struct OnlyMissing<'a> {
+    pub stems: &'a [&'a str],
+}
+
+/// [`install`] for the programs a folder lacks: a present program is never replaced, and
+/// neither is the running setup (it is not in `stems`).
+pub fn install_missing(
+    zip: &Path,
+    install: &Path,
+    only: &OnlyMissing<'_>,
+) -> Result<Replaced, String> {
+    install_from(zip, install, Some(only))
+}
+
+fn install_from(
+    zip: &Path,
+    install: &Path,
+    only: Option<&OnlyMissing<'_>>,
+) -> Result<Replaced, String> {
     let mut archive = sf_pack::zip::Zip::open(zip).map_err(|e| e.to_string())?;
     let members = archive.members.clone();
     let mut staged: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut included: Vec<(String, Vec<u8>)> = Vec::new();
     for member in members.iter().filter(|m| !m.is_dir()) {
-        if let Some(rel) = included_member(&member.name) {
-            included.push((rel, archive.read(member).map_err(|e| e.to_string())?));
-            continue;
-        }
         let name = member.name.rsplit('/').next().unwrap_or(&member.name);
         // Only this platform's own spelling: a Windows program in a zip is not this platform's
         // program and never takes its place.
@@ -895,10 +864,16 @@ pub fn install(zip: &Path, install: &Path) -> Result<Replaced, String> {
         if member.name.contains('/') {
             continue;
         }
+        if let Some(only) = only {
+            // Only a wanted program whose target is still absent.
+            if !only.stems.contains(stem) || install.join(sf_install::program_file(stem)).exists() {
+                continue;
+            }
+        }
         let bytes = archive.read(member).map_err(|e| e.to_string())?;
         staged.push((sf_install::program_file(stem), bytes));
     }
-    if staged.is_empty() {
+    if staged.is_empty() && only.is_none() {
         return Err("the zip holds none of the programs".to_string());
     }
     // The setup is what runs the apply: it keeps its image until every other program is in place.
@@ -941,12 +916,8 @@ pub fn install(zip: &Path, install: &Path) -> Result<Replaced, String> {
         make_executable(&target);
         done.push((name.clone(), had_old));
     }
-    // The included mods come last and never fail the update: the programs are already in place,
-    // and a folder that cannot be written is only a mod copy the Mods page offers again later.
-    let included = place_included(install, &included).unwrap_or_default();
     Ok(Replaced {
         programs: staged.into_iter().map(|(name, _)| name).collect(),
-        included,
     })
 }
 
@@ -1009,7 +980,7 @@ pub fn clean_old(install: &Path) {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A program's name in this platform's spelling (`.exe` on Windows only).
@@ -1019,9 +990,9 @@ mod tests {
     use std::collections::HashMap;
 
     /// A network that is a map in memory.
-    struct Fake {
-        texts: HashMap<String, String>,
-        files: HashMap<String, Vec<u8>>,
+    pub(crate) struct Fake {
+        pub(crate) texts: HashMap<String, String>,
+        pub(crate) files: HashMap<String, Vec<u8>>,
     }
 
     impl Http for Fake {
@@ -1041,7 +1012,7 @@ mod tests {
         }
     }
 
-    fn scratch(name: &str) -> PathBuf {
+    pub(crate) fn scratch(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("openforce-update-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1050,7 +1021,7 @@ mod tests {
     }
 
     /// A stored (uncompressed) zip with the given members.
-    fn stored_zip(members: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn stored_zip(members: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut central = Vec::new();
         for (name, data) in members {
@@ -1092,7 +1063,7 @@ mod tests {
         out
     }
 
-    fn sha_hex(bytes: &[u8]) -> String {
+    pub(crate) fn sha_hex(bytes: &[u8]) -> String {
         Sha256::digest(bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -1282,8 +1253,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The release zip as 0.2.1 lays it out: programs at the top, the included mods and the
-    /// texture upscaler in folders.
+    /// A release zip as 0.2.0 laid it out: programs at the top, the included mods and the
+    /// texture upscaler in folders (0.2.1 carries the programs only).
     fn release_zip(extra: &[(&str, &[u8])]) -> Vec<u8> {
         let (game, setup) = (program("openforce"), program("openforce-setup"));
         let mut members: Vec<(&str, &[u8])> = vec![
@@ -1306,14 +1277,12 @@ mod tests {
     }
 
     #[test]
-    fn an_update_puts_the_new_mods_included_beside_the_programs_and_never_into_mods() {
+    fn an_update_places_only_the_programs_and_ignores_a_mods_included_folder() {
         let root = scratch("included");
         let zip_bytes = release_zip(&[
             // A member that would leave the folder is dropped, whatever its spelling.
             ("mods-included/../evil.txt", b"x"),
-            ("mods-included/x/../../evil2.txt", b"x"),
             ("mods-included\\y\\..\\..\\evil3.txt", b"x"),
-            ("mods-included/C:/evil4.txt", b"x"),
             ("/mods-included/abs/evil5.txt", b"x"),
         ]);
         let (net, _) = fake_release(&zip_bytes, &sha_hex(&zip_bytes), zip_bytes.len() as u64);
@@ -1321,14 +1290,7 @@ mod tests {
             panic!("no update");
         };
         let install_dir = root.join("install");
-        // The state of an install made from the 0.2.0 zip: a stale included folder, and the
-        // player's own mods folder with its list.
-        std::fs::create_dir_all(install_dir.join("mods-included/restored-content")).unwrap();
-        std::fs::write(
-            install_dir.join("mods-included/restored-content/old.lua"),
-            b"old",
-        )
-        .unwrap();
+        // The player's own mods folder with its list.
         std::fs::create_dir_all(install_dir.join("mods/restored-content")).unwrap();
         std::fs::write(
             install_dir.join("mods/restored-content/sfmod.json"),
@@ -1340,18 +1302,10 @@ mod tests {
         let file = fetch(&net, &release, &root.join("work"), &|_, _| {}).unwrap();
         let done = install(&file, &install_dir).unwrap();
         assert_eq!(done.programs.len(), 2);
-        assert_eq!(done.included, ["restored-content", "restored-wares"]);
-        let inc = install_dir.join("mods-included");
-        assert_eq!(
-            std::fs::read(inc.join("restored-content/script/p6/a.lua")).unwrap(),
-            b"lua"
-        );
-        assert!(inc.join("restored-wares/sfmod.json").is_file());
         assert!(
-            !inc.join("restored-content/old.lua").exists(),
-            "the folder is replaced whole"
+            !install_dir.join("mods-included").exists(),
+            "the mod is inside the setup: no folder is placed"
         );
-        assert!(!install_dir.join("mods-included.new").exists());
         // The player's own folder and list are as they were.
         assert_eq!(
             std::fs::read(install_dir.join("mods/restored-content/sfmod.json")).unwrap(),
@@ -1361,14 +1315,7 @@ mod tests {
             std::fs::read(install_dir.join("mods.json")).unwrap(),
             b"{\"mods\":[]}"
         );
-        // Nothing escaped the folder, and the upscaler folder is not unpacked by the updater.
-        for evil in [
-            "evil.txt",
-            "evil2.txt",
-            "evil3.txt",
-            "evil4.txt",
-            "evil5.txt",
-        ] {
+        for evil in ["evil.txt", "evil3.txt", "evil5.txt"] {
             assert!(
                 !install_dir.join(evil).exists() && !root.join(evil).exists(),
                 "{evil}"

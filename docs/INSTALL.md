@@ -6,7 +6,23 @@ retail). It is only ever read.
 
 ## What you need
 
-* The release zip (`openforce-<tag>-windows-x86_64.zip`), unzipped anywhere.
+* Either the release zip (`openforce-<tag>-windows-x86_64.zip`), unzipped anywhere, **or only
+  `openforce-<tag>-windows-x86_64-setup.exe`** (the setup on its own; rename it
+  `openforce-setup.exe` if you like). The zip holds the game, the editor and the setup. When the
+  setup finds the game or the editor missing in its folder or in the install location, it downloads
+  them by itself from the release of its own version (about 20 MB; it checks the size and the
+  checksum, never replaces a file that is there, and shows the progress on its page; Install waits
+  until it is done). If you are offline it says so and offers Retry and the release page; nothing
+  else in the setup is blocked. On Linux and macOS the package already carries the programs.
+* The mod that ships with OpenForce, *Restored original content*, is inside the setup: an install
+  writes it into your mods folder as one file (`mods\restored-content.ofpak`) and lists it
+  **switched on, with every one of its ten options off** - so the game plays as the original until
+  you switch parts on in the game's **Options > Mods**.
+* The two third-party tools are not in the download. When you upscale the textures yourself, the
+  setup downloads Real-ESRGAN (BSD-3-Clause) from its own repository, and when you fit the speaking
+  heads yourself it downloads ICT-FaceKit (MIT) and makes the face template from it (about 130 MB);
+  both are checked against pinned checksums, and a ready-made pack from Nexus Mods needs neither.
+  A failed download says which repository to get the tool from by hand.
 * About **20 GB** free on the drive you install to (the game's data plus the converted archives;
   the finished install is about 9 GB and the upscaler's working images are removed at the end).
 * `ffmpeg` on PATH (or `SPELLFORCE_FFMPEG`) for the cutscene conversion. The game itself does not need it
@@ -105,11 +121,11 @@ One window, top to bottom (it scrolls, and works from 800 x 600 up):
   **reload** circle (looks through the Steam Workshop and the mods folder again and asks Steam for the
   item titles again). Above the list, **Included with OpenForce** shows the mod that comes with the
   program, *Restored original content* (ten switches for parts of the original game that its own data
-  leaves unreachable), with its description and version, not switched on. **Add** copies it into
-  your `mods\` folder and lists it switched off; tick it in the list, then pick its switches in the
-  game's Mods page. When an update brings a newer version the button reads **Update** (it asks once
-  more, and keeps the mod's place and tick). The program's copy sits in `mods-included\` beside the
-  programmes and is never written into `mods\` by an update.
+  leaves unreachable), with its description and version and its state. It is inside the setup: an install writes it into
+  your `mods\` folder as one file (`restored-content.ofpak`) and lists it **switched on with every
+  switch off**; pick its switches in the game's **Options > Mods**. Your own choice (switched off,
+  its place in the list) is kept, and a mod you removed is not put back by an install; **Add** puts
+  it back, and **Update** replaces the file with a newer one.
 * At the bottom, two blocks with their own bars, time left and **Stop**: **Install** runs the asset
   stages and then the import queue; **Import mods** runs only the queue. A single import from the mod
   list or the Workshop list no longer runs at once: it joins the **import queue** (shown in the Mods
@@ -177,7 +193,7 @@ Command line: `--asset-pack FILE` (repeatable) takes the same files.
 The copy, models, faces, audio, pack and cutscene rows were measured (2026-11-23) on a
 mid-range PC **while eleven other build jobs shared it**, so a quiet machine
 should be faster. The HD texture rows come from a Real-ESRGAN run (an RX 7800 XT) with
-the texture upscaler the release ships: the first install upscales every source on the GPU, and
+the texture upscaler the setup downloads: the first install upscales every source on the GPU, and
 that pass is the long stage.
 
 | stage | time |
@@ -242,8 +258,7 @@ title. Nothing pops up, nothing
 interrupts play, no save is touched. A helper waits for the game and every other
 OpenForce/editor programme of this install to end, then checks the release's `SHA256SUMS` and the
 zip's size again and replaces only the programmes (the old files are kept as `<name>.exe.old`
-until the next start) and the `mods-included\` folder beside them (the program's own copy of the
-included mod, replaced whole). Saves, settings, your `mods\` folder and converted data are never touched. A failed apply
+until the next start). Saves, settings, your `mods\` folder and converted data are never touched. A failed apply
 leaves the programmes as they were and keeps the marker with the reason.
 
 That box's checkbox **Install program updates automatically after OpenForce quits** controls

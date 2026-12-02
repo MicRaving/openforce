@@ -28,7 +28,16 @@ use std::process::Child;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+
 use crate::update::{self, Apply, Http, UreqHttp};
+
+/// What the missing-programs worker reports.
+enum FetchMsg {
+    Progress(u64, u64),
+    Say(String),
+    Done(Result<crate::missing::Fetched, String>),
+}
 
 /// What an apply worker reports.
 enum ApplyMsg {
@@ -78,6 +87,25 @@ pub struct Launcher {
     auto_tried: Option<String>,
     /// The marker was read at this time.
     read_at: Option<Instant>,
+    /// The release feed the missing-programs fetch reads; `None`: the fetch is off (a test, a
+    /// capture, a headless run).
+    fetch_feed: Option<String>,
+    /// The folder the fetch already looked at (one attempt per folder; a setup run or the Retry
+    /// button clears it).
+    fetch_tried: Option<PathBuf>,
+    fetching: Option<Receiver<FetchMsg>>,
+    fetch_progress: (u64, u64),
+    /// What the fetch says on the page (the "downloading ..." and the result line).
+    pub fetch_line: String,
+    /// The fetch's failure, with a Retry and the release page on the page.
+    pub fetch_error: String,
+    /// Lines for the setup's log, taken by the window.
+    pub fetch_notes: Vec<String>,
+    /// The network the fetch uses (a test puts a fake here).
+    http: Arc<dyn Http + Send + Sync>,
+    /// The folder the setup runs from, when a test pins it (None: the real one).
+    #[cfg(test)]
+    here: Option<Option<PathBuf>>,
 }
 
 impl Launcher {
@@ -101,7 +129,46 @@ impl Launcher {
             apply_on_open,
             auto_tried: None,
             read_at: None,
+            fetch_feed: None,
+            fetch_tried: None,
+            fetching: None,
+            fetch_progress: (0, 0),
+            fetch_line: String::new(),
+            fetch_error: String::new(),
+            fetch_notes: Vec::new(),
+            http: Arc::new(UreqHttp),
+            #[cfg(test)]
+            here: None,
         }
+    }
+
+    /// Turn the missing-programs fetch on: from now on a folder without the game or the editor
+    /// gets them from the release `feed` names (the setup's own version first).
+    pub fn enable_fetch(&mut self, feed: String) {
+        self.fetch_feed = Some(feed);
+    }
+
+    /// A test's fake network.
+    #[cfg(test)]
+    pub(crate) fn set_http(&mut self, http: Arc<dyn Http + Send + Sync>) {
+        self.http = http;
+    }
+
+    /// A test pins the folder the setup runs from.
+    #[cfg(test)]
+    pub(crate) fn set_here(&mut self, here: Option<PathBuf>) {
+        self.here = Some(here);
+    }
+
+    /// Whether the missing programs are being downloaded now.
+    pub fn fetching(&self) -> bool {
+        self.fetching.is_some()
+    }
+
+    /// The Retry button: forget that the folder was tried and the failure with it.
+    pub fn retry_fetch(&mut self) {
+        self.fetch_tried = None;
+        self.fetch_error.clear();
     }
 
     /// The launcher replaced its programs: the window must restart into the new one (once).
@@ -116,7 +183,7 @@ impl Launcher {
 
     /// Whether a worker (the apply, a stage download) is running.
     pub fn busy(&self) -> bool {
-        self.applying.is_some() || self.stage_download.is_some()
+        self.applying.is_some() || self.stage_download.is_some() || self.fetching.is_some()
     }
 
     /// The stage whose download is running, if one is.
@@ -126,7 +193,9 @@ impl Launcher {
 
     /// The fraction the running worker reached (0 when none runs or the total is unknown).
     pub fn progress_fraction(&self) -> f32 {
-        let (done, total) = if self.stage_download.is_some() {
+        let (done, total) = if self.fetching.is_some() {
+            self.fetch_progress
+        } else if self.stage_download.is_some() {
             self.stage_progress
         } else {
             self.progress
@@ -201,6 +270,12 @@ impl Launcher {
         }
         self.poll_apply();
         self.poll_stage();
+        self.poll_fetch();
+        // A setup run copies the programs it has beside itself: look again once it is over.
+        if install_running {
+            self.fetch_tried = None;
+        }
+        self.maybe_fetch(root, install_running);
         self.refresh_pending();
         if self.apply_on_open && !self.busy() {
             self.apply_on_open = false;
@@ -255,6 +330,113 @@ impl Launcher {
             Err(e) => self.error = format!("the update did not install: {e}"),
         }
         self.read_at = None;
+    }
+
+    /// Start the missing-programs fetch for `root` once per folder: automatically (no question),
+    /// never during a setup run, an apply or another download. A platform without a program zip
+    /// only says what is missing and where the release is.
+    fn maybe_fetch(&mut self, root: &Path, install_running: bool) {
+        let Some(feed) = self.fetch_feed.clone() else {
+            return;
+        };
+        if install_running
+            || self.busy()
+            || self.playing.is_some()
+            || self.fetch_tried.as_deref() == Some(root)
+            || !root.is_dir()
+        {
+            return;
+        }
+        self.fetch_tried = Some(root.to_path_buf());
+        #[cfg(test)]
+        let here = self.here.clone().unwrap_or_else(crate::missing::here);
+        #[cfg(not(test))]
+        let here = crate::missing::here();
+        let version = crate::manifest::SETUP_VERSION;
+        if !crate::missing::CAN_FETCH {
+            // The package carries its programs and no zip: a missing program is only reported.
+            let programs = crate::missing::Needs {
+                programs: crate::missing::programs_missing(root, here.as_deref()),
+            };
+            if !programs.is_empty() {
+                self.fetch_line = format!(
+                    "{} missing here. This package carries the programs; get them from {}",
+                    programs.words(),
+                    crate::missing::release_page(version)
+                );
+                self.fetch_notes.push(self.fetch_line.clone());
+            }
+            return;
+        }
+        if crate::missing::needs(root, here.as_deref()).is_empty() {
+            self.fetch_line.clear();
+            return;
+        }
+        let root = root.to_path_buf();
+        let http = Arc::clone(&self.http);
+        let (tx, rx) = channel();
+        self.fetching = Some(rx);
+        self.fetch_progress = (0, 0);
+        self.fetch_error.clear();
+        std::thread::spawn(move || {
+            let progress_tx = tx.clone();
+            let say_tx = tx.clone();
+            let result = crate::missing::fetch_missing(
+                &*http,
+                &feed,
+                version,
+                &root,
+                here.as_deref(),
+                &move |done, total| {
+                    let _ = progress_tx.send(FetchMsg::Progress(done, total));
+                },
+                &move |line| {
+                    let _ = say_tx.send(FetchMsg::Say(line.to_string()));
+                },
+            );
+            let _ = tx.send(FetchMsg::Done(result));
+        });
+    }
+
+    fn poll_fetch(&mut self) {
+        let mut done = None;
+        if let Some(rx) = &self.fetching {
+            while let Ok(message) = rx.try_recv() {
+                match message {
+                    FetchMsg::Progress(done, total) => self.fetch_progress = (done, total),
+                    FetchMsg::Say(line) => {
+                        self.fetch_line = line.clone();
+                        self.status = line.clone();
+                        self.fetch_notes.push(line);
+                    }
+                    FetchMsg::Done(result) => done = Some(result),
+                }
+            }
+        }
+        let Some(result) = done else {
+            return;
+        };
+        self.fetching = None;
+        self.fetch_progress = (0, 0);
+        match result {
+            Ok(fetched) => {
+                if fetched.tag.is_empty() {
+                    // It came into place meanwhile (a setup run copied it): nothing was fetched.
+                    self.fetch_line.clear();
+                    return;
+                }
+                let line = fetched.line();
+                self.fetch_line = line.clone();
+                self.status = line.clone();
+                self.fetch_notes.push(line);
+            }
+            Err(e) => {
+                let line = format!("could not download the missing programs: {e}");
+                self.status = line.clone();
+                self.fetch_notes.push(line.clone());
+                self.fetch_error = line;
+            }
+        }
     }
 
     fn poll_stage(&mut self) {
@@ -362,7 +544,9 @@ impl Launcher {
         if !self.busy() {
             return None;
         }
-        let (done, total) = if self.stage_download.is_some() {
+        let (done, total) = if self.fetching.is_some() {
+            self.fetch_progress
+        } else if self.stage_download.is_some() {
             self.stage_progress
         } else {
             self.progress

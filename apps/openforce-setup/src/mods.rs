@@ -258,6 +258,12 @@ pub fn sanitize_id(name: &str) -> String {
 /// Put a converted package on the load list, switched off. A mod already listed under the same
 /// id keeps its place and its switch (a re-import replaces the file, not the player's order).
 pub fn register(root: &Path, id: &str, package: &Path) -> R<()> {
+    register_as(root, id, package, false)
+}
+
+/// [`register`] with the switch a **new** entry starts with (an entry already listed keeps its
+/// own): the program's own mod is listed switched on (`crate::included`).
+pub fn register_as(root: &Path, id: &str, package: &Path, enabled_when_new: bool) -> R<()> {
     let mut list = LoadList::load(root)
         .map_err(|e| Error::new(ErrorKind::Schema).context(e))?
         .unwrap_or_default();
@@ -267,7 +273,7 @@ pub fn register(root: &Path, id: &str, package: &Path) -> R<()> {
         None => list.entries.push(LoadEntry {
             id: id.to_string(),
             path: rel,
-            enabled: false,
+            enabled: enabled_when_new,
         }),
     }
     list.save(root)

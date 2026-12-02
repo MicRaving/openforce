@@ -13,10 +13,10 @@ packages never contain any of it.
 The release workflow runs on a `v*` tag and attaches three artifacts to the GitHub release:
 
 * `openforce-<tag>-windows-x86_64.zip` - `openforce.exe`, `openforce-editor.exe`,
-  `openforce-setup.exe`, `LICENSE.txt`, `README.txt`, and `mods-included/restored-content/` (the mod
-  that ships with the program; the Flatpak and the macOS app carry the same folder in
-  `share/openforce/` and `Contents/Resources/`; never copied into a player's `mods` folder by the
-  packages, `xtask/src/package.rs` `INCLUDED_MODS`);
+  `openforce-setup.exe`, `LICENSE.txt`, `README.txt` (the mod that ships with the program is embedded
+  in the setup, `apps/openforce-setup/build.rs`; the third-party tools are downloaded on demand);
+* `openforce-<tag>-windows-x86_64-setup.exe` - the setup on its own; it fetches the game and the editor
+  when the folder lacks them, from the zip of its own version (`apps/openforce-setup/src/missing.rs`);
 * `openforce-<tag>-linux-x86_64.flatpak` - the game, the setup programme and the editor inside the
   `org.freedesktop.Platform` runtime;
 * `openforce-<tag>-macos-universal.dmg` - one universal (`arm64` + `x86_64`) `OpenForce.app` with the same three programs.

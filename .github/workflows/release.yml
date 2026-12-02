@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: release
 
-# Release artifacts for a tag (`v*`): a Windows zip (the game and the setup programme), a Linux
+# Release artifacts for a tag (`v*`): a Windows zip (the programs and the included mods) with the setup on its own, a Linux
 # Flatpak, and a macOS universal `.app` in a `.dmg`. Nothing is pushed anywhere by the lanes:
 # this workflow runs on GitHub when a tag is pushed (code, converters and docs - **no game data**
 # is ever packaged).
@@ -37,19 +37,8 @@ jobs:
           (Get-Content .cargo/config.toml) | Where-Object { $_ -notmatch '^LIBOPUS_LIB_DIR' } | Set-Content .cargo/config.toml
           git update-index --assume-unchanged .cargo/config.toml
 
-      - name: Build the game and the setup programme
-        run: cargo build --release --locked -p openforce -p openforce-setup -p editor -p sfkit
-
-      - name: Face template (ICT-FaceKit, MIT)
-        # The setup fits the speaking heads from this template. Only the files the fitter reads go
-        # into one ict-facekit.ofpak, with the project's MIT LICENSE and CREDITS.md (NOTICE lists
-        # it). The commit is pinned; sfkit reads the pack back byte for byte before it keeps it.
-        shell: pwsh
-        run: |
-          git clone https://github.com/ICT-VGL/ICT-FaceKit.git ict-facekit-src
-          git -C ict-facekit-src checkout da5f95a607f5e6b37755b38d3385d7f2853732e5
-          $params = @{ ict = (Resolve-Path ict-facekit-src/FaceXModel).Path; out = (Join-Path $PWD 'ict-facekit.ofpak') } | ConvertTo-Json -Compress
-          target/release/sfkit.exe command call face.template_pack --params $params
+      - name: Build the game, the editor and the setup programme
+        run: cargo build --release --locked -p openforce -p openforce-setup -p editor
 
       - name: Package
         shell: pwsh
@@ -61,22 +50,21 @@ jobs:
           Copy-Item target/release/openforce.exe "$dist/openforce.exe"
           Copy-Item target/release/openforce-setup.exe "$dist/openforce-setup.exe"
           Copy-Item target/release/editor.exe "$dist/openforce-editor.exe"
-          Copy-Item ict-facekit.ofpak "$dist/ict-facekit.ofpak"
           Copy-Item NOTICE "$dist/NOTICE.txt"
           Copy-Item LICENSE "$dist/LICENSE.txt"
           Copy-Item packaging/windows/README.txt "$dist/README.txt"
-          # The texture upscaler (Real-ESRGAN, BSD-3-Clause): `cargo xtask package` runs the same
-          # fetch, so the pinned URL and hash live in one place (xtask/src/package.rs).
-          cargo run -p xtask --release -- package "$dist" --esrgan-only
-          # The restored-content mod (ten switches), as `mods-included/restored-content/` beside the
-          # programs (never in the player's mods folder; the setup's Mods page copies them).
-          cargo run -p xtask --release -- package "$dist" --mods-only
           Compress-Archive -Path "$dist/*" -DestinationPath "openforce-$env:GITHUB_REF_NAME-windows-x86_64.zip"
+          # The setup on its own: a lone `openforce-setup.exe` fetches the rest (the game, the
+          # editor, the included mods) from the zip of its own
+          # version (setupdl27). The name is not the zip's, so the updater never takes it for it.
+          Copy-Item target/release/openforce-setup.exe "openforce-$env:GITHUB_REF_NAME-windows-x86_64-setup.exe"
 
       - uses: actions/upload-artifact@v6
         with:
           name: windows
-          path: openforce-*-windows-x86_64.zip
+          path: |
+            openforce-*-windows-x86_64.zip
+            openforce-*-windows-x86_64-setup.exe
           if-no-files-found: error
 
   linux-flatpak:
