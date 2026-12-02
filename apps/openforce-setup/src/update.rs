@@ -1377,6 +1377,8 @@ mod tests {
     /// The 0.1.9 updater's rule for a zip member, as `git show v0.1.9:apps/openforce-setup/src/
     /// update.rs` has it: only a top-level file named like one of its programs is taken; every
     /// other member (a folder's file included) is skipped without an error.
+    // 0.1.9 ran on Windows alone, so only the Windows test reads this rule.
+    #[cfg(windows)]
     fn v019_takes(member: &str) -> bool {
         const PROGRAMS_019: [&str; 7] = [
             "spellforce.exe",
