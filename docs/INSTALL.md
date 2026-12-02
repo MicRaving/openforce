@@ -267,10 +267,9 @@ A folder the update cannot be written to (for example an install under `Program 
 the setup window and offers **Restart as administrator to install the update**. Only the launcher
 elevates, and only for the apply; the game never does.
 
-### Testing a release against a local feed (private phase)
+### Testing a release against a local feed
 
-The repository is private until after the next release, so the GitHub latest-release feed cannot
-serve end users yet. The default feed stays
+A release can be tried before it is published. The default feed is
 `https://api.github.com/repos/MicRaving/openforce/releases/latest`; `--feed URL` and
 `OPENFORCE_UPDATE_FEED=URL` point one run at any release JSON without changing that default:
 

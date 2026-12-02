@@ -1030,12 +1030,13 @@ mod tests {
             tuning: None,
             path: path.to_string(),
         };
+        // `/` separates the folders on every platform (a `\` is part of a file name on Linux).
         let rows = from_rows(vec![
-            row(r"D:\s\b.sav"),
-            row(r"D:\s\a.sav"),
-            row(r"D:\s\campaign2\z.sav"),
-            row(r"D:\s\campaign2\y.sav"),
-            row(r"D:\s\campaign3\q.sav"),
+            row("D:/s/b.sav"),
+            row("D:/s/a.sav"),
+            row("D:/s/campaign2/z.sav"),
+            row("D:/s/campaign2/y.sav"),
+            row("D:/s/campaign3/q.sav"),
             row(""),
         ]);
         let seen: Vec<(&str, bool)> = rows
@@ -1045,10 +1046,10 @@ mod tests {
         assert_eq!(
             seen,
             [
-                (r"D:\s\a.sav", false),
-                (r"D:\s\b.sav", false),
-                (r"D:\s\campaign2\y.sav", true),
-                (r"D:\s\campaign2\z.sav", true)
+                ("D:/s/a.sav", false),
+                ("D:/s/b.sav", false),
+                ("D:/s/campaign2/y.sav", true),
+                ("D:/s/campaign2/z.sav", true)
             ]
         );
     }
