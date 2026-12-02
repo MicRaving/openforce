@@ -21,9 +21,9 @@ use sf_game::{Cell, Command};
 use sf_net::link::{Link, PeerId};
 use sf_net::lobby::{assign_owners, team_bytes, Client, ClientState, Host, Setup};
 use sf_net::proto::{
-    decode, encode_message, password_hash, DecodeError, Message, Refusal, SeatByte, KIND_CMD,
-    KIND_PING, KIND_SAVE_OFFER, KIND_WELCOME, MAX_COMMANDS, MAX_GROUP, MAX_PAYLOAD, MAX_SEATS,
-    MAX_TEXT, PROTOCOL_VERSION,
+    decode, encode_message, password_hash, DecodeError, Message, Refusal, SeatByte, CHAT_ALL,
+    KIND_CMD, KIND_PING, KIND_SAVE_OFFER, KIND_WELCOME, MAX_COMMANDS, MAX_GROUP, MAX_PAYLOAD,
+    MAX_SEATS, MAX_TEXT, PROTOCOL_VERSION,
 };
 use sf_net::session::{is_hash_tick, Session, HASH_EVERY};
 use sf_net::testkit::{BusLink, FakeBus};
@@ -115,6 +115,7 @@ fn every_command() -> Vec<Command> {
         Command::AttackMonument {
             figure: 3,
             object: 22,
+            all: true,
         },
         Command::Gather {
             figure: 3,
@@ -140,6 +141,10 @@ fn every_command() -> Vec<Command> {
         Command::ReleaseMonument {
             player: 2,
             object: 34,
+        },
+        Command::UnbindMonumentPlace {
+            player: 2,
+            place: 6,
         },
         Command::QueueProduction {
             player: 2,
@@ -364,6 +369,7 @@ fn every_message() -> Vec<Message> {
             seats_total: 3,
             players: vec!["a".into(), "b".into()],
             password: false,
+            difficulty: 3,
         },
         Message::Hello {
             version: PROTOCOL_VERSION,
@@ -408,6 +414,7 @@ fn every_message() -> Vec<Message> {
         },
         Message::Chat {
             player: 2,
+            to: 1,
             text: "hello all".into(),
         },
         Message::Start {
@@ -473,6 +480,40 @@ fn every_message_kind_round_trips() {
         assert_eq!(decoded, message, "{message:?}");
         assert_eq!(decoded.kind(), message.kind());
     }
+}
+
+#[test]
+fn an_announce_without_its_difficulty_byte_is_listed_as_normal() {
+    // A version-9 host's answer ends after the password flag (version 10 appended the
+    // difficulty, UI-01-292). It still decodes - the browser lists an older game on the LAN
+    // instead of dropping it as a short datagram - and reads as the default, normal.
+    let announce = |difficulty: u8| Message::Announce {
+        magic: 0x1234,
+        version: PROTOCOL_VERSION - 1,
+        name: "old host".into(),
+        map_stem: "Coop_17_light".into(),
+        seats_used: 1,
+        seats_total: 4,
+        players: vec!["old".into()],
+        password: false,
+        difficulty,
+    };
+    let mut frame = encode_message(&announce(1)).expect("encodes");
+    frame.pop();
+    let len = u16::from_le_bytes([frame[1], frame[2]])
+        .checked_sub(1)
+        .expect("a payload with its byte");
+    frame[1..3].copy_from_slice(&len.to_le_bytes());
+    assert_eq!(
+        decode(&frame).expect("a version-9 announce decodes"),
+        announce(1)
+    );
+    // A difficulty past the four levels is refused by both sides, never read as some level.
+    assert!(encode_message(&announce(5)).is_err());
+    let mut bad = encode_message(&announce(1)).expect("encodes");
+    let last = bad.len() - 1;
+    bad[last] = 5;
+    assert!(decode(&bad).is_err(), "difficulty 5 is out of range");
 }
 
 #[test]
@@ -1355,14 +1396,16 @@ fn chat_is_relayed_and_bounded() {
     let _ = host.handle(PeerId(2), &decode(&hello).expect("decodes"));
     let chat = encode_message(&Message::Chat {
         player: 2,
+        to: CHAT_ALL,
         text: "hi".into(),
     })
     .expect("encodes");
     let replies = host.handle(PeerId(2), &decode(&chat).expect("decodes"));
     assert_eq!(replies.len(), 1, "the relay goes to the other players");
     match decode(&replies[0].1).expect("decodes") {
-        Message::Chat { player, text } => {
+        Message::Chat { player, to, text } => {
             assert_eq!(player, 2);
+            assert_eq!(to, CHAT_ALL);
             assert_eq!(text, "hi");
         }
         other => panic!("expected the relayed chat, got {other:?}"),
@@ -1371,6 +1414,7 @@ fn chat_is_relayed_and_bounded() {
     let long = "x".repeat(MAX_TEXT + 1);
     let message = Message::Chat {
         player: 2,
+        to: CHAT_ALL,
         text: long,
     };
     assert!(encode_message(&message).is_err());

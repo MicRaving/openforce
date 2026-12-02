@@ -3,6 +3,8 @@
 # versions". A close-up of buildings (the town), of the lake shore's trees and of the hero, so the
 # subdivision reads at once. The refined meshes are read from `OPENFORCE_GAMEDATA`'s `models_hd`
 # (a lane's own conversion: `sfkit hdmesh --category figure|building|nature --out <dir>`).
+#
+# requires gamedata:models_hd :: the refined meshes are read from the curated folder (OPENFORCE_GAMEDATA or the setup's output); without them the switch has nothing to show and the run is SKIPped, not passed
 set covers render
 set hdtextures on
 set hdmodels on

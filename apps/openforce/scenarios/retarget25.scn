@@ -24,6 +24,10 @@ set speed 6
 set timeout 900
 
 wait_until phase == InGame within 300s
+# The opening cutscene starts a moment after the world is in game: wait for it to *begin* before
+# waiting for its end, else `cutscene == false` is true on the first frame and the run captures
+# the intro instead of the fixture (same order as attackall25_forced and models_r46_on).
+wait_until cutscene == true within 120s
 wait_until cutscene == false within 300s
 speed 3
 wait 1s

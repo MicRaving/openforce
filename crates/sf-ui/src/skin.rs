@@ -521,6 +521,11 @@ impl Skin {
     /// (`0x009075E0` keys no path, UI-01-107), and an edge key also eats a picture's own black
     /// rim ([`Skin::cropped_ground_keyed`] is the resource icons' one exception). The crop keeps
     /// a filtered tap from reading the neighbouring cell of the atlas.
+    ///
+    /// A crop's quad takes a stem of its own (the atlas's, then the cut rectangle): the grid
+    /// cache is named by the stem and size ([`texture_id`]) and by the quad, which a crop
+    /// resets to the whole of its own texture, so two crops of one atlas drawn at one place
+    /// would otherwise share a grid.
     pub fn cropped(&self) -> Skin {
         let quads = self
             .quads
@@ -554,6 +559,11 @@ impl Skin {
                     v0: 1.0,
                     v1: 0.0,
                     texture: Some(Arc::new(cropped.upscaled(tex.upscale_factor()))),
+                    texture_stem: if q.texture_stem.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}#crop{x0},{y0},{x1},{y1}", q.texture_stem)
+                    },
                     ..q.clone()
                 }
             })
@@ -571,10 +581,10 @@ impl Skin {
     /// draws that box (`start_original.png`). No other picture is keyed (UI-01-107).
     ///
     /// The quads take a name of their own: a kept grid is named by the texture's name and size
-    /// ([`texture_id`]), which a plain crop of the same atlas shares.
+    /// ([`texture_id`]), which the plain crop of the same rectangle would share.
     pub fn cropped_ground_keyed(&self) -> Skin {
         let mut out = self.cropped();
-        for (q, atlas) in out.quads.iter_mut().zip(&self.quads) {
+        for q in &mut out.quads {
             let Some(tex) = q.texture.as_deref() else {
                 continue;
             };
@@ -590,7 +600,7 @@ impl Skin {
                 continue;
             };
             q.texture = Some(Arc::new(keyed.upscaled(tex.upscale_factor())));
-            q.texture_stem = format!("{}#keyed@{},{}", atlas.texture_stem, atlas.u0, atlas.v0);
+            q.texture_stem = format!("{}#keyed", q.texture_stem);
         }
         out
     }
@@ -1153,6 +1163,69 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// An 8 x 4 atlas of two 4 x 4 cells, red and blue, as one picture of one mesh quad per cell
+    /// names it: the same texture stem, each quad its own UV rectangle.
+    fn cell_of_an_atlas(cell: u32) -> Skin {
+        let mut px = Vec::new();
+        for _ in 0..4 {
+            for x in 0..8 {
+                px.extend_from_slice(if x < 4 {
+                    &[200, 0, 0, 255]
+                } else {
+                    &[0, 0, 200, 255]
+                });
+            }
+        }
+        let texture = Arc::new(Texture::from_rgba(8, 4, px).unwrap());
+        let left = cell as f32 * 0.5;
+        Skin {
+            name: "atlas".into(),
+            quads: vec![SkinQuad {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 4.0,
+                y1: 4.0,
+                u0: left,
+                v0: 1.0,
+                u1: left + 0.5,
+                v1: 0.0,
+                texture_stem: "ui_atlas".into(),
+                texture: Some(texture),
+            }],
+        }
+    }
+
+    /// Two crops of one atlas, the same size, at the same place, through one cache (a HUD slot
+    /// that shows one picture and then another): a crop's quad keeps the atlas's stem and gets
+    /// the UV rectangle (0, 0, 1, 1), so a cache key of (stem, size, quad, place) gave the
+    /// second picture the first one's grid.
+    #[test]
+    fn two_crops_of_one_atlas_at_one_place_draw_their_own_texels() {
+        let cache = SkinCache::new();
+        let (red, blue) = (cell_of_an_atlas(0).cropped(), cell_of_an_atlas(1).cropped());
+        let draw = |skin: &Skin| {
+            let mut surface = Surface::new(16, 16).unwrap();
+            skin.draw_into_cached(&mut surface, (2, 2, 12, 12), &cache);
+            surface.into_frame().rgba8
+        };
+        let first = draw(&red);
+        let second = draw(&blue);
+        let at = |frame: &[u8]| frame[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4].to_vec();
+        assert_eq!(at(&first), vec![200, 0, 0, 255]);
+        assert_eq!(
+            at(&second),
+            vec![0, 0, 200, 255],
+            "the second crop was served the first one's grid"
+        );
+        // The same crop still shares its grid: another copy of it draws the same pixels.
+        assert_eq!(draw(&cell_of_an_atlas(0).cropped()), first);
+        // The ground-keyed variant of a crop is a third picture.
+        assert_ne!(
+            red.quads()[0].texture_stem,
+            cell_of_an_atlas(0).cropped_ground_keyed().quads()[0].texture_stem
+        );
     }
 
     #[test]

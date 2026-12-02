@@ -397,6 +397,14 @@ pub fn staging(location: &Path, pack: &Pack) -> PathBuf {
 pub fn destination(kind: Kind, entry: &str) -> Option<PathBuf> {
     let ext = extension(entry);
     match kind {
+        // A set's alternative art (its `Optional` folder) is not part of the set.
+        Kind::Textures
+            if entry
+                .split(['/', '\\'])
+                .any(|p| p.eq_ignore_ascii_case("optional")) =>
+        {
+            None
+        }
         Kind::Textures => IMAGE.contains(&ext.as_str()).then(|| {
             let name = entry
                 .rsplit('/')

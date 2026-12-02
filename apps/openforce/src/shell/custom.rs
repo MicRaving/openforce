@@ -130,6 +130,10 @@ pub(super) struct CustomStart {
     pub(super) save_folder: String,
     /// The avatar type the campaign claims (its `avatar_type`, else `8 + index`; MOD-02-11).
     pub(super) avatar_type: i16,
+    /// The campaign's `campaign_name_id` (a UI string id): the save list's header names the
+    /// campaign through it, and the manifest's `name` stands in when it is unset or the table
+    /// holds no text there (`MOD-02-43`).
+    pub(super) title_id: Option<u16>,
     /// The intro movie's stem (`videos\<stem>.bik`), when the manifest names one (ours).
     pub(super) intro: Option<String>,
     /// The campaign's starter kit; `None` keeps the Order's default kit.
@@ -400,6 +404,7 @@ impl Shell {
         });
         Some(serde_json::json!({
             "name": c.name,
+            "title": self.pregame_title_text(),
             "kit": c.kit_source,
             "kit_plans": kit_plans,
             "intro": c.intro,
@@ -594,6 +599,7 @@ impl Shell {
             payload_root: entry.payload_root.clone(),
             save_folder: entry.def.campaign_folder.clone(),
             avatar_type,
+            title_id: entry.def.campaign_name_id,
             intro: entry.def.intro_stem().map(str::to_string),
             kit,
             kit_source,

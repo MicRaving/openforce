@@ -158,7 +158,12 @@ impl MapTool {
 
     /// The tooltip: the name, its key and what the click does.
     pub fn hint(self) -> String {
-        let detail = match self {
+        format!("{} ({})\n{}", self.label(), self.key_name(), self.detail())
+    }
+
+    /// What the click does, without the tool's name.
+    pub fn detail(self) -> &'static str {
+        match self {
             MapTool::Select => "click a placed element, Shift+click adds, drag moves, Del deletes",
             MapTool::Sculpt => Tool::Height.hint(),
             MapTool::Paint => Tool::Paint.hint(),
@@ -168,16 +173,15 @@ impl MapTool {
                  let it go"
             }
             MapTool::StartPoints => {
-                "click the map to place a start point the start menu can name (chunk 0x37); its \
-                 text id is the inspector's Name field"
+                "click the map to place a start point the start menu can name; its text id is \
+                 the inspector's Name field"
             }
             MapTool::Portals => {
-                "click the map to place a portal record (chunk 0x23); the inspector turns it and a \
+                "click the map to place a portal record; the inspector turns it and a \
                  campaign script names it"
             }
             MapTool::Measure => Tool::Measure.hint(),
-        };
-        format!("{} ({})\n{detail}", self.label(), self.key_name())
+        }
     }
 }
 

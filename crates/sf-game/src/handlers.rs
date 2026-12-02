@@ -536,18 +536,19 @@ impl World {
     /// The building arm of the attack validator (0x006F85B2's kind-2 branch over the shared
     /// preamble, then 0x006DA2C0).
     ///
-    /// The target must stand (0x00679C60, health above 0 - a fallen building is no target) and
-    /// pass the relation test: 0x006DA2C0 calls two sides hostile when their players' clan bytes
-    /// (+0x14E, 0x00678D30) differ, and otherwise falls to the figure's race relation against the
-    /// building's ([`World::own_building`], which states the same rule and its one deviation).
+    /// The attacker passes the preamble all three arms share ([`World::attack_ready`]: a live,
+    /// armed, non-summon figure whose weapon block carries a band, 0x006B3050 - a worker or a
+    /// citizen fails every arm, RTS-01-123). The target must stand (0x00679C60, health above 0 -
+    /// a fallen building is no target) and have a free attack entry in the attacker's sector
+    /// (0x006D9EC0, [`World::building_attackable`], RTS-01-123), then pass the relation test:
+    /// 0x006DA2C0 calls two sides hostile when their players' clan bytes (+0x14E, 0x00678D30)
+    /// differ, and otherwise falls to the figure's race relation against the building's
+    /// ([`World::own_building`], which states the same rule and its one deviation).
     /// `all` is command `0xFB8`'s third byte and skips the relation test, so the player can order
     /// an attack on their own or an ally's building the way the engine's attack-anything cursor
-    /// (`0x00A38BD0`) allows. The engine's armed-figure preamble is applied by the figure arm
-    /// ([`World::attack_order_valid`]) alone; the building and object arms take the attacker the
-    /// AI and the player's click name (the fixtures of `battle.rs` give an AI fighter no weapon
-    /// band, so a band test here would refuse legitimately ordered attacks).
+    /// (`0x00A39C80`) allows.
     pub(crate) fn building_attack_order_valid(&self, index: u16, building: u16, all: bool) -> bool {
-        if self.figure(index).is_none() {
+        if !self.attack_ready(index) {
             return false;
         }
         if !self
@@ -558,35 +559,84 @@ impl World {
         {
             return false;
         }
+        // The validator's kind-2 arm asks 0x006D9EC0 for a free entry in the attacker's sector
+        // before the relation test; an unknown entry list (no footprint table) has no cap to
+        // apply. `building_attackable` carries the whole no-relation-target test.
+        if !self.entry_free_for(index, building) {
+            return false;
+        }
         all || !self.own_building(index, building)
     }
 
     /// The object arm of the attack validator (0x006F85B2's kind-3 branch, then 0x0069B5E0's
     /// kind-3 arm).
     ///
-    /// The relation test 0x0069B5E0 compares the stone's holder with the attacker through the
-    /// clan bytes (0x00755060 gives the holder, 0x00678D30 its clan byte): another clan is a
-    /// target, the attacker's own side is not. A stone no player holds is attackable by anyone
-    /// (its owner 0 has no clan byte). A slot at 0 power is still a legal **order** - the blow
-    /// that takes nothing is refused later, by job 8's own precondition (`0x00755180`,
-    /// [`World::attack_monument_pre`]), as `rts_monument_attack` pins.
-    pub(crate) fn monument_attack_order_valid(&self, index: u16, object: u16) -> bool {
+    /// Behind the shared preamble ([`World::attack_ready`], RTS-01-123), the kind-3 arm tests, in
+    /// this order: the object exists (0x00679EB0); its slot's **current power is above 0**
+    /// (0x00755180); a **free slot stands in the attacker's sector** (0x006BBF70, the object's
+    /// sibling of the building's entry pick, RTS-01-110); then the relation test 0x0069B5E0,
+    /// which compares the stone's holder with the attacker through the clan bytes (0x00755060
+    /// gives the holder, 0x00678D30 its clan byte): another clan is a target, the attacker's own
+    /// side is not. A stone no player holds is attackable by anyone (its owner 0 has no clan
+    /// byte). The order's `all` byte skips the relation test, the engine's attack-anything arm of
+    /// 0x006F85B2's kind-3 branch (RTS-01-123) - a script's `AttackTarget{FriendlyFire = TRUE}`
+    /// is the one caller (SCRIPT-02-37), so an own stone accepts the order then. A stone at 0
+    /// power refuses the order itself (RTS-01-123 corrects RTS-01-48's "still a legal order"):
+    /// `attack_monument_pre`'s job-8 check and the blow's own gate stay as the second and third
+    /// reads of the same word.
+    pub(crate) fn monument_attack_order_valid(&self, index: u16, object: u16, all: bool) -> bool {
+        if !self.attack_ready(index) {
+            return false;
+        }
         let (Some(me), Some(m)) = (self.figure(index), self.rts.monuments.get(&object)) else {
             return false;
         };
+        // 0x00755180 runs before the slot pick and the relation test (kind-3 arm).
+        if m.power == 0 || !self.free_monument_slot(index, object) {
+            return false;
+        }
         if me.owner == 0 || m.owner == 0 {
             return true;
         }
-        self.clan_of(me.owner) != self.clan_of(m.owner)
+        all || self.clan_of(me.owner) != self.clan_of(m.owner)
+    }
+
+    /// Whether the figure `index` may still take a slot of the special `object`: one of its slot
+    /// cells stands in the figure's own walk sector and no other figure holds it (0x006BBF70 by
+    /// way of [`World::monument_slots`] and [`World::slot_held_by_other`], RTS-01-110). The order
+    /// validator's kind-3 arm refuses when none is free (RTS-01-123); the walk spot itself
+    /// ([`World::monument_attack_spot`]) is the same free slot, and with none the battle check's
+    /// own stone action leaves the figure to its idle (RTS-01-110).
+    fn free_monument_slot(&self, index: u16, object: u16) -> bool {
+        let (Some(me), Some(m)) = (self.figure(index), self.rts.monuments.get(&object)) else {
+            return false;
+        };
+        let sector = self.grid.sector(me.cell);
+        self.monument_slots(m)
+            .into_iter()
+            .any(|c| self.grid.sector(c) == sector && !self.slot_held_by_other(c, object, index))
+    }
+
+    /// The building's free attack entry for the figure (`0x006D9EC0` through
+    /// [`World::nearest_entry_cell`]): `false` when the entry list is known and every entry is
+    /// another figure's. An unknown list (a record with no vector and no footprint table, as the
+    /// test fixtures have) puts no cap on the attack.
+    pub(crate) fn entry_free_for(&self, index: u16, building: u16) -> bool {
+        !matches!(self.nearest_entry_cell(building, index, false), Some(None))
     }
 
     /// The figure arm's use of 0x006F85B2's shared preamble: a live, armed, non-summon attacker
-    /// (0x00679F10's summon test, then 0x006B3050's weapon band at slot 1 or 2).
+    /// (0x00679F10's summon test, then 0x006B3050's weapon band at slot 1 or 2) that stands in a
+    /// walk sector (0x006CAAF0 reads its cell, 0x006D23A0 answers the cell table's sector word,
+    /// which must be non-zero - RTS-01-123).
     fn attack_ready(&self, index: u16) -> bool {
         let Some(me) = self.figure(index) else {
             return false;
         };
         if !usable(me) || me.job.task == crate::figure::KIND_PET {
+            return false;
+        }
+        if self.grid.sector(me.cell) == 0 {
             return false;
         }
         let armed = |w: &crate::figure::Weapon| w.min_range != 0 && w.max_range != 0;
@@ -741,6 +791,11 @@ impl World {
             }
             _ => old_flags | next.flags,
         } & !job_flags::MANUAL_JOB_CHANGE;
+        // The attack-anything byte belongs to the order that carried it, and to no other: an
+        // inherited bit from a finished order would let a later unforced attack through the
+        // owner test (job.rs `ATTACK_ANYTHING`, RTS-01-121).
+        job.flags =
+            (job.flags & !job_flags::ATTACK_ANYTHING) | (next.flags & job_flags::ATTACK_ANYTHING);
         job.target = next.target;
         job.action_type = next.action_type;
         job.action_sub = next.action_sub;
@@ -897,8 +952,14 @@ impl World {
             return;
         };
         let building = attacker.job.target.index;
-        // A player's own building takes no blow from its figures (`World::own_building`).
-        if self.own_building(index, building) {
+        // An own or allied building takes no blow from an **unforced** order (the listed
+        // deviation, PARITY "Own buildings"): `World::own_building` is the test, and the order's
+        // all byte is the way past it (owner 2026-11-30: "Allow for forced orders only"). The
+        // byte rides the job record (`job_flags::ATTACK_ANYTHING`, RTS-01-121), so an AI or
+        // script order without it and a fight the figure picked itself stay refused.
+        if attacker.job.flags & job_flags::ATTACK_ANYTHING == 0
+            && self.own_building(index, building)
+        {
             return;
         }
         // The swing's own guard (0x006E0B00): a building without life takes nothing; the cycle
@@ -1157,7 +1218,7 @@ impl World {
             self.forget_enemy(target);
             self.on_death(target, source, crate::spells::Blow::Melee, amount);
         } else if source != 0 {
-            self.provoke(source, target, amount);
+            self.provoke_by_damage(source, target, amount);
         }
         if dead {
             self.handlers.events.push(GameEvent::Died {
@@ -1206,6 +1267,24 @@ impl World {
     /// COMBAT-01-06 step 9): a friendly blow records nothing in either table. The idle reaction of
     /// step 1 stays unconditional - a friend's blow still wakes a sleeping figure.
     pub fn provoke(&mut self, attacker: u16, target: u16, damage: u16) {
+        self.provoke_recording(attacker, target, damage, true);
+    }
+
+    /// [`World::provoke`] as the damage path calls it (0x006F4A57): nothing is recorded in an
+    /// unkillable target's table for an owned attacker, nor in the table of a target in job 38
+    /// or walking in mode 1 (SPELL-01-47). The idle target still wakes.
+    pub(crate) fn provoke_by_damage(&mut self, attacker: u16, target: u16, damage: u16) {
+        let refused = self
+            .figure(attacker)
+            .zip(self.figure(target))
+            .is_some_and(|(a, t)| {
+                (a.owner != 0 && t.has_flag(figure_flags::UNKILLABLE))
+                    || crate::spells::ignores_provocation(t)
+            });
+        self.provoke_recording(attacker, target, damage, !refused);
+    }
+
+    fn provoke_recording(&mut self, attacker: u16, target: u16, damage: u16, record: bool) {
         let rules = self.rules;
         let friends = self
             .figure(attacker)
@@ -1214,7 +1293,7 @@ impl World {
         let Some(t) = self.figure_mut(target) else {
             return;
         };
-        if !friends {
+        if record && !friends {
             record_attack(t, target, attacker, damage, &rules);
         }
         if matches!(t.job.id.0, 1 | 42 | 106 | 140) {
@@ -1962,7 +2041,7 @@ impl World {
         if f.job.action_type == crate::figure::RANGED_ACTION {
             f.job.action_type = MELEE_ACTION;
         }
-        f.job.flags &= !job_flags::MANUAL_HIT_TARGET;
+        f.job.flags &= !(job_flags::MANUAL_HIT_TARGET | job_flags::ATTACK_ANYTHING);
         f.job.walking_mode = 0;
         f.manual = None;
         if exit == IdleExit::Talked {
@@ -2580,19 +2659,103 @@ mod tests {
             );
         }
         assert!(
-            !w.monument_attack_order_valid(1, 11),
+            !w.monument_attack_order_valid(1, 11, false),
             "the own stone is no target"
         );
         assert!(
-            !w.monument_attack_order_valid(1, 12),
+            !w.monument_attack_order_valid(1, 12, false),
             "nor an ally's (the same clan byte)"
         );
-        assert!(w.monument_attack_order_valid(1, 13), "another clan's is");
-        // A slot at 0 power is still a legal order: the blow refuses it later (0x00755180).
+        assert!(
+            w.monument_attack_order_valid(1, 13, false),
+            "another clan's is"
+        );
+        // The attack-anything byte skips the relation test (0x006F85B2's kind-3 all arm): the
+        // own and the ally's stone become legal targets - the script's only path (RTS-01-122).
+        assert!(
+            w.monument_attack_order_valid(1, 11, true),
+            "all = TRUE takes the own stone"
+        );
+        assert!(w.monument_attack_order_valid(1, 12, true));
+        // A slot at 0 power refuses the order: the kind-3 arm reads the power word (0x00755180)
+        // before the slot pick and the relation test, and the `all` byte does not skip it
+        // (RTS-01-123, which corrects RTS-01-48's "still a legal order").
         if let Some(m) = w.rts.monuments.get_mut(&13) {
             m.power = 0;
         }
-        assert!(w.monument_attack_order_valid(1, 13));
+        assert!(!w.monument_attack_order_valid(1, 13, false));
+        assert!(!w.monument_attack_order_valid(1, 13, true));
+    }
+
+    /// RTS-01-123: the armed-figure preamble (0x006B3050 and the summon test 0x00679F10) stands
+    /// before **every** kind's arm, so a worker and a summon cannot order a building or a stone
+    /// either, whatever the relation. The same figure with a band and an ordinary task orders
+    /// both, so the refusals are the preamble and not the target's state.
+    #[test]
+    fn a_worker_or_a_summon_cannot_order_a_building_or_a_stone() {
+        use crate::rts::construction::BuildingRecord;
+        use crate::rts::monument::Monument;
+        let mut w = armed_duel(0);
+        w.rts.records.insert(
+            7,
+            BuildingRecord {
+                cell: Cell::new(20, 20),
+                owner: 2,
+                kind: 1,
+                health: 100,
+                ..BuildingRecord::default()
+            },
+        );
+        w.rts.monuments.insert(
+            11,
+            Monument {
+                object: 11,
+                kind: 0x303,
+                cell: Cell::new(30, 30),
+                angle: 0,
+                owner: 2,
+                capacity: 0,
+                timer: 0,
+                exit: None,
+                progress: 0,
+                duration: 0,
+                power: 100,
+                power_max: 100,
+                queue: std::collections::VecDeque::new(),
+            },
+        );
+        let building = crate::orders::Order::AttackBuilding {
+            building: 7,
+            all: false,
+        };
+        let stone = crate::orders::Order::AttackMonument {
+            object: 11,
+            all: false,
+        };
+        // The armed figures of the fixture order both targets.
+        assert!(w.issue(1, building, crate::orders::OrderMode::Now));
+        assert!(w.issue(1, stone, crate::orders::OrderMode::Now));
+        // A worker: no weapon block at either slot (0x006B3050's two bands are 0).
+        if let Some(f) = w.figure_mut(1) {
+            f.job.task = crate::rts::task::WORKER;
+            f.melee = crate::figure::Weapon::default();
+            f.ranged = crate::figure::Weapon::default();
+        }
+        assert!(!w.issue(1, building, crate::orders::OrderMode::Now));
+        assert!(!w.issue(1, stone, crate::orders::OrderMode::Now));
+        // A summon: kind 12 with a band (0x00679F10 refuses it before the band is read).
+        if let Some(f) = w.figure_mut(1) {
+            f.job.task = crate::figure::KIND_PET;
+            f.melee = crate::figure::Weapon {
+                min_damage: 1,
+                max_damage: 1,
+                min_range: 1,
+                max_range: 1,
+                ..crate::figure::Weapon::default()
+            };
+        }
+        assert!(!w.issue(1, building, crate::orders::OrderMode::Now));
+        assert!(!w.issue(1, stone, crate::orders::OrderMode::Now));
     }
 
     /// SCRIPT-02-37 (COMBAT-01-06 step 9, 0x006FE953): a blow between friends records no hate in

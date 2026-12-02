@@ -933,6 +933,8 @@ fn record_outputs(
                 source,
                 shipped_hash,
                 mask_rule,
+                edge_rule: 0,
+                origin: String::new(),
             },
         );
     }

@@ -12,8 +12,8 @@ pub mod property;
 
 #[allow(unused_imports)]
 pub use controls::{
-    badge, badge_colors, button, chip, icon_button, line_edit, segmented, tabs, toggle, BadgeTone,
-    ButtonKind, TabItem,
+    badge, badge_colors, browse_button, button, checkbox, chip, combo, icon_button, line_edit,
+    segmented, swatch, tabs, toggle, BadgeTone, ButtonKind, ComboWidth, TabItem,
 };
 #[allow(unused_imports)]
 pub use pane::{list_row, pane, pane_header, ListRow, PaneSide};

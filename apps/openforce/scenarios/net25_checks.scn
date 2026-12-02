@@ -13,7 +13,7 @@ set mp_controls on
 set mp_name host
 set mp_joiner on
 set mp_joiner_scenario net25_checks_join
-set mp_port 25431
+set mp_port 25438
 set mp_map The_Pit
 set timeout 300s
 

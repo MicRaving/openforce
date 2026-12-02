@@ -36,7 +36,11 @@ expect rts.ring.radius == 5
 # 0.28 on the base (ring.at (269.16, 397.62) from the lowest-vertices centre, node (269.1, 397.9)).
 expect rts.ring_gap < 0.05
 capture 02_forge_selected
-# A unit of another owner who is no enemy (owner 2) takes the hover ring like any figure.
+# A unit of another owner who is no enemy takes the hover ring like any figure: a young deer
+# (unit 353, owner 0) put in the hero's sight. The map's own wildlife wanders, and one outside
+# the player's sight is neither drawn nor picked.
+setup spawn 353 185 291 0
+wait 1s
 let n = nearest neutral
 pan_to figure $n
 wait 1s

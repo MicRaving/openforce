@@ -44,7 +44,7 @@ fn solid(name: &str, rgb: [u8; 3]) -> TextureData {
         name: name.to_string(),
         width: 16,
         height: 16,
-        pixels: TexturePixels::Rgba8(pixels),
+        pixels: TexturePixels::rgba(pixels),
         verdicts: None,
     }
 }
@@ -93,7 +93,7 @@ fn scene(keep: impl Fn(usize, usize) -> bool) -> Scene {
     for sm in &mut mesh.submeshes {
         sm.material = 0;
     }
-    scene.meshes.push(mesh);
+    scene.meshes.push(mesh.into());
     scene.nodes.push(Node {
         mesh: 0,
         transform: Mat4::IDENTITY,
@@ -260,7 +260,7 @@ fn a_quad_that_leaves_the_void_appears_with_an_index_update() {
     );
 
     // The new index list — every cell draws — exactly as the editor makes it from a tile layer.
-    let Some(mesh) = scene.meshes.first_mut() else {
+    let Some(mesh) = scene.meshes.first_mut().map(std::sync::Arc::make_mut) else {
         panic!("the scene carries the ground mesh");
     };
     mesh.indices = grid_quad_indices(SIDE, SIDE, |_, _| true);
@@ -365,7 +365,7 @@ fn a_ground_added_after_the_build_keeps_the_old_layers_and_shows_when_painted() 
     let odd = [TextureData {
         width: 8,
         height: 8,
-        pixels: TexturePixels::Rgba8(vec![255; 8 * 8 * 4]),
+        pixels: TexturePixels::rgba(vec![255; 8 * 8 * 4]),
         ..solid("odd", [1, 1, 1])
     }];
     assert!(renderer

@@ -58,6 +58,7 @@ struct Frame {
     eye: vec4<f32>,
     fog_colour: vec4<f32>,
     fog_a: vec4<f32>,
+    // x the far value, y the ground overlay's fade scale, z the cut-outs' smooth outline.
     fog_b: vec4<f32>,
     sky_sun: vec4<f32>,
     sky_moon: vec4<f32>,
@@ -105,7 +106,8 @@ struct Frame {
     // The Classic graphics switches (lane classic-r39): the original water (x), sky (y), light
     // (z); w the atmosphere's angle in radians (0 sunrise, pi sunset).
     classic: vec4<f32>,
-    // The original sky's cloud layer offset (RENDER-03-21): xy, wrapped to 0..1.
+    // The original sky's cloud layer offset (RENDER-03-21): xy, wrapped to 0..1; z the Modern
+    // point lights; w the ground tone's word (`lighting::GroundTone::frame_word`).
     sky_layer: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -192,6 +194,10 @@ const TONE_LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 // Pull a final surface colour 4 % towards its own luminance (see `TONE_SATURATION`).
 fn tone_saturation(colour: vec3<f32>) -> vec3<f32> {
+    // Ours: the original light has no such pull (RENDER-01-74).
+    if (frame.classic.z > 0.5) {
+        return colour;
+    }
     return mix(vec3<f32>(dot(colour, TONE_LUMA)), colour, TONE_SATURATION);
 }
 
@@ -846,8 +852,8 @@ struct Material {
     // colour.
     sway: vec4<f32>,
     // The plant's own wind motion (RENDER-03-12, ours): (the sway period, the crown's
-    // amplitude, the leaf flutter's share, the old hinge's height share — read by nothing
-    // since round 40's power curve took the bend over, kept for the packing); all else zeros.
+    // amplitude, the leaf flutter's share); w: 1 for a cut-out whose
+    // magnified outline may be drawn smooth (RENDER-05-4); all else zeros.
     swing: vec4<f32>,
 };
 
@@ -935,8 +941,7 @@ fn faded_out(pixel: vec2<f32>, fade: f32) -> bool {
 // in still air.
 //
 // `swing` = (the sway period in seconds, the crown's amplitude at a full gust, the flutter's
-// share, the old hinge's share of the plant's height — unused since the power curve, kept for
-// the packing), as RENDER-03-12 packs it.
+// share), as RENDER-03-12 packs it; `w` is no wind (the cut-outs' outline flag).
 fn wind_shift(mp: vec3<f32>, model: mat4x4<f32>, swing: vec4<f32>, plant_h: f32, seconds: f32) -> vec3<f32> {
     let modern = frame.wind_gust.y;
     // The motion scales with the wind's own strength, straight: at the settings' zero wind
@@ -959,8 +964,7 @@ fn wind_shift(mp: vec3<f32>, model: mat4x4<f32>, swing: vec4<f32>, plant_h: f32,
     let field = 1.0 + (wind_gust_at(field_at.x, field_at.y, seconds) - 1.0) * frame.wind_gust.x;
     // The bend's weight: a height-normalised power curve — nothing at the root, every part of
     // the plant sways, the crown most (round 40 J1, ours; the old hinge's smoothstep held the
-    // plant still below its `swing.w` share of the height, so a tall tree moved only in its
-    // crown). `swing.w` stays in the material row, read by nothing (the packing holds).
+    // plant still below its hinge's share of the height, so a tall tree moved only in its crown).
     let crown = clamp(mp.y / height, 0.0, 1.0);
     let bend = pow(crown, 1.6);
     // The wind's direction, in the mesh's own frame: the model carries the mesh into the world,
@@ -1125,6 +1129,134 @@ fn cutout_coverage(a: f32) -> f32 {
     return clamp(a / max(fwidth(a), 1.0 / 255.0), 0.0, 1.0);
 }
 
+// The magnified outline of a cut-out (ours, RENDER-05-4, `cutout.rs`). Filtered,
+// the engine's `alpha > 0` is the union of the squares round every drawn texel: stairs, however
+// fine the texture. Here the texels of the shipped mask are taken as drawn or not drawn, blended
+// with a kernel six texels wide, and cut at `OUTLINE_LEVEL`. That kernel alone would lose what is
+// one texel thin, so the thin texels (drawn ones in no drawn 2x2 block, and gaps in no empty one)
+// are counted again, `OUTLINE_STALK` and `OUTLINE_GAP` times, with a kernel four texels wide.
+//
+// The mask's texel is a texel of the level `cutout::outline_level` names, read texel by texel: a
+// gather reads only the first level, and the water's layout (this one's group) has no texture
+// binding left for a view of another.
+fn cutout_level() -> i32 {
+    return min(i32(abs(material.swing.w) - 0.5), i32(textureNumLevels(t_diffuse)) - 1);
+}
+
+// Whether the material's cut-out may take the smooth outline this frame.
+fn cutout_smooth() -> bool {
+    // The frame's word: 1 the HD copies, 2 every cut-out; negative without the black sheets.
+    let which = abs(frame.fog_b.z);
+    if (material.swing.w < 0.0) {
+        return frame.fog_b.z > 0.5;
+    }
+    return material.swing.w > 0.5 && (which > 1.5 || (which > 0.5 && material.swing.w > 1.5));
+}
+
+// The wide kernel `(1 - (d / 3)^2)^3` at the six texels round a point `t` past the third one, or
+// (`slope`) its derivative; both of the kernel divided by its sum.
+fn cutout_wide(t: f32, slope: bool) -> array<f32, 6> {
+    var weight: array<f32, 6>;
+    var change: array<f32, 6>;
+    var sum = 0.0;
+    var sum_change = 0.0;
+    for (var i = 0; i < 6; i = i + 1) {
+        let d = t + 2.0 - f32(i);
+        let k = max(1.0 - d * d / 9.0, 0.0);
+        weight[i] = k * k * k;
+        change[i] = k * k * d * (-2.0 / 3.0);
+        sum = sum + weight[i];
+        sum_change = sum_change + change[i];
+    }
+    for (var i = 0; i < 6; i = i + 1) {
+        let w = weight[i] / sum;
+        weight[i] = select(w, (change[i] - w * sum_change) / sum, slope);
+    }
+    return weight;
+}
+
+// The cubic B-spline's weights at the four texels round a point `t` past the second one, and its
+// derivative's.
+fn cutout_narrow(t: f32) -> vec4<f32> {
+    let u = 1.0 - t;
+    return vec4<f32>(u * u * u, (3.0 * t - 6.0) * t * t + 4.0, (3.0 * u - 6.0) * u * u + 4.0, t * t * t) / 6.0;
+}
+
+fn cutout_narrow_slope(t: f32) -> vec4<f32> {
+    let u = 1.0 - t;
+    return vec4<f32>(-u * u, (3.0 * t - 4.0) * t, (4.0 - 3.0 * u) * u, t * t) * 0.5;
+}
+
+// The texels of six rows of six bits that are in a full 2x2 block (an opening), exact for the
+// inner four rows and columns.
+fn cutout_solid(rows: array<u32, 6>, y: i32) -> u32 {
+    let above = rows[y - 1] & rows[y];
+    let below = rows[y] & rows[y + 1];
+    let a = above & (above >> 1u);
+    let b = below & (below >> 1u);
+    return a | (a << 1u) | b | (b << 1u);
+}
+
+// The blend and its gradient per mask texel.
+fn cutout_field(uv: vec2<f32>) -> vec3<f32> {
+    let level = cutout_level();
+    let size = vec2<i32>(textureDimensions(t_diffuse, level));
+    let p = uv * vec2<f32>(size) - 0.5;
+    let base = floor(p);
+    let t = p - base;
+    let first = vec2<i32>(base) - 2;
+    // A black sheet's texel is drawn from the middle of its alpha on, as its 1-bit HD mask was made.
+    let cut = select(material.alpha_cut, 0.5, material.swing.w < 0.0);
+    let wx = cutout_wide(t.x, false);
+    let wy = cutout_wide(t.y, false);
+    let dx = cutout_wide(t.x, true);
+    let dy = cutout_wide(t.y, true);
+    var drawn: array<u32, 6>;
+    var empty: array<u32, 6>;
+    var field = vec3<f32>(0.0);
+    for (var j = 0; j < 6; j = j + 1) {
+        // The texels repeat past the border as the sampler repeats.
+        let y = ((first.y + j) % size.y + size.y) % size.y;
+        var row = 0u;
+        var sum = vec2<f32>(0.0);
+        for (var i = 0; i < 6; i = i + 1) {
+            let x = ((first.x + i) % size.x + size.x) % size.x;
+            if (textureLoad(t_diffuse, vec2<i32>(x, y), level).a * material.color.a > cut) {
+                row = row | (1u << u32(i));
+                sum = sum + vec2<f32>(wx[i], dx[i]);
+            }
+        }
+        drawn[j] = row;
+        empty[j] = ~row & 63u;
+        field = field + vec3<f32>(sum.x * wy[j], sum.y * wy[j], sum.x * dy[j]);
+    }
+    let nx = cutout_narrow(t.x);
+    let ny = cutout_narrow(t.y);
+    let sx = cutout_narrow_slope(t.x);
+    let sy = cutout_narrow_slope(t.y);
+    var thin = vec3<f32>(0.0);
+    for (var j = 1; j < 5; j = j + 1) {
+        let stalk = drawn[j] & ~cutout_solid(drawn, j);
+        let gap = empty[j] & ~cutout_solid(empty, j);
+        let bits = vec4<u32>(2u, 4u, 8u, 16u);
+        let one = vec4<f32>((vec4<u32>(stalk) & bits) != vec4<u32>(0u)) * OUTLINE_STALK
+            - vec4<f32>((vec4<u32>(gap) & bits) != vec4<u32>(0u)) * OUTLINE_GAP;
+        let along = vec2<f32>(dot(one, nx), dot(one, sx));
+        thin = thin + vec3<f32>(along.x * ny[j - 1], along.y * ny[j - 1], along.x * sy[j - 1]);
+    }
+    return field + thin;
+}
+
+// How far the smooth outline replaces the plain test: 0 below `MAGNIFIED_LOW` pixels a mask texel,
+// 1 above `MAGNIFIED_HIGH`, along the axis that shows the most texels a pixel: a card seen edge-on
+// is magnified along itself only, and the blend read once a pixel would dot its thin stalks.
+// `ddx`/`ddy` are the texture coordinate's change per pixel.
+fn cutout_share(ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
+    let dims = vec2<f32>(textureDimensions(t_diffuse, cutout_level()));
+    let texels = max(length(ddx * dims), length(ddy * dims));
+    return smoothstep(MAGNIFIED_LOW, MAGNIFIED_HIGH, 1.0 / max(texels, 1e-4));
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (select(faded_out(in.clip.xy, in.fade), in.fade >= 1.0, blend_fade > 0.5)) {
@@ -1137,9 +1269,51 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (in.face > 0.5) {
         tex = face_paint(u32(in.face + 0.5), in.uv, tex);
     }
-    let c = material.color * vec4<f32>(tex.rgb * in.tint, tex.a);
-    let cover = select(cutout_coverage(c.a), 1.0 - in.fade, blend_fade > 0.5);
-    if (c.a <= material.alpha_cut) {
+    var c = material.color * vec4<f32>(tex.rgb * in.tint, tex.a);
+    let uv_dx = dpdx(in.uv);
+    let uv_dy = dpdy(in.uv);
+    var cover = select(cutout_coverage(c.a), 1.0 - in.fade, blend_fade > 0.5);
+    // A magnified cut-out takes the smooth outline (RENDER-05-4): the
+    // multisampled main pass only, whose pipelines have `a2c` 1 (2 for a black sheet).
+    var smooth_share = 0.0;
+    if (a2c > 0.5 && cutout_smooth()) {
+        smooth_share = cutout_share(uv_dx, uv_dy);
+    }
+    if (smooth_share > 0.0) {
+        // Four mask texels wide the mean alpha already says whether the whole neighbourhood is
+        // drawn or empty (the levels are plain means); only an edge reads the texels.
+        var field = vec3<f32>(1.0, 0.0, 0.0);
+        let whole = cutout_level() + 2;
+        let wide = textureSampleLevel(t_diffuse, s_diffuse, in.uv, f32(whole)).a;
+        if (i32(textureNumLevels(t_diffuse)) <= whole || (wide < 0.9985 && wide > 0.0005)) {
+            field = cutout_field(in.uv);
+        } else if (wide <= 0.0005) {
+            field.x = 0.0;
+        }
+        let dims = vec2<f32>(textureDimensions(t_diffuse, cutout_level()));
+        // The blend's change over one pixel; on a thin stalk's ridge it vanishes, so it is never
+        // below a tenth of a texel's step.
+        let a = uv_dx * dims;
+        let b = uv_dy * dims;
+        let step = max(
+            length(vec2<f32>(dot(field.yz, a), dot(field.yz, b))),
+            0.1 * sqrt(abs(a.x * b.y - a.y * b.x)),
+        );
+        let outline = clamp((field.x - OUTLINE_LEVEL) / max(step, 1e-4) + 0.5, 0.0, 1.0);
+        let plain = select(0.0, cover, c.a > material.alpha_cut);
+        cover = mix(plain, outline, smooth_share);
+        if (cover <= 0.0) {
+            discard;
+        }
+        // At the outline the filtered colour is half the empty texels' colour (a pale or a dark
+        // rim): it is read a little further in, along the blend's own slope. On a thin stalk's
+        // ridge the slope is 0 and the colour stays where it is.
+        if (field.x < OUTLINE_INSIDE && in.face < 0.5) {
+            let inward = field.yz * ((OUTLINE_INSIDE - field.x) * smooth_share / max(dot(field.yz, field.yz), OUTLINE_SLOPE));
+            let inner = textureSampleGrad(t_diffuse, s_diffuse, in.uv + inward / dims, uv_dx, uv_dy);
+            c = material.color * vec4<f32>(inner.rgb * in.tint, tex.a);
+        }
+    } else if (c.a <= material.alpha_cut) {
         discard;
     }
     let dist = distance(in.world, frame.eye.xyz);
@@ -1367,7 +1541,15 @@ fn fs_shadow(in: ShadowOut) {
         discard;
     }
     let a = textureSample(t_diffuse, s_diffuse, in.uv).a * material.color.a;
-    if (a <= max(material.alpha_cut, 0.5)) {
+    // Where the sun's map magnifies the mask, the caster has the outline that is drawn
+    // (RENDER-05-4); elsewhere the shadow's own cut stands.
+    let uv_dx = dpdx(in.uv);
+    let uv_dy = dpdy(in.uv);
+    if (cutout_smooth() && cutout_share(uv_dx, uv_dy) > 0.5) {
+        if (cutout_field(in.uv).x <= OUTLINE_LEVEL) {
+            discard;
+        }
+    } else if (a <= max(material.alpha_cut, 0.5)) {
         discard;
     }
 }
@@ -1443,6 +1625,55 @@ const LIGHTMAP_SHADOW_SHARE: f32 = 0.65;
 // layer's rows run bottom first, so its `v` is turned round).
 @group(1) @binding(10) var ground_table: texture_2d<u32>;
 
+// The ground's pictures are composited on the texture's own bytes in the Original and in the
+// Modern light (RENDER-01-74): the engine samples, mixes the two stages and blends
+// the overlay layers with no sRGB decode, and a blend in linear light reads 2..7 % brighter on
+// the shipped ground maps. The calibrated light keeps the linear blend it always had.
+fn ground_raw() -> bool {
+    return frame.classic.z > 0.5 || frame.exposure.y > 1.0;
+}
+
+fn srgb_encode(c: vec3<f32>) -> vec3<f32> {
+    let v = max(c, vec3<f32>(0.0));
+    return select(
+        1.055 * pow(v, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055),
+        v * 12.92,
+        v <= vec3<f32>(0.0031308),
+    );
+}
+
+fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
+    let v = max(c, vec3<f32>(0.0));
+    return select(
+        pow((v + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)),
+        v / 12.92,
+        v <= vec3<f32>(0.04045),
+    );
+}
+
+// A ground sample as the compositing wants it (the arrays decode to linear on the way in).
+fn ground_sample(s: vec4<f32>) -> vec4<f32> {
+    if (ground_raw()) {
+        return vec4<f32>(srgb_encode(s.rgb), s.a);
+    }
+    return s;
+}
+
+// The correction of the Modern ground (`light.ground_tone`, the roll-off by default;
+// `lighting::ground_rolloff`): the encoded ground, scaled when `word` is positive, rolled off
+// above the knee.
+fn ground_toned(ground: vec3<f32>, word: f32) -> vec3<f32> {
+    var v = srgb_encode(ground);
+    if (word > 0.0) {
+        v = v * word;
+    }
+    let room = 1.0 - GROUND_ROLLOFF_KNEE;
+    let shoulder = vec3<f32>(GROUND_ROLLOFF_KNEE) + room * (vec3<f32>(1.0) - exp(-(v - vec3<f32>(GROUND_ROLLOFF_KNEE)) / room));
+    return srgb_decode(select(shoulder, v, v <= vec3<f32>(GROUND_ROLLOFF_KNEE)));
+}
+
+const GROUND_ROLLOFF_KNEE: f32 = 0.7;
+
 // One tap of a ground layer: `stage` 0 is the base array, 1 the second stage's. A layer smaller
 // than its array keeps its footprint at its first own level: the ellipse's axes are lengthened to
 // that level's texel (the 1.1 keeps the sampler's rounding off the level above).
@@ -1455,7 +1686,7 @@ fn ground_tap(stage: u32, tap: texture_2d_array<f32>, tap_sampler: sampler, at_u
     let gx = at_gx * way;
     let gy = at_gy * way;
     if (first == 0u) {
-        return textureSampleGrad(tap, tap_sampler, uv, slice, gx, gy);
+        return ground_sample(textureSampleGrad(tap, tap_sampler, uv, slice, gx, gy));
     }
     let least = 1.1 * f32(1u << first) / f32(textureDimensions(tap).x);
     let a = gx.x * gx.x + gy.x * gy.x;
@@ -1470,7 +1701,7 @@ fn ground_tap(stage: u32, tap: texture_2d_array<f32>, tap_sampler: sampler, at_u
     }
     let long = max(sqrt(mid + off), least);
     let short = max(sqrt(max(mid - off, 0.0)), least);
-    return textureSampleGrad(tap, tap_sampler, uv, slice, axis * long, vec2<f32>(-axis.y, axis.x) * short);
+    return ground_sample(textureSampleGrad(tap, tap_sampler, uv, slice, axis * long, vec2<f32>(-axis.y, axis.x) * short));
 }
 
 // The overlay fan's ring around a block's centre, in the engine's order (0x008A52A0).
@@ -1640,8 +1871,8 @@ fn overlay_ground(cell: vec2<f32>, cgx: vec2<f32>, cgy: vec2<f32>, f: GroundFram
         if (alpha > 0.0) {
             var colour: vec3<f32>;
             if (edge) {
-                // The block colour is an sRGB byte triple like the texels; the ground arrays
-                // decode to linear (`Rgba8UnormSrgb`), so the flat colour is decoded the same way.
+                // The block colour is an sRGB byte triple like the texels: it joins them as
+                // bytes, or decoded where the blend is linear (`ground_raw`).
                 let flat_srgb = vec3<f32>(
                     f32((t1.z >> 16u) & 0xFFu),
                     f32((t1.z >> 8u) & 0xFFu),
@@ -1652,7 +1883,7 @@ fn overlay_ground(cell: vec2<f32>, cgx: vec2<f32>, cgy: vec2<f32>, f: GroundFram
                     flat_srgb / 12.92,
                     flat_srgb <= vec3<f32>(0.04045),
                 );
-                colour = mix(ground_picture(layer, true, f), flat_colour, block_share);
+                colour = mix(ground_picture(layer, true, f), select(flat_colour, flat_srgb, ground_raw()), block_share);
             } else {
                 colour = ground_picture(layer, false, f);
             }
@@ -1974,7 +2205,15 @@ fn fs_terrain(in: VsOut) -> @location(0) vec4<f32> {
     colour = colour / max(total, 1e-4);
     }
 
+    // The composite as the passes left it; `colour` is linear from here on.
+    let albedo_bytes = colour;
+    if (ground_raw()) {
+        colour = srgb_decode(colour);
+    }
+
     var factor = vec3<f32>(1.0);
+    // The original light's multiply on the bytes (`2 * light`); negative where there is none.
+    var byte_light = vec3<f32>(-1.0);
     // The effect lights on the ground (RENDER-01-18): the engine adds its effect light map to
     // the light before the doubling (the terrain shader 0x7F3830: `light * (1 - shade) +
     // effect`, then `x2` with the ground), so a spell's pool on the ground is doubled like the
@@ -2008,12 +2247,22 @@ fn fs_terrain(in: VsOut) -> @location(0) vec4<f32> {
         if (frame.exposure.y > 1.0) {
             factor = pow(min(lit * 2.0, vec3<f32>(frame.exposure.x)), vec3<f32>(frame.ambient.w));
         } else {
-            factor = pow(min((lit + effect) * 2.0, vec3<f32>(frame.exposure.x)), vec3<f32>(frame.ambient.w));
+            let doubled = min((lit + effect) * 2.0, vec3<f32>(frame.exposure.x));
+            factor = pow(doubled, vec3<f32>(frame.ambient.w));
+            if (frame.classic.z > 0.5) {
+                byte_light = doubled;
+            }
             point = vec3<f32>(0.0);
         }
     }
     let dist = distance(in.world, frame.eye.xyz);
     var ground = colour * factor + colour * point;
+    // The Original light (RENDER-01-74): the light pass is blended `DESTCOLOR,
+    // SRCCOLOR` over the ground's bytes and saturates the pixel, so the product is taken on
+    // the bytes (`lighting::original_ground_pixel`).
+    if (byte_light.x >= 0.0) {
+        ground = srgb_decode(min(albedo_bytes * byte_light, vec3<f32>(1.0)));
+    }
     // The ground's weather (RENDER-09-02): the surface maps' wetness darkens it and the water
     // film shines; standing water on the level ground mirrors the sky. Without the maps the
     // director's scalar wetness darkens it as before (RENDER-03-18).
@@ -2097,6 +2346,9 @@ fn fs_terrain(in: VsOut) -> @location(0) vec4<f32> {
         // Lit by the light's brightness, not its tint: a warm overcast turned the cover beige.
         let bright = clamp(dot(factor, vec3<f32>(0.30, 0.59, 0.11)) * 1.3, 0.45, 1.1);
         ground = mix(ground, snowy * relief * bright, here.y * face * 0.95);
+    }
+    if (frame.sky_layer.w != 0.0) {
+        ground = ground_toned(ground, frame.sky_layer.w);
     }
     return vec4<f32>(apply_fog(tone_saturation(ground), dist, 0.0), 1.0);
 }
@@ -2502,13 +2754,33 @@ pub fn object_source() -> String {
     )
 }
 
+/// The magnified outline's numbers (`cutout.rs`) as the shader's constants. `OUTLINE_INSIDE` is
+/// the blend below which the colour is read further in: a straight edge reaches it three quarters
+/// of a texel inside its outline. `OUTLINE_SLOPE` is the square of that edge's slope (0.38 a
+/// texel): the shift along the blend's slope is the straight edge's, and fades to nothing on the
+/// ridge of a thin stalk.
+fn outline_constants() -> String {
+    format!(
+        "const OUTLINE_LEVEL: f32 = {:?};\nconst OUTLINE_STALK: f32 = {:?};\n\
+         const OUTLINE_GAP: f32 = {:?};\n\
+         const MAGNIFIED_LOW: f32 = {:?};\nconst MAGNIFIED_HIGH: f32 = {:?};\n\
+         const OUTLINE_INSIDE: f32 = 0.75;\nconst OUTLINE_SLOPE: f32 = 0.145;\n",
+        crate::cutout::OUTLINE_LEVEL,
+        crate::cutout::OUTLINE_STALK,
+        crate::cutout::OUTLINE_GAP,
+        crate::cutout::MAGNIFIED.0,
+        crate::cutout::MAGNIFIED.1,
+    )
+}
+
 /// [`object_source`] with the tone and shadow terms given (the tuning test's seam).
 pub fn object_source_with(tone_saturation: f32, shadow_gain: f32) -> String {
     // faceF1-r41: the face overlay code (`face_morph.rs`) is part of the object module.
     format!(
-        "{}{}{OBJECT_WGSL}",
+        "{}{}{}{OBJECT_WGSL}",
         common_source_with(tone_saturation, shadow_gain),
-        crate::face_morph::FACE_WGSL
+        crate::face_morph::FACE_WGSL,
+        outline_constants(),
     )
 }
 

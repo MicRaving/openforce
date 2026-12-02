@@ -588,7 +588,7 @@ fn a_capture_shows_the_msh_tiling_applied() {
     // own submesh range for one base material (index 1, `landscape_island_001_base`, tiled 16x),
     // through the real loader and the real index buffer. Nothing about the material is changed.
     let subject = |scene: &mut sf_render::Scene| {
-        let Some(mesh) = scene.meshes.first_mut() else {
+        let Some(mesh) = scene.meshes.first_mut().map(std::sync::Arc::make_mut) else {
             return;
         };
         let Some(range) = mesh.submeshes.iter().find(|r| r.material == 1).copied() else {

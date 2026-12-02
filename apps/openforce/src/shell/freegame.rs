@@ -25,6 +25,9 @@ pub(super) struct FreeStart {
     pub(super) seats: Vec<SeatInfo>,
     /// A multiplayer start's lobby data (MP-01-20b); `None` for the single game.
     pub(super) mp: Option<MpStart>,
+    /// A versus map of `map\lan` started alone (the `versus-solo` option): a free game whatever
+    /// the map's platform, as a lobby's start of it is.
+    pub(super) versus: bool,
 }
 
 /// What a multiplayer free game builds its world from, the same on every peer (MP-01-20b): the
@@ -71,6 +74,19 @@ impl FreeOutcome {
 
 /// The first owner a computer player gets (the human is [`play::HERO_OWNER`]).
 const FIRST_AI_OWNER: u16 = 2;
+
+/// The versus maps as the single game lists them: they take computer players (a lobby's computer
+/// seats play them too), which the screen otherwise offers on the co-op maps only. A map with a
+/// start whose label names no one race ("Humans/Trolls", "Northern Dark Side") is left out: a
+/// computer there is seated as the human fallback and cannot play it
+/// (RESTORE-02-33).
+fn solo_versus(mut maps: Vec<MapEntry>) -> Vec<MapEntry> {
+    maps.retain(|m| m.seats.iter().all(|s| s.one_race));
+    for m in &mut maps {
+        m.coop = true;
+    }
+    maps
+}
 
 impl FreeStart {
     /// The computer players: `(owner, seat)` in seat order, owners from 2.
@@ -250,6 +266,27 @@ fn game_players(world: &sf_game::World, human: u16) -> std::collections::BTreeSe
     out
 }
 
+/// The players as the engine's team routine sees them (`0x00593E30`): the lobby's team byte
+/// for a seat in a team, and for a player without one a team of its own outside the engine's
+/// four slots.
+fn team_rows(world: &sf_game::World, human: u16) -> Vec<sf_ui::TeamPlayer> {
+    let mut alone = sf_ui::endgame::TEAM_SLOTS;
+    game_players(world, human)
+        .into_iter()
+        .map(|owner| {
+            let team = world.player_clans.get(&owner).copied().unwrap_or_else(|| {
+                alone = alone.saturating_add(1);
+                alone
+            });
+            sf_ui::TeamPlayer {
+                owner,
+                team,
+                out: defeated(world, owner),
+            }
+        })
+        .collect()
+}
+
 /// Whether the local player's **team** has won (`0x00593E30`, UI-01-66): at least one other team
 /// took part and every player of another clan is out ([`defeated`], `0x0096780E`, which the
 /// engine's per-player scan applies; a team is out when all its members are, MP-02-04). The
@@ -283,8 +320,13 @@ fn map_dir(roots: &[PathBuf]) -> Option<PathBuf> {
 /// a mod race whose race row (2022 `StringID`) carries that text id (RACE-NEW: a mod map labels
 /// its markers with the race's own name), else human as before.
 pub(super) fn seat_race(db: Option<&sf_data::Database>, label_id: u16) -> u8 {
+    named_race(db, label_id).unwrap_or(1)
+}
+
+/// The one race a start marker's label names, `None` for any other text ([`seat_race`]).
+fn named_race(db: Option<&sf_data::Database>, label_id: u16) -> Option<u8> {
     if let Some(race) = sf_ui::freegame::race_of_label(label_id) {
-        return race;
+        return Some(race);
     }
     db.and_then(|db| db.table(2022))
         .and_then(|t| {
@@ -298,7 +340,6 @@ pub(super) fn seat_race(db: Option<&sf_data::Database>, label_id: u16) -> u8 {
         .map(u16::from)
         .filter(|race| *race != 0)
         .and_then(|race| u8::try_from(race).ok())
-        .unwrap_or(1)
 }
 
 /// Read the list: one entry per `.map` of `dir`, in file-name order.
@@ -338,6 +379,7 @@ fn read_entries(
                             .and_then(|db| db.text(k.label_id, sf_data::language::text_language()))
                             .unwrap_or_default(),
                         race: seat_race(db, k.label_id),
+                        one_race: named_race(db, k.label_id).is_some(),
                         cell: (k.x, k.y),
                     })
                     .collect()
@@ -924,7 +966,8 @@ impl Shell {
         self.free_dir = Some(dir);
         // The scenario's unattended lobby lists the versus maps from the start.
         let unattended = self.options.mp.host || self.options.mp.join.is_some();
-        let lan_maps = unattended.then(|| self.lan_map_entries());
+        // The restored-content option that adds the versus maps to the single game's list.
+        let lan_maps = (unattended || self.versus_solo()).then(|| self.lan_map_entries());
         let Some(boot) = self.boot.as_ref() else {
             return Err(err(ErrorKind::Schema, "the free game opens after boot"));
         };
@@ -941,7 +984,12 @@ impl Shell {
             return Err(err(ErrorKind::Schema, "the free game opens after boot"));
         };
         let mut list = self.free_maps.clone();
-        list.extend(lan_maps.clone().unwrap_or_default());
+        let versus = lan_maps.clone().unwrap_or_default();
+        list.extend(if unattended {
+            versus
+        } else {
+            solo_versus(versus)
+        });
         let panel = FreeGamePanel::new(
             &mut loader,
             &boot.strings,
@@ -951,6 +999,17 @@ impl Shell {
         )?;
         let panel_templates = templates;
         let mut panel = panel;
+        // A scenario names its map for the single game too (the versus-solo option's maps are at
+        // the end of a list no click reaches without scrolling).
+        if let Some(stem) = self
+            .options
+            .mp
+            .controls
+            .then(|| self.options.mp.map.clone())
+            .flatten()
+        {
+            panel.select_stem(&stem);
+        }
         // The hero of the hero step, on the left of the lobby.
         panel.set_hero(self.avatar.as_ref().map(|a| {
             sf_ui::freegame::HeroInfo::new(
@@ -1068,6 +1127,19 @@ impl Shell {
         self.free_game_outcome_event(event);
     }
 
+    /// Whether the `restored-content` option "versus-solo" is on: the single free game then also
+    /// lists the shipped versus maps, which the original offers only in a network lobby
+    /// (RESTORE-02-33).
+    fn versus_solo(&self) -> bool {
+        let set = sf_mod::ModSet::resolve(&sf_mod::mods_root(&self.options.install));
+        let settings = &self.settings;
+        set.option_value("restored-content", "versus-solo", &|id, key| {
+            let value = settings.int("Mods", &format!("{id}.{key}"), i32::MIN);
+            (value != i32::MIN).then_some(value)
+        })
+        .is_some_and(|v| v != 0)
+    }
+
     /// The versus maps of `map\lan` a lobby offers (MP-01-19): every `map\lanfreegame` map
     /// seats three at most, and the four-seat versus maps (Circle_Of_Fate, The_Green_Sea,
     /// The_Pit, Winterlight_Peak, and since O5-45 / MAP-01-15 the version-4 SotP maps Desert_Cross,
@@ -1136,7 +1208,8 @@ impl Shell {
     /// game's drops them. A scenario driving the controls has its `mp_map` chosen here.
     pub(super) fn free_game_network(&mut self, mode: sf_ui::freegame::NetMode) {
         let multiplayer = mode != sf_ui::freegame::NetMode::Single;
-        let need = multiplayer
+        let versus = multiplayer || self.versus_solo();
+        let need = versus
             && self
                 .free_ui
                 .as_ref()
@@ -1151,8 +1224,9 @@ impl Shell {
             ui.lan_maps = Some(maps);
         }
         let mut list = base;
-        if multiplayer {
-            list.extend(ui.lan_maps.clone().unwrap_or_default());
+        if versus {
+            let maps = ui.lan_maps.clone().unwrap_or_default();
+            list.extend(if multiplayer { maps } else { solo_versus(maps) });
         }
         ui.panel.set_maps(list);
         if let (true, Some(stem)) = (multiplayer && self.options.mp.controls, want) {
@@ -1396,7 +1470,19 @@ impl Shell {
             .find(|m| m.stem == setup.map_stem)
             .map(|m| m.seats.clone())
             .unwrap_or_default();
-        let start = FreeStart { setup, seats, mp };
+        let versus = mp.is_none()
+            && !self.free_maps.iter().any(|m| m.stem == setup.map_stem)
+            && self
+                .free_ui
+                .as_ref()
+                .and_then(|ui| ui.lan_maps.as_ref())
+                .is_some_and(|maps| maps.iter().any(|m| m.stem == setup.map_stem));
+        let start = FreeStart {
+            setup,
+            seats,
+            mp,
+            versus,
+        };
         let Some(dir) = self.free_dir.clone() else {
             self.note("free game: no map folder");
             return;
@@ -1456,6 +1542,9 @@ impl Shell {
             .map(|s| sf_game::Cell::new(s.cell.0, s.cell.1));
         self.free_outcome = None;
         self.free_armed = false;
+        self.free_teams_out = 0;
+        self.free_fell.clear();
+        self.free_fell_started = false;
         self.free_start = Some(start);
         self.free_ui = None;
         self.start_loading();
@@ -1472,7 +1561,7 @@ impl Shell {
         };
         // A lobby's game is a free game on any map, a versus map with a platform row too
         // (MP-01-20b).
-        if start.mp.is_some() {
+        if start.mp.is_some() || start.versus {
             world.set_multiplayer_free_game();
         }
         for (owner, seat) in start.computers() {
@@ -1941,9 +2030,6 @@ impl Shell {
     /// end**'s screen (`0x00583660`'s free-game branch -> `0x00599B80`, UI-01-97), i.e. it opens
     /// when the player leaves the game, never at the defeat itself.
     pub(super) fn check_free_outcome(&mut self) {
-        if self.free_outcome.is_some() {
-            return;
-        }
         if self.game_type != GameType::FreeGame {
             return;
         }
@@ -1952,65 +2038,83 @@ impl Shell {
         };
         // A multiplayer game judges this window's own owner (its seat, and its team through the
         // clan test of `free_game_outcome`; MP-01-20b, MP-02-04).
+        let mp = game.mp().is_some();
         let me = game.mp().map_or(play::HERO_OWNER, |mp| mp.me());
-        let Some(outcome) = free_game_outcome(game.world_ref(), me, &mut self.free_armed) else {
-            return;
+        let outcome = match self.free_outcome {
+            Some(_) => None,
+            None => free_game_outcome(game.world_ref(), me, &mut self.free_armed),
         };
-        let kind = match outcome {
-            FreeOutcome::Won => sf_ui::EndKind::Won,
-            FreeOutcome::Lost => sf_ui::EndKind::Defeated,
+        let players = if mp {
+            team_rows(game.world_ref(), me)
+        } else {
+            Vec::new()
         };
         // The single-player free game's check posts its one string (0x005862B0). A multiplayer
-        // game's trigger (0x00593E30 / 0x00593C40) adds the team variants and the other
-        // players' defeats: the team needs two or more members (UIG-08).
-        let mut kinds = vec![kind];
-        if game.mp().is_some() {
-            let mut players: Vec<sf_ui::TeamPlayer> = Vec::new();
-            if let Some(start) = self.free_start.as_ref() {
-                if let Some(mp) = start.mp.as_ref() {
-                    for (owner, team) in &mp.clans {
-                        let out = freegame::defeated(game.world_ref(), *owner);
-                        players.push(sf_ui::TeamPlayer {
-                            owner: *owner,
-                            team: *team,
-                            out,
-                        });
-                    }
-                }
-                // A computer seat is its own one-member team: it never joins a human team and
-                // counts as one more team that must be out.
-                for (n, (owner, _)) in start.computers().into_iter().enumerate() {
-                    players.push(sf_ui::TeamPlayer {
-                        owner,
-                        team: 0x80u8.saturating_add(u8::try_from(n).unwrap_or(0)),
-                        out: freegame::defeated(game.world_ref(), owner),
-                    });
+        // game's trigger (0x00593E30 / 0x00593C40) posts the local player's own line, each other
+        // player's defeat on the pass it happens (0x1B93), a gone peer (0x1B90) and the teams'
+        // lines (UIG-08).
+        let mut notices: Vec<(sf_ui::EndKind, Option<u8>)> = Vec::new();
+        if mp {
+            // 0x1B90 "Player has left the game": our session's only gone event is the lost watch
+            // (MP-01-22; there is no lobby leave message yet).
+            if let Some(session) = game.mp_mut() {
+                for _ in session.take_parted() {
+                    notices.push((sf_ui::EndKind::PlayerLeft, None));
                 }
             }
-            if players.iter().any(|p| p.owner == me) {
-                kinds = sf_ui::endgame::team_notices(me, &players);
-                // "A player has been defeated" for another human peer that is out (0x1B93).
-                let other_out = players
-                    .iter()
-                    .any(|p| p.owner != me && p.team < 0x80 && p.out);
-                if other_out {
-                    kinds.push(sf_ui::endgame::other_player_defeated());
+            // 0x1B93 "A player has been defeated": the engine walks every player row on each pass
+            // and posts for a row that has just become out (the row's own latch +0x1E). The first
+            // pass seeds the latch without a line, as the engine's first pass only sets its table up.
+            let computers = game.world_ref().computer_seats();
+            for p in &players {
+                if p.owner == me || computers.contains_key(&p.owner) {
+                    continue;
                 }
+                if p.out && self.free_fell.insert(p.owner) && self.free_fell_started {
+                    notices.push((sf_ui::endgame::other_player_defeated(), None));
+                }
+            }
+            self.free_fell_started = true;
+        }
+        if let Some(outcome) = outcome {
+            let kind = match outcome {
+                FreeOutcome::Won => sf_ui::EndKind::Won,
+                FreeOutcome::Lost => sf_ui::EndKind::Defeated,
+            };
+            if mp {
+                notices.extend(
+                    sf_ui::endgame::own_notices(me, &players)
+                        .into_iter()
+                        .map(|k| (k, None)),
+                );
+            } else {
+                notices.push((kind, None));
             }
         }
+        // The teams are looked at on every pass, whatever the local game has come to
+        // (FREEGAME-01-11).
+        notices.extend(
+            sf_ui::endgame::team_notices(me, &players, &mut self.free_teams_out)
+                .into_iter()
+                .map(|(kind, team)| (kind, Some(team))),
+        );
         let texts: Vec<String> = self.boot.as_ref().map_or_else(Vec::new, |b| {
-            kinds
+            notices
                 .iter()
-                .map(|k| sf_ui::endgame::notice_text(&b.strings, *k, None))
+                .map(|(kind, team)| sf_ui::endgame::notice_text(&b.strings, *kind, *team))
                 .collect()
         });
-        self.free_outcome = Some(outcome);
         if let Some(game) = self.game.as_deref_mut() {
             for text in &texts {
-                game.notice(text);
+                // The engine's message queue shows one line at a time (0x0057FCD0); a pass can
+                // post a player's and a team's line together (UI-01-MSGQ).
+                game.queue_notice(text);
             }
         }
-        self.note(format!("free game: {}", outcome.name()));
+        if let Some(outcome) = outcome {
+            self.free_outcome = Some(outcome);
+            self.note(format!("free game: {}", outcome.name()));
+        }
     }
 
     /// How the running free game ended, when it has (for the probes and the tests).
@@ -2244,6 +2348,46 @@ mod seat_race_tests {
         assert_eq!(entries[0].seats.len(), 3);
         let _ = std::fs::remove_dir_all(&loose);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// RESTORE-02-33: the single game's versus list leaves out exactly the shipped
+    /// maps with a start whose label names no one race.
+    #[test]
+    fn the_solo_versus_list_leaves_out_the_maps_with_an_unnamed_race() {
+        let (Some(corpus), Some(install)) = (
+            corpus(),
+            std::env::var_os("SPELLFORCE_INSTALL").map(PathBuf::from),
+        ) else {
+            println!("skip: no corpus/install");
+            return;
+        };
+        let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).ok();
+        let tables = db
+            .as_ref()
+            .map(sf_game::campaign::CampaignTables::from_database)
+            .unwrap_or_default();
+        let lan = sf_mod::MapSources::new(&[install, corpus])
+            .folder_of("map/lan")
+            .expect("map/lan");
+        let mut all = read_entries(&lan, db.as_ref(), &tables);
+        all.retain(|m| !m.seats.is_empty());
+        assert_eq!(all.len(), 26);
+        let solo = super::solo_versus(all.clone());
+        let left_out: Vec<&str> = all
+            .iter()
+            .filter(|m| !solo.iter().any(|s| s.stem == m.stem))
+            .map(|m| m.stem.as_str())
+            .collect();
+        assert_eq!(
+            left_out,
+            [
+                "Glitter_Pass",
+                "Iron_Fields",
+                "TBoW-Fallfire_Wastes",
+                "Winterlight_Peak_Special"
+            ]
+        );
+        assert!(solo.iter().all(|m| m.coop), "computer seats are offered");
     }
 
     /// DOC-06: the LAN/versus list takes the mods' `map/lan` maps - a folder mod's and a packed

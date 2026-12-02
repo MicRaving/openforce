@@ -152,7 +152,7 @@ impl FaceHead {
             name: name.to_string(),
             width: *width,
             height: *height,
-            pixels: TexturePixels::Rgba8(rgba.clone()),
+            pixels: TexturePixels::rgba(rgba.clone()),
             verdicts: None,
         })
     }
@@ -302,7 +302,7 @@ pub fn adopt_model(
             live.scene
                 .textures
                 .extend(textures.into_iter().skip(shared.textures));
-            live.scene.meshes.push(mesh);
+            live.scene.meshes.push(mesh.into());
             live.scene.meshes.len() - 1
         }
         None => live.scene.add_model(
@@ -1273,7 +1273,7 @@ pub(crate) fn append(
                         name: name.clone(),
                         width: *w,
                         height: *h,
-                        pixels: TexturePixels::Rgba8(rgba.clone()),
+                        pixels: TexturePixels::rgba(rgba.clone()),
                         verdicts: None,
                     });
                     texture_files.push(name);

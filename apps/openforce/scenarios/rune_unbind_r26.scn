@@ -1,0 +1,65 @@
+# rune_unbind_r26 (saves26b follow-up item 4): the board rune's drop and the 0xFBF it posts.
+#
+# The engine's rune board drops a board rune at 0x009C3E70. Its guards run first (HERO-01-19):
+# a worker place (categories 0..=5) is refused with message 0x1B9C while the player's specials
+# hold its place code (0x0096AA93 -> 0x006BDE30 walks the player's specials and tests the place
+# list), and a hero place (category 6) is refused with 0x1BAA while its hero lives. Past the
+# guards it posts the place code 0xFBF (0x0069FE60, `push 0xfbf`) and the generic slot drop takes
+# the rune back. 0xFBF is the sim's capacity-free unbind (RTS-01-137,
+# `World::unbind_monument_place`): the place leaves every special of the player, its queue is
+# cleaned, no figure dies and no rune power comes back.
+#
+# The lead's brief named the board's double click 0x009C37F0 as the sender; the disassembly shows
+# it pushes 0xFBE (the bind, RTS-01-44) and matches the clicked place to a held special, so 0xFBF
+# is the drop's. That is what this lane wired (the window's `Held::Board` release, the shell's
+# `apply_char_event`, the release outside the window that used to be dropped on the floor).
+#
+# Greyfell's human monument 1718 at (188,287) is claimed by the player, which binds its race place
+# 1 (RTS-01-44). Dragging that place's rune off the board is refused by the 0x1B9C guard
+# (the player's specials hold the place), so the place stays bound and the rune stays where it
+# is - and the request that a drop of an unheld place would send is refused by the sim's own test
+# (0x006B9570) for exactly that reason.
+#
+# The rune board's hero places under the same drop: an empty hero place passes 0x1BAA and posts its
+# place, a living one does not (HERO-01-19).
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 600
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+
+# The claim binds the human monument's race place, 1 (RTS-01-44).
+setup claim 1718 for 1
+wait 1s
+expect heroes.bound contains 1
+
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+expect heroes.workers.0 != 0
+move px 640 700
+wait 10f
+capture board_before
+
+# The bound worker rune dragged out of the window: the engine's 0x1B9C guard, so the place stays
+# bound and the rune stays on the board.
+drag charwin rune worker 0 to px 640 700
+wait 20f
+expect heroes.bound contains 1
+expect heroes.workers.0 != 0
+move px 640 700
+wait 10f
+capture board_after_drop
+
+# The hero place, whose rune is on the board with no hero summoned: the drop passes 0x1BAA and
+# posts the hero's place, and no claim binds a hero place, so the rune stays where it is.
+double charwin rune hero 0
+wait 5f
+expect heroes.bound contains 1
+expect heroes.workers.0 != 0

@@ -97,8 +97,8 @@ pub use loadorder::{
     LOAD_LIST_NAME, LOAD_RULE, MAX_LOAD_ENTRIES,
 };
 pub use manifest::{
-    is_plain_id, Dependency, ModAddon, ModKind, ModManifest, ModOption, ModVersion, OptionKind,
-    MANIFEST_NAME, MAX_OPTIONS,
+    is_plain_id, Dependency, ModAddon, ModKind, ModManifest, ModOption, ModOverlayBinding,
+    ModVersion, OptionKind, MANIFEST_NAME, MAX_OPTIONS,
 };
 pub use mapsource::MapSources;
 pub use modfiles::ModFiles;
@@ -107,7 +107,10 @@ pub use overlay::{
     MergedRecord, MergedTable, ModContribution, ModDatabase, OverlayReport, TableDelta,
     OVERLAY_RULE,
 };
-pub use runtime::{mod_hashes_computed, mods_root, AddonLayer, ModScript, ModSet, RUNTIME_RULE};
+pub use runtime::{
+    mod_hashes_computed, mods_root, set_stored_options, stored_option, AddonLayer, ModScript,
+    ModSet, RUNTIME_RULE,
+};
 pub use scripts::{
     base_script_keys, new_script_state, run_scripts, GlobalValue, ScriptReport, ScriptRun,
     DEFAULT_BASE_SCRIPT, MAX_SCRIPT_BYTES,

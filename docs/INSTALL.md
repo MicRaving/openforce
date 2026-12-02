@@ -87,11 +87,29 @@ One window, top to bottom (it scrolls, and works from 800 x 600 up):
   `openforce-setup.json` (the `choices` key of the setup manifest, in the install location) and
   come back the next time; a command line with plan flags (`--no-textures`, `--upscale 4`, ...)
   starts from those flags instead.
+* **Speech languages**: **Recordings from** (this original game, another SpellForce installation, or
+  a disc folder of any of the seven languages), the language to import, and the list of languages
+  already imported beside the game with their file count and size and a **Remove** button.
+  **Import speech** converts only that one language's recordings into `languages\<tag>\` (Opus) and
+  runs nothing else; repeat it with another source for the other languages. A language the panel
+  did not write itself is marked **not imported by the setup** and is never deleted; **Remove**
+  asks first (a second click on **Remove German? N file(s), SIZE**, or **Cancel**) and deletes only
+  the files the import wrote - anything else in the folder stays and is named. The game's **Speech
+  language** row then offers every imported language and switches without a restart; a line an
+  imported language lacks plays in the install's language, and cutscene timing keeps following the
+  install's recordings. Enough disk space is checked first; **Stop** ends the conversion between
+  batches and the next run continues where it stopped.
 * **Mods**: the installed mods in load order (badges, details, arrows, a **trash can** per mod that
   deletes it after asking - only inside `mods\`), the Steam Workshop list, and one button bar:
   **Import** (adds a mod to the queue), **Enable all**, **Disable all**, **Show conflicts**, and the
   **reload** circle (looks through the Steam Workshop and the mods folder again and asks Steam for the
-  item titles again).
+  item titles again). Above the list, **Included with OpenForce** shows the mod that comes with the
+  program, *Restored original content* (ten switches for parts of the original game that its own data
+  leaves unreachable), with its description and version, not switched on. **Add** copies it into
+  your `mods\` folder and lists it switched off; tick it in the list, then pick its switches in the
+  game's Mods page. When an update brings a newer version the button reads **Update** (it asks once
+  more, and keeps the mod's place and tick). The program's copy sits in `mods-included\` beside the
+  programmes and is never written into `mods\` by an update.
 * At the bottom, two blocks with their own bars, time left and **Stop**: **Install** runs the asset
   stages and then the import queue; **Import mods** runs only the queue. A single import from the mod
   list or the Workshop list no longer runs at once: it joins the **import queue** (shown in the Mods
@@ -100,6 +118,26 @@ One window, top to bottom (it scrolls, and works from 800 x 600 up):
 
 `openforce-setup --mods` and `--downloads` open the same window scrolled to the Mods and the
 Assets section.
+
+The speech languages also work without the window:
+`openforce-setup --run --import-speech --speech-source <folder> [--speech-language <tag>]` imports
+one language (the source's own `langid.lua` names it unless you name one), `--list-speech` prints
+what is imported with the size of each, and `--remove-speech <tag> --yes` removes one (without
+`--yes` it refuses and names the folder and its size). Only the files the setup wrote are deleted;
+anything else in the folder stays and is printed as `kept <name>`.
+
+### Ready-made texture sets (HRT)
+
+To use the community High Res Textures (HRT) as the HD textures, pick the set in the **Textures**
+row: the Nexus `.7z`, a `.zip`, the unpacked folder, or the two Steam Workshop items. The setup
+makes **one** `textures_hd.ofpak` of it. HRT's picture is used wherever HRT has one. Where it has
+none, a picture of an HD pack you already have fills the gap if the game would draw it; otherwise
+the original picture is drawn. HRT x2 needs about 4.9 GB and half an hour to an hour to convert; it replaces the
+former HD pack instead of lying beside it. If you installed HRT earlier as extra files
+(`patches\hrt-x2*.ofpak`), they still take precedence: tick **Remove the old HRT packs**
+(`--remove-hrt-patches`) to delete them once the new pack holds all their pictures, or delete
+them yourself. The combined pack is for your own computer; HRT comes with no permission to pass
+it on. Details: [HRT.md](HRT.md).
 
 ### The Nexus Mods packs (mod 100)
 
@@ -204,7 +242,8 @@ title. Nothing pops up, nothing
 interrupts play, no save is touched. A helper waits for the game and every other
 OpenForce/editor programme of this install to end, then checks the release's `SHA256SUMS` and the
 zip's size again and replaces only the programmes (the old files are kept as `<name>.exe.old`
-until the next start). Saves, settings, mods and converted data are never touched. A failed apply
+until the next start) and the `mods-included\` folder beside them (the program's own copy of the
+included mod, replaced whole). Saves, settings, your `mods\` folder and converted data are never touched. A failed apply
 leaves the programmes as they were and keeps the marker with the reason.
 
 That box's checkbox **Install program updates automatically after OpenForce quits** controls
@@ -238,10 +277,10 @@ serve end users yet. The default feed stays
 ```
 # a "new" release: the programmes zipped, its hash, and a release listing
 Compress-Archive -Path target\debug\openforce-setup.exe,target\debug\openforce.exe `
-                 -DestinationPath feed\openforce-v0.2.0-windows-x86_64.zip
-(Get-FileHash feed\openforce-v0.2.0-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower() `
-  + "  openforce-v0.2.0-windows-x86_64.zip" | Set-Content feed\SHA256SUMS
-# release.json: tag_name v0.2.0, the zip and SHA256SUMS as assets with their real sizes
+                 -DestinationPath feed\openforce-v0.2.1-windows-x86_64.zip
+(Get-FileHash feed\openforce-v0.2.1-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower() `
+  + "  openforce-v0.2.1-windows-x86_64.zip" | Set-Content feed\SHA256SUMS
+# release.json: tag_name v0.2.1, the zip and SHA256SUMS as assets with their real sizes
 # (and, when a setup stage changed, a stages.json asset built like packaging/windows/stages.json)
 python -m http.server 8765 --bind 127.0.0.1 --directory feed
 ```

@@ -251,6 +251,99 @@ pub fn tabs<T: Copy + PartialEq>(
     chosen
 }
 
+/// How wide a [`combo`] is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ComboWidth {
+    /// The drop-down fits its words.
+    Auto,
+    /// A fixed width in points.
+    Fixed(f32),
+    /// All the room that is left, the chosen words ended in an ellipsis and shown on hover.
+    Fill,
+}
+
+/// The editor's drop-down: `selected` on its face, `items` drawn in its list. Every drop-down of
+/// the editor is made here, so they open, size and truncate alike.
+pub fn combo(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    selected: &str,
+    width: ComboWidth,
+    items: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
+    let mut combo = egui::ComboBox::from_id_salt(id).selected_text(selected);
+    combo = match width {
+        ComboWidth::Auto => combo,
+        ComboWidth::Fixed(points) => combo.width(points),
+        ComboWidth::Fill => combo.width(ui.available_width()).truncate(),
+    };
+    let response = combo.show_ui(ui, items).response;
+    if width == ComboWidth::Fill {
+        response.on_hover_text(selected)
+    } else {
+        response
+    }
+}
+
+/// A **Browse** button: the one way the editor asks the system's file dialog for a path (the
+/// caller opens it with [`crate::ui::dialog::browse`] when it is clicked).
+pub fn browse_button(ui: &mut egui::Ui, label: &str, tooltip: &str) -> egui::Response {
+    button(
+        ui,
+        ButtonKind::Default,
+        Some(Icon::Folder),
+        label,
+        true,
+        tooltip,
+    )
+}
+
+/// A yes/no field with its words (the editor's box for a boolean value; [`toggle`] is the switch
+/// of a view option).
+pub fn checkbox(ui: &mut egui::Ui, enabled: bool, value: &mut bool, label: &str) -> egui::Response {
+    ui.add_enabled(enabled, egui::Checkbox::new(value, label))
+}
+
+/// A colour swatch of `size`. `selected` draws an outline (strong when chosen) and makes it
+/// clickable; `None` is a plain mark. `tooltip` is empty for none.
+pub fn swatch(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    colour: egui::Color32,
+    selected: Option<bool>,
+    tooltip: &str,
+) -> egui::Response {
+    let theme = style::theme(ui.ctx());
+    let sense = if selected.is_some() {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    let radius = if size.y > 16.0 { 4.0 } else { 2.0 };
+    ui.painter().rect_filled(rect, radius, colour);
+    if let Some(chosen) = selected {
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(
+                if chosen { 2.0 } else { 1.0 },
+                if chosen {
+                    theme.text
+                } else {
+                    theme.line_strong
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if tooltip.is_empty() {
+        response
+    } else {
+        response.on_hover_text(tooltip)
+    }
+}
+
 /// A small selectable filter chip.
 pub fn chip(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let theme = style::theme(ui.ctx());
@@ -380,6 +473,37 @@ mod tests {
             (a, segment, b, tab)
         });
         assert_eq!(answer, Some((None, 1, None, 1)));
+    }
+
+    #[test]
+    fn the_four_primitives_draw_and_leave_their_values_alone() {
+        let ctx = egui::Context::default();
+        let answer = frame(&ctx, |ui| {
+            let mut on = true;
+            let box_ = checkbox(ui, true, &mut on, "on");
+            let browse = browse_button(ui, "Browse...", "pick a file");
+            let list = combo(ui, "kit_combo", "chosen", ComboWidth::Fixed(120.0), |ui| {
+                let _ = ui.selectable_label(false, "other");
+            });
+            let mark = swatch(
+                ui,
+                egui::vec2(20.0, 20.0),
+                style::EMBER_FORGE.accent,
+                Some(true),
+                "a colour",
+            );
+            (
+                on,
+                box_.rect.width() > 0.0,
+                browse.rect.width() > 0.0,
+                list.rect.width() >= 100.0,
+                mark.rect.size(),
+            )
+        });
+        assert_eq!(
+            answer,
+            Some((true, true, true, true, egui::vec2(20.0, 20.0)))
+        );
     }
 
     #[test]

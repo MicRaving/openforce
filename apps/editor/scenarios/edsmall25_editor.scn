@@ -1,12 +1,14 @@
 # apps/editor/scenarios/edsmall25_editor.scn - round 25's small editor fixes, in the window.
 #
-# Six captures that pin what this lane changed and can only be judged by eye:
+# Eight captures that pin what this lane changed and can only be judged by eye:
 #   status_created  - the long "Created <path>" notice beside the project line: the status bar's
 #                     two columns must not overlap (EDT-11's status row; item 6/11).
 #   campaign_map    - the Campaign tab's Maps view at 1280: the right Map panel's fields end
 #                     inside the pane (none cut at the window's edge) and its button row wraps;
 #                     the flow cards stay inside the centre, a locked portal names what opens it
 #                     (item 7).
+#   campaign_add, campaign_link - the Maps inspector's Add map and Link unit sections: every
+#                     field and both buttons are inside the pane, none below the fold.
 #   campaign_quest  - a new quest's objective row: its Remove button is whole (item 10).
 #   campaign_saved  - the same layout with the long "Saved <path> (N staged file(s) written)"
 #                     notice in the status bar (item 6/11 again).
@@ -15,7 +17,8 @@
 #   play_menu       - the Play menu as a popup at the arrow, not a window elsewhere (EDT-11).
 #
 # Run: cargo xtask slot -- cargo xtask editor-scenarios --only edsmall25_editor --profile dev
-# Reference: golden/edsmall25_editor/ (PENDING until somebody looks at the captures).
+# Reference: golden/edsmall25_editor/ (approved; a capture a later change moves keeps a pending sidecar
+# until somebody has looked at it).
 
 set window 1280 800
 set timeout 300s
@@ -37,6 +40,14 @@ capture campaign_map
 expect tab == Campaign
 expect project.open == yes
 probe status
+
+# The Maps inspector's forms are sections now: each one's buttons fit the pane at 1280 x 800.
+quests:chain=add
+wait 1s
+capture campaign_add
+quests:chain=link
+wait 1s
+capture campaign_link
 
 quests:page=quests
 wait 2s

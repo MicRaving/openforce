@@ -142,7 +142,7 @@ pub fn ramp_texture() -> TextureData {
         name: format!("{LABEL} falloff"),
         width: RAMP as u32,
         height: RAMP as u32,
-        pixels: TexturePixels::Rgba8(ramp_texels()),
+        pixels: TexturePixels::rgba(ramp_texels()),
         verdicts: None,
     }
 }
@@ -274,17 +274,20 @@ pub fn add(scene: &mut Scene) -> Option<usize> {
         }
     }
     let mesh = scene.meshes.len();
-    scene.meshes.push(Mesh {
-        name: LABEL.to_string(),
-        vertices: initial_vertices(),
-        indices,
-        submeshes: vec![SubMeshRange {
-            first_index: 0,
-            index_count: (GRID - 1) * (GRID - 1) * 6,
-            material: material_index,
-        }],
-        skin: None,
-    });
+    scene.meshes.push(
+        Mesh {
+            name: LABEL.to_string(),
+            vertices: initial_vertices(),
+            indices,
+            submeshes: vec![SubMeshRange {
+                first_index: 0,
+                index_count: (GRID - 1) * (GRID - 1) * 6,
+                material: material_index,
+            }],
+            skin: None,
+        }
+        .into(),
+    );
     let node = scene.nodes.len();
     scene.nodes.push(Node {
         mesh,
@@ -345,7 +348,7 @@ pub fn sync(
         slot.transform = wanted.0;
     }
     if !wanted.1.is_empty() {
-        if let Some(slot) = scene.meshes.get_mut(mesh) {
+        if let Some(slot) = scene.meshes.get_mut(mesh).map(std::sync::Arc::make_mut) {
             slot.vertices.clone_from(&wanted.1);
         }
     }

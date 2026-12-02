@@ -58,12 +58,7 @@ fn a_follow_order_cancels_the_walk_in_force() {
         println!("skip: install or corpus absent");
         return;
     };
-    let spot = world.stand_near(avatar, Cell::new(START.x + 2, START.y));
-    let f = world
-        .spawn_unit(&units, 750, spot, 0, 0)
-        .expect("a follower");
-    world.figure_mut(f).unwrap().owner = 1;
-    world.start_idle(f);
+    let f = follower_near(&mut world, &units, avatar, Cell::new(START.x + 2, START.y));
     let far = world.stand_near(avatar, Cell::new(START.x + 28, START.y));
     world.order_walk(f, far, true);
     run(&mut world, 60);
@@ -89,6 +84,27 @@ fn dist(a: Cell, b: Cell) -> i32 {
     i32::from(a.x.abs_diff(b.x).max(a.y.abs_diff(b.y)))
 }
 
+/// A follower of the avatar's own side for the walk-back tests. Unit 750 is a wild predator
+/// (race 109), and the follow validity test (0x006F9215, SCRIPT-01-101) refuses an
+/// order given to a figure hostile to its target, as the original does. These tests measure the
+/// walk home, not the test, so the follower takes the avatar's own race - what a map unit of the
+/// player's side carries, and what makes the pair friendly at 0x006FE953.
+fn follower_near(world: &mut World, units: &Arc<UnitCatalog>, avatar: u16, cell: Cell) -> u16 {
+    let spot = world.stand_near(avatar, cell);
+    let f = world
+        .spawn_unit(units, 750, spot, 0, 0)
+        .expect("a follower");
+    let mine = world.figure(avatar).map(|a| a.race);
+    if let Some(x) = world.figure_mut(f) {
+        x.owner = 1;
+        if let Some(race) = mine {
+            x.race = race;
+        }
+    }
+    world.start_idle(f);
+    f
+}
+
 #[test]
 fn a_far_follow_order_walks_back_to_the_master() {
     let Some((mut world, avatar, units)) = setup() else {
@@ -96,18 +112,12 @@ fn a_far_follow_order_walks_back_to_the_master() {
         return;
     };
     for (dx, dy) in [(0i32, -28i32), (-28, 0), (28, 0), (20, -20)] {
-        let spot = world.stand_near(
-            avatar,
-            Cell::new(
-                (i32::from(START.x) + dx) as u16,
-                (i32::from(START.y) + dy) as u16,
-            ),
+        let at = Cell::new(
+            (i32::from(START.x) + dx) as u16,
+            (i32::from(START.y) + dy) as u16,
         );
-        let f = world
-            .spawn_unit(&units, 750, spot, 0, 0)
-            .expect("a follower");
-        world.figure_mut(f).unwrap().owner = 1;
-        world.start_idle(f);
+        let spot = world.stand_near(avatar, at);
+        let f = follower_near(&mut world, &units, avatar, at);
         world.set_follow(f, Some(avatar));
         let mut jobs = Vec::new();
         for _ in 0..1800 {

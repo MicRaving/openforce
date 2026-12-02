@@ -113,8 +113,9 @@ pub struct SoundFx {
     pub map_rows: u32,
     /// The heaviest categories by ground weight, `(category, weight)`, for the probe.
     pub map_weights: Vec<(String, u32)>,
-    /// The engine's one-shot node over the category's `AttachSound` rows (SOUND-01-26).
-    one_shots: Option<sf_sound::ambience::OneShotSchedule>,
+    /// The engine's one-shot nodes: one per landscape sound block, each over its category's
+    /// `AttachSound` rows (SOUND-01-26, SOUND-01-42).
+    one_shots: Option<sf_sound::ambience::AmbienceNodes>,
     /// The one-shots fired so far, `(world tick, cue)`: the onset log the scenario reads.
     ambience_onsets: Vec<(u64, String)>,
     /// The gather phase last seen per worker (a stroke is phase 0 -> 1).
@@ -123,9 +124,14 @@ pub struct SoundFx {
     last_job: BTreeMap<u16, sf_game::JobId>,
     /// The tick of the last entry-driven stroke per figure.
     last_work_tick: BTreeMap<u16, u64>,
-    /// The tick each smith's next stroke is due and which variant it is (`smithhold` first, then
-    /// `smithhammer`): the figure library's sound-range lengths (`SOUND-01-25`).
-    smith_next: BTreeMap<u16, (u64, bool)>,
+    /// The work cues whose clip starts its sound range later than the stroke: the row's
+    /// `offset` (`AddSound`'s delay, `object_figure_init.lua`'s `pMovie:AddSound(id, delay)`),
+    /// `(due tick, cue)` (SOUND-01-25).
+    pending: Vec<(u64, WorldCue)>,
+    /// The next cue of each work clip that loops (`kDrwPlayLooped`) and whether the smith's
+    /// hammer is next: the figure library's sound-range offsets and lengths (SOUND-01-25,
+    /// SOUND-01-40).
+    work_loop: BTreeMap<u16, (u64, bool)>,
     /// The distance a figure had walked when its last footstep played.
     last_travel: BTreeMap<u16, f32>,
     /// The special-idle clip a figure last fired its voice for: the special and the clip's
@@ -228,6 +234,30 @@ impl SoundFx {
     fn push(&mut self, cue: WorldCue) {
         if self.cues.len() < 96 {
             self.cues.push(cue);
+        }
+    }
+
+    /// Queue a cue `offset` seconds after `tick` (a work row's `AddSound` delay, SOUND-01-25): a
+    /// row without an offset is played at once, as the engine's track is.
+    fn push_after(&mut self, tick: u64, offset: f32, cue: WorldCue) {
+        let delay = delay_ticks(offset);
+        if delay == 0 {
+            self.push(cue);
+        } else if self.pending.len() < 96 {
+            self.pending.push((tick.saturating_add(delay), cue));
+        }
+    }
+
+    /// Move the work cues whose `offset` has passed by `tick` into the queue.
+    fn flush_pending(&mut self, tick: u64) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let (due, later): (Vec<_>, Vec<_>) =
+            self.pending.drain(..).partition(|(at, _)| *at <= tick);
+        self.pending = later;
+        for (_, cue) in due {
+            self.push(cue);
         }
     }
 
@@ -432,6 +462,10 @@ impl SoundFx {
         let at = |slot: u16| view.places.get(&slot).copied().unwrap_or([0.0; 3]);
         let model = |slot: u16| view.models.get(&slot).cloned().unwrap_or_default();
 
+        // A work cue whose sound range starts later than its stroke (`AddSound`'s delay) is due
+        // now: the row's `offset` has passed since the stroke (`SOUND-01-25`).
+        self.flush_pending(tick);
+
         // The RTS notices (a delivery, a finished building, a claim) are the UI's.
         for event in events.rts {
             self.rts_voice(world, hero, event, tick);
@@ -469,61 +503,112 @@ impl SoundFx {
             }
         }
 
-        // Gather strokes: the phase 0 -> 1 edge is one take (0x006EF1B0). The cue is the
-        // figure library's work job (SOUND-01-6): job 26 -> cut tree, 35/113 -> cut stone,
-        // 57/60 -> get food, 98 -> the fisher, 135 -> cattle, 18 -> build.
+        // Gather strokes: the phase 0 -> 1 edge is one take (0x006EF1B0). The cue is the figure
+        // library's work job (SOUND-01-6): the row is the template's own, so a dwarf's
+        // woodcutter (no `sound` row) is silent while the human's plays, and the elf gatherer's
+        // `work_get_food` only exists in the elf block (SOUND-01-40).
         for (slot, worker) in &world.rts.workers {
             let phase = worker.phase;
             let before = self.last_phase.insert(*slot, phase);
             if phase == 1 && before != Some(1) {
                 let job = world.figure(*slot).map(|f| f.job.id.0).unwrap_or(0);
-                let cue = match job {
-                    26 => Some(sf_sound::WorkCue::CutTree),
-                    35 | 113 => Some(sf_sound::WorkCue::CutStone),
-                    57 | 60 => Some(sf_sound::WorkCue::GetFood),
-                    98 => Some(sf_sound::WorkCue::Fisherman),
-                    135 => Some(sf_sound::WorkCue::Cattle),
-                    _ => None,
+                if !stroke_job(job) {
+                    continue;
+                }
+                let model = view.models.get(slot).map_or("", String::as_str);
+                let Some(sound) = sf_render::job_work_sound(model, job) else {
+                    continue;
                 };
-                if let Some(cue) = cue {
-                    self.push(WorldCue {
+                let Some(cue) = sf_sound::WorkCue::from_cue(sound.cue) else {
+                    continue;
+                };
+                // The row's `offset` is `AddSound`'s delay: the cue sounds that far into the
+                // clip, not at the stroke's own edge (SOUND-01-25).
+                self.push_after(
+                    tick,
+                    sound.offset,
+                    WorldCue {
                         sfx: WorldSfx::Work(cue),
                         at: at(*slot),
                         slot: *slot,
                         model: String::new(),
-                    });
-                }
+                    },
+                );
             }
         }
 
-        // A forester's planting stroke: a one-shot cue per job entry, no more than one a second.
-        // The **smith** is no such case: the figure library's `kGdJobSmithWork` is a
-        // two-variant loop, `{anim = "smithhold", sound = {name = "work_smithhold", offset = 0.0,
-        // length = 5.8}}` and `{anim = "smithhammer", sound = {name = "work_smithhammer",
-        // offset = 0.0, length = 7}}` (`object_figure_init.lua:405-408`), so its cue repeats
-        // every `length` of its variant while the job lasts, hold and hammer alternating
-        // (`SOUND-01-25`) - not at a fixed one-second rate.
-        self.smith_next.retain(|slot, _| {
-            world
-                .figure(*slot)
-                .is_some_and(|f| f.job.id == workers::jobs::PRODUCTION_WORK[0])
-        });
+        // The work clips that loop (`kDrwPlayLooped`): the **smith**'s two-variant pair
+        // (`{anim = "smithhold", sound = {name = "work_smithhold", offset = 0.0, length = 5.8}}`
+        // and `{anim = "smithhammer", sound = {name = "work_smithhammer", offset = 0.0, length =
+        // 7}}`, `object_figure_init.lua:405-408`) and the **fisher**'s single row
+        // (`kGdJobFisherWork = {"fish"; mode = kDrwPlayLooped, sound = {name =
+        // "work_johnthefisherman", offset = 1.0, length = 1}}`, `:397`). Each cue sounds at its
+        // row's offset into the clip and repeats every `length` while the job lasts
+        // (`SOUND-01-25`, `SOUND-01-40`) - not once at the job's edge.
+        self.work_loop
+            .retain(|slot, _| world.figure(*slot).is_some_and(|f| loop_job(f.job.id)));
         for (slot, f) in world.figures() {
             let job = f.job.id;
             let entering = self.last_job.insert(slot, job) != Some(job);
             if entering {
-                if job == workers::jobs::PRODUCTION_WORK[0] {
-                    // The loop starts with its `smithhold` variant.
-                    let wait = smith_ticks(sf_sound::WorkCue::SmithHold);
-                    self.smith_next
-                        .insert(slot, (tick.saturating_add(wait), true));
-                    self.push(WorldCue {
-                        sfx: WorldSfx::Work(sf_sound::WorkCue::SmithHold),
-                        at: at(slot),
-                        slot,
-                        model: String::new(),
-                    });
+                if loop_job(job) {
+                    let model = model(slot);
+                    let cue = loop_cue(job, false);
+                    // The fisher's row comes from the library's `sound =` table; the smith's
+                    // pair is the block's own mode (`smith_work_sound`), which `job_work_sound`
+                    // has no row for (SOUND-01-40).
+                    let offset = if job == sf_game::rts::economy::jobs::FISHER_WORK {
+                        let Some(sound) = sf_render::job_work_sound(&model, job.0) else {
+                            continue;
+                        };
+                        if sound.cue != cue.cue() {
+                            continue;
+                        }
+                        sound.offset
+                    } else {
+                        if !sf_render::smith_work_sound(&model) {
+                            continue;
+                        }
+                        0.0
+                    };
+                    // The first cue waits the row's `offset` into the clip; an offset of zero
+                    // sounds at the job's edge.
+                    let delay = delay_ticks(offset);
+                    if delay == 0 {
+                        self.work_loop
+                            .insert(slot, (tick.saturating_add(work_ticks(cue)), true));
+                        self.push(WorldCue {
+                            sfx: WorldSfx::Work(cue),
+                            at: at(slot),
+                            slot,
+                            model: String::new(),
+                        });
+                    } else {
+                        self.work_loop
+                            .insert(slot, (tick.saturating_add(delay), false));
+                    }
+                } else if job == sf_game::rts::economy::jobs::FOOD_WORK {
+                    // The food store's keeper (kGdJobFoodWorkerWork): only the human block
+                    // gives the clip a sound, a 1.4 s stretched range, so the cue plays once
+                    // per work job and no template without a row is heard
+                    // (SOUND-01-40).
+                    if let Some(sound) = sf_render::job_work_sound(&model(slot), job.0) {
+                        if let Some(cue) = sf_sound::WorkCue::from_cue(sound.cue) {
+                            self.push_after(
+                                tick,
+                                sound.offset,
+                                WorldCue {
+                                    sfx: WorldSfx::Work(cue),
+                                    at: at(slot),
+                                    slot,
+                                    model: String::new(),
+                                },
+                            );
+                        }
+                    }
                 } else if job == workers::jobs::FORESTER_PLANT {
+                    // A forester's planting stroke: a one-shot cue per job entry, no more than
+                    // one a second.
                     let last = self.last_work_tick.insert(slot, tick).unwrap_or(0);
                     if last == 0 || tick.saturating_sub(last) >= 10 {
                         self.push(WorldCue {
@@ -536,22 +621,18 @@ impl SoundFx {
                 }
                 continue;
             }
-            // A smith still at the forge: the next variant when its length is up.
-            if job != workers::jobs::PRODUCTION_WORK[0] {
+            // A looped clip still playing: its next cue when the row's range is up.
+            if !loop_job(job) {
                 continue;
             }
-            let Some((next, hammer)) = self.smith_next.get_mut(&slot) else {
+            let Some((next, hammer)) = self.work_loop.get_mut(&slot) else {
                 continue;
             };
             if tick < *next {
                 continue;
             }
-            let cue = if *hammer {
-                sf_sound::WorkCue::Smith
-            } else {
-                sf_sound::WorkCue::SmithHold
-            };
-            *next = tick.saturating_add(smith_ticks(cue));
+            let cue = loop_cue(job, *hammer);
+            *next = tick.saturating_add(work_ticks(cue));
             *hammer = !*hammer;
             self.push(WorldCue {
                 sfx: WorldSfx::Work(cue),
@@ -736,13 +817,51 @@ impl SoundFx {
 /// `FallOffMax` 25).
 pub const WATER_NEAR: u16 = 5;
 
-/// The ticks a work cue's sound range lasts: the figure library's `length`
-/// ([`sf_sound::WorkCue::sound_range`]), rounded to the sim's ticks and never below one.
-fn smith_ticks(cue: sf_sound::WorkCue) -> u64 {
-    let seconds = cue.sound_range().unwrap_or(1.0);
+/// The economy jobs whose work clip an accepted gather stroke plays (`SOUND-01-6`): the
+/// woodcutter (26), the stone miner and mine (35, 113), the berry gatherer (60) and the cattle
+/// breeder (135). The food store's keeper (57) and the smith (120) are job-entry cues instead
+/// (`SOUND-01-40`), and the fisher (98) is a looped clip whose cue repeats every second
+/// (`SOUND-01-25`).
+fn stroke_job(job: u16) -> bool {
+    matches!(job, 26 | 35 | 113 | 60 | 135)
+}
+
+/// The economy jobs whose work clip loops with a sound range (`kDrwPlayLooped`): the smith's
+/// two-variant pair (120) and the fisher's one-second row (98) (`object_figure_init.lua:397`,
+/// `405-408`).
+fn loop_job(job: sf_game::JobId) -> bool {
+    job == workers::jobs::PRODUCTION_WORK[0] || job == sf_game::rts::economy::jobs::FISHER_WORK
+}
+
+/// The cue a looped work clip plays: the fisher's single row, or the smith's hold (the first
+/// cue of its pair) and hammer.
+fn loop_cue(job: sf_game::JobId, hammer: bool) -> sf_sound::WorkCue {
+    if job == sf_game::rts::economy::jobs::FISHER_WORK {
+        sf_sound::WorkCue::Fisherman
+    } else if hammer {
+        sf_sound::WorkCue::Smith
+    } else {
+        sf_sound::WorkCue::SmithHold
+    }
+}
+
+/// The ticks a length in seconds lasts, rounded to the sim's step and never below one.
+fn range_ticks(seconds: f32) -> u64 {
     (f64::from(seconds) / super::TICK.as_secs_f64())
         .round()
         .max(1.0) as u64
+}
+
+/// The ticks a work cue's sound range lasts: the figure library's `length`
+/// ([`sf_sound::WorkCue::sound_range`]).
+fn work_ticks(cue: sf_sound::WorkCue) -> u64 {
+    range_ticks(cue.sound_range().unwrap_or(1.0))
+}
+
+/// The ticks until a row's `offset` (the `AddSound` delay) has passed: an offset below half the
+/// sim's step is no delay at all.
+fn delay_ticks(offset: f32) -> u64 {
+    (f64::from(offset) / super::TICK.as_secs_f64()).round() as u64
 }
 
 /// The nearest cell of water within `radius` of `hero`'s cell.
@@ -865,13 +984,15 @@ impl Game {
     }
 
     /// Set the map's terrain category, its one-shot rows (the world-ambience placement) and the
-    /// weight table the category was picked from, chosen when the map loads. The rows and the
-    /// category's tile share build the engine's one-shot node (`SOUND-01-9`).
+    /// weight table the category was picked from, chosen when the map loads. The per-landscape
+    /// weights and the rows build the engine's one-shot nodes (`SOUND-01-9`): one block per
+    /// landscape, each with its own share of the map's ground.
     pub fn set_map_ambience(
         &mut self,
         category: Option<String>,
         rows: u32,
         weights: Vec<(String, u32)>,
+        nodes: Vec<(u16, String, u32)>,
         sounds: Vec<sf_sound::ambience::EnvSound>,
     ) {
         self.sound_fx.map_category = category;
@@ -889,13 +1010,8 @@ impl Game {
                 })
             })
             .unwrap_or(0x51A0_0027);
-        let share = self
-            .sound_fx
-            .map_category
-            .as_deref()
-            .map_or(0.0, |c| sf_sound::ambience::tile_share(&weights, c));
-        self.sound_fx.one_shots = Some(sf_sound::ambience::OneShotSchedule::new(
-            &sounds, share, seed,
+        self.sound_fx.one_shots = Some(sf_sound::ambience::AmbienceNodes::new(
+            &nodes, &sounds, seed,
         ));
         self.sound_fx.ambience_onsets.clear();
     }
@@ -910,20 +1026,31 @@ impl Game {
         self.sound_fx.map_rows
     }
 
-    /// The one-shot sources the map's category schedules (rows whose stem loops excluded).
+    /// The one-shot sources the map's nodes schedule (rows whose stem loops excluded).
     pub fn map_ambience_sources(&self) -> usize {
         self.sound_fx
             .one_shots
             .as_ref()
-            .map_or(0, sf_sound::ambience::OneShotSchedule::sources)
+            .map_or(0, sf_sound::ambience::AmbienceNodes::sources)
     }
 
-    /// The one-shot node's terrain share in percent (`tile_share` of the map's category).
-    pub fn map_ambience_share(&self) -> f32 {
+    /// The blocks that roll on this map: one per landscape sound block the category table maps.
+    pub fn map_ambience_nodes(&self) -> usize {
         self.sound_fx
             .one_shots
             .as_ref()
-            .map_or(0.0, sf_sound::ambience::OneShotSchedule::share)
+            .map_or(0, sf_sound::ambience::AmbienceNodes::nodes)
+    }
+
+    /// The map's category over all its blocks, in percent (the category's ground share).
+    pub fn map_ambience_share(&self) -> f32 {
+        let (Some(schedule), Some(category)) = (
+            self.sound_fx.one_shots.as_ref(),
+            self.sound_fx.map_category.as_deref(),
+        ) else {
+            return 0.0;
+        };
+        schedule.share_of(category)
     }
 
     /// The effect cues started so far, `(world tick, cue)` (bounded).
@@ -1008,7 +1135,8 @@ mod tests {
         w.figure_mut(1).unwrap().job.id = workers::jobs::PRODUCTION_WORK[0];
         let mut fx = SoundFx::default();
         let places = BTreeMap::from([(1u16, [1.0, 2.0, 3.0])]);
-        let models = BTreeMap::new();
+        // The human block is one of the two that gives the smith its two-variant loop.
+        let models = BTreeMap::from([(1u16, "figure_human".to_string())]);
         let clips = BTreeMap::new();
         let mut strokes: Vec<(u64, sf_sound::WorkCue)> = Vec::new();
         for tick in 0..220u64 {
@@ -1058,7 +1186,7 @@ mod tests {
             &[],
         );
         assert_eq!(fx.cues.len(), before, "no stroke once the forge is left");
-        assert!(fx.smith_next.is_empty(), "the loop's state is dropped");
+        assert!(fx.work_loop.is_empty(), "the loop's state is dropped");
     }
 
     /// An effect's one-shot cue plays once per instance; its loops sound while it lives, the
@@ -1409,8 +1537,11 @@ mod tests {
         assert_eq!(quiet_ticks(message::STONE_HIT, 0x7FFF), 220);
     }
 
+    /// A gather stroke's cue waits its row's `offset` into the clip (`AddSound`'s delay,
+    /// SOUND-01-25): the human woodcutter's row is `offset = 0.20` (`object_figure_init.lua:390`),
+    /// two ticks at the sim's 0.1 s step.
     #[test]
-    fn a_gather_stroke_plays_the_cue_of_its_deposit() {
+    fn a_gather_stroke_plays_its_cue_at_the_rows_offset() {
         let mut w = world();
         if let Some(f) = w.figure_mut(1) {
             f.job.id = sf_game::JobId(26); // WOOD_CUT
@@ -1428,34 +1559,180 @@ mod tests {
             },
         );
         let places = BTreeMap::from([(1, [1.0, 2.0, 3.0])]);
+        // The human block is what gives the woodcutter's clip its `work_cut_tree` row.
+        let models = BTreeMap::from([(1u16, "figure_human".to_string())]);
         let mut fx = SoundFx::default();
-        run(
-            &mut fx,
-            &w,
-            1,
-            &BTreeMap::new(),
-            &places,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &[],
-            &[],
-        );
+        let mut played: Vec<(u64, sf_sound::WorkCue)> = Vec::new();
+        for tick in 0..6u64 {
+            w.tick = tick;
+            let before = fx.cues.len();
+            run(
+                &mut fx,
+                &w,
+                1,
+                &BTreeMap::new(),
+                &places,
+                &models,
+                &BTreeMap::new(),
+                &[],
+                &[],
+            );
+            for cue in &fx.cues[before..] {
+                if let WorldSfx::Work(work) = cue.sfx {
+                    played.push((tick, work));
+                }
+            }
+        }
+        // The stroke's edge is tick 0; the row's 0.20 s offset puts the cue at tick 2, once.
+        assert_eq!(played, vec![(2, sf_sound::WorkCue::CutTree)]);
         assert_eq!(fx.cues.len(), 1);
-        assert_eq!(fx.cues[0].sfx, WorldSfx::Work(sf_sound::WorkCue::CutTree));
         assert_eq!(fx.cues[0].at, [1.0, 2.0, 3.0]);
-        // The same phase again is not a second stroke.
+    }
+
+    /// The fisher's `kGdJobFisherWork` clip is `kDrwPlayLooped` with a `work_johnthefisherman`
+    /// range of `offset = 1.0, length = 1` (`object_figure_init.lua:397`), so its cue sounds 1 s
+    /// into the clip and again every second while the job lasts - not once on the gather edge.
+    #[test]
+    fn the_fisher_sounds_its_row_every_second_from_one_second_in() {
+        let mut w = world();
+        if let Some(f) = w.figure_mut(1) {
+            f.job.id = sf_game::rts::economy::jobs::FISHER_WORK;
+        }
+        let models = BTreeMap::from([(1u16, "figure_human".to_string())]);
+        let places = BTreeMap::from([(1, [1.0, 2.0, 3.0])]);
+        let mut fx = SoundFx::default();
+        let mut played: Vec<(u64, sf_sound::WorkCue)> = Vec::new();
+        for tick in 0..45u64 {
+            w.tick = tick;
+            let before = fx.cues.len();
+            run(
+                &mut fx,
+                &w,
+                1,
+                &BTreeMap::new(),
+                &places,
+                &models,
+                &BTreeMap::new(),
+                &[],
+                &[],
+            );
+            for cue in &fx.cues[before..] {
+                if let WorldSfx::Work(work) = cue.sfx {
+                    played.push((tick, work));
+                }
+            }
+        }
+        let ticks: Vec<u64> = played.iter().map(|(tick, _)| *tick).collect();
+        assert_eq!(
+            ticks,
+            vec![10, 20, 30, 40],
+            "the 1 s loop from its 1 s offset"
+        );
+        assert!(
+            played
+                .iter()
+                .all(|(_, cue)| *cue == sf_sound::WorkCue::Fisherman),
+            "the fisher's single row"
+        );
+        // The clip is looped, so leaving the job ends it.
+        if let Some(f) = w.figure_mut(1) {
+            f.job.id = sf_game::JobId::NOTHING;
+        }
+        w.tick = 45;
+        let before = fx.cues.len();
         run(
             &mut fx,
             &w,
             1,
             &BTreeMap::new(),
             &places,
-            &BTreeMap::new(),
+            &models,
             &BTreeMap::new(),
             &[],
             &[],
         );
-        assert_eq!(fx.cues.len(), 1);
+        assert_eq!(fx.cues.len(), before, "no line once the fisher walks home");
+        assert!(fx.work_loop.is_empty());
+    }
+
+    /// The work cue is the figure template's own row (SOUND-01-40): the dwarf block
+    /// has no woodcutter row, so a dwarf's stroke is silent while a human's plays (two ticks
+    /// later, the row's 0.20 s offset).
+    #[test]
+    fn a_dwarf_woodcutter_has_no_work_cue() {
+        let mut w = world();
+        if let Some(f) = w.figure_mut(1) {
+            f.job.id = sf_game::JobId(26);
+        }
+        w.rts
+            .objects
+            .resources
+            .insert(7, ResourceObject::placed(0x200, Cell::new(6, 5), 0, 100));
+        w.rts.workers.insert(
+            1,
+            WorkerData {
+                target: 7,
+                phase: 1,
+                ..WorkerData::default()
+            },
+        );
+        let places = BTreeMap::from([(1, [1.0, 2.0, 3.0])]);
+        for (model, expected) in [("figure_dwarf", 0usize), ("figure_human", 1)] {
+            let models = BTreeMap::from([(1u16, model.to_string())]);
+            let mut fx = SoundFx::default();
+            for tick in 0..4u64 {
+                w.tick = tick;
+                run(
+                    &mut fx,
+                    &w,
+                    1,
+                    &BTreeMap::new(),
+                    &places,
+                    &models,
+                    &BTreeMap::new(),
+                    &[],
+                    &[],
+                );
+            }
+            assert_eq!(fx.cues.len(), expected, "{model}");
+        }
+    }
+
+    /// The food store's keeper speaks when its work job starts, and only in a template whose row
+    /// carries the sound (the human block's 1.4 s `work_get_food`; the other blocks have none).
+    #[test]
+    fn the_food_store_keeper_speaks_only_in_the_human_template() {
+        for (model, expected) in [
+            ("figure_human", Some(sf_sound::WorkCue::GetFood)),
+            ("figure_dwarf", None),
+        ] {
+            let mut w = world();
+            if let Some(f) = w.figure_mut(1) {
+                f.job.id = sf_game::rts::economy::jobs::FOOD_WORK;
+            }
+            let models = BTreeMap::from([(1u16, model.to_string())]);
+            let mut fx = SoundFx::default();
+            run(
+                &mut fx,
+                &w,
+                1,
+                &BTreeMap::new(),
+                &BTreeMap::from([(1, [1.0, 2.0, 3.0])]),
+                &models,
+                &BTreeMap::new(),
+                &[],
+                &[],
+            );
+            let played: Vec<_> = fx
+                .cues
+                .iter()
+                .filter_map(|c| match c.sfx {
+                    WorldSfx::Work(work) => Some(work),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(played.first().copied(), expected, "{model}");
+        }
     }
 
     #[test]

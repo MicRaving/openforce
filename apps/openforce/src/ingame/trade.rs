@@ -539,7 +539,7 @@ pub fn set_texts(db: &sf_data::Database, language: u8) -> BTreeMap<u8, String> {
             };
             if let Some(text) = texts.get(&id) {
                 // The data writes a percent sign as three.
-                out.insert(set, text.replace("%%%", "%").replace("%%", "%"));
+                out.insert(set, sf_ui::spelltip::plain(text));
             }
         }
     }

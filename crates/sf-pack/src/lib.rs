@@ -39,11 +39,13 @@ pub mod writer;
 // packs and the packaging tool's pinned tool download both read archives of that shape.
 pub mod zip;
 
-pub use archive::{bytes_read, Archive, ArchiveEntry, EntryReader, Source, StoredEntry};
+pub use archive::{
+    bytes_read, set_read_hook, Archive, ArchiveEntry, EntryReader, Source, StoredEntry,
+};
 pub use format::{
     Compression, Crc32, EntryRecord, Header, PackError, MAX_ENTRIES, MAX_ENTRY_BYTES,
     MAX_NAME_BYTES, PACK_EXTENSION, PACK_MAGIC, PACK_VERSION,
 };
-pub use patch::{patch_archive, PatchFile, PatchPlan, PatchReport};
+pub use patch::{compose_archive, patch_archive, ComposeEntry, PatchFile, PatchPlan, PatchReport};
 pub use stream::{pack_files, verify_files, StreamInput, StreamReport};
 pub use writer::{EntryInput, PackWriter, PackedEntry, MIN_COMPRESS_BYTES, ZSTD_LEVEL};

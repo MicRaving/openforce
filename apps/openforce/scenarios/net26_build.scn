@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net26_build (NET-01-34): a building placed over real sockets. Two processes, two
+# windows: the net25_place lobby (The_Pit, a 1v1). A free-game seat starts with its avatar alone
+# (RTS-01-124), so both scenario files carry the same fixture lines (`set mp_workers 2`,
+# `set mp_stock 500`): each window adds the same two workers per seat to its own world before the
+# first tick, and the start hash proves the two worlds were built alike. Then each window places
+# one building through its own controls - the worker's plan row, the preview, a click on the
+# ground: the host (dark elf) plan 88, the joiner (orc) plan 61. Both windows must list both
+# buildings at the same cells, and every compared hash up to tick 600 must agree.
+set covers ui,rts
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_joiner_scenario net26_build_join
+set mp_port 25436
+set mp_workers 2
+set mp_stock 500
+set mp_map The_Pit
+set speed 6
+set timeout 600s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+# A 1v1: seats 3 and 4 closed (the screen's boxes are 0-based: Seat(2) and Seat(3)), the host in
+# team 1; the joiner takes team 2 on its own seat.
+click button Box(Seat(2))
+click button Pick(Seat(2),2)
+click button Box(Seat(3))
+click button Pick(Seat(3),2)
+click button Box(Team(0))
+click button Pick(Team(0),1)
+wait_until mp.joined >= 2 within 180s
+wait_until mp.waiting == "" within 90s
+expect mp.table == "0/1/6/1 0/2/5/2 2/0/1/0 2/0/2/0"
+key enter
+wait_until mp.session.on == true within 240s
+expect mp.session.me == 1
+wait_until mp.session.start != "" within 60s
+print mp.session.start
+wait_until mp.session.tick >= 32 within 120s
+print mp.session.digest.32
+# The fixture: two workers each, in this window's world.
+expect mp.session.workers == "1:2 2:2"
+wait 2s
+let w = nearest worker
+click figure $w
+wait 10f
+expect figure.$w.selected == true
+click rts Place(88)
+expect rts.placing == 88
+move site 88
+wait 10f
+expect rts.preview.fits == true
+click site 88
+# The cells are where `site N` aims in this view; RTS-01-129 (a footprint cell needs all eight
+# neighbours open) moved the first fitting cell by one for both plans.
+wait_until mp.session.buildings contains "1:88:58,352" within 120s
+wait_until mp.session.buildings contains "2:61:174,449" within 120s
+print mp.session.buildings
+wait_until mp.session.tick >= 600 within 600s
+print mp.session.digest.600
+# Still both, at the same cells, after the compared ticks.
+expect mp.session.buildings contains "1:88:58,352"
+expect mp.session.buildings contains "2:61:174,449"
+expect mp.session.desync == 0
+expect errors.total == 0
+capture net26_build
+wait_until mp.session.joiner_exit != -99 within 120s
+expect mp.session.joiner_exit == 0

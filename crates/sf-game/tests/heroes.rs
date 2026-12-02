@@ -512,6 +512,9 @@ fn a_hero_figure_carries_its_head_and_sex() {
     let mut inv = world.loot.inventory(1).cloned().unwrap_or_default();
     inv.put(RUNE_THALIA, 1, 0x10, |_| 0x10);
     world.loot.set_inventory(1, inv);
+    // Thalia's rune asks for a higher avatar than the start's (the drop's equip check).
+    let avatar = world.avatar_of(1).expect("the avatar");
+    world.figure_mut(avatar).unwrap().level = 50;
     world
         .place_rune(1, RUNE_THALIA, BoardSlot::Hero(0))
         .unwrap();
@@ -1075,4 +1078,114 @@ fn a_summoned_hero_keeps_its_rune_and_its_clothes_until_it_is_gone() {
     assert_eq!(world.take_rune(1, BoardSlot::Hero(0)), Ok(RUNE_CORD));
     assert_eq!(world.heroes.equipment.get(&(1, 1)), Some(&[0u16; 16]));
     assert_eq!(world.loot.inventory(1).map_or(0, |i| i.count(real)), 1);
+}
+
+/// HERO-01-19: the sim's side of the board drop (0x0062AB90). The avatar must meet
+/// the rune's requirement rows, a creature sits on one hero place only, and a worker place a
+/// claimed monument binds takes neither a drop nor a pick-up.
+#[test]
+fn the_board_drop_refuses_what_the_engine_refuses() {
+    let Some((mut world, avatar)) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let mut inv = world.loot.inventory(1).cloned().unwrap_or_default();
+    for rune in [RUNE_THALIA, RUNE_CORD, RUNE_CORD, RUNE_HUMAN_WORKERS] {
+        inv.put(rune, 1, 0x10, |_| 0x10);
+    }
+    world.loot.set_inventory(1, inv);
+    // A level-1 avatar does not meet Thalia's level row.
+    assert_eq!(
+        world.place_rune(1, RUNE_THALIA, BoardSlot::Hero(0)),
+        Err(RuneError::Requirements)
+    );
+    world.figure_mut(avatar).unwrap().level = 50;
+    world.place_rune(1, RUNE_CORD, BoardSlot::Hero(0)).unwrap();
+    // The board drop's duplicate guard (0x00649000): the creature sits on a place now.
+    let cord_creo = world
+        .heroes
+        .catalog
+        .as_ref()
+        .and_then(|c| c.item(RUNE_CORD))
+        .map(|r| r.creo)
+        .expect("Cord's creature");
+    assert!(world.hero_creature_on_board(1, cord_creo));
+    assert!(
+        !world.hero_creature_on_board(2, cord_creo),
+        "another player's board"
+    );
+    for place in [0, 1] {
+        assert_eq!(
+            world.place_rune(1, RUNE_CORD, BoardSlot::Hero(place)),
+            Err(RuneError::AlreadyOnBoard),
+            "a second Cord, place {place}"
+        );
+    }
+    // The human monument's claim binds the human worker place (code 1).
+    world
+        .place_rune(1, RUNE_HUMAN_WORKERS, BoardSlot::Worker(0))
+        .unwrap();
+    let monument = world.rts.monument_at(MONUMENT).expect("the human monument");
+    world.claim_monument(1, monument).unwrap();
+    assert!(world.bind_monument_place(1, monument, 1));
+    assert_eq!(
+        world.take_rune(1, BoardSlot::Worker(0)),
+        Err(RuneError::Bound)
+    );
+    assert_eq!(
+        world.place_rune(1, RUNE_HUMAN_WORKERS, BoardSlot::Worker(0)),
+        Err(RuneError::Bound)
+    );
+    // The binding is the worker places' guard: the hero place beside it is free.
+    assert_eq!(world.take_rune(1, BoardSlot::Hero(0)), Ok(RUNE_CORD));
+}
+
+/// A placed hero's spell memory is its creature's spells and goes with it (0x0062F290 and the
+/// board's two removals); eleven creatures arrive with gear, and their `EquipMode` decides what
+/// comes back when the rune leaves.
+#[test]
+fn a_boards_hero_brings_its_spell_memory_and_gear_and_takes_them_along() {
+    use sf_game::heroes::{built_in_gear, worn_item_returns};
+    let Some((mut world, avatar)) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    world.figure_mut(avatar).unwrap().level = 50;
+    // Creature 1709 (rune 3951): `EquipMode` 2, built-in item 4080 on worn slot 2.
+    const SPECIAL_RUNE: u16 = 3951;
+    let mut inv = world.loot.inventory(1).cloned().unwrap_or_default();
+    inv.put(SPECIAL_RUNE, 1, 0x10, |_| 0x10);
+    inv.put(RUNE_CORD, 1, 0x10, |_| 0x10);
+    world.loot.set_inventory(1, inv);
+
+    world.place_rune(1, RUNE_CORD, BoardSlot::Hero(0)).unwrap();
+    let cords = world.spell_memory(1, 1);
+    assert_eq!(
+        world.handlers.spells.spell_of_item(cords[0]),
+        Some(1584),
+        "Cord's War Cry is memorised at the placement"
+    );
+    world.take_rune(1, BoardSlot::Hero(0)).unwrap();
+    assert!(!world.has_spell_memory(1, 1), "the memory goes with him");
+
+    world
+        .place_rune(1, SPECIAL_RUNE, BoardSlot::Hero(0))
+        .unwrap();
+    assert_eq!(built_in_gear(1709), &[(2, 4080)]);
+    assert_eq!(world.heroes.equipment[&(1, 1)][2], 4080);
+    let held = |w: &World, item: u16| w.loot.inventory(1).unwrap().count(item);
+    let before = held(&world, 4080);
+    world.take_rune(1, BoardSlot::Hero(0)).unwrap();
+    assert_eq!(
+        held(&world, 4080),
+        before,
+        "the built-in piece is destroyed"
+    );
+    assert_eq!(world.heroes.equipment[&(1, 1)], [0; 16]);
+    // The modes: 1 returns everything, 2 all but slots 0, 2 and 5, the others nothing.
+    for at in 0..16 {
+        assert!(worn_item_returns(1, at));
+        assert_eq!(worn_item_returns(2, at), !matches!(at, 0 | 2 | 5));
+        assert!(!worn_item_returns(3, at));
+    }
 }

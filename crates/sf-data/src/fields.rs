@@ -117,11 +117,13 @@ pub fn spec(id: u16) -> Option<&'static TableSpec> {
 pub const TABLE_SPECS: &[TableSpec] = &[
     // Ours, not the original's: the race-extension table a mod carries for races beyond the six
     // shipped ones — the headquarters, monument object and rune race the engine hard-codes
-    // (0x006C6960/0x006C6900/0x006C68A0, 0x0071D810). 2037 is one of the `GAP_IDS` below: an id
-    // `SFCFF.cdt` names and the shipped `GameData.cff` does not carry, like 2033-2035. **No loader
-    // of the original opens it** (the mod-database train of `0x0064C230` does not, and
-    // `CGdResource::LoadUnits` `0x0066B470` opens 2001 and 2024..2028 only), which is why 2027 -
-    // the original's 5-byte unit-action chunk (DATA-01-15) - is no longer used
+    // (0x006C6960/0x006C6900/0x006C68A0, 0x0071D810). The id 2037 is free in `GameData.cff`: no
+    // loader of the original opens it there (the mod-database train of `0x0064C230` does not,
+    // `CGdResource::LoadUnits` `0x0066B470` opens 2001 and 2024..2028 only, and the enumerated
+    // set of ids is DATA-01-24), so a race row this project writes into a mod's file is read by
+    // us and ignored by the original. 2037 is **not** a gap: in a **save** the same number is the
+    // player database's script-variable page 0x7F5 (DATA-01-23, `crates/sf-save/src/scriptvars.rs`),
+    // which is why 2027 - the original's 5-byte unit-action chunk (DATA-01-15) - is no longer used
     // (docs/spec/RACE-NEW.md).
     TableSpec {
         id: 2037,
@@ -1030,8 +1032,25 @@ pub const TABLE_SPECS: &[TableSpec] = &[
     },
 ];
 
-/// Chunk ids that exist in `SFCFF.cdt` but are absent from the shipped `GameData.cff`
-/// (`docs/FORMATS.md` §4, correction 3): the gaps. A parser must not invent them.
+/// Chunk ids the shipped `GameData.cff` does not carry, `SFCFF.cdt` and `docs/FORMATS.md` §4
+/// (correction 3) name: the gaps. No loader of the original opens one of these as game data
+/// (`docs/spec/DATA-01.md` DATA-01-24), so a parser must not invent a table layout for an id here.
+///
+/// **Ours among them:** [`OUR_GAP_TABLES`] — 2033, 2034 and 2035 are this project's faction
+/// building-, unit- and upgrade-extension tables (`docs/spec/FACTION-01.md`), read from a *mod's*
+/// own `GameData.cff` only; the original sees a free id there and reads no table.
+///
+/// **Not a gap, so not listed:** 2037. It is free in `GameData.cff` — and this project's
+/// race-extension table lives there (`table spec 2037`) — but in a **save** the number is the
+/// player database's script-variable page `0x7F5` (DATA-01-23, `crates/sf-save/src/scriptvars.rs`),
+/// an id with a meaning, never one a parser may ignore.
 pub const GAP_IDS: &[u16] = &[
-    2019, 2020, 2021, 2033, 2034, 2035, 2037, 2043, 2045, 2046, 2060, 2066, 2068, 2069, 2070, 2071,
+    2019, 2020, 2021, 2043, 2045, 2046, 2060, 2066, 2068, 2069, 2070, 2071,
 ];
+
+/// The gap ids above this project gives a **layout** to, in a mod's own `GameData.cff`: the faction
+/// building-, unit- and upgrade-extension tables (specs 2033, 2034 and 2035,
+/// `docs/spec/FACTION-01.md`). The shipped file has them free and no loader of the original opens
+/// them, so a table written there is ours and the original ignores it. `crates/sf-data/tests/database.rs`
+/// asserts every id here (and every [`GAP_IDS`] id) is absent from the shipped file.
+pub const OUR_GAP_TABLES: &[u16] = &[2033, 2034, 2035];

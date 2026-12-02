@@ -798,12 +798,13 @@ impl BorPairing {
     /// The binding this loader claims, or the refusal with its measured reason.
     ///
     /// The rule is [`BobBinding::Ordinal`] and nothing else: a `.bob` has no names and no ids, so
-    /// a track's only identity is its position, and a position is only meaningful when the two
-    /// lists have the same length. Of the corpus's 36 same-stem pairs, 31 agree and keep the
-    /// ordinal binding unchanged; the 5 that do not are refused by name rather than truncated or
-    /// padded (see [`BobBinding::Refused`] for what those files turned out to be).
+    /// a track's only identity is its position. As the engine does (RENDER-06-I6, 0x0086AC20), a
+    /// clip binds when it has at least one track and no more tracks than the skeleton has bones
+    /// (bones past the last track stay unbound); a clip with more tracks is refused by name. Of
+    /// the corpus's 36 same-stem pairs, 31 have equal counts and the other 5 all have more tracks
+    /// than bones (see [`BobBinding::Refused`] for what those files turned out to be).
     pub fn binding(&self) -> BobBinding {
-        if self.counts_agree {
+        if self.track_count > 0 && self.track_count <= self.bone_count {
             BobBinding::Ordinal {
                 tracks: self.track_count,
             }
@@ -838,12 +839,12 @@ impl BorPairing {
 /// **by name**, with the counts it saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BobBinding {
-    /// Track `i` animates bone `i`; the two lists have the same length.
+    /// Track `i` animates bone `i`; the clip has no more tracks than the skeleton has bones.
     Ordinal {
-        /// Tracks, equal to the skeleton's bone count.
+        /// Tracks, at most the skeleton's bone count.
         tracks: usize,
     },
-    /// No binding is claimed: the counts disagree and nothing in the file can resolve them.
+    /// No binding is claimed: the clip has more tracks than the skeleton has bones.
     Refused {
         /// The clip's track count.
         tracks: usize,

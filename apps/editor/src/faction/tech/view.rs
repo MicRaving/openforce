@@ -152,10 +152,13 @@ pub fn show(
     let below = STATUS_HEIGHT + crate::faction::try_map::LIBRARY_HEIGHT;
     let height = CANVAS_HEIGHT.min((area.height() - below).max(CANVAS_LEAST));
     let canvas_rect = Rect::from_min_size(area.min, Vec2::new(row_width, height));
+    // The inspector runs down beside the status line and the library, which keep the canvas's
+    // width: at the canvas's height its first fields were cut in half.
     let inspector_rect = Rect::from_min_max(
         egui::pos2(canvas_rect.max.x + style::SPACE_2, area.min.y),
-        egui::pos2(area.max.x, area.min.y + height),
+        egui::pos2(area.max.x, area.max.y.max(area.min.y + height)),
     );
+    state.below_width = row_width;
     match state.mode {
         TechMode::Graph => {
             canvas(
@@ -176,7 +179,10 @@ pub fn show(
         area.min,
         Vec2::new(area.width(), height),
     ));
-    status_line(ui, graph, state);
+    ui.scope(|ui| {
+        ui.set_max_width(row_width);
+        status_line(ui, graph, state);
+    });
 
     if let Some(edit) = edit {
         match apply(doc, edit, state) {
@@ -204,7 +210,7 @@ fn header(ui: &mut egui::Ui, graph: &TechGraph, state: &mut TechState, edit: &mu
         );
         ui.label(
             egui::RichText::new(format!(
-                "{} building(s) · 2029 buildings, 2031 costs, 2001 units, 2036 research",
+                "{} building(s) · buildings, costs, units and research",
                 graph.tree.nodes.len()
             ))
             .small()
@@ -258,7 +264,7 @@ fn header(ui: &mut egui::Ui, graph: &TechGraph, state: &mut TechState, edit: &mu
                 Some(Icon::Plus),
                 "Add building",
                 true,
-                "a new building row (2029) of this race, with no prerequisite",
+                "a new building row of this race, with no prerequisite",
             )
             .clicked()
             {
@@ -275,11 +281,9 @@ fn status_line(ui: &mut egui::Ui, graph: &TechGraph, state: &mut TechState) {
         if graph.issues.is_empty() {
             badge(ui, BadgeTone::Ok, "loop-free");
             ui.label(
-                egui::RichText::new(
-                    "every building is reachable from the headquarters or a start root",
-                )
-                .small()
-                .color(theme.dim),
+                egui::RichText::new("every building can be reached")
+                    .small()
+                    .color(theme.dim),
             );
             return;
         }
@@ -668,7 +672,15 @@ fn draw_node(
             theme.white,
         );
     } else {
+        // No picture to show: the plain building mark, never an empty box.
         clip.rect_filled(icon_rect, 3.0, theme.bg3);
+        clip.text(
+            icon_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            Icon::Building.glyph(),
+            FontId::proportional(zoomed(18.0)),
+            theme.mute,
+        );
     }
     let text_x = icon_rect.right() + zoomed(6.0);
     let name_right = if is_hq {
@@ -676,19 +688,19 @@ fn draw_node(
     } else {
         rect.right() - zoomed(4.0)
     };
-    let name_clip = clip.with_clip_rect(Rect::from_min_max(
-        rect.min,
-        Pos2::new(name_right.max(text_x), rect.bottom()),
-    ));
-    let mut text_y = rect.top() + zoomed(7.0);
-    name_clip.text(
-        Pos2::new(text_x, text_y),
-        egui::Align2::LEFT_TOP,
-        &node.name,
+    // A long name takes a second line; only a third would be cut (with an ellipsis).
+    let mut job = egui::text::LayoutJob::simple(
+        node.name.clone(),
         FontId::proportional(zoomed(12.0)),
         theme.text,
+        (name_right - text_x).max(1.0),
     );
-    text_y += zoomed(15.0);
+    job.wrap.max_rows = 2;
+    let name = clip.layout_job(job);
+    let mut text_y = rect.top() + zoomed(7.0);
+    let name_height = name.size().y;
+    clip.galley(Pos2::new(text_x, text_y), name, theme.text);
+    text_y += name_height + zoomed(1.0);
     clip.text(
         Pos2::new(text_x, text_y),
         egui::Align2::LEFT_TOP,
@@ -697,8 +709,8 @@ fn draw_node(
         theme.mute,
     );
 
-    // Below the icon, row by row, so no line overlaps another.
-    text_y = icon_rect.bottom() + zoomed(3.0);
+    // Below the icon and the role line, row by row, so no line overlaps another.
+    text_y = icon_rect.bottom().max(text_y + zoomed(11.0)) + zoomed(3.0);
     clip.text(
         Pos2::new(rect.left() + zoomed(8.0), text_y),
         egui::Align2::LEFT_TOP,
@@ -911,279 +923,287 @@ fn inspector(
                         issues_block(ui, graph, state);
                         return;
                     };
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("{} #{}", node.name, node.building))
-                        .strong()
-                        .color(theme.text),
-                );
-            });
-            ui.horizontal_wrapped(|ui| {
-                badge(ui, BadgeTone::Accent, &graph.role(node.building));
-                if node.cycle || in_loop(graph, node.building) {
-                    badge(ui, BadgeTone::Error, "loop");
-                }
-                for issue in graph.issues_of(node.building) {
-                    if issue.kind == IssueKind::Unreachable {
-                        badge(ui, BadgeTone::Warn, "unreachable");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{} #{}", node.name, node.building))
+                                .strong()
+                                .color(theme.text),
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        badge(ui, BadgeTone::Accent, &graph.role(node.building));
+                        if node.cycle || in_loop(graph, node.building) {
+                            badge(ui, BadgeTone::Error, "loop");
+                        }
+                        for issue in graph.issues_of(node.building) {
+                            if issue.kind == IssueKind::Unreachable {
+                                badge(ui, BadgeTone::Warn, "unreachable");
+                            }
+                        }
+                    });
+                    ui.add_space(style::SPACE_2);
+
+                    // The prerequisite: one field, a dropdown of the race's buildings (RTS-01-10).
+                    let label = match node.requires {
+                        0 => "(nothing)".to_string(),
+                        id if node.requires_name.is_empty() => format!("#{id}"),
+                        id => format!("{} (#{id})", node.requires_name),
+                    };
+                    let baseline = baseline_requires(doc, graph, node.building);
+                    let mut picked: Option<u16> = None;
+                    property_row(
+                        ui,
+                        "Requires",
+                        &PropertyState::new(&label, None),
+                        PropertyField::Widget,
+                        None,
+                        "DependentBuildingID: a completed building of this type must stand first",
+                        |ui| {
+                            egui::ComboBox::from_id_salt(("tech_requires", node.building))
+                                .selected_text(&label)
+                                .width(ui.available_width().max(80.0))
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(node.requires == 0, "(nothing)")
+                                        .clicked()
+                                    {
+                                        picked = Some(0);
+                                        ui.close();
+                                    }
+                                    for other in &graph.tree.nodes {
+                                        if other.building == node.building {
+                                            continue;
+                                        }
+                                        if ui
+                                            .selectable_label(
+                                                node.requires == other.building,
+                                                format!("{} (#{})", other.name, other.building),
+                                            )
+                                            .clicked()
+                                        {
+                                            picked = Some(other.building);
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                        },
+                    );
+                    if let Some(id) = picked {
+                        *edit = Some(Edit::Requires(node.building, id));
                     }
-                }
-            });
-            ui.add_space(style::SPACE_2);
+                    if let Some((id, display)) =
+                        baseline.as_ref().filter(|(id, _)| *id != node.requires)
+                    {
+                        if reset_hint(
+                            ui,
+                            &format!("was {display}"),
+                            "put the game's original requirement back",
+                        ) {
+                            *edit = Some(Edit::Requires(node.building, *id));
+                        }
+                    }
 
-            // The prerequisite: one field, a dropdown of the race's buildings (RTS-01-10).
-            let label = match node.requires {
-                0 => "(nothing)".to_string(),
-                id if node.requires_name.is_empty() => format!("#{id}"),
-                id => format!("{} (#{id})", node.requires_name),
-            };
-            let baseline = baseline_requires(doc, graph, node.building);
-            let mut picked: Option<u16> = None;
-            property_row(
-                ui,
-                "Requires",
-                &PropertyState::new(&label, None),
-                PropertyField::Widget,
-                None,
-                "2029 DependentBuildingID: a completed building of this type must stand first (RTS-01-10)",
-                |ui| {
-                    egui::ComboBox::from_id_salt(("tech_requires", node.building))
-                        .selected_text(&label)
-                        .width(ui.available_width().max(80.0))
-                        .show_ui(ui, |ui| {
-                            if ui
-                                .selectable_label(node.requires == 0, "(nothing)")
-                                .clicked()
-                            {
-                                picked = Some(0);
-                                ui.close();
-                            }
-                            for other in &graph.tree.nodes {
-                                if other.building == node.building {
-                                    continue;
-                                }
-                                if ui
-                                    .selectable_label(
-                                        node.requires == other.building,
-                                        format!("{} (#{})", other.name, other.building),
-                                    )
-                                    .clicked()
-                                {
-                                    picked = Some(other.building);
-                                    ui.close();
-                                }
-                            }
-                        });
-                },
-            );
-            if let Some(id) = picked {
-                *edit = Some(Edit::Requires(node.building, id));
-            }
-            if let Some((id, display)) = baseline
-                .as_ref()
-                .filter(|(id, _)| *id != node.requires)
-            {
-                if reset_hint(
-                    ui,
-                    &format!("was {display}"),
-                    "put the game's original requirement back",
-                ) {
-                    *edit = Some(Edit::Requires(node.building, *id));
-                }
-            }
-
-            let mut life = i64::from(node.life);
-            let baseline_life = baseline_u16(doc, node.building, "LifePoints");
-            let current_life = node.life.to_string();
-            property_row(
-                ui,
-                "Hit points",
-                &PropertyState::new(&current_life, None),
-                PropertyField::Widget,
-                None,
-                "2029 LifePoints: the life a builder of level 1 raises (RTS-01-10)",
-                |ui| {
-                    ui.add(egui::DragValue::new(&mut life).range(0..=u16::MAX).speed(1.0));
-                },
-            );
-            if let Some(was) = baseline_life.filter(|was| *was != node.life) {
-                if reset_hint(
-                    ui,
-                    &format!("was {was}"),
-                    "put the game's original hit points back",
-                ) {
-                    *edit = Some(Edit::Life(node.building, was));
-                }
-            }
-            match u16::try_from(life) {
-                Ok(life) if life != node.life => {
-                    *edit = Some(Edit::Life(node.building, life));
-                }
-                _ => {}
-            }
-            property_row(
+                    let mut life = i64::from(node.life);
+                    let baseline_life = baseline_u16(doc, node.building, "LifePoints");
+                    let current_life = node.life.to_string();
+                    property_row(
+                        ui,
+                        "Hit points",
+                        &PropertyState::new(&current_life, None),
+                        PropertyField::Widget,
+                        None,
+                        "LifePoints: the life a builder of level 1 raises",
+                        |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut life)
+                                    .range(0..=u16::MAX)
+                                    .speed(1.0),
+                            );
+                        },
+                    );
+                    if let Some(was) = baseline_life.filter(|was| *was != node.life) {
+                        if reset_hint(
+                            ui,
+                            &format!("was {was}"),
+                            "put the game's original hit points back",
+                        ) {
+                            *edit = Some(Edit::Life(node.building, was));
+                        }
+                    }
+                    match u16::try_from(life) {
+                        Ok(life) if life != node.life => {
+                            *edit = Some(Edit::Life(node.building, life));
+                        }
+                        _ => {}
+                    }
+                    property_row(
                 ui,
                 "Build work",
                 &PropertyState::new(&node.work.to_string(), None),
                 PropertyField::ReadOnly,
                 None,
-                "twice the cost sum (0x006D6A80); a builder's stroke takes one unit of work and adds life / work",
+                "twice the cost sum; a builder's stroke takes one unit of work and adds life \
+                 / work",
                 |ui| {
                     ui.add(egui::Label::new(node.work.to_string()).truncate());
                 },
             );
-            property_row(
-                ui,
-                "Workers",
-                &PropertyState::new(
-                    &format!("{} place(s) · max {}", node.worker_places, node.max_workers),
-                    None,
-                ),
-                PropertyField::ReadOnly,
-                None,
-                "2029 WorkerPlaces and MaxWorkers: where workers may stand and how many (RTS-01-37)",
-                |ui| {
-                    ui.add(
-                        egui::Label::new(format!(
-                            "{} place(s) · max {}",
-                            node.worker_places, node.max_workers
-                        ))
-                        .truncate(),
+                    property_row(
+                        ui,
+                        "Workers",
+                        &PropertyState::new(
+                            &format!("{} place(s) · max {}", node.worker_places, node.max_workers),
+                            None,
+                        ),
+                        PropertyField::ReadOnly,
+                        None,
+                        "WorkerPlaces and MaxWorkers: where workers may stand and how many",
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(format!(
+                                    "{} place(s) · max {}",
+                                    node.worker_places, node.max_workers
+                                ))
+                                .truncate(),
+                            );
+                        },
                     );
-                },
-            );
 
-            ui.add_space(style::SPACE_2);
-            section(ui, "Cost");
-            for (index, cost) in node.costs.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let name = good_name(doc, cost.good);
-                    ui.label(egui::RichText::new(name).small().color(theme.dim));
-                    let mut amount = i64::from(cost.amount);
-                    if ui
-                        .add(egui::DragValue::new(&mut amount).range(0..=u16::MAX).speed(1.0))
-                        .changed()
-                    {
-                        if let Ok(amount) = u16::try_from(amount) {
-                            *edit = Some(Edit::Cost(node.building, index, amount));
-                        }
+                    ui.add_space(style::SPACE_2);
+                    section(ui, "Cost");
+                    for (index, cost) in node.costs.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let name = good_name(doc, cost.good);
+                            ui.label(egui::RichText::new(name).small().color(theme.dim));
+                            let mut amount = i64::from(cost.amount);
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut amount)
+                                        .range(0..=u16::MAX)
+                                        .speed(1.0),
+                                )
+                                .changed()
+                            {
+                                if let Ok(amount) = u16::try_from(amount) {
+                                    *edit = Some(Edit::Cost(node.building, index, amount));
+                                }
+                            }
+                            if ui
+                                .small_button(Icon::Trash.glyph().to_string())
+                                .on_hover_text("remove this cost row")
+                                .clicked()
+                            {
+                                *edit = Some(Edit::RemoveCost(node.building, index));
+                            }
+                        });
+                    }
+                    if node.costs.is_empty() {
+                        ui.label(
+                            egui::RichText::new("no cost: the building is free")
+                                .small()
+                                .color(theme.mute),
+                        );
                     }
                     if ui
-                        .small_button(Icon::Trash.glyph().to_string())
-                        .on_hover_text("remove this cost row (2031)")
+                        .small_button(format!("{}  Add a cost", Icon::Plus.glyph()))
+                        .on_hover_text("another cost row; wood at 0 to start")
                         .clicked()
                     {
-                        *edit = Some(Edit::RemoveCost(node.building, index));
+                        *edit = Some(Edit::AddCost(node.building));
                     }
-                });
-            }
-            if node.costs.is_empty() {
-                ui.label(
-                    egui::RichText::new("no cost: the building is free")
-                        .small()
-                        .color(theme.mute),
-                );
-            }
-            if ui
-                .small_button(format!("{}  Add a cost", Icon::Plus.glyph()))
-                .on_hover_text("another 2031 row; wood at 0 to start")
-                .clicked()
-            {
-                *edit = Some(Edit::AddCost(node.building));
-            }
 
-            ui.add_space(style::SPACE_2);
-            section(ui, "Produces");
-            let mut remove: Option<(u16, bool)> = None;
-            for product in &node.products {
-                ui.horizontal_wrapped(|ui| {
-                    let (kind, name, tip) = match product.kind {
-                        ProductKind::ArmyUnit => (
-                            "unit",
-                            if product.name.is_empty() {
-                                format!("#{}", product.id)
-                            } else {
-                                product.name.clone()
-                            },
-                            "remove the unit's 2001 row for this building",
-                        ),
-                        ProductKind::Upgrade => (
-                            "research",
-                            if product.name.is_empty() {
-                                format!("#{}", product.id)
-                            } else {
-                                product.name.clone()
-                            },
-                            "clear the research's 2036 BuildingID: it sells from no building",
-                        ),
-                    };
-                    ui.label(
-                        egui::RichText::new(format!("{kind} {name}"))
-                            .small()
-                            .color(theme.dim),
-                    );
-                    ui.label(
-                        egui::RichText::new(costs_text(doc, &product.costs))
-                            .small()
-                            .color(theme.mute),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("{} tick(s)", product.ticks))
-                            .small()
-                            .color(theme.mute),
-                    );
-                    if ui
-                        .small_button(Icon::Trash.glyph().to_string())
-                        .on_hover_text(tip)
-                        .clicked()
-                    {
-                        remove = Some((product.id, product.kind == ProductKind::ArmyUnit));
+                    ui.add_space(style::SPACE_2);
+                    section(ui, "Produces");
+                    let mut remove: Option<(u16, bool)> = None;
+                    for product in &node.products {
+                        ui.horizontal_wrapped(|ui| {
+                            let (kind, name, tip) = match product.kind {
+                                ProductKind::ArmyUnit => (
+                                    "unit",
+                                    if product.name.is_empty() {
+                                        format!("#{}", product.id)
+                                    } else {
+                                        product.name.clone()
+                                    },
+                                    "remove the unit's training row for this building",
+                                ),
+                                ProductKind::Upgrade => (
+                                    "research",
+                                    if product.name.is_empty() {
+                                        format!("#{}", product.id)
+                                    } else {
+                                        product.name.clone()
+                                    },
+                                    "clear the research's BuildingID: it sells from no building",
+                                ),
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("{kind} {name}"))
+                                    .small()
+                                    .color(theme.dim),
+                            );
+                            ui.label(
+                                egui::RichText::new(costs_text(doc, &product.costs))
+                                    .small()
+                                    .color(theme.mute),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("{} tick(s)", product.ticks))
+                                    .small()
+                                    .color(theme.mute),
+                            );
+                            if ui
+                                .small_button(Icon::Trash.glyph().to_string())
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                remove = Some((product.id, product.kind == ProductKind::ArmyUnit));
+                            }
+                        });
                     }
-                });
-            }
-            if let Some((id, is_unit)) = remove {
-                *edit = Some(if is_unit {
-                    Edit::RemoveUnit(node.building, id)
-                } else {
-                    Edit::DetachUpgrade(id)
-                });
-            }
-            let mut pick_unit: Option<u16> = None;
-            egui::ComboBox::from_id_salt(("tech_add_unit", node.building))
-                .selected_text(format!("{}  Produce a unit", Icon::Plus.glyph()))
-                .width(ui.available_width().max(100.0))
-                .show_ui(ui, |ui| {
-                    for (id, name) in &graph.units {
-                        if node.products.iter().any(|product| {
-                            product.kind == ProductKind::ArmyUnit && product.id == *id
-                        }) {
-                            continue;
-                        }
-                        if ui.button(format!("{name} (#{id})")).clicked() {
-                            pick_unit = Some(*id);
-                            ui.close();
-                        }
+                    if let Some((id, is_unit)) = remove {
+                        *edit = Some(if is_unit {
+                            Edit::RemoveUnit(node.building, id)
+                        } else {
+                            Edit::DetachUpgrade(id)
+                        });
                     }
-                });
-            if let Some(unit) = pick_unit {
-                *edit = Some(Edit::AddUnit(node.building, unit));
-            }
+                    let mut pick_unit: Option<u16> = None;
+                    egui::ComboBox::from_id_salt(("tech_add_unit", node.building))
+                        .selected_text(format!("{}  Produce a unit", Icon::Plus.glyph()))
+                        .width(ui.available_width().max(100.0))
+                        .show_ui(ui, |ui| {
+                            for (id, name) in &graph.units {
+                                if node.products.iter().any(|product| {
+                                    product.kind == ProductKind::ArmyUnit && product.id == *id
+                                }) {
+                                    continue;
+                                }
+                                if ui.button(format!("{name} (#{id})")).clicked() {
+                                    pick_unit = Some(*id);
+                                    ui.close();
+                                }
+                            }
+                        });
+                    if let Some(unit) = pick_unit {
+                        *edit = Some(Edit::AddUnit(node.building, unit));
+                    }
 
-            ui.add_space(style::SPACE_2);
-            if widgets::button(
+                    ui.add_space(style::SPACE_2);
+                    if widgets::button(
                 ui,
                 ButtonKind::Danger,
                 Some(Icon::Trash),
                 "Remove building",
                 true,
-                "delete this 2029 row; the rows that require it are reported by the checklist",
+                "delete this building row; the rows that require it are reported by the checklist",
             )
             .clicked()
             {
                 *edit = Some(Edit::RemoveBuilding(node.building));
             }
-            ui.add_space(style::SPACE_2);
-            issues_block(ui, graph, state);
+                    ui.add_space(style::SPACE_2);
+                    issues_block(ui, graph, state);
                 });
         },
     );

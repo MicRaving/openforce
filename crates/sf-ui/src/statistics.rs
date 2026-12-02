@@ -124,6 +124,12 @@ struct Texts {
     overview: [String; 2],
     units: [String; 5],
     resources: [String; 7],
+    /// The column headers' tooltips (0x00A1C0B0, UI-01-293): team, player, then the
+    /// overview's two, the units mode's five (the resource columns' hint is their own label).
+    team_hint: String,
+    player_hint: String,
+    overview_hints: [String; 2],
+    unit_hints: [String; 5],
     /// The extended hints (chunk 2059) of the mode buttons and the accept button, as the
     /// `<>HintExtPreOptions` bar shows them (0x00A1BC70; the ids are the Init's 0x1C7C, 0x1C7D,
     /// 0x1C7F for the three tabs and 0x11D1 for the accept button).
@@ -167,6 +173,8 @@ pub struct StatisticsPanel {
     accept: Arc<ButtonSkins>,
     /// The widget tree and its kept picture (UI-TREE-11).
     kept: Kept<StatAction>,
+    /// The last pointer position, canvas pixels (the column headers are not hit-tested nodes).
+    pointer_at: Option<(i32, i32)>,
 }
 
 /// The screen's name, the first segment of every path.
@@ -203,6 +211,10 @@ impl StatisticsPanel {
                 s(0x1C8A),
                 s(0x1C8B),
             ],
+            team_hint: s(0x19A6),
+            player_hint: s(0x19A4),
+            overview_hints: [s(0x1CA8), s(0x1CA9)],
+            unit_hints: [s(0x1CA2), s(0x1CA3), s(0x1CA4), s(0x1CA5), s(0x1CA6)],
             hints: [hint(0x1C7C), hint(0x1C7D), hint(0x1C7F)],
             accept_hint: hint(0x11D1),
         };
@@ -222,6 +234,7 @@ impl StatisticsPanel {
             shade: Skin::load(loader, "ui_bgr_pregame_border_transparency")?,
             gold,
             gold_selected,
+            pointer_at: None,
             accept: trio(loader, "ui_btn_nav_accept")?,
             kept: Kept::new(Tree::new(SCREEN_NAME)),
         };
@@ -525,19 +538,45 @@ impl StatisticsPanel {
     /// a press, `Some(false)` a release, through the tree's one route. The panel's event, if any.
     pub fn pointer(&mut self, x: i32, y: i32, pressed: Option<bool>) -> Option<StatEvent> {
         let action = self.kept.pointer(x, y, pressed);
+        self.pointer_at = Some((x, y));
         self.show_hover_hint();
         self.act(action?)
     }
 
-    /// Put the hovered control's extended hint into the `HintExtPreOptions` bar (0x00A1BC70),
+    /// The tooltips of the nine column headers of the mode now shown, column 0 first (`None`:
+    /// no header, so no hint). `0x00A1C0B0` sets a label and a hint id per column and mode on
+    /// `btColumn<i>`; the resource columns' hint is their label's own id (UI-01-293).
+    pub fn header_hints(&self) -> Vec<Option<String>> {
+        let t = &self.texts;
+        let mut out = vec![Some(t.team_hint.clone()), Some(t.player_hint.clone())];
+        match self.mode {
+            StatMode::Overview => out.extend(t.overview_hints.iter().cloned().map(Some)),
+            StatMode::Units => out.extend(t.unit_hints.iter().cloned().map(Some)),
+            StatMode::Resources => out.extend(t.resources.iter().cloned().map(Some)),
+        }
+        out.resize(9, None);
+        out
+    }
+
+    /// The hint of the column header under the canvas position, if any.
+    fn header_hint_at(&self, x: i32, y: i32) -> Option<String> {
+        let column = COLUMNS.iter().position(|&(cx, width)| {
+            let (left, top) = (GRID_X + cx, HEADER_AT.0);
+            x >= left && x < left + width as i32 && y >= top && y < top + HEADER_AT.1 as i32
+        })?;
+        self.header_hints().into_iter().nth(column).flatten()
+    }
+
+    /// Put the hovered control's hint into the `HintExtPreOptions` bar (0x00A1BC70),
     /// hidden while the pointer is over none (UIG-07).
     fn show_hover_hint(&mut self) {
         let hint = self
             .kept
             .tree()
             .hover_tip()
-            .filter(|t| !t.trim().is_empty())
-            .map(str::to_string);
+            .map(str::to_string)
+            .or_else(|| self.pointer_at.and_then(|(x, y)| self.header_hint_at(x, y)))
+            .filter(|t| !t.trim().is_empty());
         let mut tree = std::mem::replace(self.kept.tree_mut(), Tree::new(SCREEN_NAME));
         if let Some(id) = tree.id("HintExtPreOptions") {
             tree.set_text(id, hint.as_deref().unwrap_or(""));
@@ -572,6 +611,8 @@ impl StatisticsPanel {
                 let mut tree = std::mem::replace(self.kept.tree_mut(), Tree::new(SCREEN_NAME));
                 self.fill(&mut tree);
                 *self.kept.tree_mut() = tree;
+                // A mode switch refills the headers, so the shown hint follows (0x00A1C0B0).
+                self.show_hover_hint();
                 None
             }
             StatAction::Close => Some(StatEvent::Close),
@@ -814,6 +855,42 @@ mod tree_proof {
                 &legacy,
             );
         }
+    }
+
+    /// UI-01-293: every header of every mode shows its own hint in the bar, a blank
+    /// column shows none, and a mode switch refills the bar under a resting pointer.
+    #[test]
+    fn hovering_a_column_header_shows_its_hint() {
+        let Some((mut panel, _)) = panel() else {
+            return;
+        };
+        let bar = |panel: &StatisticsPanel| {
+            let tree = panel.tree();
+            let id = tree.id("HintExtPreOptions").unwrap();
+            let node = tree.node(id).unwrap();
+            (!node.is_hidden()).then(|| node.text().unwrap_or("").to_string())
+        };
+        for mode in MODES {
+            panel.act(StatAction::Mode(mode));
+            let hints = panel.header_hints();
+            for (column, &(x, width)) in COLUMNS.iter().enumerate() {
+                panel.pointer_move(
+                    GRID_X + x + width as i32 / 2,
+                    HEADER_AT.0 + HEADER_AT.1 as i32 / 2,
+                );
+                assert_eq!(bar(&panel), hints[column], "{mode:?} column {column}");
+            }
+        }
+        // The units mode's third column reads the chunk-2058 string of 0x1CA2, not the label.
+        panel.act(StatAction::Mode(StatMode::Units));
+        assert_ne!(panel.header_hints()[2], panel.headers()[2]);
+        // A resting pointer follows a mode switch.
+        let (x, width) = COLUMNS[2];
+        panel.pointer_move(GRID_X + x + width as i32 / 2, HEADER_AT.0 + 5);
+        panel.act(StatAction::Mode(StatMode::Overview));
+        assert_eq!(bar(&panel), panel.header_hints()[2]);
+        panel.pointer_move(5, 5);
+        assert_eq!(bar(&panel), None);
     }
 
     #[test]

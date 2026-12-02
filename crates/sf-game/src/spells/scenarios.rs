@@ -1412,3 +1412,132 @@ fn an_effect_on_a_figure_follows_the_figure() {
         Some(EffectAt::Figure(2))
     );
 }
+
+/// SPELL-01-47: the target arms of both provoke gates. An owned caster leaves no hate
+/// in an unkillable or invalid target; an unowned one does by a spell. A target in job 38 or
+/// walking in mode 1 ignores every caster, through a spell and through damage.
+#[test]
+fn the_provoke_gates_target_arms_keep_the_hate_table_empty() {
+    let hate = |w: &World, f: u16| w.figure(f).unwrap().hate.iter().any(|e| e.figure != 0);
+    // (target set-up, caster's owner, a spell records, damage records)
+    type Setup = fn(&mut Figure);
+    let cases: [(Setup, u16, bool, bool); 8] = [
+        (|_| {}, 1, true, true),
+        (|t| t.flags |= figure_flags::UNKILLABLE, 1, false, false),
+        // The unowned arm of the spell gate skips the flag test; the damage path never had one.
+        (|t| t.flags |= figure_flags::UNKILLABLE, 0, true, true),
+        (|t| t.job.task = 6, 1, false, true),
+        (|t| t.job.task = 6, 0, true, true),
+        (|t| t.job.id = JobId(38), 0, false, false),
+        (|t| t.job.walking_mode = 1, 0, false, false),
+        (|t| t.job.walking_mode = 2, 1, true, true),
+    ];
+    for (n, (setup, owner, by_spell, by_damage)) in cases.into_iter().enumerate() {
+        for spell in [true, false] {
+            let mut w = arena();
+            w.figure_mut(1).unwrap().owner = owner;
+            // The target needs an owner of its own when the caster has none.
+            w.figure_mut(2).unwrap().owner = 2;
+            setup(w.figure_mut(2).unwrap());
+            if spell {
+                w.spell_aggro(1, 2);
+            } else {
+                w.deal_damage(1, 2, 3);
+            }
+            let want = if spell { by_spell } else { by_damage };
+            assert_eq!(hate(&w, 2), want, "case {n}, spell {spell}");
+        }
+    }
+}
+
+/// 0x006FE704 reads the job record: the kind byte, and for kind 15 the job id.
+#[test]
+fn the_valid_target_test_reads_the_job_kind_and_job() {
+    let mut f = Figure::default();
+    for kind in 0..=40u8 {
+        f.job.task = kind;
+        assert_eq!(
+            crate::spells::valid_spell_target(&f),
+            !matches!(kind, 6 | 7 | 22..=24 | 30),
+            "kind {kind}"
+        );
+    }
+    f.job.task = 15;
+    for job in [68, 69, 134, 135] {
+        f.job.id = JobId(job);
+        assert!(!crate::spells::valid_spell_target(&f), "job {job}");
+    }
+    f.job.id = JobId(42);
+    assert!(crate::spells::valid_spell_target(&f));
+}
+
+/// SPELL-01-48: a figure that dies in a shared hold slot gives up the slot's bits and
+/// loses the matching figure flags - Hypnotize Area all three, Freeze Area not "has spells" -
+/// unless another slot on it carries the bit. The slot runs on, its target unchanged.
+#[test]
+fn a_corpse_releases_the_hold_bits_of_its_shared_slot() {
+    use crate::spells::{slot_flags, HAS_SPELLS, SHIELDED};
+    const ALL: u8 = slot_flags::UNFREEZE
+        | slot_flags::CHECK_SPELLS_BEFORE_JOB2
+        | slot_flags::CHECK_SPELLS_BEFORE_CHECK_BATTLE;
+    let held = figure_flags::FREEZED | HAS_SPELLS | SHIELDED;
+    for (line, keeps, slot_keeps) in [
+        (0xD7, 0, 0),
+        (0xCF, HAS_SPELLS, slot_flags::CHECK_SPELLS_BEFORE_JOB2),
+        // A shared line without a release keeps everything.
+        (0xC8, held, ALL),
+    ] {
+        for other in [false, true] {
+            let mut w = arena();
+            w.handlers.spell_table.fixture_slot(2, 7, line);
+            w.handlers.spell_table.get_mut(7).unwrap().flags = ALL;
+            if other {
+                // Another shared slot on the corpse holds the freeze.
+                w.handlers.spell_table.fixture_slot(2, 8, 10);
+                w.handlers.spell_table.get_mut(8).unwrap().flags = slot_flags::UNFREEZE;
+            }
+            w.figure_mut(2).unwrap().flags |= held;
+            let target = w.handlers.spell_table.get(7).unwrap().target;
+            w.release_spells_on(2);
+            let want = keeps | if other { figure_flags::FREEZED } else { 0 };
+            assert_eq!(
+                w.figure(2).unwrap().flags & held,
+                want,
+                "line {line:#x}, other {other}"
+            );
+            let slot = w.handlers.spell_table.get(7).expect("the slot runs on");
+            assert_eq!(slot.flags & ALL, slot_keeps, "line {line:#x}");
+            assert_eq!(slot.target, target, "nothing re-targets it");
+            assert!(w.handlers.spell_table.on_figure(2).iter().all(|i| *i != 7));
+        }
+    }
+}
+
+/// The dispel's branch without an aura on the target (0x007353D0's tail): the bands run against
+/// the level table's `AbilityMax` for the target's level. A band that "ends" leaves the dispel to
+/// its second run; a kept one deletes it at once, and above `Params[2]` no number is drawn.
+#[test]
+fn a_dispel_without_an_aura_runs_the_bands_on_the_level_table() {
+    for (ability_max, stays) in [(3u8, true), (20, false)] {
+        for white in [true, false] {
+            let mut w = arena();
+            let (id, line) = if white { (1184, 96) } else { (1195, 112) };
+            w.handlers
+                .spells
+                .insert_row(row(id, line, 1, 1, &[3, 5, 8, 20_000]));
+            let mut table = crate::experience::XpCatalog::default();
+            // The beast is level 1: the largest row at or below it answers, not a later one.
+            table.insert_ability_max(1, ability_max);
+            table.insert_ability_max(2, 1);
+            w.xp.catalog = Some(std::sync::Arc::new(table));
+            w.add_spell(id, SpellTarget::figure(1), SpellTarget::figure(2))
+                .unwrap();
+            let stream = w.rng;
+            run(&mut w, 1);
+            assert_eq!(w.has_spell_line(2, line), stays, "AbilityMax {ability_max}");
+            assert_eq!(w.rng, stream, "neither side of the bands draws");
+            run(&mut w, 400);
+            assert!(!w.has_spell_line(2, line), "it runs out");
+        }
+    }
+}

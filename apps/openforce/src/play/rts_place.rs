@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 use sf_game::figure::figure_flags;
 use sf_game::map::cell_flags as cf;
 use sf_game::Cell;
-use sf_render::marks::{Circle, Marks, Occluder, Side};
+use sf_render::marks::{Circle, Marks, Side};
 use sf_render::math::Mat4;
-use sf_render::std_camera::{CELL_SIZE, HEIGHT_UNIT};
+use sf_render::std_camera::CELL_SIZE;
 
 use super::Game;
 
@@ -220,7 +220,8 @@ impl Game {
 
     /// One cell of a building's footprint, by RTS-01-10's cell tests (the footprint check
     /// 0x006D7D30): inside the map's rim (`1..size-2`), not a blocked, building-field, object,
-    /// water, work or shore cell, in a sector and without a figure on it.
+    /// water, work or shore cell, in a sector, with all eight neighbours open
+    /// (RTS-01-129) and without a figure on it.
     ///
     /// `World::site_free` is the whole-footprint verdict; this is the same rule for one cell, so
     /// the placement heat map can show which cells of the footprint are blocked.
@@ -243,7 +244,7 @@ impl Game {
         {
             return false;
         }
-        if state.sector == 0 {
+        if state.sector == 0 || !state.open_all_round() {
             return false;
         }
         !self
@@ -303,26 +304,13 @@ impl Game {
             .building
             .and_then(|b| self.world.rts.records.get(&b))
         {
-            let cells = self.world.building_cells(r.kind, r.angle);
-            let n = cells.len().max(1) as f32;
-            let (sx, sy) = cells.iter().fold((0.0, 0.0), |(x, y), (dx, dy, _)| {
-                (x + *dx as f32, y + *dy as f32)
-            });
-            let (cx, cy) = (sx / n, sy / n);
-            let reach = cells
-                .iter()
-                .map(|(dx, dy, _)| (*dx as f32 - cx).hypot(*dy as f32 - cy))
-                .fold(0.0f32, f32::max);
-            let ground = f32::from(self.world.grid.height(r.cell)) * HEIGHT_UNIT;
-            let fraction = sf_render::objects::construction_fraction(r.build_up, r.build_max);
-            let height = self.building_height(r.kind) * fraction.max(0.1);
             // The one ring of the selected building (the owner's round-62 `two_circles` and
             // `detached_circle`): it stands at the drawn body's base centre - the same spot
             // the hover's ring and the health bar read - so it is centred on the building even
-            // where the mesh's own ground plan parts from its footprint; the footprint centre
-            // stays the fallback while the body has no node.
+            // where the mesh's own ground plan parts from its footprint. It is the scene's
+            // torus (0x00887F30), so the body hides it where it stands in front.
             let centre = self.building_ring_at(r.kind, r.cell, r.angle);
-            marks.circles.push(Circle {
+            marks.rings.push(self.building_ring_mark(Circle {
                 at: centre,
                 // The ring's radius is the building's select size, the same rule the hover's
                 // ring follows (`SetSelectSize(selectionscaling)`, 0x00887F30; round-61 item
@@ -332,20 +320,7 @@ impl Game {
                 )),
                 side: self.building_ring_side(r.owner, r.race),
                 hover: false,
-            });
-            // The body hides the ring where it stands in front of it - its own silhouette, as the
-            // hovered ring has; a footprint-wide column hid the whole back half (marks-r64). The
-            // column stays the stand-in while the body has no node.
-            marks.occluders.push(
-                self.building_occluder(r.kind, r.cell, centre)
-                    .unwrap_or_else(|| {
-                        Occluder::column(
-                            [centre[0], centre[1], ground],
-                            height.max(0.1),
-                            (reach + 0.5) * CELL_SIZE,
-                        )
-                    }),
-            );
+            }));
         }
     }
 }
@@ -361,7 +336,11 @@ impl Game {
     /// The selected building's ring side by name (the scenario probe `rts.building_ring`).
     pub fn selected_building_ring(&self) -> Option<String> {
         let r = self.world.rts.records.get(&self.rts.building?)?;
-        Some(format!("{:?}", self.building_ring_side(r.owner, r.race)))
+        Some(
+            self.building_ring_side(r.owner, r.race)
+                .relation_name()
+                .to_string(),
+        )
     }
 }
 

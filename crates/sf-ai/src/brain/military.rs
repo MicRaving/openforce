@@ -7,7 +7,6 @@
 
 use sf_game::Cell;
 
-use super::economy::LEG;
 use super::{centroid, clamp_cell, dist, toward, ArmyMode, Brain, Dice};
 use crate::command::Command;
 use crate::observe::{Knowledge, Observation, Role, Unit};
@@ -356,6 +355,7 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
         }
     }
     brain.rally = Some(rally);
+    brain.army_seen.clear();
     if army.is_empty() {
         brain.mode = ArmyMode::Muster;
         return;
@@ -391,12 +391,13 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
         } else if s.idle {
             out.push(Command::Walk {
                 figure: s.index,
-                to: toward(s.cell, anchor, LEG - 2, obs.map_size),
+                to: anchor,
                 run: true,
             });
         }
     }
     let army = body;
+    brain.army_seen = army.iter().map(|u| (u.index, u.cell)).collect();
     let centre = centroid(army.iter().map(|u| u.cell)).unwrap_or(rally);
     if now % 3000 < p.period {
         brain.note(
@@ -488,6 +489,29 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
             brain.mode = ArmyMode::Muster;
         }
     }
+    // ---- the home guard: a raid on the base (ours, AI-02-37/-38; owner D8) ----
+    // The engine's free-game goal has no "raiders near home" arm (AI-01-10, AI-02-29): the home
+    // crew and each figure's own battle check defend. A lone enemy hero that walks round the
+    // muster kills the workers at their deposits, which stand outside the army's 5-cell pick (the
+    // mustering pick that replaced the retired whole-army march). A seat whose difficulty keeps a
+    // guard answers the raid: the [`Defence::guard`] soldiers nearest the raider walk at it, and
+    // only they; the rest of the army stays at its home point. A wave already in the field is
+    // never recalled - its own fight is the wave's (AI-02-29).
+    //
+    // The guard answers **before** the mustering pick (round 26, AI-02-44): the two arms are both
+    // the seat's own step, and the engine runs that step in stage 1 of a tick, before the figure
+    // jobs' battle checks in stage 4 (CORE-01-06). A soldier's own check walks at an enemy inside
+    // its vision and 40-cell leash (0x0075BB20, kinds 9..=12 may move, COMBAT-01-40 item 1) on its
+    // next check - 5 to 6 ticks for an idle figure - so by the seat's step (every `period` +
+    // jitter, 20 to 30 at Medium) a soldier is often already within 5 cells of the raider. Below
+    // the pick, that masked the guard on most phases; above it, the guard names its two, and the
+    // pick still fights what stands beside the army when the seat keeps no guard (Light) or the
+    // enemy is no raider (a worker).
+    if matches!(brain.mode, ArmyMode::Attack { .. }) {
+        brain.guard.clear();
+    } else if home_guard(brain, obs, &army, home, out) {
+        return;
+    }
     if !near.is_empty() {
         // What fights back: the soldiers, heroes and avatar (and monsters), not the workers.
         let theirs = strength(near.iter().copied().filter(|e| e.role != Role::Worker));
@@ -512,15 +536,9 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
             // ones that stopped are sent again.
             let back = toward(home, rally, 3, obs.map_size);
             for u in army.iter().filter(|u| entering || u.idle) {
-                let to = if !entering && brain.walked_to(u.index, back) && dist(u.cell, back) > LEG
-                {
-                    toward(u.cell, back, LEG - 2, obs.map_size)
-                } else {
-                    back
-                };
                 out.push(Command::Walk {
                     figure: u.index,
-                    to,
+                    to: back,
                     run: true,
                 });
             }
@@ -614,19 +632,6 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
         return;
     }
     brain.focus = None;
-    // ---- the home guard: a raid on the base (ours, AI-02-37/-38; owner D8) ----
-    // The engine's free-game goal has no "raiders near home" arm (AI-01-10, AI-02-29): the home
-    // crew and each figure's own battle check defend. A lone enemy hero that walks round the
-    // muster kills the workers at their deposits, which stand outside the army's 5-cell pick (the
-    // mustering pick that replaced the retired whole-army march). A seat whose difficulty keeps a
-    // guard answers the raid: the [`Defence::guard`] soldiers nearest the raider walk at it, and
-    // only they; the rest of the army stays at its home point. A wave already in the field is
-    // never recalled - its own fight is the wave's (AI-02-29).
-    if matches!(brain.mode, ArmyMode::Attack { .. }) {
-        brain.guard.clear();
-    } else if home_guard(brain, obs, &army, home, out) {
-        return;
-    }
     // ---- no fight: what next ----
     match brain.mode.clone() {
         // The engine has no whole-army defence march (see "the base under attack" above): no step
@@ -639,7 +644,7 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
             if now >= until {
                 brain.mode = ArmyMode::Muster;
             }
-            gather_at(brain, obs, &army, rally, out);
+            gather_at(&army, rally, out);
         }
         ArmyMode::Muster => {
             let size = pool;
@@ -722,7 +727,7 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
                 return;
             }
             brain.sweep = None;
-            gather_at(brain, obs, &army, rally, out);
+            gather_at(&army, rally, out);
         }
         ArmyMode::Attack { target } => {
             // The wave in force marches; the rest of the army holds the home point (AI-01-10).
@@ -737,7 +742,7 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
             if wave.is_empty() {
                 brain.wave.clear();
                 brain.mode = ArmyMode::Muster;
-                gather_at(brain, obs, &army, rally, out);
+                gather_at(&army, rally, out);
                 return;
             }
             let at = centroid(wave.iter().map(|u| u.cell)).unwrap_or(centre);
@@ -867,7 +872,7 @@ fn sweep(
     if !idle.is_empty() {
         out.push(Command::GroupWalk {
             figures: idle,
-            to: toward(centre, goal, LEG - 2, obs.map_size),
+            to: toward(centre, goal, super::STEP, obs.map_size),
         });
     }
 }
@@ -904,26 +909,12 @@ fn unexplored_goal(brain: &Brain, obs: &Observation, centre: Cell, sector: u16) 
 }
 
 /// Bring the idle army to the rally point.
-fn gather_at(
-    brain: &Brain,
-    obs: &Observation,
-    army: &[&Unit],
-    rally: Cell,
-    out: &mut Vec<Command>,
-) {
-    let mut far: Vec<u16> = Vec::new();
-    for u in army.iter().filter(|u| u.idle && dist(u.cell, rally) > 6) {
-        // One that was sent and stands far off found no way: it goes in legs.
-        if brain.walked_to(u.index, rally) && dist(u.cell, rally) > LEG {
-            out.push(Command::Walk {
-                figure: u.index,
-                to: toward(u.cell, rally, LEG - 2, obs.map_size),
-                run: true,
-            });
-        } else {
-            far.push(u.index);
-        }
-    }
+fn gather_at(army: &[&Unit], rally: Cell, out: &mut Vec<Command>) {
+    let far: Vec<u16> = army
+        .iter()
+        .filter(|u| u.idle && dist(u.cell, rally) > 6)
+        .map(|u| u.index)
+        .collect();
     if !far.is_empty() {
         out.push(Command::GroupWalk {
             figures: far,
@@ -1053,7 +1044,7 @@ fn march(
     let step_to = if p.regroup && spread > 12 {
         centre
     } else {
-        toward(centre, target, LEG - 2, obs.map_size)
+        toward(centre, target, super::STEP, obs.map_size)
     };
     // Flank: a third of the army (the ranged first) walks round one side.
     if p.flank && army.len() >= 12 && dist(centre, target) <= 40 && brain.flank.is_none() {
@@ -1118,7 +1109,7 @@ fn march(
         for u in army.iter().filter(|u| main.contains(&u.index) && u.idle) {
             out.push(Command::Walk {
                 figure: u.index,
-                to: toward(u.cell, target, LEG - 2, obs.map_size),
+                to: toward(u.cell, target, super::STEP, obs.map_size),
                 run: true,
             });
         }

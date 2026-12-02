@@ -57,7 +57,8 @@ impl Default for KitOptions {
 pub struct CreateFaction {
     pub template: FactionTemplate,
     pub name: String,
-    /// Opaque/optional; `None` is the engine default. No AI logic reads it yet.
+    /// The created faction's AI profile, `None` for Automatic. A copied race keeps no copy of its
+    /// source's profile: Automatic derives from its own kit (AI-02-40, D2).
     pub ai: Option<AiProfile>,
     /// The project mod folder, so copying a mod faction also copies its shadowing Lua art rows.
     pub mod_dir: Option<PathBuf>,
@@ -160,7 +161,7 @@ fn plan_faction_now(doc: &TableDoc, request: &CreateFaction) -> Result<PlannedFa
         // The footprints are written as the loader's `outline_sets` overlays on Save
         // (`ScriptArtifacts`), so a copied building keeps the source's footprint.
         builder.report.warnings.push(format!(
-            "{} outline row(s) are written as outline_sets overlays on Save",
+            "Save also writes {} ground outline(s) of the copied buildings",
             builder.report.outline_rows.len()
         ));
     }
@@ -331,7 +332,7 @@ pub fn add_unit_from(
     let model = Faction::load(doc, race)?;
     if model.rune_race == 0 {
         return Err(format!(
-            "race {race} has no rune race (2037 RuneRace), so a unit plan cannot name it"
+            "race {race} has no rune race, so a unit plan cannot name it"
         ));
     }
     let mut builder = Builder::new(doc);
@@ -1295,14 +1296,19 @@ impl<'a> Builder<'a> {
             if let Some(language) = row.get("Language").and_then(Value::as_i64) {
                 present.insert(u8::try_from(language).unwrap_or(0));
             }
+            let language =
+                crate::dbedit::model::row_language(&row).unwrap_or(sf_data::language::ENGLISH);
             if let Some(Value::String(words)) = row.get_mut(text_field) {
-                *words = copy_suffix(self.doc, words, suffix);
+                *words = copy_suffix(self.doc, words, suffix, language);
             }
             rows.push(row);
         }
         if self.doc.resolve(TEXT, "Language").is_some() {
             for language in self.doc.languages() {
-                if present.contains(&language) {
+                // A column whose code page lacks a letter of the English words gets no row.
+                if present.contains(&language)
+                    || sf_data::language::encode_text(&fallback, language).is_none()
+                {
                     continue;
                 }
                 let mut row = FieldEdits::new();
@@ -1311,7 +1317,7 @@ impl<'a> Builder<'a> {
                         "ID" => Value::from(i64::from(new)),
                         "Language" => Value::from(i64::from(language)),
                         name if name == text_field => {
-                            Value::String(copy_suffix(self.doc, &fallback, suffix))
+                            Value::String(copy_suffix(self.doc, &fallback, suffix, language))
                         }
                         _ => crate::dbedit::model::default_value(field.kind),
                     };
@@ -1326,7 +1332,12 @@ impl<'a> Builder<'a> {
                 let value = if field.name == "ID" {
                     Value::from(i64::from(new))
                 } else if field.name == text_field {
-                    Value::String(copy_suffix(self.doc, &fallback, suffix))
+                    Value::String(copy_suffix(
+                        self.doc,
+                        &fallback,
+                        suffix,
+                        sf_data::language::ENGLISH,
+                    ))
                 } else {
                     crate::dbedit::model::default_value(field.kind)
                 };
@@ -1348,6 +1359,17 @@ impl<'a> Builder<'a> {
         } else {
             "Text"
         };
+        // A language whose code page lacks a letter of the new name keeps no row.
+        rows.retain(|row| {
+            let language =
+                crate::dbedit::model::row_language(row).unwrap_or(sf_data::language::ENGLISH);
+            sf_data::language::encode_text(words, language).is_some()
+        });
+        if rows.is_empty() {
+            return Err(format!(
+                "no language of the text table can store the name '{words}'"
+            ));
+        }
         for row in rows {
             row.insert(field.to_string(), Value::String(words.to_string()));
         }
@@ -1593,6 +1615,15 @@ impl<'a> Builder<'a> {
                 taken.insert(kind);
             }
         }
+        // A mod kind the object table already describes is another object's (FACTION-01-R26-
+        // edkit26-1): never register a monument over it.
+        taken.extend(
+            self.doc
+                .keys(OBJECTS)
+                .into_iter()
+                .filter_map(|key| u16::try_from(key).ok())
+                .filter(|kind| sf_game::rts::objects::MOD_MONUMENT_KINDS.contains(kind)),
+        );
         (0x303..=0x308)
             .chain(sf_game::rts::objects::MOD_MONUMENT_KINDS)
             .find(|kind| !taken.contains(kind))
@@ -1604,7 +1635,7 @@ fn integer(value: &Value) -> Option<Value> {
     value.as_i64().map(Value::from)
 }
 
-fn copy_suffix(doc: &TableDoc, words: &str, suffix: &str) -> String {
+fn copy_suffix(doc: &TableDoc, words: &str, suffix: &str, language: u8) -> String {
     let field = if doc.resolve(TEXT, "String").is_some() {
         doc.resolve(TEXT, "String")
     } else {
@@ -1614,13 +1645,11 @@ fn copy_suffix(doc: &TableDoc, words: &str, suffix: &str) -> String {
         return format!("{words}{suffix}");
     };
     let candidate = format!("{words}{suffix}");
-    let (encoded, _, _) = encoding_rs::WINDOWS_1252.encode(&candidate);
+    let (encoded, _, _) = sf_data::language::encoding(language).encode(&candidate);
     if encoded.len() <= max {
         return candidate;
     }
-    let cut = encoded.get(..max).unwrap_or_default();
-    let (text, _, _) = encoding_rs::WINDOWS_1252.decode(cut);
-    text.into_owned()
+    sf_data::language::decode_text(encoded.get(..max).unwrap_or_default(), language)
 }
 
 fn u8_field(doc: &TableDoc, chunk: u16, key: i64, field: &str) -> u8 {
@@ -1718,6 +1747,22 @@ mod tests {
         assert_eq!(world.figure(figure).unwrap().race, race);
     }
 
+    /// FACTION-01-6 (factionmon26): a mod monument registers its drawing under its
+    /// kind in `sql_object.lua`, so no kind of the mod range may already have a row there.
+    #[test]
+    fn the_mod_monument_kinds_have_no_object_library_row() {
+        let Some(corpus) = std::env::var_os("SPELLFORCE_CORPUS").map(std::path::PathBuf::from)
+        else {
+            println!("skip: SPELLFORCE_CORPUS is absent");
+            return;
+        };
+        let bytes = std::fs::read(corpus.join("script/sql_object.lua")).expect("sql_object.lua");
+        let table = crate::luadata::value::read("script/sql_object.lua", &bytes).expect("table");
+        assert!(table.get_index(1024).is_some(), "the reed is a shipped row");
+        for kind in sf_game::rts::objects::MOD_MONUMENT_KINDS {
+            assert!(table.get_index(i64::from(kind)).is_none(), "{kind:#x}");
+        }
+    }
     #[test]
     fn the_model_reads_the_monument_roster_from_plan_items() {
         let Some(doc) = corpus_doc() else {
@@ -2057,7 +2102,7 @@ mod tests {
     }
 
     #[test]
-    fn the_ai_section_is_optional_and_opaque() {
+    fn the_ai_profile_is_optional_and_typed() {
         let Some(mut doc) = corpus_doc() else {
             println!("skip: SPELLFORCE_INSTALL is absent or unreadable");
             return;
@@ -2065,14 +2110,17 @@ mod tests {
         let created = create_faction(
             &mut doc,
             CreateFaction {
-                ai: Some(AiProfile::opaque(serde_json::json!({"future": true}))),
+                ai: Some(AiProfile {
+                    defence: Some(sf_ai::Defence::Fortified),
+                    ..AiProfile::default()
+                }),
                 ..CreateFaction::new(FactionTemplate::Blank, "Future AI", None)
             },
         )
         .unwrap();
         assert_eq!(
-            created.faction.ai,
-            Some(AiProfile::opaque(serde_json::json!({"future": true})))
+            created.faction.ai.and_then(|ai| ai.defence),
+            Some(sf_ai::Defence::Fortified)
         );
         assert!(
             created

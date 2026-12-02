@@ -725,6 +725,52 @@ mod tree_proof {
         );
     }
 
+    /// The options of the mod the release ships (`assets/mods/restored-content/sfmod.json`, ten
+    /// switches) read in full on the page: no label is wider than its cell, at the sizes the
+    /// page is proven at, so the wares option's plain-words label is not cut off.
+    #[test]
+    fn the_shipped_mods_option_labels_fit_their_rows() {
+        let manifest: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../assets/mods/restored-content/sfmod.json"
+        ))
+        .unwrap();
+        let options: Vec<OptionRow> = manifest["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| OptionRow {
+                key: format!("restored-content.{}", o["key"].as_str().unwrap()),
+                label: o["label"].as_str().unwrap().to_string(),
+                kind: RowKind::Bool,
+                value: 0,
+                default: 0,
+            })
+            .collect();
+        assert_eq!(options.len(), 10, "ten switches in one mod");
+        let entry = ModsEntry {
+            id: "restored-content".into(),
+            name: manifest["name"].as_str().unwrap().to_string(),
+            version: manifest["version"].as_str().unwrap().to_string(),
+            options,
+        };
+        let Some((panel, mut loader)) = make_panel(vec![entry]) else {
+            return;
+        };
+        for (w, h) in SIZES {
+            let fonts = fonts(&mut loader, h);
+            let scale = UiScale::filling(w, h);
+            let tight: Vec<_> = panel
+                .legacy_screen()
+                .overflowing(&fonts, scale)
+                .into_iter()
+                .filter(|o| o.name.ends_with(".label"))
+                .map(|o| format!("{} ({} of {} px): {}", o.name, o.text_width, o.room, o.text))
+                .collect();
+            assert!(tight.is_empty(), "{w}x{h}: {tight:#?}");
+            eprintln!("mods page {w}x{h}: all ten option labels fit their cells");
+        }
+    }
+
     #[test]
     fn every_pixel_hits_the_same_control_at_every_scroll() {
         let Some((mut panel, _)) = make_panel(entries()) else {

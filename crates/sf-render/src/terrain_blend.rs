@@ -300,7 +300,7 @@ where
         name: format!("terrain chunk {cx0},{cy0}"),
         width: w as u32,
         height: h as u32,
-        pixels: crate::scene::TexturePixels::Rgba8(rgba8),
+        pixels: crate::scene::TexturePixels::rgba(rgba8),
         verdicts: None,
     }
 }

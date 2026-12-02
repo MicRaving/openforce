@@ -1,0 +1,41 @@
+{
+  "races": {
+    "1": {
+      "attack_margin_shift": 0.1,
+      "defence": "fortified",
+      "first_raid_delay": -3000,
+      "home_crew_shift": 2
+    },
+    "2": {
+      "attack_margin_shift": 0.1,
+      "defence": "fortified",
+      "first_raid_delay": -3000,
+      "home_crew_shift": 2
+    },
+    "3": {
+      "attack_margin_shift": 0.1,
+      "defence": "fortified",
+      "first_raid_delay": -3000,
+      "home_crew_shift": 2
+    },
+    "4": {
+      "attack_margin_shift": 0.1,
+      "defence": "fortified",
+      "first_raid_delay": -3000,
+      "home_crew_shift": 2
+    },
+    "5": {
+      "attack_margin_shift": 0.1,
+      "defence": "fortified",
+      "first_raid_delay": -3000,
+      "home_crew_shift": 2
+    },
+    "6": {
+      "attack_margin_shift": 0.1,
+      "defence": "fortified",
+      "first_raid_delay": -3000,
+      "home_crew_shift": 2
+    }
+  },
+  "version": 1
+}

@@ -4429,6 +4429,11 @@ fn an_avatar_set_up_on_a_rune_stone_stands_beside_it_and_walks_away() {
         "the seat's start is a rune stone's cell"
     );
     let world = shell.game.as_deref_mut().unwrap().world_for_script();
+    assert_eq!(
+        world.bind_points_of(2),
+        vec![sf_game::BindPoint::at(world.platform, seat)],
+        "a scenario's computer seat is bound to its start point, as the free game's is"
+    );
     for (owner, wanted) in [(1u16, (268, 230)), (2, (276, 232))] {
         let slot = world.avatar_of(owner).unwrap();
         let from = world.figure(slot).unwrap().cell;

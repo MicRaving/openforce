@@ -84,6 +84,13 @@ macro_rules! bin {
 /// The registry: package -> heavy binaries. Kept honest by `registry_matches_the_sources`.
 pub const REGISTRY: &[HeavyBin] = &[
     bin!(
+        "sfkit",
+        "apps/sfkit",
+        Target::Lib("sfkit"),
+        "apps/sfkit/src/hdcombine.rs",
+        ["hdcombine::tests::every_stem_of_the_old_packs_resolves_to_the_chosen_source"]
+    ),
+    bin!(
         "openforce",
         "apps/openforce",
         Target::Bin("openforce"),

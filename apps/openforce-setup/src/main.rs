@@ -31,7 +31,9 @@ mod browser;
 mod cli;
 mod copy;
 mod hdassets;
+mod hrtpack;
 mod icons;
+mod included;
 mod job;
 mod launcher;
 mod manifest;
@@ -196,6 +198,10 @@ fn main() -> ExitCode {
         app::list_installs();
         return ExitCode::SUCCESS;
     }
+    if options.list_speech {
+        app::list_speech(&options);
+        return ExitCode::SUCCESS;
+    }
     if options.pack_info {
         app::print_pack_info(&options);
         return ExitCode::SUCCESS;
@@ -223,6 +229,15 @@ fn main() -> ExitCode {
             }
         }
         return ExitCode::SUCCESS;
+    }
+    if !options.remove_speech.is_empty() {
+        return match app::remove_speech_languages(&options) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("openforce-setup: {e}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let result = if let Some(path) = &options.inspect {
         app::inspect_pack(path)

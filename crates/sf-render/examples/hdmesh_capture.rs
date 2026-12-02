@@ -73,7 +73,7 @@ fn shoot(out: &Path, label: &str, mesh: Mesh, materials: Vec<Material>) -> bool 
         label: label.to_string(),
         skinned: false,
     });
-    scene.meshes.push(mesh);
+    scene.meshes.push(mesh.into());
     let image = out.join(format!("{label}.png"));
     let request = CaptureRequest {
         scene,

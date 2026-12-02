@@ -177,6 +177,9 @@ pub struct FontTable {
     present: u16,
     line_step: u16,
     baseline: u16,
+    /// The plain sheet's ink extent, read once at construction and never changed by
+    /// [`Self::merge_outline`]: the screens pitch text by it (`line_height`).
+    plain_extent: u16,
 }
 
 impl FontTable {
@@ -312,6 +315,11 @@ impl FontTable {
             present,
             line_step: max_bottom,
             baseline,
+            plain_extent: if !inked || ink_bottom < ink_top {
+                0
+            } else {
+                ink_bottom.saturating_sub(ink_top).saturating_add(1)
+            },
         })
     }
 
@@ -534,14 +542,14 @@ impl FontTable {
     /// **upper bound** on one line and includes the antialias fringe (the engine's own ink test
     /// is non-zero). The step between two lines is [`Self::line_step`], which is a different
     /// number and the one a layout must use.
+    ///
+    /// It is the **plain** sheet's extent: `merge_outline` folds the `_outline` sibling's box into
+    /// each glyph (and into `ink_top`/`ink_bottom`, which place the glyph), but the screens pitch
+    /// their text blocks by this value, and the engine's own pitch is `+0x1F94` (the merged
+    /// maximum, UI-01-236), which is not modelled - so growing this by the outline's two texels
+    /// would move every even-face block without a rule behind the new step.
     pub fn line_height(&self) -> u16 {
-        if !self.inked || self.ink_bottom < self.ink_top {
-            0
-        } else {
-            self.ink_bottom
-                .saturating_sub(self.ink_top)
-                .saturating_add(1)
-        }
+        self.plain_extent
     }
 
     /// How far the next line's pen sits below this one, in texels.
@@ -808,7 +816,11 @@ mod tests {
             (box_.left, box_.top, box_.right, box_.bottom),
             (3, 2, 10, 11)
         );
-        assert_eq!(merged.line_height(), 10);
+        // The pitch stays the plain sheet's extent (8): the screens lay text blocks out by it and
+        // the engine's own step (`+0x1F94`, the merged maximum) is not modelled (UI-01-236).
+        assert_eq!(merged.line_height(), 8);
+        // The face's ink edges do move with the union: they place the glyph (UI-01-238).
+        assert_eq!((merged.ink_top(), merged.ink_bottom()), (2, 11));
         // Everything else is the plain sheet's.
         assert_eq!(
             merged.glyph(b'A').unwrap().bar_start,

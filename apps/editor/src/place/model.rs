@@ -572,12 +572,12 @@ impl PlaceState {
             Ok(project) => project,
             Err(e) => {
                 self.status = Some(format!(
-                    "the placement records cannot be read (the map's chunks do not split): {e}"
+                    "the placement records cannot be read (the map's data does not split): {e}"
                 ));
                 for (_, store) in &mut self.stores {
                     *store = Store {
                         meta: None,
-                        note: Some("the map's placement chunks do not split".to_string()),
+                        note: Some("the map's placement data cannot be read".to_string()),
                     };
                 }
                 return;
@@ -633,8 +633,8 @@ impl PlaceState {
                         *store = Store {
                             meta: None,
                             note: Some(format!(
-                                "this map's chunk 0x{base:02X} could not be decoded losslessly ({}); \
-                                 it is kept as it is",
+                                "part of this map (block 0x{base:02X}) could not be decoded \
+                                 losslessly ({}); it is kept as it is",
                                 note.reason
                             )),
                         };
@@ -978,7 +978,7 @@ impl PlaceState {
             {
                 line.push_str(
                     "; the map loader does not place this object type (its id is outside the \
-                     ranges it accepts, MAP-01-T1)",
+                     ranges it accepts)",
                 );
             }
             self.status = Some(line);
@@ -1004,7 +1004,7 @@ impl PlaceState {
             if unnamed && !typed.is_empty() {
                 line.push_str(&format!(
                     "; \"{typed}\" has no text row and none could be created: the map's start \
-                     point stays unnamed (MAP-01-P2)"
+                     point stays unnamed"
                 ));
             }
             if let Some(note) = &self.pending_note {

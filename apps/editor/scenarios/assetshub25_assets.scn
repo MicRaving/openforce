@@ -6,7 +6,8 @@
 # names it, and the first use jumps to the script that holds it.
 #
 # Run: cargo xtask slot -- cargo xtask editor-scenarios --only assetshub25_assets --profile dev
-# Reference: golden/assetshub25_assets/ (PENDING until somebody looks at the captures).
+# Reference: golden/assetshub25_assets/ (approved; a capture a later change moves keeps a pending sidecar
+# until somebody has looked at it).
 
 set window 1280 800
 set timeout 300s

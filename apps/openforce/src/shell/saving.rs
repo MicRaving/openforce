@@ -16,6 +16,34 @@ impl Shell {
     /// [`Shell::save_dir`] for another game type; `with_custom` is whether a running custom
     /// campaign's own folder counts (the main menu's Quickload looks at the plain folders).
     pub(super) fn save_dir_of(&self, game_type: GameType, with_custom: bool) -> R<PathBuf> {
+        let base = self.save_base()?;
+        // A custom campaign's saves go to its own folder (MOD-02-14, OpenForce's analogue).
+        let custom = self.custom.as_ref().filter(|_| with_custom);
+        let dir = match (custom, game_type.save_subdir()) {
+            (Some(custom), _) => base.join(&custom.save_folder),
+            (None, Some(sub)) => base.join(sub),
+            (None, None) => base,
+        };
+        self.checked_save_dir(dir)
+    }
+
+    /// The folder of the character saves: `char\` under the save root, one for every campaign
+    /// (SAVE-01-01; the engine's `save\char\`, 0x005B8820).
+    pub(super) fn char_save_dir(&self) -> R<PathBuf> {
+        let base = self.save_base()?;
+        let dir = saves::char_dir_of(&base).unwrap_or_else(|| base.join("char"));
+        self.checked_save_dir(dir)
+    }
+
+    /// `dir`, unless it lies where OpenForce must not write.
+    fn checked_save_dir(&self, dir: PathBuf) -> R<PathBuf> {
+        let portable = saves::portable_save_dir();
+        saves::check_save_dir(&dir, &self.options.install, portable.as_deref())?;
+        Ok(dir)
+    }
+
+    /// The save root, with a game variant's own folder.
+    fn save_base(&self) -> R<PathBuf> {
         let configured = self
             .settings
             .get_str("Game", "SaveDir")
@@ -29,20 +57,42 @@ impl Shell {
                 )
             })?;
         // A game variant keeps every save under its own folder (MOD-02-34).
-        let base = match self.variant.as_ref() {
+        Ok(match self.variant.as_ref() {
             Some(variant) => sf_mod::variant::save_folder(&base, &variant.id),
             None => base,
-        };
-        // A custom campaign's saves go to its own folder (MOD-02-14, OpenForce's analogue).
-        let custom = self.custom.as_ref().filter(|_| with_custom);
-        let dir = match (custom, game_type.save_subdir()) {
-            (Some(custom), _) => base.join(&custom.save_folder),
-            (None, Some(sub)) => base.join(sub),
-            (None, None) => base,
-        };
-        let portable = saves::portable_save_dir();
-        saves::check_save_dir(&dir, &self.options.install, portable.as_deref())?;
-        Ok(dir)
+        })
+    }
+
+    /// Write the character save of the running game beside the savegame `savegame` just
+    /// written, under the same file name in the `char` folder, as the engine does for a named
+    /// save, a quicksave and the autosave (SAVE-01-19, SAVE-01-65). `bytes` are the
+    /// savegame's. The error says why there is none; the savegame stands either way.
+    fn write_char_save(&self, savegame: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+        let game = self.game.as_deref().ok_or("there is no running game")?;
+        let name = savegame
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("the savegame has no file name")?;
+        let label = savegame
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("the savegame has no file name")?;
+        let dir = self.char_save_dir().map_err(|e| e.to_string())?;
+        let target = dir.join(&name);
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as u32);
+        let file = sf_gamesave::charbook::character_save(
+            bytes,
+            game.world_ref(),
+            game.hero(),
+            &label,
+            &target.to_string_lossy(),
+            timestamp,
+        )
+        .map_err(|e| e.to_string())?;
+        saves::write_save(&dir, &name, &file).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     /// The quicksave file. A free game names it after its map (PLAY-01-03 code 8: the save-file
@@ -149,6 +199,9 @@ impl Shell {
         let (bytes, warnings) = self.save_bytes(game, "QUICKSAVE")?;
         let dir = self.save_dir()?;
         let path = saves::write_save(&dir, &self.quicksave_name(), &bytes)?;
+        if let Err(e) = self.write_char_save(&path, &bytes) {
+            self.note(format!("the character save was not written: {e}"));
+        }
         // A save of a multiplayer session says so beside it (MP-01-21).
         self.write_mp_sidecar(&path);
         Ok((path, warnings))
@@ -1160,6 +1213,9 @@ impl Shell {
         let name = format!("{}~{}.sav", self.save_prefix(), clean_label(label));
         let written = crate::saves::write_save(&dir, &name, &bytes);
         if let Ok(path) = &written {
+            if let Err(e) = self.write_char_save(path, &bytes) {
+                self.note(format!("the character save was not written: {e}"));
+            }
             self.write_mp_sidecar(path);
             self.forget_save_rows();
         }
@@ -1213,6 +1269,10 @@ impl Shell {
             Some(c) => c.overrides(),
             None => Overrides::default(),
         };
+        overrides.dump.push(sf_gamesave::fresh::game_info_chunk(
+            &spec.player,
+            self.hero_kit,
+        ));
         overrides.frame = self.thumb.clone();
         overrides.prologue = self.prologue_record();
         overrides.seats = self.seat_state(game);
@@ -1239,6 +1299,17 @@ impl Shell {
     pub(super) fn prologue_record(&self) -> Option<Vec<u8>> {
         self.prologue_avatar.as_ref().map(encode_prologue_hero)
     }
+}
+
+/// The kit words of the save at `path` (UI-01-305): the game-start data chunk of its
+/// first dump that has one.
+pub(super) fn saved_game_kit(path: &Path) -> Option<sf_gamesave::fresh::GameKit> {
+    let file = sf_save::SaveFile::parse(&std::fs::read(path).ok()?).ok()?;
+    let names = file.dump_names();
+    names.iter().find_map(|name| {
+        let dump = file.dump(name).ok()?;
+        sf_gamesave::fresh::read_game_kit(&dump.chunk(0x1B58, 0)?.payload)
+    })
 }
 
 /// The player's six control groups as a save carries them (extras image version 16,
@@ -2062,6 +2133,64 @@ mod save_hash_tests {
         );
     }
 
+    /// SAVE-01-65: a quicksave writes the character save beside it, and the game's
+    /// own import reads the hero back from it as he stands.
+    #[test]
+    fn a_quicksave_writes_the_heros_character_save() {
+        let Some(install) = install() else {
+            return;
+        };
+        let dir = temp_dir("charsave");
+        let mut shell = new_greyfell(&install, dir.clone());
+        tick(&mut shell, 60);
+        let quicksave = shell.quicksave().expect("the quicksave is written");
+        let name = quicksave.file_name().unwrap();
+        let file = dir.join("char").join(name);
+        let imported = crate::saves::import_from_file(&file).expect("a character save");
+
+        let game = shell.game.as_ref().unwrap();
+        let world = game.world_ref();
+        let figure = world.figure(game.hero()).unwrap();
+        assert_eq!(imported.choice.level, figure.level.max(1));
+        assert_eq!(
+            imported.base_words[0],
+            figure.stats.get(sf_game::AttributeId::Agility).base
+        );
+        let worn: Vec<(u8, u16)> = (0u8..)
+            .zip(figure.equipment)
+            .filter(|(_, item)| *item != 0)
+            .collect();
+        assert!(!worn.is_empty());
+        assert_eq!(imported.worn, worn);
+        let mut carried: Vec<u16> = imported.bag.entries.iter().map(|e| e.item).collect();
+        // The import leaves the plan board's pages (above 0x14) to the old game.
+        let mut held: Vec<u16> = backpack_view(&shell)
+            .iter()
+            .filter(|r| r.0 <= 0x14)
+            .map(|r| r.2)
+            .collect();
+        // The kit's plans are in the file all the same.
+        let file_bytes = std::fs::read(&file).unwrap();
+        let parsed = sf_save::SaveFile::parse(&file_bytes).unwrap();
+        let plans = parsed
+            .char_save()
+            .unwrap()
+            .items
+            .iter()
+            .filter(|r| r.bytes[0] > 0x18);
+        assert_eq!(
+            plans.count(),
+            backpack_view(&shell).iter().filter(|r| r.0 > 0x18).count()
+        );
+        carried.sort_unstable();
+        held.sort_unstable();
+        assert_eq!(carried, held);
+        let row = crate::saves::row_from_file(&file);
+        assert!(row.is_char);
+        assert_eq!(row.label, "QUICKSAVE");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// One backpack row: `(page, slot, item, count)`.
     type BagRow = (u8, u16, u16, u16);
 
@@ -2854,6 +2983,56 @@ mod revisit_tests {
             platform,
             "the shell runs the map"
         );
+    }
+
+    /// RTS-01-16 through the shell: a map entered again from its kept dump has every deposit
+    /// below 75 % of its maximum raised to 75 % (0x006BC680); the first visit of the other map
+    /// has nothing to top up.
+    #[test]
+    fn a_map_entered_again_tops_its_deposits_up() {
+        let _frames = frame_lock();
+        let Some(install) = install() else {
+            return;
+        };
+        if corpus().is_none() {
+            return;
+        }
+        let mut shell = crate::shell::tests::bare_shell(Some(scratch("rts26-return")));
+        shell.game_type = GameType::OrderOfDawn;
+        shell.options.install = install.clone();
+        shell.options.corpus = corpus();
+        shell.options.no_scripts = true;
+        shell.options.map = Some(
+            install
+                .join("map")
+                .join("campaign")
+                .join("000_Greyfell.map"),
+        );
+        shell.avatar = Some(crate::shell::tests::created_hero(
+            "Gareth",
+            2,
+            sf_game::avatar::Archetype::HeavyFighter,
+        ));
+        shell.boot = Some(boot(&install));
+        shell.start_loading();
+        shell.load_game().expect("Greyfell builds");
+        let (id, max) = {
+            let world = shell.game.as_deref_mut().unwrap().world_for_script();
+            let (&id, o) = world
+                .rts
+                .objects
+                .resources
+                .iter_mut()
+                .find(|(_, o)| o.max >= 40)
+                .expect("Greyfell places deposits");
+            o.amount = 10;
+            (id, o.max)
+        };
+        travel(&mut shell, 1, sf_game::Cell::new(114, 23));
+        travel(&mut shell, 63, sf_game::Cell::new(470, 338));
+        let resources = &world_of(&shell).rts.objects.resources;
+        let amount = resources.get(&id).expect("the deposit").amount;
+        assert_eq!(u32::from(amount), u32::from(max) * 75 / 100);
     }
 
     /// Run `frames` frames of `per` ticks each; counts the frames that began a cutscene.
@@ -4294,7 +4473,7 @@ mod revisit_tests {
                 .filter(|i| {
                     let cell = w.figure(*i).unwrap().cell;
                     matches!(
-                        crate::looting::classify(w, hero, cell, Some(*i), false),
+                        crate::looting::classify(w, hero, cell, Some(*i), &[hero], false),
                         crate::looting::Target::Enemy(_)
                     )
                 })
@@ -4383,7 +4562,7 @@ mod revisit_tests {
                 let hero = w.avatar_of(1).expect("the avatar");
                 let f = w.figure(e).unwrap();
                 if !matches!(
-                    crate::looting::classify(w, hero, f.cell, Some(e), false),
+                    crate::looting::classify(w, hero, f.cell, Some(e), &[hero], false),
                     crate::looting::Target::Enemy(_)
                 ) {
                     continue;
@@ -5181,8 +5360,11 @@ mod freegame_seat_tests {
                  campaign clans) is refused by the loader's goal reader, so it cannot bring the \
                  seat either",
             );
+        // The report of the last army step is no state: not saved, rebuilt by the next step.
+        let mut brain = seat.brain.clone();
+        brain.army_seen.clear();
         Seen {
-            brain: format!("{:?}", seat.brain),
+            brain: format!("{brain:?}"),
             by_kind: seat.stats.by_kind.clone(),
             commands: seat.stats.commands,
             refused: seat.stats.refused,

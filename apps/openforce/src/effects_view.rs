@@ -629,19 +629,17 @@ const UNIT_EFFECTS: [(u16, u32); 3] = [(0x417, 2004), (0x580, 2015), (0x6E6, 201
 const WISP: u32 = 2011;
 const WISP_GREEN: u32 = 2014;
 
-/// The colour a `kDrwDimPlayer` track takes on a figure of `owner` (0x008AD8B0, UI-01-300):
-/// the engine tints from the script's table (`DrwSetPlayerColor`), and a player whose record's
-/// word +0x185 is not 1, 2 or 5 takes entry 0 - the campaign avatar's player (the new and the
-/// loaded game give it 3). The other owners keep our palette: what their word holds, and the
-/// twelve-entry list the other three values read, are unread.
-fn player_colour(lib: &EffectLibrary, world: &World, hero: u16, owner: u16) -> [f32; 3] {
-    let own = world.figure(hero).is_some_and(|h| h.owner == owner);
-    own.then(|| lib.player_colour(0))
-        .flatten()
-        .unwrap_or_else(|| {
-            let [r, g, b, _] = sf_render::live::owner_colour(owner);
-            [r, g, b]
-        })
+/// The colour a `kDrwDimPlayer` track takes on a figure of `owner` (0x008AD8B0, UI-01-300,
+/// UI-01-310): the engine tints from the script's table (`DrwSetPlayerColor`) by the
+/// player record's class word +0x185. Only 1, 2 and 5 read the twelve-entry list; every writer
+/// we have read gives another value (a load 3, a local description 0), so every owner takes
+/// entry 0. The one other writer is the network join's copy of the peer's word, and our session
+/// has no such word. Our own palette stands in only where the script's table is missing.
+fn player_colour(lib: &EffectLibrary, owner: u16) -> [f32; 3] {
+    lib.player_colour(0).unwrap_or_else(|| {
+        let [r, g, b, _] = sf_render::live::owner_colour(owner);
+        [r, g, b]
+    })
 }
 
 /// The `Aura2` floor ring a figure takes: vt14's tail (0x008AAF50, EFFECT-02-14) pushes one
@@ -1273,13 +1271,17 @@ impl EffectsView {
                 .or_insert_with(|| self.anchor(input, slot))
                 .clone()
         };
+        let point = |c: sf_game::Cell| {
+            input
+                .fog_level
+                .is_none_or(|level| level(c) >= sf_game::fog::LIGHT_SHOWS_UNITS)
+                .then(|| Placement::Point(cell_frame(input.heights, c, 0)))
+        };
         let place = |at: EffectAt| -> Option<Placement> {
             match at {
                 EffectAt::Figure(s) => anchor(s).map(|a| Placement::Figure(Box::new(a))),
-                EffectAt::Cell(c) => input
-                    .fog_level
-                    .is_none_or(|level| level(c) >= sf_game::fog::LIGHT_SHOWS_UNITS)
-                    .then(|| Placement::Point(cell_frame(input.heights, c, 0))),
+                EffectAt::Cell(c) => point(c),
+                EffectAt::Object(_) => input.world.effect_cell(at).and_then(point),
                 EffectAt::Nothing => None,
             }
         };
@@ -1889,10 +1891,10 @@ impl EffectsView {
         // A burning or falling building (worldfx-r47): the engine's `kGdEffectBuilding` family
         // plays `BuildingFire` and `PlasmaSmoke` on a damaged building and `Destroy` in the
         // fall (`object_building_init.lua` 6..11, the slots kDrwBuildingEffectFlame/Smoke/
-        // Destroy). The rules (0x0089DA20 with 0x0089D5D0's tail): the family fires while the
-        // damage percent `100 - health * 100 / max` is **over 25** - a quarter of the life
-        // gone; the burn's power is `min(attackers * 0.3, 1)` (0x006d81c0 counts the figures
-        // whose job targets the building); the fall's `Destroy` power is the window's ticks
+        // Destroy). The rules (0x0089DA20 with 0x0089D5D0's tail): the damage percent is
+        // `100 - health * 100 / max` (the flame and its sound burn over 25 %, slots 0 and 1;
+        // a site under construction raises the `Build` dust, slot 2, both in
+        // `building_effects::scene_effects`); the fall's `Destroy` power is the window's ticks
         // left over 60 (1 at the fall, 0 at the teardown). The fall rides the combat
         // contract's own `rts.falling` window; the combat rules are combat-r47's, this only
         // reads their state.
@@ -2049,7 +2051,7 @@ impl EffectsView {
                 // track draws (lights21).
                 player: on
                     .and_then(|slot| input.world.figure(slot))
-                    .map(|f| player_colour(&self.lib, input.world, input.hero, f.owner)),
+                    .map(|f| player_colour(&self.lib, f.owner)),
             })
             .collect();
         let parallel =

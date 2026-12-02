@@ -283,6 +283,19 @@ fn effect_clock_back_max(world: &sf_game::World, tick: u64) -> f64 {
     f64::from_bits(FX_CLOCK_BACK_MAX.load(Ordering::Relaxed))
 }
 
+/// `army.len()` when every figure of `army` stands within 3 cells of `rally`, else 0.
+fn mustered(army: &[(u16, Cell)], rally: Option<Cell>) -> usize {
+    let gathered = rally.is_some_and(|r| {
+        army.iter()
+            .all(|(_, c)| sf_game::buildings::engine_distance(*c, r) <= 3)
+    });
+    if gathered {
+        army.len()
+    } else {
+        0
+    }
+}
+
 fn figure_json(game: &Game, slot: u16) -> Value {
     let world = game.world_ref();
     let Some(f) = world.figure(slot).filter(|f| !f.is_free()) else {
@@ -298,6 +311,16 @@ fn figure_json(game: &Game, slot: u16) -> Value {
         r.min(45.0 - r)
     });
     let drawn = motion.map(|m| game.drawn_point(slot, m.position()));
+    // The model the scene dressed the figure with, so a scenario names the exact file a bare
+    // `sql_item` stem resolved to (RTS-01-07, round 26).
+    let live = game.live_scene();
+    let body_mesh = live
+        .figures
+        .iter()
+        .find(|l| l.index == slot)
+        .and_then(|l| l.model)
+        .and_then(|m| live.models.get(m))
+        .map(|m| m.name.clone());
     json!({
         "exists": true,
         "npc": f.npc_id,
@@ -324,6 +347,12 @@ fn figure_json(game: &Game, slot: u16) -> Value {
         "role": world.worker_role(slot),
         "building": f.building,
         "body": f.equipment.get(sf_game::rts::workers::BODY_SLOT).copied().unwrap_or(0),
+        // The owner's body-mesh variant and the player record's clan byte it comes from
+        // (RTS-01-133/139): 0 `_cold`, 1 `_warm`, 2 `_warm2`, 3 `_cold2`.
+        "colour": world.body_colour(f.owner),
+        "team": world.player_clan_byte(f.owner),
+        // The model the figure is drawn with (its body mesh, plus the head for a hero).
+        "body_mesh": body_mesh,
         // The tools in the figure's hands (equipment slots 1 and 3, 0x006FD783): the item ids.
         "hand": f.equipment.get(1).copied().unwrap_or(0),
         "ranged": f.equipment.get(3).copied().unwrap_or(0),
@@ -469,6 +498,76 @@ fn settings_json(s: &sf_ui::Settings) -> Value {
     Value::Object(root)
 }
 
+/// The figures the last frame's scene holds, the body mesh each one resolved to, and the owner
+/// colour variant that picked it (RTS-01-133/139; the probe's `render.effects.bodies`). A
+/// scenario reads the four owner teams side by side and asserts the exact stem and variant per
+/// player number.
+fn bodies_json(game: &Game, world: &sf_game::World) -> Value {
+    let live = game.live_scene();
+    let rows: Vec<Value> = live
+        .figures
+        .iter()
+        .filter_map(|f| {
+            let model = f.model.and_then(|m| live.models.get(m))?;
+            let figure = world.figure(f.index);
+            Some(json!({
+                "slot": f.index,
+                "unit": figure.map_or(0, |g| g.unit_id),
+                "npc": figure.map_or(0, |g| g.npc_id),
+                "owner": figure.map_or(0, |g| g.owner),
+                "team": figure.map_or(u8::MAX, |g| world.player_clan_byte(g.owner)),
+                "colour": figure.map_or(0, |g| world.body_colour(g.owner)),
+                "mesh": model.name.clone(),
+            }))
+        })
+        .collect();
+    // Each body mesh once with how many figures drew it, so a scenario can assert one exact
+    // stem per owner rather than a suffix class.
+    let mut names = serde_json::Map::new();
+    for row in &rows {
+        if let Some(mesh) = row["mesh"].as_str() {
+            let n = names.get(mesh).and_then(Value::as_u64).unwrap_or(0) + 1;
+            names.insert(mesh.to_string(), json!(n));
+        }
+    }
+    json!({
+        "names": Value::Object(names),
+        "list": rows,
+    })
+}
+
+/// The water node's submeshes and the shading each material carries (the probe's
+/// `render.water.submeshes`): 1 the sea, 2 a lake's first pass, 3 its second pass, 0 not water.
+/// A submesh whose material is missing reads `body` -1 and `material` past the list's length.
+fn water_submeshes(shell: &Shell) -> Value {
+    use sf_render::scene::{Shading, WaterBody};
+    let Some(game) = shell.game() else {
+        return Value::Null;
+    };
+    let scene = &game.live_scene().scene;
+    let mut out = Vec::new();
+    for node in scene.nodes.iter().filter(|n| n.label == "water") {
+        let Some(mesh) = scene.meshes.get(node.mesh) else {
+            continue;
+        };
+        for (s, sm) in mesh.submeshes.iter().enumerate() {
+            let body = scene.materials.get(sm.material).map(|m| match m.shading {
+                Shading::Water(WaterBody::Sea) => 1,
+                Shading::Water(WaterBody::Lake) => 2,
+                Shading::Water(WaterBody::LakeSecond) => 3,
+                _ => 0,
+            });
+            out.push(json!({
+                "s": s,
+                "material": sm.material,
+                "indices": sm.index_count,
+                "body": body.unwrap_or(-1),
+            }));
+        }
+    }
+    json!({"materials": scene.materials.len(), "list": out})
+}
+
 /// What the live terrain is drawn from (MAP-01-22): the two ground arrays as the
 /// renderer holds them, and per layer the files of its two stages with side and form.
 fn ground_json() -> Value {
@@ -486,7 +585,26 @@ fn ground_json() -> Value {
         .into_iter()
         .map(|f| json!({"ground": f.ground, "base": f.base, "second": f.detail}))
         .collect();
-    json!({"arrays": arrays, "files": files})
+    json!({"arrays": arrays, "files": files, "light": ground_light_json()})
+}
+
+/// What lights the ground (RENDER-01-75): the frame's light and, for flat open
+/// ground at its angle, the factor each light multiplies the encoded texture by; the display
+/// gamma is the engine's 1.0 and ours applies none.
+fn ground_light_json() -> Value {
+    use sf_render::lighting::{flat_ground_factor, ground_match_scale, LightingMode};
+    let Some(l) = sf_render::gpu::ground_light_state() else {
+        return Value::Null;
+    };
+    json!({
+        "mode": format!("{:?}", l.mode), "angle": l.angle,
+        "map_sun": l.map_sun, "map_sky": l.map_sky, "ratio": l.ratio,
+        "brightness": l.brightness, "ambient": l.ambient, "directed": l.directed,
+        "cap": l.cap, "tone": l.tone,
+        "flat_original": flat_ground_factor(l.angle, LightingMode::Original),
+        "flat_modern": flat_ground_factor(l.angle, LightingMode::Modern),
+        "match_scale": ground_match_scale(l.angle),
+    })
 }
 
 fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
@@ -517,6 +635,7 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
                 .collect::<Vec<_>>(),
             "hero_imported": p.imported().map(|h| h.name.clone()).unwrap_or_default(),
             "map": p.maps().get(p.selected()).map_or("", |m| m.stem.as_str()),
+            "maps": p.map_count(),
             "difficulty": p.difficulty(),
             "open": format!("{:?}", p.open_combo()),
             "human_seat": p.human_seat(),
@@ -611,6 +730,10 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "travel": bar.is_some(),
         "map": bar.map(|(map, _)| map),
         "progress": bar.map(|(_, progress)| progress),
+        // The mod's loading-screen mesh for the map this load builds (DOC-05, SFSF's
+        // `sfsf/screens.json`), e.g. `ui_mainmenu_bg_loading_sf1addon02.msb`; `null` when no mod
+        // names this map and the slot's campaign picture stands.
+        "backdrop": shell.mod_loading_screen(),
     });
     // The cloaked map change (CAMPAIGN-01-20 draft): the leg the cloak is in (`""` when the
     // cloak of that run is off), and whether the frame the shell presented last came from the
@@ -681,9 +804,10 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             .into_iter()
             .map(|(category, weight)| json!([category, weight]))
             .collect::<Vec<_>>(),
-        // The engine's one-shot node (`SOUND-01-26`): how many rows the category has,
-        // the node's terrain share in percent, and every onset so far, `[world tick, cue]` - the
-        // proof the LCG's probability test actually fired.
+        // The engine's one-shot nodes (`SOUND-01-26`): the blocks that roll (one per landscape),
+        // how many rows they have, the category's share in percent, and every onset so far,
+        // `[world tick, cue]` - the proof the LCG's probability test actually fired.
+        "ambience_nodes": shell.sound_ambience_nodes(),
         "ambience_sources": shell.sound_ambience_sources(),
         "ambience_share": shell.sound_ambience_share(),
         "ambience_onsets": shell
@@ -698,6 +822,13 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             .into_iter()
             .map(|(tick, cue)| json!([tick, cue]))
             .collect::<Vec<_>>(),
+        // The names alone of those cues, each once (a loop such as the burning house's
+        // `object_house_burn` is asserted by name).
+        "effect_cues": shell
+            .sound_effect_onsets()
+            .into_iter()
+            .map(|(_, cue)| cue)
+            .collect::<std::collections::BTreeSet<_>>(),
         // The mod voices' lines (SOUND-01-MODS), `[world tick, figure, cue]`: the proof the
         // ScoutVoices/AttackVoices triggers fired and the quiet time held.
         "voices": shell
@@ -842,11 +973,58 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
                             "race": seat.setup.race,
                             "home": [seat.setup.home.x, seat.setup.home.y],
                             "difficulty": seat.setup.difficulty.name(),
+                            // The race's AI profile as the seat holds it, with the parameters it
+                            // resolved to (AI-02-40/-41): what a mod's ai/profiles.json changed.
+                            "profile": json!({
+                                "automatic": seat.brain.profile.is_automatic(),
+                                "fingerprint": format!("{:016x}", seat.brain.profile.fingerprint()),
+                                "defence": seat.brain.params.defence.name(),
+                                "attack_margin": (f64::from(seat.brain.params.attack_margin) * 100.0)
+                                    .round() / 100.0,
+                                "first_raid_wait": seat.brain.params.first_raid_wait,
+                                "home_crew": seat.brain.params.home_crew,
+                                "build_order": seat.brain.profile.build_order(),
+                                "army": seat
+                                    .brain
+                                    .profile
+                                    .army
+                                    .iter()
+                                    .flatten()
+                                    .map(|w| json!([w.unit, w.weight]))
+                                    .collect::<Vec<_>>(),
+                            }),
                             "waves": seat.brain.waves,
                             "guard": seat.brain.guard.len(),
                             // The figures the home guard sent (ours, AI-02-38): a review can name
                             // them and centre its camera on them.
                             "guard_figures": seat.brain.guard.clone(),
+                            // The army's body as its last step saw it (the figures the guard and
+                            // the mustering pick choose from), and its rally point.
+                            "army": seat
+                                .brain
+                                .army_seen
+                                .iter()
+                                .map(|(f, c)| json!([f, c.x, c.y]))
+                                .collect::<Vec<_>>(),
+                            "rally": seat.brain.rally.map(|c| json!([c.x, c.y])),
+                            // The army's size when all of it stands within 3 cells of the rally,
+                            // else 0: a review that needs the army gathered waits for it.
+                            "mustered": mustered(&seat.brain.army_seen, seat.brain.rally),
+                            // The seat's soldiers (no workers, no avatar) whose fight is on the
+                            // player's hero: the raid's answer, however it began - the home
+                            // guard's order or a soldier's own battle check.
+                            "on_hero": game
+                                .world_ref()
+                                .figures()
+                                .filter(|(i, f)| {
+                                    f.owner == seat.setup.owner
+                                        && !f.is_free()
+                                        && !game.world_ref().is_worker(*i)
+                                        && Some(*i) != game.world_ref().avatar_of(seat.setup.owner)
+                                        && f.job.target.kind == 1
+                                        && f.job.target.index == game.hero()
+                                })
+                                .count(),
                             // The seat's avatar (its cell, job, `on_blocked` and `no_way`): a
                             // review can see it stand beside its rune stone and walk off.
                             "avatar": game
@@ -1078,6 +1256,23 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         })
         .collect();
     dumped_rows.sort();
+    // The two halves of that table across a map change: the trees of the tree list that grow
+    // (RTS-01-16: a tree entered again on the map's return is one of them) and every other row,
+    // which a dump's round trip gives back as it was.
+    let growing: std::collections::BTreeSet<String> = world
+        .rts
+        .objects
+        .trees
+        .iter()
+        .filter(|t| t.object != 0)
+        .map(|t| format!("{}:", t.object))
+        .collect();
+    let (young_rows, standing_rows): (Vec<String>, Vec<String>) =
+        dumped_rows.iter().cloned().partition(|row| {
+            row.split_inclusive(':')
+                .next()
+                .is_some_and(|id| growing.contains(id))
+        });
     // The map the game runs and the campaign state of it (CAMPAIGN-01): the platform the map's
     // scripts run as, the portal objects and the player's bind points (last = active).
     root["map"] = json!({
@@ -1089,6 +1284,8 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "platform": world.platform,
         // The free game's engine difficulty byte (RACE-01-18) and whether the world is one.
         "free_game": world.is_free_game(),
+        // The computer players the world records (a free game's seats).
+        "computers": world.computer_seats().len(),
         "difficulty": world.difficulty,
         // The free game's latched outcome once the end check spoke ("won" / "lost", null while
         // the game goes on): FREEGAME-01-07, the message is posted once and the world runs on.
@@ -1097,6 +1294,8 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         // a map state holds, compared across a portal and a load of the same moment.
         "objects": object_rows,
         "objects_dumped": dumped_rows,
+        "objects_standing": standing_rows,
+        "young_trees": young_rows,
     });
     // The scripts' own effects that still run (`SetEffect`, portalfx20): `fig<slot>`,
     // `obj<script id>` or `at<x>,<y>` with the effect number, sorted - the scripted torches'
@@ -1924,6 +2123,7 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "auto_set": ui.map(|u| {
             let v = u.char_view(world, hero);
             json!({
+                "only": v.autoset_only,
                 "stat_points": v.stat_points,
                 "ability_points": v.ability_points,
                 "area": [sf_ui::charwin::auto_set_area().0, sf_ui::charwin::auto_set_area().1],
@@ -1994,6 +2194,10 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         // The in-game chat and player list (NET-02): whether the field is open, what it holds,
         // and whether the list's panel shows.
         "chat_open": game.chat_open(),
+        "chat_channel": match game.chat_channel() {
+            crate::play::mp::ChatChannel::All => "all",
+            crate::play::mp::ChatChannel::Team => "team",
+        },
         "chat_input": game.chat_line().unwrap_or(""),
         "player_list": game.player_list_shown(),
         // The minimap alerts (INPUT-02-KEYS' X signal, a script's SetMinimapAlert, a sighting).
@@ -2340,7 +2544,25 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         // The spell gushes on the wind list, alive or not (RENDER-04 §4): a shock wave's blast
         // pushes the plants and the rain (RND-02).
         "gushes": sf_render::wind::gush_count(),
+        // The greatest push the drawn frames gave a plant 8 cells east of a blast's centre,
+        // world units (the shader's own sum and cap; gush25: 0 while the radius was not in cells).
+        "gush_push": (f64::from(sf_render::wind::gush_probe_peak()) * 1000.0).round() / 1000.0,
         "sheets": {"covered": sheets_covered, "blended": sheets_blended},
+        "cloth_figures": cloth_figures(),
+        // The water submeshes the last frame's draw list carried: lakes' first passes, the sea
+        // and the lakes' second, darker pass (RENDER-01-67). `second` equals `first`
+        // when the pass is drawn; the Modern water draws none.
+        "water": {
+            "first": sf_render::gpu::water_draw_stats().0,
+            "sea": sf_render::gpu::water_draw_stats().1,
+            "second": sf_render::gpu::water_draw_stats().2,
+            "list": {
+                "lake": sf_render::gpu::water_list_stats().0,
+                "sea": sf_render::gpu::water_list_stats().1,
+                "second": sf_render::gpu::water_list_stats().2,
+            },
+            "submeshes": water_submeshes(shell),
+        },
         "decals": {"drawn": decals_drawn, "order_flips": decal_flips},
         // The opaque object and figure draws of the last main pass, back faces culled or two-sided
         // (world-r68, RENDER-01-29 4d).
@@ -2366,6 +2588,10 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         },
         "effects": {
             "instances": fx_instances,
+            // The figures the last frame drew and the body mesh each one resolved to
+            // (RTS-01-07, round 26): a bare `sql_item` stem takes the map's climate suffix
+            // (`render.bodies.word`), so a scenario proves the map's word reached the dressing.
+            "bodies": bodies_json(game, world),
             "runs": fx_runs,
             "vertices": fx_vertices,
             "lights": crate::effects_view::last_frame_lights().into_iter().map(|(p, r, c)| json!({"pos": p, "range": r, "colour": c})).collect::<Vec<_>>(),
@@ -3604,6 +3830,35 @@ pub fn resolve(
     Ok(at)
 }
 
+/// The ground within `click site`'s search (5 to 16 cells off the player's monument) nearest
+/// that monument, whether or not the view shows it.
+fn nearest_open_site(game: &Game, kind: u8) -> Option<Cell> {
+    let world = game.world_ref();
+    let hero = game.hero();
+    let from = world.figure(hero).map(|f| f.cell).unwrap_or_default();
+    let owner = world.figure(hero).map_or(1, |f| f.owner);
+    let m = world.rts.monuments.values().min_by_key(|m| {
+        (
+            m.owner != owner,
+            sf_game::buildings::engine_distance(m.cell, from),
+        )
+    })?;
+    (-16i32..=16)
+        .flat_map(|dy| (-16i32..=16).map(move |dx| (dx, dy)))
+        .filter_map(|(dx, dy)| {
+            Some(Cell::new(
+                u16::try_from(i32::from(m.cell.x) + dx).ok()?,
+                u16::try_from(i32::from(m.cell.y) + dy).ok()?,
+            ))
+        })
+        .filter(|&c| {
+            sf_game::buildings::engine_distance(c, m.cell) >= 5
+                && world.site_terrain_blocker(kind, c, 0).is_none()
+                && world.site_figure_on(kind, c, 0) != Some(hero)
+        })
+        .min_by_key(|&c| (sf_game::buildings::engine_distance(c, m.cell), c.y, c.x))
+}
+
 /// The site `click site KIND` aims at: the open ground nearest the middle of the view, at least
 /// five cells off the nearest monument and well inside the window. With `terrain_only` the
 /// figures standing on it do not count (they are stepped off by [`clear_site`]).
@@ -3747,6 +4002,13 @@ pub fn keep_peace(shell: &mut Shell) -> Option<usize> {
 /// Returns a note for the log when one was moved.
 pub fn clear_site(shell: &mut Shell, kind: u8, viewport: (u32, u32)) -> Option<String> {
     let game = shell.running_game_mut()?;
+    // A site keeps open ground all round (RTS-01-129), so the view may hold none:
+    // the camera then looks at the nearest one the search would take.
+    if best_site(game, kind, viewport, true).is_none() {
+        let open = nearest_open_site(game, kind)?;
+        game.centre_camera_on(open);
+        game.refresh_view();
+    }
     let (site, _) = best_site(game, kind, viewport, true)?;
     let world = game.world_for_script();
     let cells: Vec<Cell> = world
@@ -4610,6 +4872,31 @@ pub fn apply_setup(
         script.set_global_flag(name, *on);
         return Ok(format!("global variable {name} = {on}"));
     }
+    if let Setup::ScriptAction(action) = setup {
+        let game = shell.running_game_mut().ok_or("no game is running")?;
+        let platform = game.world_ref().platform;
+        let script = game
+            .script_mut()
+            .ok_or("script_action: the map runs without a script host")?;
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("scenarioAction{n}");
+        for line in [
+            format!(
+                r#"{name}m = GdsMain:CreateStateMachine("_NPC_{name}", {platform}, {}, 0, 0)"#,
+                4900 + n
+            ),
+            format!(r#"{name}a = {name}m:CreateState("a")"#),
+            format!(r#"{name}b = {name}m:CreateState("b")"#),
+            format!(r#"{name}t = {name}a:CreateTransition("t", {name}b)"#),
+            format!(r#"{name}t:AddAction({action})"#),
+        ] {
+            script
+                .eval(&line)
+                .map_err(|e| format!("script_action: {e:?}"))?;
+        }
+        return Ok(format!("script action {action}"));
+    }
     if let Setup::SelectMonument(object) = setup {
         let game = shell.running_game_mut().ok_or("no game is running")?;
         let cell = game
@@ -4952,6 +5239,11 @@ pub fn apply_setup(
         // The seat table keeps it for a save (a free game's session).
         world.set_free_game(true);
         world.add_computer_seat(*owner, *race, cell, difficulty.level());
+        // As the free game's loader does (`add_free_game_players`): every seat's player is bound
+        // to its own start point, so a death with no claimed stone returns its avatar there.
+        if world.bind_points_of(*owner).is_empty() {
+            world.add_bind_point_for(*owner, sf_game::BindPoint::at(world.platform, cell));
+        }
         game.add_computer(sf_ai::SeatSetup {
             owner: *owner,
             race: *race,
@@ -5040,6 +5332,7 @@ pub fn apply_setup(
         | Setup::PlayerFlag(..)
         | Setup::StrikeNpc(_)
         | Setup::SelectMonument(_)
+        | Setup::ScriptAction(_)
         | Setup::SelectBuilding(_)
         | Setup::ArmyLevel(_)
         | Setup::Points(..)
@@ -5423,6 +5716,16 @@ pub fn apply_setup(
             world
                 .grant_monument(*owner, *object)
                 .map_err(|e| format!("claim {object} for owner {owner}: {e:?}"))?;
+            // The claim binds the monument's race place, as the monument window's `0xFBE` does
+            // right after `0xFC9` (RTS-01-44): the fixture gives the same board state the click
+            // path leaves, so the board's double click (`0xFBF`) has a place to take off.
+            let place =
+                world.rts.monuments.get(object).and_then(|m| {
+                    sf_game::rts::monument::race_place(world.engine_monument(m.kind))
+                });
+            if let Some(place) = place {
+                world.bind_monument_place(*owner, *object, place);
+            }
             Ok(format!("object {object} granted to owner {owner}"))
         }
         Setup::QueueSlot(object, n) => {
@@ -5594,6 +5897,30 @@ pub fn apply_setup(
             *record.abilities.get_mut(2).ok_or("no slot 2")? = [*school, *spec, *level];
             Ok(format!("hero 0 owns ability {school}.{spec} at {level}"))
         }
+        Setup::AvatarAbility(school, spec, level) => {
+            let world = game.world_for_script();
+            let owner = world
+                .figure(hero)
+                .map(|f| f.owner)
+                .ok_or("the hero is gone")?;
+            let mut slots = world
+                .xp
+                .abilities(owner)
+                .ok_or("the avatar holds no ability list")?
+                .to_vec();
+            let at = slots
+                .iter()
+                .position(|a| a[0] == *school && a[1] == *spec)
+                .or_else(|| slots.iter().position(|a| a[2] == 0));
+            match at.and_then(|i| slots.get_mut(i)) {
+                Some(slot) => *slot = [*school, *spec, *level],
+                None => slots.push([*school, *spec, *level]),
+            }
+            world.xp.set_abilities(owner, slots);
+            Ok(format!(
+                "the avatar owns ability {school}.{spec} at {level}"
+            ))
+        }
         Setup::Bow(item) => {
             let world = game.world_for_script();
             let units = world.units.clone().ok_or("no unit catalog")?;
@@ -5744,6 +6071,10 @@ pub fn apply_setup(
         Setup::ClockWatch => {
             reset_effect_clock_watch();
             Ok("effect clock watch reset".to_string())
+        }
+        Setup::Notice(line) => {
+            game.notice(line);
+            Ok(format!("the message row shows: {line}"))
         }
         Setup::RipeFields => {
             let world = game.world_for_script();
@@ -5917,6 +6248,21 @@ pub fn apply_setup(
             let n = keep_peace_of(game);
             Ok(format!(
                 "the player's {n} figure(s) left alone by fights (kept on for figures that appear later)"
+            ))
+        }
+        Setup::Team(owner, clan) => {
+            game.world_for_script().set_clan(*owner, *clan);
+            Ok(format!(
+                "owner {owner} is team {clan} (the record byte the body colour reads)"
+            ))
+        }
+        Setup::Worker(owner, race, x, y) => {
+            let world = game.world_for_script();
+            let slot = world
+                .place_free_worker(*owner, *race, Cell::new(*x, *y))
+                .ok_or("no free cell or figure slot for the worker")?;
+            Ok(format!(
+                "worker {slot} of owner {owner}, race {race}, near ({x}, {y})"
             ))
         }
         Setup::Clear(target) => {
@@ -6204,6 +6550,19 @@ fn heroes_json(world: &sf_game::World, player: u16) -> Value {
         })
         .map(|c| c.unwrap_or(Value::Null))
         .collect();
+    let bound: Vec<u8> = {
+        let mut all: Vec<u8> = world
+            .rts
+            .monuments
+            .keys()
+            .filter_map(|object| world.rts.bound_places.get(object))
+            .flatten()
+            .copied()
+            .collect();
+        all.sort_unstable();
+        all.dedup();
+        all
+    };
     json!({
         "characters": characters,
         "quick": quick,
@@ -6214,6 +6573,9 @@ fn heroes_json(world: &sf_game::World, player: u16) -> Value {
         "summoned": summoned,
         "alive": alive,
         "queue": queued,
+        // The rune-board places the player's specials hold (RTS-01-44, `RtsState::bound_places`),
+        // sorted: a board rune's drop posts its place (`0xFBF`, RTS-01-137) and this list loses it.
+        "bound": bound,
     })
 }
 
@@ -6235,6 +6597,12 @@ fn shadow_motion_json() -> Value {
         // The original's texel the ground's 16 taps are laid out in: its edge is 3.4 of these.
         "original_texel_cm": sf_render::gpu::last_original_shadow_texel() * 100.0,
     })
+}
+
+/// The last frame's cloth figures (PERF-01-106).
+fn cloth_figures() -> serde_json::Value {
+    let [running, resting, unseen] = sf_render::cloth::figure_counts();
+    serde_json::json!({"running": running, "resting": resting, "unseen": unseen})
 }
 
 #[cfg(test)]

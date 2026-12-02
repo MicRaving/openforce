@@ -1,6 +1,6 @@
 # faction22_copy: a faction made with the editor's New-faction command plays like a shipped race
 # (FACTION-01). The fixture is the editor's own copy of the human race (race 7 "Copyfolk", fresh
-# building/unit/creature/item ids, monument kind 0x400, chunk 2027 EngineRace 1, chunk 2033 naming
+# building/unit/creature/item ids, monument kind 0x1000, chunk 2027 EngineRace 1, chunk 2033 naming
 # the shipped building each copy plays, chunks 2034/2035 its units' and upgrades' engine rows) on a
 # free-game map whose human monument nearest the first start point is the copy's monument. A free
 # game on it: the hero claims the copy's monument, it makes the copy's workers (wearing the human
@@ -62,7 +62,7 @@ expect hero.exists == true
 wait 2s
 capture copy_ingame
 
-# The copy's monument (kind 0x400) stands where the map's human monument stood (246, 422).
+# The copy's monument (kind 0x1000) stands where the map's human monument stood (246, 422).
 setup select_hero
 setup peace
 setup hero_at 241 418

@@ -1,0 +1,23 @@
+# sound26_ambience_nodes: the map's world-ambience blocks on Red Wastes (SOUND-01-42).
+#
+# The engine walks one terrain sound block per landscape and rolls each block's own ground share;
+# a `SndEnvSounds.lua` category that several landscapes attach to therefore has several blocks.
+# Red Wastes' heaviest ground is `desert` over more than one landscape (the spec's table names
+# landscapes 35 and 62), so its `sound.ambience_nodes` should be above one. Printed, not asserted
+# beyond "at least one block with rows": the exact count is the data's.
+set covers audio
+set window 1280 720
+set autostart on
+set map map/Campaign3/P206_Red_Wastes.map
+set speed 12
+set timeout 300
+
+wait_until phase == InGame within 300s
+wait 5s
+print sound.ambience_category
+print sound.ambience_rows
+print sound.ambience_sources
+print sound.ambience_nodes
+print sound.ambience_share
+print sound.ambience_weights
+expect sound.ambience_nodes >= 1

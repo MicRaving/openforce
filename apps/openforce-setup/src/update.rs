@@ -7,10 +7,15 @@
 //!   `openforce-<tag>-windows-x86_64.zip`; `SHA256SUMS` (attached by `release.yml`) holds its hash.
 //! * The download is checked against the size the release lists **and** the `SHA256SUMS` line; a
 //!   mismatch is refused and nothing is replaced.
-//! * Only the programs ([`crate::copy::PROGRAMS`]) are replaced. Saves, the settings file, mods and
-//!   the converted game folders are never touched. A program that is running (the updater itself)
-//!   is renamed to `<name>.old` first and the new file copied in its place - Windows allows the
-//!   rename of a running exe, not its overwrite; the `.old` file goes at the next run.
+//! * Only the programs ([`crate::copy::PROGRAM_STEMS`]) are replaced, and the zip's
+//!   `mods-included/` folder (the mods that ship with the program, [`crate::included`]) is put
+//!   beside them as a whole; the player's `mods/` folder is never written. A 0.1.9 updater
+//!   takes only top-level programs and skips every folder member, so it ignores that folder
+//!   (`the_019_updater_skips_the_included_folder_without_failing`). Saves, the settings file,
+//!   mods and the converted game folders are never touched. A program that is running (the
+//!   updater itself) is renamed to `<name>.old` first and the new file copied in its place -
+//!   Windows allows the rename of a running exe, not its overwrite; the `.old` file goes at the
+//!   next run.
 //! * All network access is behind [`Http`], so tests run against a local fake and never touch the
 //!   network.
 
@@ -18,8 +23,6 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
-
-use crate::copy::PROGRAMS;
 
 /// The release the updater follows.
 pub const LATEST_URL: &str = "https://api.github.com/repos/MicRaving/openforce/releases/latest";
@@ -626,9 +629,9 @@ fn verified_apply(
     install(&dest, install_root)
 }
 
-/// The names of the programs that hold the install (the game, the editor) - the processes an
-/// apply waits for.
-pub const INSTALL_PROGRAMS: [&str; 3] = ["openforce.exe", "openforce-editor.exe", "editor.exe"];
+/// The stems of the programs that hold the install (the game, the editor) - the processes an
+/// apply waits for. [`sf_install::program_file`] gives the platform's spelling.
+pub const INSTALL_PROGRAMS: [&str; 3] = ["openforce", "openforce-editor", "editor"];
 
 /// One running process of this install.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -646,7 +649,7 @@ pub fn is_install_program(path: &Path, root: &Path) -> bool {
     };
     if !INSTALL_PROGRAMS
         .iter()
-        .any(|known| name.eq_ignore_ascii_case(known))
+        .any(|stem| sf_install::is_program_file(name, stem))
     {
         return false;
     }
@@ -806,35 +809,97 @@ pub fn wait_until_quiet(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Replaced {
     pub programs: Vec<String>,
+    /// The ids of the mods the zip carried under `mods-included/` and that now sit beside the
+    /// programs (modship27). The player's own `mods/` folder is never written.
+    pub included: Vec<String>,
 }
 
-/// Replace the programs in `install` with those in the verified `zip`. Nothing outside
-/// [`PROGRAMS`] is written.
+/// The name of the folder the packages carry the included mods under.
+const INCLUDED: &str = crate::included::INCLUDED_DIR;
+
+/// The path under `mods-included/` a zip member names (`<id>/<file>`), or `None` when the member
+/// is not one of them or its path would leave the folder (an absolute path, `..`, a drive).
+fn included_member(name: &str) -> Option<String> {
+    let name = name.replace('\\', "/");
+    let rest = name.strip_prefix(INCLUDED)?.strip_prefix('/')?;
+    let parts: Vec<&str> = rest.split('/').collect();
+    let safe = parts.len() >= 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && *p != "." && *p != ".." && !p.contains(':'));
+    safe.then(|| rest.to_string())
+}
+
+/// Put the zip's included mods beside the programs: the whole folder is written next to its
+/// target first and swapped in, so a failure leaves the old one. Returns the mod ids placed.
+fn place_included(install: &Path, files: &[(String, Vec<u8>)]) -> Result<Vec<String>, String> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let staging = install.join(format!("{INCLUDED}.new"));
+    let target = install.join(INCLUDED);
+    let _ = std::fs::remove_dir_all(&staging);
+    let mut ids: Vec<String> = Vec::new();
+    for (rel, bytes) in files {
+        let path = staging.join(rel);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Some(id) = rel.split('/').next() {
+            if !ids.iter().any(|i| i == id) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&target);
+    std::fs::rename(&staging, &target).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&staging);
+        format!("cannot place {}: {e}", target.display())
+    })?;
+    Ok(ids)
+}
+
+/// Replace the programs in `install` with those in the verified `zip`. Nothing outside the
+/// programs is written.
 ///
 /// The apply is a transaction: every new program is written beside its target (`<name>.new`)
 /// first, so a zip that cannot be unpacked or a folder that refuses a write changes nothing;
 /// then the targets are moved aside to `<name>.old` and the new files placed. A failure in that
 /// second phase puts every program it already replaced back and leaves no `.new` file, so a
-/// half-applied update can never be run. The setup (the running updater) is replaced last.
+/// half-applied update can never be run. The setup (the running updater) is replaced last. An
+/// archive does not carry Unix permission bits, so a placed program is made executable there.
 pub fn install(zip: &Path, install: &Path) -> Result<Replaced, String> {
     let mut archive = sf_pack::zip::Zip::open(zip).map_err(|e| e.to_string())?;
     let members = archive.members.clone();
     let mut staged: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut included: Vec<(String, Vec<u8>)> = Vec::new();
     for member in members.iter().filter(|m| !m.is_dir()) {
+        if let Some(rel) = included_member(&member.name) {
+            included.push((rel, archive.read(member).map_err(|e| e.to_string())?));
+            continue;
+        }
         let name = member.name.rsplit('/').next().unwrap_or(&member.name);
-        if member.name.contains('/') || !PROGRAMS.contains(&name) {
+        // Only this platform's own spelling: a Windows program in a zip is not this platform's
+        // program and never takes its place.
+        let Some(stem) = crate::copy::PROGRAM_STEMS
+            .iter()
+            .find(|stem| name == sf_install::program_file(stem))
+        else {
+            continue;
+        };
+        if member.name.contains('/') {
             continue;
         }
         let bytes = archive.read(member).map_err(|e| e.to_string())?;
-        staged.push((name.to_string(), bytes));
+        staged.push((sf_install::program_file(stem), bytes));
     }
     if staged.is_empty() {
         return Err("the zip holds none of the programs".to_string());
     }
     // The setup is what runs the apply: it keeps its image until every other program is in place.
-    staged.sort_by(|a, b| {
-        (a.0 == "openforce-setup.exe", &a.0).cmp(&(b.0 == "openforce-setup.exe", &b.0))
-    });
+    let setup = sf_install::program_file("openforce-setup");
+    staged.sort_by(|a, b| (a.0 == setup, &a.0).cmp(&(b.0 == setup, &b.0)));
 
     // Phase 1: unpack beside the targets. Nothing is replaced yet.
     for (name, bytes) in &staged {
@@ -851,7 +916,7 @@ pub fn install(zip: &Path, install: &Path) -> Result<Replaced, String> {
     for (name, _) in &staged {
         let target = install.join(name);
         let tmp = install.join(format!("{name}.new"));
-        let old = target.with_extension("exe.old");
+        let old = old_path(&target);
         let had_old = target.exists();
         if had_old {
             let _ = std::fs::remove_file(&old);
@@ -869,18 +934,51 @@ pub fn install(zip: &Path, install: &Path) -> Result<Replaced, String> {
             clean_staged(&staged, install);
             return Err(format!("cannot place {}: {e}", target.display()));
         }
+        make_executable(&target);
         done.push((name.clone(), had_old));
     }
+    // The included mods come last and never fail the update: the programs are already in place,
+    // and a folder that cannot be written is only a mod copy the Mods page offers again later.
+    let included = place_included(install, &included).unwrap_or_default();
     Ok(Replaced {
         programs: staged.into_iter().map(|(name, _)| name).collect(),
+        included,
     })
+}
+
+/// The name a replaced program waits under until the next start (`openforce.exe.old` on Windows,
+/// `openforce.old` elsewhere: the extension would otherwise replace the program's own).
+fn old_path(target: &Path) -> PathBuf {
+    if target
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        target.with_extension("exe.old")
+    } else {
+        target.with_extension("old")
+    }
+}
+
+/// Give a placed program the executable bit: an archive carries no Unix permission bits.
+fn make_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut permissions = meta.permissions();
+            permissions.set_mode(permissions.mode() | 0o755);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Put back every program a failed apply already replaced (`done` is in apply order).
 fn roll_back(done: &[(String, bool)], install: &Path) {
     for (name, had_old) in done.iter().rev() {
         let target = install.join(name);
-        let old = target.with_extension("exe.old");
+        let old = old_path(&target);
         let _ = std::fs::remove_file(&target);
         if *had_old {
             let _ = std::fs::rename(&old, &target);
@@ -897,8 +995,11 @@ fn clean_staged(staged: &[(String, Vec<u8>)], install: &Path) {
 
 /// Delete the `.old` programs a previous update left (call at start-up).
 pub fn clean_old(install: &Path) {
-    for name in PROGRAMS {
-        let _ = std::fs::remove_file(install.join(name).with_extension("exe.old"));
+    for stem in crate::copy::PROGRAM_STEMS {
+        let name = sf_install::program_file(stem);
+        let _ = std::fs::remove_file(old_path(&install.join(name)));
+        // An install made on Windows keeps its `.exe` names off Windows too.
+        let _ = std::fs::remove_file(install.join(format!("{stem}.exe.old")));
     }
 }
 
@@ -906,6 +1007,11 @@ pub fn clean_old(install: &Path) {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    /// A program's name in this platform's spelling (`.exe` on Windows only).
+    fn program(stem: &str) -> String {
+        sf_install::program_file(stem)
+    }
     use std::collections::HashMap;
 
     /// A network that is a map in memory.
@@ -1069,7 +1175,11 @@ mod tests {
         assert!(stages_from_json("not json", &assets).is_err());
         assert!(stages_from_json("{\"other\": 1}", &assets).is_err());
         // A release without the asset changed no stage.
-        let (net, _) = fake_release(&stored_zip(&[("openforce.exe", b"new")]), "ab", 1);
+        let (net, _) = fake_release(
+            &stored_zip(&[(program("openforce").as_str(), b"new")]),
+            "ab",
+            1,
+        );
         let listing = r#"{"tag_name":"v0.2.0","assets":[]}"#;
         let release = Release::parse(listing).unwrap();
         assert!(release.stages(&net).is_empty());
@@ -1108,7 +1218,7 @@ mod tests {
 
     #[test]
     fn a_newer_release_is_offered_and_an_equal_one_is_not() {
-        let zip = stored_zip(&[("openforce.exe", b"new")]);
+        let zip = stored_zip(&[(program("openforce").as_str(), b"new")]);
         let (net, _) = fake_release(&zip, &sha_hex(&zip), zip.len() as u64);
         assert!(
             matches!(check(&net, LATEST_URL, "0.1.2"), Ok(Check::Available(r)) if r.tag == "v0.1.3")
@@ -1123,8 +1233,8 @@ mod tests {
     fn the_download_is_checked_and_the_programs_replaced_keeping_the_rest() {
         let root = scratch("ok");
         let zip = stored_zip(&[
-            ("openforce.exe", b"new game"),
-            ("openforce-setup.exe", b"new setup"),
+            (program("openforce").as_str(), b"new game"),
+            (program("openforce-setup").as_str(), b"new setup"),
             ("README.txt", b"readme"),
         ]);
         let (net, _) = fake_release(&zip, &sha_hex(&zip), zip.len() as u64);
@@ -1133,23 +1243,25 @@ mod tests {
         };
         let install_dir = root.join("install");
         std::fs::create_dir_all(install_dir.join("saves")).unwrap();
-        std::fs::write(install_dir.join("openforce.exe"), b"old game").unwrap();
-        std::fs::write(install_dir.join("openforce-setup.exe"), b"old setup").unwrap();
+        std::fs::write(install_dir.join(program("openforce")), b"old game").unwrap();
+        std::fs::write(install_dir.join(program("openforce-setup")), b"old setup").unwrap();
         std::fs::write(install_dir.join("saves/a.sav"), b"save").unwrap();
         std::fs::write(install_dir.join("openforce.cfg"), b"cfg").unwrap();
         let file = fetch(&net, &release, &root.join("work"), &|_, _| {}).unwrap();
         let done = install(&file, &install_dir).unwrap();
         assert_eq!(done.programs.len(), 2);
         assert_eq!(
-            std::fs::read(install_dir.join("openforce.exe")).unwrap(),
+            std::fs::read(install_dir.join(program("openforce"))).unwrap(),
             b"new game"
         );
         assert_eq!(
-            std::fs::read(install_dir.join("openforce-setup.exe")).unwrap(),
+            std::fs::read(install_dir.join(program("openforce-setup"))).unwrap(),
             b"new setup"
         );
         // The old programs sit aside until the next start; saves and settings are untouched.
-        assert!(install_dir.join("openforce.exe.old").is_file());
+        assert!(install_dir
+            .join(format!("{}.old", program("openforce")))
+            .is_file());
         assert!(!install_dir.join("README.txt").exists());
         assert_eq!(
             std::fs::read(install_dir.join("saves/a.sav")).unwrap(),
@@ -1160,14 +1272,153 @@ mod tests {
             b"cfg"
         );
         clean_old(&install_dir);
-        assert!(!install_dir.join("openforce.exe.old").exists());
+        assert!(!install_dir
+            .join(format!("{}.old", program("openforce")))
+            .exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The release zip as 0.2.1 lays it out: programs at the top, the included mods and the
+    /// texture upscaler in folders.
+    fn release_zip(extra: &[(&str, &[u8])]) -> Vec<u8> {
+        let (game, setup) = (program("openforce"), program("openforce-setup"));
+        let mut members: Vec<(&str, &[u8])> = vec![
+            (game.as_str(), b"new game"),
+            (setup.as_str(), b"new setup"),
+            ("README.txt", b"readme"),
+            ("tools/realesrgan/models/m.bin", b"model"),
+            (
+                "mods-included/restored-content/sfmod.json",
+                b"{\"id\":\"restored-content\"}",
+            ),
+            ("mods-included/restored-content/script/p6/a.lua", b"lua"),
+            (
+                "mods-included/restored-wares/sfmod.json",
+                b"{\"id\":\"restored-wares\"}",
+            ),
+        ];
+        members.extend_from_slice(extra);
+        stored_zip(&members)
+    }
+
+    #[test]
+    fn an_update_puts_the_new_mods_included_beside_the_programs_and_never_into_mods() {
+        let root = scratch("included");
+        let zip_bytes = release_zip(&[
+            // A member that would leave the folder is dropped, whatever its spelling.
+            ("mods-included/../evil.txt", b"x"),
+            ("mods-included/x/../../evil2.txt", b"x"),
+            ("mods-included\\y\\..\\..\\evil3.txt", b"x"),
+            ("mods-included/C:/evil4.txt", b"x"),
+            ("/mods-included/abs/evil5.txt", b"x"),
+        ]);
+        let (net, _) = fake_release(&zip_bytes, &sha_hex(&zip_bytes), zip_bytes.len() as u64);
+        let Ok(Check::Available(release)) = check(&net, LATEST_URL, "0.1.2") else {
+            panic!("no update");
+        };
+        let install_dir = root.join("install");
+        // The state of an install made from the 0.2.0 zip: a stale included folder, and the
+        // player's own mods folder with its list.
+        std::fs::create_dir_all(install_dir.join("mods-included/restored-content")).unwrap();
+        std::fs::write(
+            install_dir.join("mods-included/restored-content/old.lua"),
+            b"old",
+        )
+        .unwrap();
+        std::fs::create_dir_all(install_dir.join("mods/restored-content")).unwrap();
+        std::fs::write(
+            install_dir.join("mods/restored-content/sfmod.json"),
+            b"mine",
+        )
+        .unwrap();
+        std::fs::write(install_dir.join("mods.json"), b"{\"mods\":[]}").unwrap();
+        std::fs::write(install_dir.join(program("openforce")), b"old game").unwrap();
+        let file = fetch(&net, &release, &root.join("work"), &|_, _| {}).unwrap();
+        let done = install(&file, &install_dir).unwrap();
+        assert_eq!(done.programs.len(), 2);
+        assert_eq!(done.included, ["restored-content", "restored-wares"]);
+        let inc = install_dir.join("mods-included");
+        assert_eq!(
+            std::fs::read(inc.join("restored-content/script/p6/a.lua")).unwrap(),
+            b"lua"
+        );
+        assert!(inc.join("restored-wares/sfmod.json").is_file());
+        assert!(
+            !inc.join("restored-content/old.lua").exists(),
+            "the folder is replaced whole"
+        );
+        assert!(!install_dir.join("mods-included.new").exists());
+        // The player's own folder and list are as they were.
+        assert_eq!(
+            std::fs::read(install_dir.join("mods/restored-content/sfmod.json")).unwrap(),
+            b"mine"
+        );
+        assert_eq!(
+            std::fs::read(install_dir.join("mods.json")).unwrap(),
+            b"{\"mods\":[]}"
+        );
+        // Nothing escaped the folder, and the upscaler folder is not unpacked by the updater.
+        for evil in [
+            "evil.txt",
+            "evil2.txt",
+            "evil3.txt",
+            "evil4.txt",
+            "evil5.txt",
+        ] {
+            assert!(
+                !install_dir.join(evil).exists() && !root.join(evil).exists(),
+                "{evil}"
+            );
+        }
+        assert!(!install_dir.join("tools").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The 0.1.9 updater's rule for a zip member, as `git show v0.1.9:apps/openforce-setup/src/
+    /// update.rs` has it: only a top-level file named like one of its programs is taken; every
+    /// other member (a folder's file included) is skipped without an error.
+    fn v019_takes(member: &str) -> bool {
+        const PROGRAMS_019: [&str; 7] = [
+            "spellforce.exe",
+            "openforce.exe",
+            "openforce-setup.exe",
+            "sfkit.exe",
+            "openforce-editor.exe",
+            "editor.exe",
+            "ffmpeg.exe",
+        ];
+        let name = member.rsplit('/').next().unwrap_or(member);
+        !(member.contains('/') || !PROGRAMS_019.contains(&name))
+    }
+
+    // 0.1.9 only ever ran on Windows, whose program names the zip uses.
+    #[cfg(windows)]
+    #[test]
+    fn the_019_updater_skips_the_included_folder_without_failing() {
+        let zip_bytes = release_zip(&[]);
+        let path = std::env::temp_dir().join(format!("of-019-{}.zip", std::process::id()));
+        std::fs::write(&path, &zip_bytes).unwrap();
+        let archive = sf_pack::zip::Zip::open(&path).unwrap();
+        let taken: Vec<&str> = archive
+            .members
+            .iter()
+            .filter(|m| !m.is_dir())
+            .map(|m| m.name.as_str())
+            .filter(|n| v019_takes(n))
+            .collect();
+        // Its programs are still found (the update is not refused as "none of the programs"),
+        // and no member of mods-included/ is among them.
+        assert_eq!(taken, ["openforce.exe", "openforce-setup.exe"]);
+        assert!(!taken.iter().any(|n| n.contains("mods-included")));
+        assert!(!v019_takes("mods-included/restored-content/sfmod.json"));
+        assert!(!v019_takes("mods-included/restored-wares/sfmod.json"));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn a_wrong_checksum_or_size_is_refused_and_nothing_is_kept() {
         let root = scratch("bad");
-        let zip = stored_zip(&[("openforce.exe", b"new")]);
+        let zip = stored_zip(&[(program("openforce").as_str(), b"new")]);
         let (net, _) = fake_release(&zip, &"0".repeat(64), zip.len() as u64);
         let Ok(Check::Available(release)) = check(&net, LATEST_URL, "0.1.2") else {
             panic!("no update");
@@ -1299,7 +1550,7 @@ mod tests {
     #[test]
     fn a_check_writes_the_marker_and_an_equal_release_removes_it() {
         let root = scratch("check");
-        let zip = stored_zip(&[("openforce.exe", b"new")]);
+        let zip = stored_zip(&[(program("openforce").as_str(), b"new")]);
         let (net, zip_name) = fake_release(&zip, &sha_hex(&zip), zip.len() as u64);
         let check = check_pending(&net, LATEST_URL, &root, &root, "0.1.2", 700).unwrap();
         assert!(matches!(check, Check::Available(r) if r.tag == "v0.1.3"));
@@ -1350,14 +1601,14 @@ mod tests {
         let updates_dir = root.join("gamedata");
         std::fs::create_dir_all(&install_dir).unwrap();
         std::fs::create_dir_all(&updates_dir).unwrap();
-        std::fs::write(install_dir.join("openforce.exe"), b"old game").unwrap();
-        let zip = stored_zip(&[("openforce.exe", b"new game")]);
+        std::fs::write(install_dir.join(program("openforce")), b"old game").unwrap();
+        let zip = stored_zip(&[(program("openforce").as_str(), b"new game")]);
         let (net, _) = fake_release(&zip, &sha_hex(&zip), zip.len() as u64);
         check_pending(&net, LATEST_URL, &updates_dir, &install_dir, "0.1.2", 1_000).unwrap();
         let done = apply_pending_in(&net, &install_dir, &updates_dir, &|_, _| {}).unwrap();
         assert!(matches!(done, Apply::Applied(_)));
         assert_eq!(
-            std::fs::read(install_dir.join("openforce.exe")).unwrap(),
+            std::fs::read(install_dir.join(program("openforce"))).unwrap(),
             b"new game"
         );
         assert_eq!(sf_install::read_pending(&updates_dir), None);
@@ -1440,17 +1691,17 @@ mod tests {
     fn the_apply_verifies_then_replaces_and_clears_the_marker() {
         let root = scratch("apply");
         let zip = stored_zip(&[
-            ("openforce.exe", b"new game"),
-            ("sfkit.exe", b"new kit"),
-            ("openforce-setup.exe", b"new setup"),
+            (program("openforce").as_str(), b"new game"),
+            (program("sfkit").as_str(), b"new kit"),
+            (program("openforce-setup").as_str(), b"new setup"),
             ("README.txt", b"readme"),
         ]);
         let (net, _) = fake_release(&zip, &sha_hex(&zip), zip.len() as u64);
         check_pending(&net, LATEST_URL, &root, &root, "0.1.2", 1_000).unwrap();
         for (name, old) in [
-            ("openforce.exe", b"old game".as_slice()),
-            ("sfkit.exe", b"old kit".as_slice()),
-            ("openforce-setup.exe", b"old setup".as_slice()),
+            (program("openforce"), b"old game".as_slice()),
+            (program("sfkit"), b"old kit".as_slice()),
+            (program("openforce-setup"), b"old setup".as_slice()),
         ] {
             std::fs::write(root.join(name), old).unwrap();
         }
@@ -1460,29 +1711,32 @@ mod tests {
         };
         assert_eq!(replaced.programs.len(), 3);
         assert_eq!(
-            replaced.programs.last().map(String::as_str),
-            Some("openforce-setup.exe"),
+            replaced.programs.last(),
+            Some(&program("openforce-setup")),
             "the running updater is replaced last"
         );
         assert_eq!(
-            std::fs::read(root.join("openforce.exe")).unwrap(),
+            std::fs::read(root.join(program("openforce"))).unwrap(),
             b"new game"
         );
-        assert_eq!(std::fs::read(root.join("sfkit.exe")).unwrap(), b"new kit");
         assert_eq!(
-            std::fs::read(root.join("openforce-setup.exe")).unwrap(),
+            std::fs::read(root.join(program("sfkit"))).unwrap(),
+            b"new kit"
+        );
+        assert_eq!(
+            std::fs::read(root.join(program("openforce-setup"))).unwrap(),
             b"new setup"
         );
         assert!(
             !root.join("README.txt").exists(),
-            "nothing outside PROGRAMS"
+            "nothing outside the programs"
         );
         assert_eq!(sf_install::read_pending(&root), None);
         assert!(!sf_install::updates_dir(&root)
             .join("openforce-v0.1.3-windows-x86_64.zip")
             .exists());
         // The old programs stay aside for the next start's clean_old.
-        assert!(root.join("openforce.exe.old").is_file());
+        assert!(root.join(format!("{}.old", program("openforce"))).is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1492,9 +1746,9 @@ mod tests {
     fn a_refused_target_rolls_back_every_program_and_keeps_the_marker() {
         let root = scratch("rollback");
         let zip = stored_zip(&[
-            ("openforce.exe", b"new game"),
-            ("sfkit.exe", b"new kit"),
-            ("openforce-setup.exe", b"new setup"),
+            (program("openforce").as_str(), b"new game"),
+            (program("sfkit").as_str(), b"new kit"),
+            (program("openforce-setup").as_str(), b"new setup"),
         ]);
         let (net, _) = fake_release(&zip, &sha_hex(&zip), zip.len() as u64);
         check_pending(&net, LATEST_URL, &root, &root, "0.1.2", 1_000).unwrap();

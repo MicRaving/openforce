@@ -44,10 +44,8 @@ fn hero() -> Figure {
     }
 }
 
-/// Round 25 (UIG-19): the dialog shot's reference listener head is the hero male's `Head` bone,
-/// the body the traced dialog's listener wears (`dialog_shot::HERO_HEAD`, 1.685). The shot
-/// builder lifts the eye to that bone (0x007E9BA0 -> 0x0086E120 node 3), and the trace's eye
-/// height is what the constant encodes; a figure of another head height moves its own end.
+/// The dialog shot's fallback head height for a figure without a model is the hero male's
+/// `Head` bone (`dialog_shot::HERO_HEAD`, 1.685); the countershot aims at it.
 #[test]
 fn the_hero_males_head_bone_is_the_dialog_shots_reference() {
     let Some(art) = art() else {

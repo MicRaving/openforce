@@ -206,6 +206,9 @@ pub struct Selection {
     /// Use the CPU filter when Real-ESRGAN cannot run (`--allow-cpu-upscale`; the window's
     /// checkbox, with its warning).
     pub allow_cpu_upscale: bool,
+    /// Remove the old `patches/hrt-x2*.ofpak` once the combined HD pack holds their pictures
+    /// (the window's checkbox; never remembered).
+    pub remove_hrt_patches: bool,
     pub figure_high: bool,
     /// The file or folder a 7z / Download row works from.
     pub archive: BTreeMap<Asset, String>,
@@ -221,6 +224,7 @@ impl Default for Selection {
             audio: Source::Convert,
             upscale: Some(Upscale::X2),
             allow_cpu_upscale: false,
+            remove_hrt_patches: false,
             figure_high: false,
             archive: BTreeMap::new(),
         }
@@ -441,6 +445,7 @@ impl Selection {
         plan.texture_pack_2 = None;
         plan.hd_textures = None;
         plan.allow_cpu_upscale = self.allow_cpu_upscale;
+        plan.remove_hrt_patches = self.remove_hrt_patches;
         plan.placed.clear();
         match self.textures {
             Source::Convert => {
@@ -535,6 +540,7 @@ impl Selection {
         let mut sel = Selection {
             upscale: plan.upscale,
             allow_cpu_upscale: plan.allow_cpu_upscale,
+            remove_hrt_patches: plan.remove_hrt_patches,
             figure_high: plan.figure_segments >= sf_meshhd::FIGURE_SEGMENTS_HIGH,
             ..Selection::default()
         };

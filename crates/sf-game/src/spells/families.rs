@@ -2324,6 +2324,7 @@ impl World {
                 } else {
                     self.factor_damage(0x57, d.source, target, u32::from(amount))
                 };
+                damage = self.landing_damage(d, target, damage);
                 if !d.spell_damage {
                     let Some(landed) = self.handlers.script.ranged_hit(d.source, target, damage)
                     else {
@@ -2346,6 +2347,28 @@ impl World {
                 self.deal_damage_as(d.source, target, damage, false, blow);
             }
         }
+    }
+
+    /// What the landing of an effect record adds to its physical damage (0x006DCBA0,
+    /// COMBAT-01-43): a source wearing the spell critical set doubles it when
+    /// `rand(100) < 11` (drawn for such a source only), and in the 3 x 3 arm a target that is
+    /// one of the six siege units takes a hundred times as much. 16-bit, as the engine's.
+    fn landing_damage(&mut self, d: &Delivery, target: u16, amount: u16) -> u16 {
+        let critical = self.figure(d.source).is_some_and(|s| {
+            !s.is_free() && s.set_bonus == crate::items::set_effect::SPELL_CRITICAL
+        });
+        let mut damage = amount;
+        if critical && self.rng.draw(100) < crate::handlers::SET_CHANCE {
+            damage = damage.wrapping_mul(2);
+        }
+        let siege = !d.direct
+            && self
+                .figure(target)
+                .is_some_and(|t| crate::ranged::SHOT_TENTH_UNITS.contains(&t.unit_id));
+        if siege {
+            damage = damage.wrapping_mul(100);
+        }
+        damage
     }
 
     /// The figure standing on `cell` (0x0074F160), the lowest slot.
@@ -2466,5 +2489,100 @@ mod tests {
         assert_eq!(clamp_gain(0, 30), 30);
         assert_eq!(clamp_gain(80, 30), 20);
         assert_eq!(clamp_gain(-20, 100), 100);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod landing_tests {
+    use super::*;
+    use crate::items::set_effect::SPELL_CRITICAL;
+    use crate::job::JobTable;
+    use crate::map::MapGrid;
+    use crate::rng::GameRng;
+
+    fn world(set: u8, target_unit: u16) -> World {
+        let mut w = World::new(MapGrid::flat(32), JobTable::from_millis(&[]));
+        for (slot, x) in [(1u16, 5u16), (2, 6)] {
+            let mut f = Figure {
+                cell: Cell::new(x, 5),
+                ..Figure::default()
+            };
+            f.owner = slot;
+            f.stats.life.base = 30_000;
+            if slot == 1 {
+                f.set_bonus = set;
+            } else {
+                f.unit_id = target_unit;
+            }
+            w.insert(slot, f);
+        }
+        w
+    }
+
+    fn delivery(direct: bool) -> Delivery {
+        Delivery {
+            due: 0,
+            source: 1,
+            target: 2,
+            at: Cell::new(6, 5),
+            spell: 0,
+            payload: Payload::Physical(10),
+            direct,
+            follow_up: None,
+            spell_damage: false,
+        }
+    }
+
+    /// COMBAT-01-43: the doubling draws only for a source with the spell critical set,
+    /// and comes up for a draw below 11.
+    #[test]
+    fn a_landing_doubles_for_the_spell_critical_set_only() {
+        // The stream's first `rand(100)` is below 11 for the low words and above it for these.
+        for (word, doubles) in [(0u16, true), (0x9C40, false)] {
+            let mut w = world(SPELL_CRITICAL, 0);
+            w.rng = GameRng::from_words(0, 0, word);
+            let mut probe = w.rng;
+            assert_eq!(probe.draw(100) < 11, doubles, "the fixture's stream");
+            let got = w.landing_damage(&delivery(true), 2, 10);
+            assert_eq!(got, if doubles { 20 } else { 10 });
+            assert_eq!(w.rng, probe, "one draw");
+        }
+        let mut plain = world(0, 0);
+        plain.rng = GameRng::from_words(0, 0, 0);
+        let before = plain.rng;
+        assert_eq!(plain.landing_damage(&delivery(true), 2, 10), 10);
+        assert_eq!(plain.rng, before, "no set, no draw");
+    }
+
+    /// The hundredfold hits the six siege units in the 3 x 3 arm only, in 16 bits.
+    #[test]
+    fn an_area_landing_hits_a_siege_unit_a_hundredfold() {
+        for unit in crate::ranged::SHOT_TENTH_UNITS {
+            let mut w = world(0, unit);
+            assert_eq!(w.landing_damage(&delivery(false), 2, 10), 1000);
+            assert_eq!(
+                w.landing_damage(&delivery(true), 2, 10),
+                10,
+                "not the direct arm"
+            );
+        }
+        let mut w = world(0, 0x8BD);
+        assert_eq!(w.landing_damage(&delivery(false), 2, 10), 10);
+        let mut w = world(0, 0x8BC);
+        assert_eq!(w.landing_damage(&delivery(false), 2, 700), 70_000u32 as u16);
+    }
+
+    /// The doubling reaches the damage dealt.
+    #[test]
+    fn the_landing_deals_what_it_works_out() {
+        let mut w = world(0, 0);
+        w.deliver_to(&delivery(true), 2);
+        let plain = w.figure(2).unwrap().stats.life.used;
+        let mut w = world(SPELL_CRITICAL, 0);
+        w.rng = GameRng::from_words(0, 0, 0);
+        w.deliver_to(&delivery(true), 2);
+        assert_eq!(w.figure(2).unwrap().stats.life.used, plain * 2);
+        assert_eq!(plain, 10);
     }
 }

@@ -5,6 +5,7 @@
 # the jaw open. Needs the head assets (faces/heads) in the game folder; without them the wait for
 # the modelled head fails.
 set covers render
+set gamedata needed
 set window 1280 720
 set autostart on
 set avatar_head female 32

@@ -7,6 +7,7 @@
 # (target\facelight-r70\measure.py). Base (61d72a83): the modelled face's skin reads 1.48x the
 # shipped face's by day; with FACE-02-37 about 1.05x.
 set covers render
+set gamedata needed
 set window 1280 720
 set autostart on
 set daylight on

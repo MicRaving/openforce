@@ -232,7 +232,7 @@ pub fn glare_atlas(textures: [Option<&TextureData>; 2]) -> Option<TextureData> {
         name: "glare_atlas".to_string(),
         width: GLARE_TILE * tiles.len() as u32,
         height: GLARE_TILE,
-        pixels: TexturePixels::Rgba8(out),
+        pixels: TexturePixels::rgba(out),
         verdicts: None,
     })
 }
@@ -851,7 +851,7 @@ pub(crate) mod tests {
             name: String::new(),
             width: 2,
             height: 2,
-            pixels: TexturePixels::Rgba8(vec![v; 16]),
+            pixels: TexturePixels::rgba(vec![v; 16]),
             verdicts: None,
         };
         let (halo, flare) = (tex(200), tex(50));

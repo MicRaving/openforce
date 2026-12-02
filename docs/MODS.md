@@ -16,7 +16,7 @@ A mod is a directory (or archive) that shadows or extends the installation:
 | `assets.pak` (or an asset tree) | mesh/texture/sound archives | mounted through `sf-io`'s VFS in the recorded order |
 | `data.cff` or a named `*.cff` | a `GameData`-shaped database | layered over the base database (`crates/sf-mod/src/overlay.rs`) |
 | `script/*.lua` | scripts the engine ran on top of the base set | loaded through `sf-lua` after the base scripts, in order |
-| `ai/profiles.json` | a race's AI profile: the versioned JSON section its computer seats play (ours) | read by `sf_mod::aiprofiles` in load order, a later mod's race entry winning; handed to `sf-ai` as a typed value per seat race. Absent = every race Automatic (today's play) |
+| `ai/profiles.json` | a race's AI profile: the versioned JSON section its computer seats play (ours; written by the editor's Factions > AI & start tab) | read by `sf_mod::aiprofiles` in load order, a later mod's race entry winning; handed to `sf-ai` as a typed value per seat race. Absent = every race Automatic (today's play) |
 | `mod\config.des` | the installation's mod declaration | read for discovery (`NumOfMods`, the mod records) |
 
 The command surface (all three fronts — CLI, control channel, MCP):
@@ -99,7 +99,7 @@ unchanged and still what the original game reads.
 |---|---|---|
 | `mods.json` | mount root (the folder with `pak\` and `mod\`) | the enabled mods **in load order**, `{ "mods": [{ "id", "path", "enabled"? }] }`. Later mods override earlier ones. **Absent = no mods = the plain game.** |
 | `sfmod.json` | each mod folder | `id` (required, plain name), `name`, `version` (`1.2.3`), `depends` (`["id"]` or `[{ "id", "min_version" }]`), `load_after`, `author`, `description`, `licence`. A folder without one still loads (version 0, no dependencies). |
-| `data/<chunk id>.json` | each mod folder | text overlay: `{ "rows": [{ "key", "fields": { "<field name>": value } }] }`, merged over the baseline (install → corpus/curated) **per row, per field**, in load order. A field a later mod names replaces the earlier value; a field it does not name keeps it; a row the baseline lacks is appended. A chunk where one key owns several rows (a unit's spells, equipment and loot; an item's effects; a building's costs; a spell line's effects) also accepts `{ "row_sets": [{ "key", "rows": [{ "fields": {…} }] }] }`: the key's rows are **replaced as a set** in the listed order, an empty `rows` removes them, a field a set row does not name is **zero** (the set replaces the rows, it does not patch them - the editor writes every field), and a row may leave out the identity field (or repeat the set's key). `rows` applies first, then `row_sets`; one file may not address the same key both ways. Fixed-row forms are refused for the variable-length outline chunks 2030/2057; those use `outline_sets` below. A row set conflicts with any other writer of its key. |
+| `data/<chunk id>.json` | each mod folder | text overlay: `{ "rows": [{ "key", "fields": { "<field name>": value } }] }`, merged over the baseline (install → corpus/curated) **per row, per field**, in load order. A field a later mod names replaces the earlier value; a field it does not name keeps it; a row the baseline lacks is appended. A chunk where one key owns several rows (a unit's spells, equipment and loot; an item's effects; a building's costs; a spell line's effects) also accepts `{ "row_sets": [{ "key", "rows": [{ "fields": {…} }] }] }`: the key's rows are **replaced as a set** in the listed order, an empty `rows` removes them, a field a set row does not name is **zero** (the set replaces the rows, it does not patch them - the editor writes every field), and a row may leave out the identity field (or repeat the set's key). `rows` applies first, then `row_sets`; one file may not address the same key both ways. A third form, `{ "append_rows": [{ "key", "fields" }] }`, adds one record after the key's last (a merchant's stock) and restates none of the others; it applies last (the editor refuses to edit a file that has it). Fixed-row forms are refused for the variable-length outline chunks 2030/2057; those use `outline_sets` below. A row set conflicts with any other writer of its key. |
 | `data/2030.json`, `data/2057.json` | each mod folder | complete outline replacement: `{ "outline_sets": [{ "key", "rows": [{ "fields": { "OutlineID", "bCastShadow"? }, "points": [[x,y],…] }] }] }`. `Count` is derived from `points`; outline ids are 1..=5, each polygon has 3..=255 signed 16-bit points, and duplicate ids are refused. An empty `rows` removes every outline of the key. The set replaces all variable records of that key in load order, at the first one's position. |
 
 The editor writes `sfmod.json` itself: saving a project (`apps/editor/src/project.rs`) sets `id`,
@@ -215,10 +215,52 @@ the machine. Code: `sf-mod` `ModAddon` / `ModSet::addon_layers`,
 `sf-scriptapi` `ScriptApi::set_addon_scripts` / `run_addon_scripts`,
 `apps/openforce/src/shell/loading.rs`.
 
-**The mod** lives in the repository at `assets/mods/restored-content/` (the top-level `mods/` is a local, ignored folder) (our own Lua and a manifest; no game data).
-Copy the folder into `<install>/mods/` and list it in `mods.json`, then switch its layers on the Mods page.
-Layers built: `fixed-flags` (the Shadow Sword obelisk flag, platform 111). Everything else the content report
-lists is left out of the add-on, with the reason it is later or dropped.
+**The mod** comes with OpenForce. The Windows zip carries it as `mods-included/restored-content/` beside the
+programs (the Flatpak under `share/openforce/mods-included`, the macOS app under `Contents/Resources/mods-included`),
+never inside your `mods` folder, so an update can never overwrite a folder of yours. To use it, open the setup's **Mods**
+page: the group **Included with OpenForce** lists it (name, description, version) with **Add**, which copies it into
+`<install>/mods/restored-content` and lists it switched off; tick it, then switch the layers you want on in the game's
+Mods page. When a newer version comes with a later update the button reads **Update** (asked once more first) and keeps the
+mod's place and tick. In the repository it lives at `assets/mods/restored-content/` (our own Lua, our own data overlays and a manifest; no
+game data - the top-level `mods/` is a local, ignored folder).
+**The layers, in the player's words** (each is a switch on the Mods page, off by default; ten in all):
+
+| option | what the player gets | platform |
+|---|---|---|
+| `fixed-flags` | the Shadow Sword obelisks stop re-lighting once the four camps are out | 111 |
+| `hirin-epilogue` | after freeing Darius, Hirin in the City of Souls closes Ereon's story and thanks you (500 XP) | 202 |
+| `uru-ereon` | after the same, Uru in Kathai answers "So Darius is Ereon's guardian?" | 209 |
+| `coldmark-lore` | Skarvig on the Southern Windwalls tells the Coldmark's history during quest 139 | 10 |
+| `homunculus-233` <!-- public-words: allow the option is a quest number --> | the Howling Mounds homunculus chain can be finished (quests 233/234, the Dream Thief) | 15 |
+| `dwarf-traders` | five dwarf merchants no map places: two on the Southern Windwalls, two at Farlorn's Hope, one on the Wildland Pass | 10, 21, 6 |
+| `mage-war` | the quest "Try to defend the mage" appears and ends with your mage's fate | 102 |
+| `skerg-path` | the quest "Find a different way into the fortress" appears when Skerg offers his help | 207 |
+| `versus-solo` | 22 versus maps can be played alone against the computer from the free game's list (the four whose start labels name no one race stay lobby-only) | free game |
+| `restored-wares` | scrolls for 26 cut spells and abilities (Guard, the area curses and blessings, single-target Quickness, Strength, Slowness and others, Shift Life, Riposte, Critical Hits), sixteen unique pieces of equipment and twenty-one hero runes at the merchants that sell their like (a new game; **restart needed**) | all |
+
+**An option can switch a folder of data overlays** (the tenth row). Besides `addons`, `sfmod.json` may bind a folder
+below `data/` to a bool option:
+
+```json
+"options":  [ { "key": "restored-wares", "label": "...", "kind": "bool", "default": 0 } ],
+"overlays": [ { "option": "restored-wares", "data": "data/wares" } ]
+```
+
+The folder holds `<chunk id>.json` files like the mod's own `data/` (the plain `data/<chunk>.json` files stay
+always loaded; a bound folder is never read as part of them). While the stored option (`Mods.<id>.<key>`, else the
+manifest default) is non-zero, its rows merge over the database after the mod's own rows, in manifest order; with
+the option off the database is the same bytes as without the folder (`sf-mod`: `ModOverlayBinding`,
+`LoadPlan::merge_overlays_with`, `ModSet::load_database`). The value is the one the process **started with**
+(`sf_mod::set_stored_options`, set once at boot from the settings file): changing the option on the Mods page
+takes effect at the next start, never half-applied, which is why the page's label says "restart needed". The
+option is part of the mod set's identity (`ModSet::hash` carries each bound option's state, so a peer or a save
+with it on differs from one with it off) and a save names it beside the mod (`restored-content (option
+restored-wares)`), so the mismatch warning of a load with the option off says which one differs. The merchants'
+stock appears in a new game (a save keeps its merchants' goods); a save made with the wares loads with the option
+off like a save of a game whose mod was removed: the warning names the option, and nothing is dropped (its
+items stay in the save as numbers and are written back unchanged).
+Nothing in the shipped folder is an original game file: only Lua scripts and JSON overlays of ids, numbers and our own
+texts, and the game's own names for its spell lines, scrolls and runes (`sf-mod` test `included_guard` checks the files, the corpus, embedded payloads and long prose against the install's database).
 
 ## 4b. Event scripts: a mod's own entry point
 

@@ -593,47 +593,44 @@ impl LoadPlan {
     /// error naming the mod and the file — an overlay that silently does nothing is the failure
     /// this refuses.
     pub fn merge_overlays(&self, base: sf_data::Database) -> R<TextMergeReport> {
+        self.merge_overlays_with(base, &crate::runtime::stored_option)
+    }
+
+    /// [`LoadPlan::merge_overlays`] with the player's stored option values given
+    /// (`stored(mod id, option key)`; the settings file's `Mods.<id>.<key>`): a mod's bound
+    /// overlay folders (`ModManifest::overlays`) merge only while their bool option is on (its
+    /// stored value, else the manifest's default). Switched off, the result is the database the
+    /// mod's own `data/` files make, byte for byte.
+    pub fn merge_overlays_with(
+        &self,
+        base: sf_data::Database,
+        stored: &dyn Fn(&str, &str) -> Option<i32>,
+    ) -> R<TextMergeReport> {
         let mut overlays: Vec<ModOverlay> = Vec::with_capacity(self.mods.len());
         for planned in &self.mods {
             // The folder's or the package's `data/` files, the same way for both (`modfiles`).
             let files = ModFiles::open(&planned.directory).map_err(|e| {
                 Error::new(ErrorKind::Io).context(format!("mod \"{}\": {e}", planned.id))
             })?;
-            let names = files
-                .list_dir(crate::textoverlay::OVERLAY_DIR)
-                .map_err(|e| Error::new(ErrorKind::Io).context(e))?;
-            let mut listed: Vec<(u16, String)> = Vec::with_capacity(names.len());
-            for name in names {
-                let stem = name.strip_suffix(".json").unwrap_or(&name);
-                let Ok(chunk) = stem.parse::<u16>() else {
-                    return Err(Error::new(ErrorKind::Schema).context(format!(
-                        "mod \"{}\": {}/{name} is not named <chunk id>.json",
-                        planned.id,
-                        crate::textoverlay::OVERLAY_DIR
-                    )));
-                };
-                listed.push((chunk, name));
-            }
-            listed.sort();
-            let mut parsed = Vec::with_capacity(listed.len());
-            for (chunk, name) in listed {
-                let rel = format!("{}/{name}", crate::textoverlay::OVERLAY_DIR);
-                let bytes = files
-                    .read_limited(&rel, crate::textoverlay::OVERLAY_MAX_BYTES)
-                    .map_err(|e| {
-                        Error::new(ErrorKind::Limit).context(format!("mod \"{}\": {e}", planned.id))
-                    })?
-                    .ok_or_else(|| {
-                        Error::new(ErrorKind::Io)
-                            .context(format!("mod \"{}\": {rel} vanished", planned.id))
-                    })?;
-                let overlay =
-                    crate::textoverlay::TextOverlay::parse(chunk, &bytes).map_err(|e| {
-                        Error::new(ErrorKind::Schema)
-                            .context(format!("mod \"{}\": {rel}", planned.id))
-                            .context(e)
-                    })?;
-                parsed.push(overlay);
+            let mut parsed =
+                read_overlay_folder(&files, &planned.id, crate::textoverlay::OVERLAY_DIR)?;
+            // The folders a bool option switches on (`overlays` of the manifest), after the mod's
+            // own rows, in manifest order.
+            if let Some(manifest) = files.manifest().map_err(|e| {
+                Error::new(ErrorKind::Schema).context(format!("mod \"{}\": {e}", planned.id))
+            })? {
+                for binding in &manifest.overlays {
+                    let on = manifest
+                        .options
+                        .iter()
+                        .find(|o| o.key == binding.option)
+                        .is_some_and(|o| {
+                            o.clamp(stored(&planned.id, &o.key).unwrap_or(o.default)) != 0
+                        });
+                    if on {
+                        parsed.extend(read_overlay_folder(&files, &planned.id, &binding.data)?);
+                    }
+                }
             }
             // SFSF building JSON is another writer in this mod's position, not a layer above all
             // mods: a later mod's ordinary data overlay must still win over an earlier SFSF row.
@@ -648,6 +645,45 @@ impl LoadPlan {
         }
         merge_text_overlays(base, &overlays)
     }
+}
+
+/// The `<chunk id>.json` overlays directly under `dir` of one mod, in chunk order.
+fn read_overlay_folder(
+    files: &ModFiles,
+    mod_id: &str,
+    dir: &str,
+) -> R<Vec<crate::textoverlay::TextOverlay>> {
+    let names = files
+        .list_dir(dir)
+        .map_err(|e| Error::new(ErrorKind::Io).context(e))?;
+    let mut listed: Vec<(u16, String)> = Vec::with_capacity(names.len());
+    for name in names {
+        let stem = name.strip_suffix(".json").unwrap_or(&name);
+        let Ok(chunk) = stem.parse::<u16>() else {
+            return Err(Error::new(ErrorKind::Schema).context(format!(
+                "mod \"{mod_id}\": {dir}/{name} is not named <chunk id>.json"
+            )));
+        };
+        listed.push((chunk, name));
+    }
+    listed.sort();
+    let mut parsed = Vec::with_capacity(listed.len());
+    for (chunk, name) in listed {
+        let rel = format!("{dir}/{name}");
+        let bytes = files
+            .read_limited(&rel, crate::textoverlay::OVERLAY_MAX_BYTES)
+            .map_err(|e| Error::new(ErrorKind::Limit).context(format!("mod \"{mod_id}\": {e}")))?
+            .ok_or_else(|| {
+                Error::new(ErrorKind::Io).context(format!("mod \"{mod_id}\": {rel} vanished"))
+            })?;
+        let overlay = crate::textoverlay::TextOverlay::parse(chunk, &bytes).map_err(|e| {
+            Error::new(ErrorKind::Schema)
+                .context(format!("mod \"{mod_id}\": {rel}"))
+                .context(e)
+        })?;
+        parsed.push(overlay);
+    }
+    Ok(parsed)
 }
 
 /// Find a cycle in the `depends` relation, if one exists. Returns the mods on the loop, in load

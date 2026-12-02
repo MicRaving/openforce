@@ -4,7 +4,7 @@
 #   1. a sword trail - the hero wields a flaming sword (item 3772, its effect `WeaponFireSword`
 #      carries a `GlobalTrail`) and fights: the flame streams behind the blade instead of
 #      sticking to it (EFFECT-01-21, RND-01);
-#   2. a shock wave in grass and rain - Shockwave (spell 1280, line 126, `AreaStrike::Shock`)
+#   2. a shock wave in grass and rain - Shockwave (spell 1285, line 126, `AreaStrike::Shock`)
 #      with its `Params[4]`-cell blast pushing the plants and the rain outward (RENDER-04 §4,
 #      RND-02; `render.gushes` counts the blasts);
 #   3. a monument's banners in the wind - the Greyfell monument claimed and watched up close in a
@@ -23,8 +23,11 @@ set windowmode borderless
 set autostart on
 set speed 1
 set timeout 1200s
-# The shock wave's spell (Shockwave: spell 1280, line 126) in the bar's first slot.
-set hero_spells 1280
+# The shock wave's spell (Shockwave: spell 1285, line 126; no item teaches 1280, so its bar cell
+# stays empty) in the bar's first slot.
+set hero_spells 1285
+# The renderer's clock runs, so the gush swells and fades (gush25).
+set wallclock on
 
 wait_until cutscene == true within 180s
 speed 12
@@ -63,6 +66,8 @@ weather rain
 setup spawn 783 181 301 0 3
 setup hero_at 178 300
 setup stop
+# The sword of state 1 changed the hero's stats: fill the mana after it.
+setup mana 4000
 wait 6s
 key space
 wait 1s
@@ -71,9 +76,8 @@ wait 1s
 pan_to cell 180 300
 wait 2s
 capture shock_before
-# The first bar cell casts Shockwave at the cell (the cast's 1.28 s wind-up, then the strike).
+# The first bar cell casts Shockwave around the hero (the cast's wind-up, then the strike).
 click hud Command(0)
-click cell 181 301
 wait 3s
 # The gush the blast pushed (`wind::gush_count`; it lingers 2.2 s after the renderer stamps its
 # birth) - logged for the run's record; the live check is the plants' and the rain's reaction.
@@ -83,7 +87,6 @@ capture shock_blasts
 wait 4s
 setup stop
 click hud Command(0)
-click cell 182 302
 wait 20s
 
 # ---------------------------------------------------------------- 3. the banners in the wind (RND-04)

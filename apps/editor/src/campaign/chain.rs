@@ -130,7 +130,7 @@ impl Chain {
         if chain.maps.is_empty() {
             chain
                 .notes
-                .push(format!("table 2052 names no map in {campaign:?}"));
+                .push(format!("the map table names no map in {campaign:?}"));
         }
         chain
     }

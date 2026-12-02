@@ -156,6 +156,9 @@ pub const TUTORIAL_PLATFORM: u32 = 78;
 /// `figure_template\predefined\`. The predefined-hero panel (`predefined` on the creation screen)
 /// picks another; a free game that does not pick one takes this template.
 pub const FREE_GAME_TEMPLATE: &str = "pdm_01";
+/// [`Shell::ui_sheet_cache`]'s slot: the key it was made for and the cache.
+type SheetsHeld = std::sync::Arc<std::sync::Mutex<Option<(String, sf_ui::SheetCache)>>>;
+
 /// The fonts the menu, the loading screen, the HUD and the dialog draw with.
 const FONTS: &[u8] = &[6, 7, 8, 9];
 /// The faces the HUD draws at window resolution: labels, the menu button and the resource amounts.
@@ -522,6 +525,10 @@ impl sf_ui::AssetSource for SharedArt {
     fn overridden(&self, path: &str) -> bool {
         self.0.overridden(path)
     }
+
+    fn copies(&self, path: &str) -> Vec<Vec<u8>> {
+        self.0.copies(path)
+    }
 }
 
 /// [`art_loader`]'s fonts-only source over a base built once ([`shared_art`]): the HUD's faces
@@ -542,6 +549,26 @@ pub(super) fn font_loader(
         folders,
         FONTS_ONLY,
     ))
+}
+
+/// A further loader over one built art source ([`shared_art`]), for a HUD window loaded on a
+/// thread of its own: the same fonts overlay and HD sheets as [`art_loader`]'s.
+pub(super) fn side_loader(
+    base: std::sync::Arc<dyn sf_ui::AssetSource + Send + Sync>,
+    install: &Path,
+) -> AssetLoader {
+    const FONTS_ONLY: &str = "font_fonttable_";
+    let folders: Vec<PathBuf> = sf_data::language::LANGUAGES
+        .iter()
+        .filter(|l| !l.font)
+        .map(|l| language::overlay_dir(install, l.tag))
+        .collect();
+    AssetLoader::new(sf_ui::OverlaySource::new(
+        SharedArt(base),
+        folders,
+        FONTS_ONLY,
+    ))
+    .with_hd_sheets(hdtextures::ui_sheets())
 }
 
 /// The art source of [`ui_loader`] without the mod registration. The font sheets of a language
@@ -664,6 +691,9 @@ pub struct Shell {
     pending_creator: Option<(sf_ui::Campaign, bool)>,
     /// Which step of the menu's warm-up has run (J6; see `Shell::next_frame`).
     warm_step: u8,
+    /// A game took over and the menus' screens were let go ([`Shell::release_menu_art`]): the
+    /// next visit to the main menu warms them again.
+    menu_art_released: bool,
     /// The worst event and frame time seen while a menu screen was up (J6's check). The boot
     /// warm-up frames are excluded (the counters are only fed once it is over).
     menu_max_event_ms: f64,
@@ -704,6 +734,9 @@ pub struct Shell {
     predefined: Option<Vec<(String, sf_ui::charcreate::PredefinedHero)>>,
     /// The stem of the template a predefined start starts from (round 47, item 12).
     start_template: Option<String>,
+    /// The session's kit words (`GameInfo+0x21C/+0x220`, UI-01-305): written into a
+    /// save's game-start data and read back on a load; the auto-set's build.
+    hero_kit: sf_gamesave::fresh::GameKit,
     /// The creation screen was asked for the predefined panel while it was still being built
     /// (the click does not block); the flag applies the panel once it is installed.
     pending_predefined: bool,
@@ -773,6 +806,9 @@ pub struct Shell {
     async_load: bool,
     /// The worker that builds the game, while Loading waits on it.
     load_job: Option<std::sync::mpsc::Receiver<LoadResult>>,
+    /// The HD sheet cache of the HUD builds and what it was made for
+    /// ([`Shell::ui_sheet_cache`]); the loading worker's shell shares it.
+    ui_sheets: SheetsHeld,
     /// The save the running game came from: it carries what the world does not model, so F5 can
     /// write the world back into it. A fresh game has none.
     session: Option<SaveSession>,
@@ -809,6 +845,10 @@ pub struct Shell {
     /// The campaign's extro, converting in the background from the campaign's start so it opens
     /// at once when the campaign ends (VID-1). Dropping it cancels the conversion.
     extro_prefetch: Option<(String, crate::intro::Prefetch)>,
+    /// The campaign's intro, converting in the background from the menu's campaign click so it
+    /// opens at once after character creation instead of spending ~47 s on its first conversion
+    /// (VID-1, video21). Dropping it cancels the conversion.
+    intro_prefetch: Option<(String, crate::intro::Prefetch)>,
     /// A movie that could not play for want of a converted pair and of ffmpeg: said on the HUD
     /// once the game is up (FEATURE-005), so a first run without either is not a silent skip.
     movie_notice: Option<String>,
@@ -895,6 +935,15 @@ pub struct Shell {
     free_outcome: Option<FreeOutcome>,
     /// The win test is armed once a hostile neutral was seen (ours, unverified).
     free_armed: bool,
+    /// The team slots of a lobby's game that have had their end, a bit each (the engine's
+    /// latch at `+0x4FC`, `0x00593C40`); cleared with a new game, not saved.
+    free_teams_out: u8,
+    /// The human peers whose `0x1B93` "A player has been defeated" line has been posted (the
+    /// engine's per-row latch `+0x1E`); cleared with a new game, not saved.
+    free_fell: std::collections::BTreeSet<u16>,
+    /// Whether the first pass has seeded `free_fell` without posting: the engine's trigger sets its
+    /// table up on its first pass and returns before any line.
+    free_fell_started: bool,
     /// The map and hero start the process was launched with: a free game's Start overrides the
     /// options, the menu puts these back.
     launch_map: Option<PathBuf>,
@@ -978,6 +1027,7 @@ impl Shell {
             quickstart: false,
             pending_creator: None,
             warm_step: 0,
+            menu_art_released: false,
             menu_max_event_ms: 0.0,
             menu_max_frame_ms: 0.0,
             click_probe: ClickProbe::default(),
@@ -993,6 +1043,7 @@ impl Shell {
             sotp_side: false,
             predefined: None,
             start_template: None,
+            hero_kit: Default::default(),
             pending_predefined: false,
             sotp_template: None,
             imported: false,
@@ -1023,6 +1074,7 @@ impl Shell {
             loading_shown: false,
             async_load: false,
             load_job: None,
+            ui_sheets: Default::default(),
             session: None,
             travel: None,
             dumps: BTreeMap::new(),
@@ -1039,6 +1091,7 @@ impl Shell {
             exit: false,
             intro_cache: None,
             extro_prefetch: None,
+            intro_prefetch: None,
             movie_notice: None,
             intro: None,
             music_logged: -1,
@@ -1076,6 +1129,9 @@ impl Shell {
             free_start: None,
             free_outcome: None,
             free_armed: false,
+            free_teams_out: 0,
+            free_fell: std::collections::BTreeSet::new(),
+            free_fell_started: false,
             saveload: None,
             thumb: None,
             screenshot: None,
@@ -1207,8 +1263,13 @@ impl Shell {
         self.game.as_deref().map_or(0, Game::map_ambience_sources)
     }
 
-    /// The one-shot node's terrain share, in percent (`0x00574DD0`'s
-    /// `count * 100 / nodes`, evaluated as the category's tile share, SOUND-01-26).
+    /// The map's ambience blocks: one per landscape sound block (SOUND-01-42).
+    pub fn sound_ambience_nodes(&self) -> usize {
+        self.game.as_deref().map_or(0, Game::map_ambience_nodes)
+    }
+
+    /// The category's own ground share over all its blocks, in percent (`0x00574DD0`'s
+    /// `count * 100 / nodes`, the sum over the category's blocks, SOUND-01-26).
     pub fn sound_ambience_share(&self) -> f32 {
         self.game.as_deref().map_or(0.0, Game::map_ambience_share)
     }
@@ -1300,6 +1361,11 @@ impl Shell {
                     phase.name()
                 );
             }
+        }
+        if phase == Phase::InGame {
+            self.release_menu_art();
+            #[cfg(feature = "mem-count")]
+            crate::mem_probe::mark("state InGame");
         }
         if phase == Phase::PreGame {
             // The campaign screen's saved-game list is inline: build it on every entry (a no-op

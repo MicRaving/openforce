@@ -418,6 +418,7 @@ fn two_joiners_reach_each_other_through_the_hosts_relay() {
     b.set_relay(PeerId(3), Some(PeerId(1)), false);
     let chat = encode_message(&Message::Chat {
         player: 2,
+        to: 0xFF,
         text: "hello".to_string(),
     })
     .expect("encodes");

@@ -105,9 +105,14 @@ their own font sheets (`font_fonttable_ru_*`, `_pl_*`); without them the entries
 ("Needs the Russian language files"). The speech language covers the spoken lines and the movies:
 one install holds one language's recordings, so put another one's files in
 **`<install>\languages\<tag>\`** (`ger`, `eng`, `fra`, `spa`, `ita`, `rus`, `pol`) — the loose
-`sound\speech\…` and `videos\…` tree, or the language depot's `*.pak` files. A line missing there
-plays in the install's language, and cutscene timing always follows the install's recordings, so
-every language plays the same ticks.
+`sound\speech\…` and `videos\…` tree, or the language depot's `*.pak` files. The setup's **Import
+speech** does this for you: choose where the recordings come from (another SpellForce installation
+or a disc folder of any language), press **Import speech** (it converts only that language's
+recordings into the folder), repeat it for more languages, and the panel lists what is imported
+with its size. **Remove** asks first, and deletes only the files the setup wrote - a folder the
+setup did not create (marked "not imported by the setup") is never deleted, and anything else in an
+imported folder stays and is named. A line missing there plays in the install's language, and
+cutscene timing always follows the install's recordings, so every language plays the same ticks.
 
 ### Graphics
 
@@ -371,6 +376,10 @@ from your Downloads folder (or choose it with **Pick the .7z...**). Nexus gives 
 logged-in players only, and its mod-manager links need your personal API key, which this programme
 never asks for. **Soundtrack** reads the Steam Workshop item if you are subscribed, else opens it in
 Steam and checks again. Both are then converted by **Install**. **HD figures** are not published yet.
+
+The community **High Res Textures** (HRT) can be your HD textures: pick the set in the Textures row
+(`.7z`, `.zip`, folder or the Steam Workshop items). The setup makes one `textures_hd.ofpak`
+from it (about 4.9 GB) instead of a second full set beside your HD pack; see [INSTALL.md](INSTALL.md).
 ## 7. Troubleshooting
 
 | symptom | what to do |

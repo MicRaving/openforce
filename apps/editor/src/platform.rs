@@ -69,6 +69,14 @@ pub fn map_path_under(root: &Path, file: &str) -> PathBuf {
     root.join("map").join(map_relative(file))
 }
 
+/// The map file of a platform under one root when it exists, matched ignoring case: table 2052
+/// spells `Campaign\000_Greyfell` and the unpacked tree keeps `map/campaign/000_Greyfell.map`,
+/// which only a case-insensitive file system answers for the literal path.
+pub fn find_map_under(root: &Path, file: &str) -> Option<PathBuf> {
+    let relative = map_relative(file).to_string_lossy().replace('\\', "/");
+    sf_io::casefs::resolve(root, &format!("map/{relative}")).filter(|path| path.is_file())
+}
+
 /// The roots a platform's map is searched under, in order: the install, the unpacked corpus
 /// (`SPELLFORCE_CORPUS`) and the corpus beside the install (`<install>/../unpacked`).
 /// Duplicates are dropped, an empty install yields the corpus roots alone.
@@ -153,8 +161,7 @@ pub fn locate_with_mod(
     roots.extend(search_roots(install));
     let loose = roots
         .into_iter()
-        .map(|root| map_path_under(&root, &file))
-        .find(|path| path.is_file());
+        .find_map(|root| find_map_under(&root, &file));
     if loose.is_some() {
         return loose;
     }

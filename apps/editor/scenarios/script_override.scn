@@ -7,7 +7,8 @@
 # scenario typed is on screen, not merely in the buffer.
 #
 # Run: cargo xtask slot -- cargo xtask editor-scenarios --only script_override --profile dev
-# Reference: golden/script_override/ (PENDING until somebody looks at the captures).
+# Reference: golden/script_override/ (approved; a capture a later change moves keeps a pending sidecar
+# until somebody has looked at it).
 
 set window 1280 800
 set timeout 180s

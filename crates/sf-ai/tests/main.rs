@@ -23,5 +23,7 @@ mod building_roles;
 mod freegame_raid_r71;
 #[path = "goodsearch_r25.rs"]
 mod goodsearch_r25;
+#[path = "pathdet_r26.rs"]
+mod pathdet_r26;
 #[path = "teams.rs"]
 mod teams;

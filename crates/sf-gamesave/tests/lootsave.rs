@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sf_assets::DesDocument;
 use sf_game::avatar::HERO_OWNER;
@@ -634,4 +635,251 @@ fn a_trade_survives_save_and_reload() {
     };
     assert_eq!(goods_chunk(&saved), goods);
     assert_ne!(goods_chunk(&bytes), goods);
+}
+
+/// SAVE-01-65: the character save of a running game holds the avatar as he stands -
+/// level, base stats, experience, free points, abilities, purse, what he wears and every item
+/// row of the player database - in the file shape of a retail one.
+#[test]
+fn the_character_save_holds_the_hero_as_he_stands() {
+    let Some(env) = env() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let Some(bytes) = t001("Grarg~000_Greyfell levelup.sav") else {
+        println!("skip: the levelup save is absent");
+        return;
+    };
+    let (mut world, session) = env.load(&bytes);
+    world.loot.catalog = Some(LootCatalog::from_database(&env.database));
+    world.heroes.catalog = Some(Arc::new(sf_game::heroes::HeroCatalog::from_database(
+        &env.database,
+    )));
+    let hero = world.avatar().unwrap();
+    world.loot.set_copper(HERO_OWNER, 54_321);
+    world
+        .figure_mut(hero)
+        .unwrap()
+        .stats
+        .get_mut(sf_game::AttributeId::Wisdom)
+        .base += 3;
+    let saved = session.save(&world).unwrap();
+    let file = sf_gamesave::charbook::character_save(&saved, &world, hero, "KIT", r"C:\c.sav", 77)
+        .unwrap();
+
+    let parsed = sf_save::SaveFile::parse(&file).unwrap();
+    assert_eq!(parsed.kind, sf_save::SaveKind::Char);
+    assert_eq!((parsed.header.x, parsed.header.y), (1, 0xA1));
+    let shape: Vec<_> = parsed
+        .chunks
+        .iter()
+        .map(|c| (c.base_id, c.version, c.flags))
+        .collect();
+    assert_eq!(shape, [(0x1B59, 8, 1), (0x1B5A, 1, 1)]);
+    assert_eq!(parsed.chunks[1].payload, 0u32.to_le_bytes());
+    let cs = parsed.char_save().unwrap();
+    assert_eq!(
+        (cs.name.as_str(), cs.path.as_str(), cs.timestamp),
+        ("KIT", r"C:\c.sav", 77)
+    );
+    assert_eq!(
+        (cs.word_zero, cs.word_one, cs.word_two, cs.byte_zero),
+        (0, 1, 0, 0)
+    );
+    assert_eq!(cs.offsets.trailing, 0);
+
+    let figure = world.figure(hero).unwrap();
+    let progress = world.xp.hero(HERO_OWNER).unwrap();
+    assert_eq!(cs.hero.level, figure.level);
+    assert_eq!(cs.hero.name, "Grarg");
+    assert_eq!(
+        cs.hero.base_stats[6],
+        figure.stats.get(sf_game::AttributeId::Wisdom).base
+    );
+    assert_eq!(cs.hero.xp, progress.xp);
+    assert_eq!(u16::from(cs.hero.stat_points), progress.stat_points);
+    assert_eq!(
+        cs.hero.gold * 10_000 + cs.hero.silver * 100 + cs.hero.copper,
+        54_321
+    );
+    assert_eq!(
+        cs.hero.ability_slots.to_vec(),
+        world.xp.abilities(HERO_OWNER).unwrap().to_vec()
+    );
+
+    // The records: `{kind, 0, position, item, count, tail, 0}`; the worn ones are the figure's
+    // equipment, the page ones the database's rows.
+    assert!(cs.items.iter().all(|r| r.bytes[1] == 0 && r.bytes[9] == 0));
+    let of_kind = |kind: u8| -> Vec<(u16, u16, u16)> {
+        cs.items
+            .iter()
+            .filter(|r| r.bytes[0] == kind)
+            .map(|r| (r.lane(1).unwrap(), r.lane(2).unwrap(), r.lane(3).unwrap()))
+            .collect()
+    };
+    let worn: Vec<(u16, u16, u16)> = (0u16..)
+        .zip(figure.equipment)
+        .filter(|(_, item)| *item != 0)
+        .map(|(slot, item)| (slot, item, 1))
+        .collect();
+    assert!(!worn.is_empty());
+    assert_eq!(of_kind(2), worn);
+    let pages = db_pages(&saved);
+    assert!(!pages.is_empty());
+    for (page, rows) in &pages {
+        assert_eq!(&of_kind(*page), rows, "page {page:#x}");
+    }
+
+    // The board pages (0x7E3, slots 1..=7): the map save's database holds the board item, the
+    // character save its rune. The sim's packer 0x006251C0 converts an item of type 3 through
+    // the client's `+0xD4` (table 2013) and the import's `+0xD0` turns it back, so a file that
+    // held the board item would be refused by the import's `type == 2` test.
+    let Some(catalog) = world.heroes.catalog.clone() else {
+        panic!("the hero catalog is installed");
+    };
+    let db = sf_save::SaveFile::parse(&saved).unwrap();
+    let db = db.dump("DB.sav").unwrap();
+    let mut board_rows = 0usize;
+    for slot in 1..=7u16 {
+        let Some(c) = db.chunk(0x07E3, slot) else {
+            continue;
+        };
+        let kind = 0x10 + u8::try_from(slot).unwrap();
+        let held: Vec<u16> = of_kind(kind).into_iter().map(|(_, item, _)| item).collect();
+        for row in lootsave::decode_rows(&c.payload).unwrap() {
+            if row.player != sf_gamesave::dbpages::HUMAN_PLAYER || row.item == 0 {
+                continue;
+            }
+            board_rows += 1;
+            let rune = catalog.rune_of(row.item).unwrap_or(row.item);
+            assert!(
+                held.contains(&rune),
+                "slot {slot}: the file holds rune {rune} for board item {}",
+                row.item
+            );
+        }
+    }
+    assert!(board_rows > 0, "the levelup save has a rune on the board");
+    for rec in &cs.items {
+        if (0x11..=0x17).contains(&rec.bytes[0]) {
+            if let Some(id) = rec.item_id() {
+                assert!(
+                    catalog.rune_of(id).is_none(),
+                    "board record {id} holds a board item, not its rune"
+                );
+            }
+        }
+    }
+}
+
+/// SAVE-01-63: page `0x817` of every retail map save at hand is the index of the
+/// human player by the last word of its hero block - the derivation the fresh save uses - and a
+/// loaded save's resave keeps it.
+#[test]
+fn the_817_page_is_the_player_index_by_the_hero_blocks_last_word() {
+    let install = env_or(
+        "SPELLFORCE_INSTALL",
+        r"D:\spellforce_reconstruction\game_data\gamefiles_shard",
+    );
+    let mut files: Vec<PathBuf> = SAVES.iter().map(|n| saves_dir().join(n)).collect();
+    if let Ok(read) = std::fs::read_dir(install.join("save").join("campaign3")) {
+        files.extend(read.flatten().map(|e| e.path()));
+    }
+    let mut words = std::collections::BTreeSet::new();
+    for path in files {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let save = sf_save::SaveFile::parse(&bytes).unwrap();
+        let db = save.dump("DB.sav").unwrap();
+        let hero = &db.chunk(0x07D0, 0).unwrap().payload;
+        let page = &db
+            .chunk(sf_gamesave::dbpages::INDEX_CHUNK, 0)
+            .unwrap()
+            .payload;
+        assert_eq!(
+            Some(page),
+            sf_gamesave::dbpages::hero_index_page(hero).as_ref(),
+            "{}",
+            path.display()
+        );
+        words.insert(hero[sf_gamesave::dbpages::INDEX_WORD]);
+    }
+    if words.is_empty() {
+        println!("skip: no retail map save at hand");
+        return;
+    }
+    println!("block words seen: {words:?}");
+}
+
+/// RESTORE-02-28: the `restored-wares` mod's items (ids 30000+) in a backpack and in
+/// a merchant's goods survive a save written, loaded and written again **without** the mod: the
+/// loader keeps every id it does not know.
+#[test]
+fn restored_item_ids_survive_a_save_and_load_without_the_mod() {
+    const RESTORED_SCROLL: u16 = 30002;
+    const MERCHANT: u16 = 10;
+    let Some(env) = env() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let doc = MapDocument::load(&env.corpus.join("map/Campaign/000_Greyfell.map")).unwrap();
+    let grid = MapGrid::from_map_with(&doc, Some(&env.footprints)).unwrap();
+    let mut world = World::new(grid, env.jobs.clone());
+    world.populate_from_map(&doc, &env.units);
+    let start = doc.views.start_points.first().unwrap();
+    let hero = world
+        .spawn_figure(0, Cell::new(start.w0, start.w1), 1)
+        .unwrap();
+    world.loot.catalog = Some(LootCatalog::from_database(&env.database));
+    let mut goods: BTreeMap<u16, BTreeMap<u16, u16>> = BTreeMap::new();
+    goods
+        .entry(MERCHANT)
+        .or_default()
+        .insert(RESTORED_SCROLL, 1);
+    goods.entry(MERCHANT).or_default().insert(678, 2);
+    // The shell installs the merchants' tables with every game.
+    world.trade.install(std::sync::Arc::new(
+        sf_game::trade::TradeCatalog::from_database(&env.database),
+    ));
+    world.trade.set_goods(goods.clone());
+    let mut inv = sf_game::Inventory::default();
+    inv.add(678, 1, false);
+    inv.add(RESTORED_SCROLL, 1, false);
+    world.loot.set_inventory(HERO_OWNER, inv);
+    let spec = FreshSpec {
+        player: "Grarg".into(),
+        map_path: retail_map_path(Path::new("x/map/Campaign/000_Greyfell.map")),
+        label: "QUICKSAVE".into(),
+        timestamp: 1,
+        avatar: Some(hero),
+    };
+    let bytes = build_save(
+        &FreshInputs {
+            world: &world,
+            doc: &doc,
+            database: Some(&env.database),
+            spec: &spec,
+        },
+        &Overrides::default(),
+    )
+    .unwrap();
+    let (mut loaded, session) = env.load(&bytes);
+    loaded.loot.catalog = world.loot.catalog.clone();
+    let held: Vec<u16> = loaded
+        .loot
+        .inventories()
+        .find(|(o, _)| *o == HERO_OWNER)
+        .unwrap()
+        .1
+        .entries
+        .iter()
+        .map(|e| e.item)
+        .collect();
+    assert!(held.contains(&RESTORED_SCROLL), "{held:?}");
+    assert_eq!(
+        loaded.trade.all_goods().get(&MERCHANT),
+        goods.get(&MERCHANT)
+    );
+    assert_eq!(session.save(&loaded).unwrap(), bytes, "nothing is dropped");
 }

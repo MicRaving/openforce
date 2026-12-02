@@ -35,6 +35,11 @@ mod install;
 mod intro;
 mod ledger;
 mod looting;
+#[cfg(feature = "mem-count")]
+mod mem_probe;
+#[cfg(feature = "mem-count")]
+#[global_allocator]
+static MEMORY: mem_probe::Counting = mem_probe::Counting;
 mod pending;
 mod perf_probe;
 #[cfg(feature = "alloc-count")]
@@ -61,6 +66,8 @@ fn main() {
     let env_log_dir = std::env::var_os(sf_install::LOG_DIR_ENV).map(std::path::PathBuf::from);
     let mode = gamelog::mode_for(&argv_all, env_log_dir.as_deref());
     gamelog::start(&mode, &argv_all);
+    #[cfg(feature = "mem-count")]
+    mem_probe::start();
     if mode != gamelog::Mode::Off {
         crash::install_hook();
     }

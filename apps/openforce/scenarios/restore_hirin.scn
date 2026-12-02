@@ -1,0 +1,48 @@
+# restore_hirin: Hirin's Ereon epilogue in the window (RESTORE-02-1,
+# RESTORE-02-20). The restored-content layer `hirin-epilogue` raises
+# `g_213EreonFree` once the Bone Temple's finale has set `g_P213_DariusFrei` (the flag pair: the
+# epilogue's flag is read 80 times in script/P202/n11083.lua and written by no file). With the
+# flag on, Hirin's answer 6 offers the fourth line "Ereon ist frei!" (AnswerId 33); without it,
+# three lines. The headless off-proof is
+# `sf-scriptapi` `restore_addons::the_hirin_layer_raises_the_epilogue_flag_only_after_the_finale`.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore26
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set map map/campaign3/P202_City_Of_Souls.map
+set config apps/openforce/scenarios/fixtures/restore26_layers.cfg.txt
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 300s
+expect map.platform == 202
+wait 2s
+expect tuning.mods.0 == "restored-content"
+
+# The layer is on (its option), but its flag is not until the finale's flag comes on: write the
+# flag the P213 Darius-prison event writes, and the layer raises the epilogue's.
+setup flag g_P213_DariusFrei on
+wait_until script.flags.gfg_213EreonFree == 1 within 90s
+capture hirin_flag_on
+
+# Hirin, npc 11083, stands at (92,267). The hero is placed beside him and talks.
+setup peace
+setup reveal all
+setup hero_at 92 270
+wait 1s
+let h = nearest npc 11083
+expect npcs.11083.live == true
+setup hero_beside figure $h at 1
+wait 1s
+key space
+rclick figure $h
+wait_until ui.dialog == true within 30s
+capture hirin_begin
+
+# The opening chain is forced (the player's "Was tut Ihr hier?", Hirin's two lines, the player's
+# recognition); answer 6's offer is the lore tree, and the epilogue's fourth line appears there
+# only with the flag.
+wait_until ui.answers.len >= 1 within 180s
+expect ui.answers contains "Ereon is free!"
+capture hirin_epilogue_offered
+print ui

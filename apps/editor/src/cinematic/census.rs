@@ -37,10 +37,10 @@ pub fn run() -> Option<BTreeMap<String, Use>> {
     }
     let mut out: BTreeMap<String, Use> = BTreeMap::new();
     for file in parse::discover(&root) {
-        let path = root
-            .join("script")
-            .join(format!("p{}", file.platform))
-            .join(&file.name);
+        let relative = format!("script/p{}/{}", file.platform, file.name);
+        let Some(path) = sf_io::casefs::resolve(&root, &relative) else {
+            continue;
+        };
         let Some(bytes) = read_script(&path) else {
             continue;
         };

@@ -1,16 +1,76 @@
 {
   "id": "restored-content",
   "name": "Restored original content",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "OpenForce",
   "licence": "GPL-3.0-or-later",
-  "description": "Switches on parts of the original's own scripts that the shipped data leaves unreachable. Every layer is a separate option, off by default; with all of them off the campaign is the original byte for byte. See docs/MODS.md 4a and docs/spec/RESTORE-01.md.",
+  "description": "Switches on parts of the original game that its own data and scripts leave unreachable: ten separate options, all off by default (fixed flags, story gaps, quests, dwarf traders, the versus maps for one player, and scrolls, unique items and hero runes at the merchants). With every option off the game is the original byte for byte. See docs/MODS.md 4a.",
   "options": [
     {
       "key": "fixed-flags",
       "label": "Close misspelled script flags (Shadow Sword obelisks)",
       "kind": "bool",
       "default": 0
+    },
+    {
+      "key": "hirin-epilogue",
+      "label": "Hirin's Ereon epilogue in the City of Souls",
+      "kind": "bool",
+      "default": 0
+    },
+    {
+      "key": "uru-ereon",
+      "label": "Uru's Ereon answer in Kathai",
+      "kind": "bool",
+      "default": 0
+    },
+    {
+      "key": "coldmark-lore",
+      "label": "Skarvig's Coldmark answer on the Southern Windwalls",
+      "kind": "bool",
+      "default": 0
+    },
+    {
+      "key": "homunculus-233",
+      "label": "The homunculus chain's missing steps (Howling Mounds)",
+      "kind": "bool",
+      "default": 0
+    },
+    {
+      "key": "dwarf-traders",
+      "label": "Five dwarf traders no map places (Windwalls, Pass, Hope)",
+      "kind": "bool",
+      "default": 0
+    },
+    {
+      "key": "mage-war",
+      "label": "Defend your mage: the missing quest step (Stormcleaver Rocks)",
+      "kind": "bool",
+      "default": 0
+    },
+    {
+      "key": "skerg-path",
+      "label": "Skerg's other way into the fortress: quest step (Raven Pass)",
+      "kind": "bool",
+      "default": 0
+    },
+    {
+      "key": "versus-solo",
+      "label": "Play the versus maps alone against the computer",
+      "kind": "bool",
+      "default": 0
+    },
+    {
+      "key": "restored-wares",
+      "label": "Scrolls of cut spells, unique items and hero runes at the merchants (new game; restart needed)",
+      "kind": "bool",
+      "default": 0
+    }
+  ],
+  "overlays": [
+    {
+      "option": "restored-wares",
+      "data": "data/wares"
     }
   ],
   "addons": [
@@ -18,6 +78,51 @@
       "option": "fixed-flags",
       "platform": 111,
       "script": "script/p111/restore_flag_aliases.lua"
+    },
+    {
+      "option": "hirin-epilogue",
+      "platform": 202,
+      "script": "script/p202/restore_hirin.lua"
+    },
+    {
+      "option": "uru-ereon",
+      "platform": 209,
+      "script": "script/p209/restore_uru.lua"
+    },
+    {
+      "option": "coldmark-lore",
+      "platform": 10,
+      "script": "script/p10/restore_coldmark.lua"
+    },
+    {
+      "option": "homunculus-233",
+      "platform": 15,
+      "script": "script/p15/restore_homunculus.lua"
+    },
+    {
+      "option": "dwarf-traders",
+      "platform": 6,
+      "script": "script/p6/restore_traders.lua"
+    },
+    {
+      "option": "dwarf-traders",
+      "platform": 10,
+      "script": "script/p10/restore_traders.lua"
+    },
+    {
+      "option": "dwarf-traders",
+      "platform": 21,
+      "script": "script/p21/restore_traders.lua"
+    },
+    {
+      "option": "mage-war",
+      "platform": 102,
+      "script": "script/p102/restore_mage_war.lua"
+    },
+    {
+      "option": "skerg-path",
+      "platform": 207,
+      "script": "script/p207/restore_skerg_path.lua"
     }
   ]
 }

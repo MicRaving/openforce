@@ -48,6 +48,9 @@ pub enum Owner {
     GameData,
     /// The Factions editor: the same table document, under the faction's name.
     Faction,
+    /// The Factions editor's AI profiles: the mod's `ai/profiles.json`, a document of its own
+    /// with its own stack (EDITOR-FACTION-14).
+    FactionAi,
     /// The Spells editor's own document (chunk 2002). UX-16 gives the editor a rail item of its
     /// own, so its steps name that editor rather than Game data; the cue register's file write is
     /// not a document commit and keeps its own notice.
@@ -68,7 +71,7 @@ impl Owner {
         match self {
             Owner::MapTerrain | Owner::MapPlacements => "Map",
             Owner::GameData => "Game data",
-            Owner::Faction => "Factions",
+            Owner::Faction | Owner::FactionAi => "Factions",
             Owner::Spells => "Spells",
             Owner::Cutscene => "Cutscenes",
             Owner::Campaign => "Campaign",
@@ -85,6 +88,7 @@ impl Owner {
             Owner::MapPlacements => "place",
             Owner::GameData => "data",
             Owner::Faction => "faction",
+            Owner::FactionAi => "faction-ai",
             Owner::Spells => "spells",
             Owner::Cutscene => "cutscene",
             Owner::Campaign => "campaign",
@@ -104,7 +108,7 @@ impl Owner {
             Owner::MapTerrain | Owner::MapPlacements => Route::tab(Tab::Map),
             Owner::GameData => Route::tab(Tab::Data),
             // The faction editor has its own rail item (UX-11); a Faction step opens it.
-            Owner::Faction => Route::tab(Tab::Factions),
+            Owner::Faction | Owner::FactionAi => Route::tab(Tab::Factions),
             // The spell editor has its own rail item (UX-16); a Spells step opens it.
             Owner::Spells => Route::tab(Tab::Spells),
             Owner::Cutscene => Route::tab(Tab::Cinematics),
@@ -465,6 +469,7 @@ mod tests {
             Owner::MapPlacements,
             Owner::GameData,
             Owner::Faction,
+            Owner::FactionAi,
             Owner::Spells,
             Owner::Cutscene,
             Owner::Campaign,

@@ -1,0 +1,60 @@
+# water26_review (round 26, lane water26; RENDER-01-67, RENDER-02-08): the night water
+# with fire - the owner's review of the lit lake and the lake's second pass.
+#
+# Run it with the Modern light, which is the only mode whose water reads the effect light list:
+#
+#   $env:OPENFORCE_LIGHTING='new'; cargo run --release -p openforce -- run --scenario water26_review
+#
+# (a scenario run without it draws the Classic water, whose light term is RENDER-02-08's open
+# half; the states and the probe still play). Borderless fullscreen at the monitor's resolution,
+# each state held 22 s or more, and the window is the owner's at the end (`handover`).
+set covers render
+set windowmode borderless
+set wallclock on
+set autostart on
+set hour 22
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+setup peace
+weather clear
+setup reveal all
+
+# A headquarters (kind 2) on the lake's south bank beside the water: its lanterns
+# (`BuildingLightHuman`, a Radiosity per `light` bone, reach 3.1) are the fires this review
+# wants on the surface (RENDER-02-08's water half). The light list is printed and must hold them:
+# the probe is the acceptance, the look is not.
+setup building 2 332 262 complete
+wait 3s
+setup hero_at 331 262
+# From over the water, raised, looking at the south bank and the headquarters' lanterns: the
+# lit patch on the surface lies between them.
+view 456.0,31.0,348.0,471.0,27.0,367.0
+wait 3s
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.light_summary.count >= 1
+expect render.effects.light_summary.max_range >= 2.5
+wait 22s
+capture review_night_lit_water
+
+# The wider night lake from the south bank: the moon and the sky on the water, the far bank's
+# trees mirrored, the dark second pass over the first, the bump frames moving per part.
+view 460.6,44.0,362.0,461.0,27.0,306.0
+wait 22s
+capture review_night_wide
+
+# The night south shore from low over the water, the houses and their fires along the bank.
+view 460.6,33.0,352.0,461.0,26.5,330.0
+wait 22s
+capture review_night_shore
+
+# The scripted states are over: the game camera goes where the pinned camera looked, and the
+# window is the owner's (`handover`, docs/TESTING.md).
+view off
+pan_to cell 333 246
+handover

@@ -11,6 +11,7 @@
 # old build attached every head at model load and showed it within 8 m).
 # Fixtures: the intro is sped through, peace, the map revealed, the hero beside the veteran.
 set covers render,ui
+set gamedata needed
 set window 1280 720
 set autostart on
 set speed 4

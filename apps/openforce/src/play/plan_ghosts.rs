@@ -70,7 +70,7 @@ impl Game {
         }
         let body = *self.rts.preview.nodes.get(&kind)?;
         let source = self.live.scene.nodes.get(body)?.mesh;
-        let mut mesh = self.live.scene.meshes.get(source)?.clone();
+        let mut mesh = sf_render::scene::Mesh::clone(self.live.scene.meshes.get(source)?);
         mesh.name = format!("plan ghost {kind}");
         mesh.skin = None;
         let mut remap: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
@@ -98,7 +98,7 @@ impl Game {
             };
             sm.material = material;
         }
-        self.live.scene.meshes.push(mesh);
+        self.live.scene.meshes.push(mesh.into());
         let index = self.live.scene.meshes.len() - 1;
         self.rts.ghosts.meshes.insert(kind, index);
         Some(index)

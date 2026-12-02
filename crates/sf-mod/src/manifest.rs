@@ -74,7 +74,7 @@ pub const MAX_OPTIONS: usize = 32;
 /// The most entries one `choice` option may list.
 pub const MAX_CHOICES: usize = 16;
 /// The longest option label or choice text this reader accepts.
-pub const MAX_LABEL_LEN: usize = 64;
+pub const MAX_LABEL_LEN: usize = 100;
 
 /// One dependency of a mod.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -241,6 +241,25 @@ pub struct ModManifest {
     /// `scripts`: event scripts that run at a platform load without replacing a base file
     /// (`docs/spec/EVENTS-01.md` §4.9).
     pub scripts: Vec<ModScriptEntry>,
+    /// `overlays`: folders of database overlays that load only while a bool option is on
+    /// (`docs/MODS.md` 4a).
+    pub overlays: Vec<ModOverlayBinding>,
+}
+
+/// The most overlay bindings one manifest may list.
+pub const MAX_OVERLAY_BINDINGS: usize = 32;
+
+/// One bound overlay folder (`"overlays": [{ "option", "data" }]`): the `<chunk id>.json` files
+/// of the folder `data` merge over the database exactly like the mod's own `data/` files, but
+/// only while the bool option `option` of the same mod is on (the player's stored value, else the
+/// manifest default). With the option off the database is the same bytes as without the mod.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModOverlayBinding {
+    /// The key of a bool option of this manifest.
+    pub option: String,
+    /// The folder inside the mod (`data/<name>`, `/` separators, no `..`); the plain `data/`
+    /// folder is the mod's own and is always loaded.
+    pub data: String,
 }
 
 /// The most add-on scripts one manifest may list.
@@ -492,6 +511,7 @@ impl ModManifest {
         let options = parse_options(object.get("options"))?;
         let addons = parse_addons(object.get("addons"), &options)?;
         let scripts = parse_scripts(object.get("scripts"))?;
+        let overlays = parse_overlays(object.get("overlays"), &options)?;
         let kind_text = text("kind")?;
         let kind = if kind_text.is_empty() {
             ModKind::Mod
@@ -516,6 +536,7 @@ impl ModManifest {
             options,
             addons,
             scripts,
+            overlays,
 
             claims: match object.get("claims") {
                 None | Some(serde_json::Value::Null) => ModClaims::default(),
@@ -591,6 +612,77 @@ fn parse_addons(
         });
     }
     Ok(out)
+}
+
+fn parse_overlays(
+    value: Option<&serde_json::Value>,
+    options: &[ModOption],
+) -> Result<Vec<ModOverlayBinding>, String> {
+    let entries = match value {
+        None | Some(serde_json::Value::Null) => return Ok(Vec::new()),
+        Some(serde_json::Value::Array(entries)) => entries,
+        Some(other) => return Err(format!("\"overlays\" must be an array, got {other}")),
+    };
+    if entries.len() > MAX_OVERLAY_BINDINGS {
+        return Err(format!(
+            "\"overlays\" has {} entries; the maximum is {MAX_OVERLAY_BINDINGS}",
+            entries.len()
+        ));
+    }
+    let text = |object: &serde_json::Map<String, serde_json::Value>, key: &str| {
+        object
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut out: Vec<ModOverlayBinding> = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.iter().enumerate() {
+        let object = entry
+            .as_object()
+            .ok_or_else(|| format!("\"overlays\" entry {i} must be an object"))?;
+        let option = text(object, "option");
+        match options.iter().find(|o| o.key == option) {
+            Some(o) if o.kind == OptionKind::Bool => {}
+            Some(_) => {
+                return Err(format!(
+                    "\"overlays\" entry {i}: option {option:?} is not a bool option"
+                ))
+            }
+            None => {
+                return Err(format!(
+                    "\"overlays\" entry {i}: \"option\" {option:?} names no option of this manifest"
+                ))
+            }
+        }
+        let data = text(object, "data");
+        if !is_plain_overlay_folder(&data) {
+            return Err(format!(
+                "\"overlays\" entry {i}: \"data\" {data:?} must be a folder below `data/` \
+                 (`data/<name>`) with `/` separators and no `..`"
+            ));
+        }
+        if out.iter().any(|b| b.data == data) {
+            return Err(format!(
+                "\"overlays\" entry {i}: the folder {data:?} is bound twice"
+            ));
+        }
+        out.push(ModOverlayBinding { option, data });
+    }
+    Ok(out)
+}
+
+/// `data/<name>[/...]` with `/` separators and no `.`/`..` segment: the one place a bound
+/// overlay folder may sit (inside the mod's `data/`, whose own files it never mixes with).
+fn is_plain_overlay_folder(path: &str) -> bool {
+    path.starts_with("data/")
+        && path.len() <= 120
+        && !path.contains('\\')
+        && !path.contains(':')
+        && path
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
 /// A `script/...lua` key with `/` separators and no `.`/`..` segment (the only paths a manifest

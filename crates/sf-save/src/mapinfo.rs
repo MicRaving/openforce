@@ -256,9 +256,9 @@ pub struct MapInfo {
     /// at VA `0x005BA720`): it is bit `0x800` of a dword at a figure record's `+0x16`,
     /// written as `([word] >> 11) & 1`. The meaning of the flag is unknown.
     pub byte_after_timestamp: u8,
-    /// The `u8` that reads 0 in every sample measured. `reported` (same writer): it is
-    /// `0xFF`, or byte `+0x14E` of a table row selected by an accessor this crate has not
-    /// decoded. Carried as measured, not interpreted.
+    /// The `u8` that reads 0 in every sample measured: the current player's clan byte (player
+    /// record `+0x14E`, 0x00678D30), `0xFF` when there is no current player (writer
+    /// `0x005BA720`). A resave keeps the source's.
     pub byte_after_that: u8,
     /// The `u16` that reads 1 in every sample measured: the saving figure's `+0xB6` word,
     /// written by `0x6B2850`. Its meaning is **unknown**; it is carried as measured.

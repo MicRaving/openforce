@@ -7,7 +7,8 @@
 # from the file, not from the editor's own session.
 #
 # Run: cargo xtask slot -- cargo xtask editor-scenarios --only hub25_hub --profile dev
-# Reference: golden/hub25_hub/ (PENDING until somebody looks at the captures).
+# Reference: golden/hub25_hub/ (approved; a capture a later change moves keeps a pending sidecar
+# until somebody has looked at it).
 
 set window 1280 800
 set timeout 300s

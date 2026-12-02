@@ -224,6 +224,10 @@ impl ItemArt {
 /// `sql_item` sub-categories of category 1 that dress a hero body (`object_figure_init.lua`).
 const SUB_CHEST: u8 = 2;
 const SUB_ROBE: u8 = 10;
+/// Category 1's ordinary figure body (`object_figure_init.lua`): workers, recruits, guards,
+/// militia, elites and siege crews. `object_figure_init.lua` renames its mesh under the four
+/// owner-colour variants; heroes (chest 2, robe 10) are not in this sub-category.
+const SUB_FIGURE_BODY: u8 = 13;
 const SUB_LEGS: u8 = 3;
 const SUB_SHIELD: u8 = 9;
 
@@ -405,6 +409,10 @@ const ASYNC_READ_AHEAD_BUDGET: usize = 64 << 20;
 /// ([`Art::source_bytes`]) reads through one while the game holds the original (PERF-01-RAM).
 #[derive(Clone)]
 pub struct Art {
+    /// The object and building libraries, read once and copied to each later asker
+    /// ([`crate::objects::ObjectLibrary::load`]; PERF-01-100). Shared by the art's
+    /// clones.
+    pub(crate) object_library: std::sync::Arc<std::sync::OnceLock<crate::objects::ObjectLibrary>>,
     vfs: std::sync::Arc<Vfs>,
     /// Category-1 items (the wearable ones) by item id.
     items: BTreeMap<u16, ItemArt>,
@@ -450,8 +458,8 @@ pub struct Art {
     figures: std::sync::Arc<std::sync::Mutex<FigureCache>>,
 }
 
-/// The most texture bytes [`FigureCache`] keeps (the scene owns its own copy of what a model
-/// draws; this is the second one, for the next variant).
+/// The most texture bytes [`FigureCache`] keeps that **nothing else holds**. A texture a model
+/// or the scene also holds is one shared buffer and costs the cache nothing (PERF-01-90).
 const FIGURE_TEXTURE_CACHE_BYTES: usize = 256 << 20;
 
 /// The textures and movies the figure models read, by name ([`Art::figure_texture`],
@@ -459,12 +467,40 @@ const FIGURE_TEXTURE_CACHE_BYTES: usize = 256 << 20;
 #[derive(Default)]
 struct FigureCache {
     textures: std::collections::HashMap<String, Option<TextureData>>,
-    bytes: usize,
+    /// Every decoded texture somebody may still hold, by file name: a second load of the file
+    /// takes the holder's buffer instead of reading it again (PERF-01-90).
+    held: std::collections::HashMap<String, crate::scene::WeakTexture>,
+    /// The streamed answers by file name (shape and verdicts, no pixels): the probe reads the
+    /// whole pack entry, so each file is probed once (PERF-01-91).
+    shapes: std::collections::HashMap<String, Option<TextureData>>,
+    /// The movies converted so far, by path ([`Art::movie`]); kept, like the clips that share
+    /// their keys.
+    movies: std::collections::HashMap<String, Option<Animation>>,
+    /// A lock per texture name being loaded: the pool's other threads that ask for the same
+    /// file wait for the first one's answer instead of reading it too (PERF-01-91).
+    loading: std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<()>>>,
+    /// The meshes, rigs and movies parsed so far, by path ([`Art::msb`], [`Art::bor`],
+    /// [`Art::bob`]): dropped with the figure textures when a load is over.
+    parsed: std::collections::HashMap<String, Option<Parsed>>,
     /// How many textures were really read and decoded (the cache's misses).
     decodes: u64,
     clips: std::collections::HashMap<(String, ClipKind, Grip), Option<Animation>>,
     variants: std::collections::HashMap<(String, ClipKind), Vec<Animation>>,
 }
+
+/// The verdicts of a converted file's `OFVerdicts` key as the scene holds them.
+fn key_verdicts(v: sf_image::TexelVerdicts) -> crate::scene::TexelVerdicts {
+    crate::scene::TexelVerdicts {
+        fully_opaque: v.fully_opaque,
+        translucent_sheet: v.translucent_sheet,
+        cut_out: v.cut_out,
+        ground_decal: v.ground_decal,
+        black_sheet: v.black_sheet,
+    }
+}
+
+/// A parsed file of [`FigureCache::parsed`].
+type Parsed = std::sync::Arc<dyn std::any::Any + Send + Sync>;
 
 /// The verdicts a read-ahead has stored so far, by texture name, shared with the art's clones.
 type VerdictTable = std::sync::Arc<
@@ -583,7 +619,7 @@ impl GroundFile {
             name: self.data.name.clone(),
             width: self.data.width,
             height: self.data.height,
-            pixels: crate::scene::TexturePixels::Rgba8(texels),
+            pixels: crate::scene::TexturePixels::rgba(texels),
             verdicts: None,
         })
     }
@@ -794,6 +830,7 @@ impl Art {
             ))),
             verdicts_job: RefCell::new(None),
             figures: std::sync::Arc::default(),
+            object_library: std::sync::Arc::default(),
         })
     }
 
@@ -945,6 +982,21 @@ impl Art {
     /// The texel-only verdicts of a texture's file, read and decoded here (a reader's own work,
     /// perf-r47). The files are the build's own order: the curated copy first, then the install's.
     fn verdicts_of_file(&self, name: &str) -> Option<crate::scene::TexelVerdicts> {
+        // A curated file that carries its verdicts answers from its header (PERF-01-109).
+        if !name.contains(['/', '\\']) {
+            let curated = self.curated.borrow();
+            if let Some((_, source)) = curated.path_of(name) {
+                if let Some(key) = curated.shape_key(name, false).and_then(|f| f.verdicts) {
+                    if source == crate::curated::Source::Hd {
+                        crate::curated::CuratedTextures::count_hd();
+                    } else {
+                        crate::curated::CuratedTextures::count_converted();
+                    }
+                    drop(curated);
+                    return Some(self.copy_verdicts(name, key_verdicts(key)));
+                }
+            }
+        }
         let bytes = self.file_bytes(name)?;
         if bytes.is_empty() {
             return None;
@@ -1111,6 +1163,23 @@ impl Art {
         }
     }
 
+    /// [`Art::set_streaming`] that leaves a running read-ahead alone, for a caller that cannot
+    /// hand its work to [`Art::streamed_for`].
+    pub fn stream_shapes(&self, on: bool) {
+        self.streaming.set(on);
+    }
+
+    /// Run `work` with textures answered as shapes ([`Art::set_streaming`]) and the mode as it
+    /// was afterwards, for a part of a load or a worker whose textures the renderer reads from
+    /// their files anyway (PERF-01-110). Unlike [`Art::set_streaming`] it leaves a
+    /// running read-ahead alone.
+    pub fn streamed_for<T>(&self, work: impl FnOnce() -> T) -> T {
+        let before = self.streaming.replace(true);
+        let out = work();
+        self.streaming.set(before);
+        out
+    }
+
     /// Whether the streaming load is on ([`Art::set_streaming`]).
     pub fn streaming(&self) -> bool {
         self.streaming.get()
@@ -1122,28 +1191,65 @@ impl Art {
         if !self.streaming.get() || name.contains(['/', '\\']) {
             return None;
         }
+        let known = || {
+            self.figures
+                .lock()
+                .ok()
+                .and_then(|cache| cache.shapes.get(name).cloned())
+        };
+        if let Some(known) = known() {
+            return known;
+        }
+        let one = self.loading_lock(name);
+        let _one = one.as_ref().and_then(|lock| lock.lock().ok());
+        if let Some(known) = known() {
+            return known;
+        }
+        let found = self.probe_streamed(name);
+        if let Ok(mut cache) = self.figures.lock() {
+            cache.shapes.insert(name.to_string(), found.clone());
+        }
+        found
+    }
+
+    /// The lock one load of the texture `name` holds ([`FigureCache::loading`]).
+    fn loading_lock(&self, name: &str) -> Option<std::sync::Arc<std::sync::Mutex<()>>> {
+        let mut cache = self.figures.lock().ok()?;
+        Some(std::sync::Arc::clone(
+            cache.loading.entry(name.to_string()).or_default(),
+        ))
+    }
+
+    /// [`Art::streamed`] read from the files.
+    fn probe_streamed(&self, name: &str) -> Option<TextureData> {
         // The alpha class the file declares is the texture's verdict (PERF-01-RAM): a converted
         // or HD KTX2 carries it in its key/value data, so the streamed texture needs no texels
         // to answer the material, walk and black-sheet rules.
         let curated = self.curated.borrow();
-        if curated.hd_on() {
-            if let Some((format, width, height, alpha)) = curated.hd_shape_alpha(name) {
-                let mut texture =
-                    TextureData::streamed_with_alpha(name, width, height, format, alpha.coverage());
-                drop(curated);
-                if let Some(texture) = texture.as_mut() {
-                    self.streamed_verdicts(texture);
-                }
-                return texture;
-            }
-        }
-        let converted = curated.shape_alpha(name);
+        // The HD copy first while the setting is on, else the converted one.
+        let hd = curated
+            .hd_on()
+            .then(|| curated.shape_key(name, true))
+            .flatten();
+        let found = hd.or_else(|| curated.shape_key(name, false));
         drop(curated);
-        if let Some((format, width, height, alpha)) = converted {
-            let mut texture =
-                TextureData::streamed_with_alpha(name, width, height, format, alpha.coverage());
+        if let Some(file) = found {
+            let mut texture = TextureData::streamed_with_alpha(
+                name,
+                file.width,
+                file.height,
+                file.format,
+                file.alpha.coverage(),
+            );
             if let Some(texture) = texture.as_mut() {
-                self.streamed_verdicts(texture);
+                match file.verdicts {
+                    // The key came with the shape: no second read ([`Art::streamed_verdicts`]).
+                    Some(key) => {
+                        self.take_prefetched_verdicts(name);
+                        texture.verdicts = Some(self.copy_verdicts(name, key_verdicts(key)));
+                    }
+                    None => self.streamed_verdicts(texture),
+                }
             }
             return texture;
         }
@@ -1235,13 +1341,7 @@ impl Art {
         }
         if let Ok(crate::texture_source::Fetched::Raw(bytes)) = self.source_bytes(&data.name) {
             if let Some(v) = sf_image::ktx2::verdicts_of(&bytes) {
-                data.verdicts = Some(crate::scene::TexelVerdicts {
-                    fully_opaque: v.fully_opaque,
-                    translucent_sheet: v.translucent_sheet,
-                    cut_out: v.cut_out,
-                    ground_decal: v.ground_decal,
-                    black_sheet: v.black_sheet,
-                });
+                data.verdicts = Some(self.copy_verdicts(&data.name, key_verdicts(v)));
             }
         }
     }
@@ -1250,19 +1350,63 @@ impl Art {
     /// when the converter wrote it, else the texels' own scan.
     fn decoded_verdicts(&self, name: &str, bytes: &[u8]) -> Option<crate::scene::TexelVerdicts> {
         if let Some(verdicts) = sf_image::ktx2::verdicts_of(bytes) {
-            return Some(crate::scene::TexelVerdicts {
-                fully_opaque: verdicts.fully_opaque,
-                translucent_sheet: verdicts.translucent_sheet,
-                cut_out: verdicts.cut_out,
-                ground_decal: verdicts.ground_decal,
-                black_sheet: verdicts.black_sheet,
-            });
+            return Some(self.copy_verdicts(name, key_verdicts(verdicts)));
         }
         let data = self.texture_from_bytes(name, bytes)?;
         if data.pixels_released() {
             return None;
         }
-        Some(crate::scene::TexelVerdicts::from_texels(&data))
+        let verdicts = crate::scene::TexelVerdicts::from_texels(&data);
+        Some(self.copy_verdicts(name, verdicts))
+    }
+
+    /// The verdicts a copy of `name` is drawn with: the copy's own, and a black sheet
+    /// (RENDER-01-07) when the shipped picture it was made from is one (ASSETS-02-6). An
+    /// HD copy of such a sheet has a 1-bit mask with black under its holes (the converter's
+    /// rule), and its BC7 noise can read below the sheet rule's share of black: drawn
+    /// alpha-tested it paints every faint black texel solid (the black sprigs).
+    fn copy_verdicts(
+        &self,
+        name: &str,
+        mut verdicts: crate::scene::TexelVerdicts,
+    ) -> crate::scene::TexelVerdicts {
+        if !verdicts.black_sheet && !verdicts.fully_opaque && self.copy_of_black_sheet(name) {
+            verdicts.black_sheet = true;
+        }
+        verdicts
+    }
+
+    /// Whether `name` is served by an HD copy whose shipped picture is a black sheet: the
+    /// converted copy's verdict (the shipped picture at its own size), or the install's own file
+    /// when there is no converted tier.
+    fn copy_of_black_sheet(&self, name: &str) -> bool {
+        if name.contains(['/', '\\']) {
+            return false;
+        }
+        let converted = {
+            let curated = self.curated.borrow();
+            if !curated.has_hd(name) {
+                return false;
+            }
+            curated.converted_black_sheet(name)
+        };
+        converted.unwrap_or_else(|| self.shipped_black_sheet(name))
+    }
+
+    /// The black-sheet rule on the install's own `texture/<name>`.
+    fn shipped_black_sheet(&self, name: &str) -> bool {
+        let stem = sf_assets::curated_textures::texture_stem(name);
+        ["dds", "tga"]
+            .iter()
+            .find_map(|ext| self.read(&format!("texture/{stem}.{ext}")))
+            .and_then(|bytes| sf_image::decode(&bytes).ok())
+            .is_some_and(|d| {
+                crate::black_sheet::is_black_sheet_texels(
+                    &d.pixels,
+                    d.width as usize,
+                    d.height as usize,
+                )
+            })
     }
 
     pub fn exists(&self, path: &str) -> bool {
@@ -1323,6 +1467,9 @@ impl Art {
             0,
             false,
             false,
+            // A recipe by unit has no owner: every body variant's player colour is 0 (`_cold`),
+            // the body a preview and owner 0 draw.
+            0,
         )
     }
 
@@ -1350,8 +1497,22 @@ impl Art {
     /// How a figure is dressed (FIG-STAT-T4): the body meshes by race and sex, the creation head
     /// for the hero, each worn item's mesh swapped in or hung on its bone, and the grip that
     /// picks the attack clip. The figure's own equipment slots are the truth; a unit-table unit
-    /// whose record has none yet wears its `unit_equipment` rows.
+    /// whose record has none yet wears its `unit_equipment` rows. The body's owner colour is
+    /// variant 0 (`_cold`, the body a preview, a creation screen and owner 0 draw); a live
+    /// figure takes its owner's variant through [`Self::dress_colour`].
     pub fn dress(&self, figure: &sf_game::Figure, look: HeroLook) -> Option<Recipe> {
+        self.dress_colour(figure, look, 0)
+    }
+
+    /// [`Self::dress`] with the owner's body variant ([`sf_game::World::body_colour`],
+    /// RTS-01-133/139): it picks which of the four registered meshes an ordinary unit body
+    /// wears (`_cold` 0, `_warm` 1, `_warm2` 2, `_cold2` 3).
+    pub fn dress_colour(
+        &self,
+        figure: &sf_game::Figure,
+        look: HeroLook,
+        colour: u8,
+    ) -> Option<Recipe> {
         let mut slots = figure.equipment;
         if slots.iter().all(|s| *s == 0) && figure.unit_id != 0 {
             slots = self.unit_slots(figure.unit_id);
@@ -1400,6 +1561,7 @@ impl Art {
             figure.race,
             sf_game::rts::is_civilian(figure.job.task),
             figure.good != 0,
+            colour,
         )
     }
 
@@ -1415,6 +1577,7 @@ impl Art {
         race: u8,
         carries: bool,
         carrying: bool,
+        colour: u8,
     ) -> Option<Recipe> {
         // The avatar's sex is its creation choice; a unit's is the figure's creation FEMALE flag
         // (2005 `Flags` bit 0 through 0x006F6082), which used to be ignored: every NPC fell back
@@ -1429,6 +1592,13 @@ impl Art {
                 continue;
             };
             let mesh = art.mesh(female);
+            // The chest item's mesh is the figure's body, and the one item the owner's colour
+            // picks a file for (RTS-01-139): `object_figure_init.lua` registers every
+            // category-1, sub-category-13 body under the four variants, one per owner colour.
+            let coloured = (slot == SLOT_CHEST && art.subcat == SUB_FIGURE_BODY)
+                .then(|| self.body_mesh(mesh, colour))
+                .flatten();
+            let mesh = coloured.as_deref().unwrap_or(mesh);
             // The body item of a unit that is meant to be unseen (the crossbow tower's garrison
             // shooter, unit 833: item 2323) names the engine's own placeholder mesh, one fully
             // transparent triangle. It is a body like any other, so the figure is drawn with it
@@ -1478,12 +1648,14 @@ impl Art {
         // sub-category but chest 2 and robe 10) registers no `additionalskins`, so the library
         // draws it alone: no naked legs, no head (FIG-STAT-T4 rule 2; the extra head used to
         // overlap the body's own face).
-        let standalone = !avatar
-            && worn(SLOT_CHEST).is_some_and(|a| {
-                a.category == 1
-                    && a.mesh(female).starts_with("figure_")
-                    && !matches!(a.subcat, SUB_CHEST | SUB_ROBE)
-            });
+        // The avatar is no exception: the draw key of every figure reads the chest slot
+        // (`0x007E0AA0` case 1, FIG-STAT-T4 rule 8d), and the equip command keeps such a body out
+        // of a player's chest slot (`0x0062AB90`), so only a script can put one there.
+        let standalone = worn(SLOT_CHEST).is_some_and(|a| {
+            a.category == 1
+                && a.mesh(female).starts_with(FIGURE_MESH_PREFIX)
+                && !matches!(a.subcat, SUB_CHEST | SUB_ROBE)
+        });
         let hero_like = (avatar || animset.starts_with("figure_hero")) && !standalone;
         // The library object the chest item names (0x007E0AA0 keys it by the chest slot,
         // 0x006B26A0): `object_figure_init.lua` registers a hero chest (2) and a robe (10) with
@@ -1492,9 +1664,6 @@ impl Art {
             Some(a) => a.category == 1 && matches!(a.subcat, SUB_CHEST | SUB_ROBE),
             None => hero_like && slots.get(SLOT_CHEST).is_none_or(|i| *i == 0),
         };
-        if standalone && animset.starts_with("figure_hero") {
-            animset = "figure_hero_male".into();
-        }
         if hero_like {
             // A hero body is assembled from parts that share one rig (the library's
             // `additionalskins`: a chest item adds head and legs, a robe adds the head only, any
@@ -1549,23 +1718,9 @@ impl Art {
                 }
             }
         }
-        let found = |m: &str| {
-            self.exists(&format!("skinning/b20/{m}.msb")) || self.exists(&format!("mesh/{m}.msb"))
-        };
-        // Some `sql_item` bodies name the stem only (the worker bodies 81/82, `figure_human_worker`);
-        // the files carry the climate suffix. Draft: the cold one is taken (the map's climate is
-        // not read).
-        let meshes: Vec<String> = meshes
-            .into_iter()
-            .filter_map(|m| {
-                if found(&m) {
-                    Some(m)
-                } else {
-                    let cold = format!("{m}_cold");
-                    found(&cold).then_some(cold)
-                }
-            })
-            .collect();
+        // Every other mesh (a hero's body, a robe, the head) is named whole by its item row; the
+        // body's variant was resolved above. A name with no file is left out.
+        let meshes: Vec<String> = meshes.into_iter().filter(|m| self.mesh_exists(m)).collect();
         attachments.retain(|a| self.exists(&format!("mesh/{}.msb", a.mesh)));
         let carry = if carries {
             self.carry_art(race)
@@ -1616,6 +1771,30 @@ impl Art {
             select_size,
             additional_skins,
         })
+    }
+
+    /// Whether the install ships the figure mesh `m` (`skinning/b20` or `mesh`).
+    fn mesh_exists(&self, m: &str) -> bool {
+        self.exists(&format!("skinning/b20/{m}.msb")) || self.exists(&format!("mesh/{m}.msb"))
+    }
+
+    /// The file a body item draws for an owner colour (RTS-01-139): the item's row names the
+    /// bare stem (`figure_human_worker`), and `object_figure_init.lua` registers the four
+    /// variants `<stem>_cold` (0), `<stem>_warm` (1), `<stem>_warm2` (2) and `<stem>_cold2` (3)
+    /// for every category-1, sub-category-13 body. The library's masked lookup answers variant 0
+    /// when a variant has no entry, so a miss falls back to `_cold`; the bare stem itself is
+    /// tried last for a row that already names a file. `None` when none of them exists.
+    fn body_mesh(&self, stem: &str, colour: u8) -> Option<String> {
+        let suffix = crate::figure_colour::suffix(colour);
+        let named = format!("{stem}{suffix}");
+        if self.mesh_exists(&named) {
+            return Some(named);
+        }
+        let cold = format!("{stem}_cold");
+        if colour != 0 && self.mesh_exists(&cold) {
+            return Some(cold);
+        }
+        self.mesh_exists(stem).then(|| stem.to_string())
     }
 
     /// The reference scale an item of `race` registers its mesh with, in percent
@@ -1694,6 +1873,46 @@ impl Art {
     /// DDS, a cut-out whose decoded path bleeds, a refused container) decodes to RGBA8 as
     /// before.
     pub fn texture(&self, stem: &str) -> Option<TextureData> {
+        let found = self.texture_found(stem);
+        if let Some(data) = &found {
+            self.note_mask_width(data);
+        }
+        found
+    }
+
+    /// Note the shipped width of an HD cut-out's mask (RENDER-05-4,
+    /// [`crate::cutout`]): read once per name, off the converted copy's header or the shipped
+    /// file's.
+    fn note_mask_width(&self, data: &TextureData) {
+        let curated = self.curated.borrow();
+        if !curated.has_hd(&data.name) || crate::cutout::shipped_width_known(&data.name) {
+            return;
+        }
+        let holes = match (&data.verdicts, &data.pixels) {
+            (Some(v), _) => !v.fully_opaque,
+            (None, crate::scene::TexturePixels::Blocks(b)) => !b.alpha.is_fully_opaque(),
+            (None, crate::scene::TexturePixels::Rgba8(_)) => true,
+        };
+        if !holes {
+            return;
+        }
+        let converted = curated.converted_width(&data.name);
+        drop(curated);
+        let width = converted.or_else(|| {
+            texture_probe_names(&data.name)
+                .into_iter()
+                .find_map(|name| {
+                    let bytes = self.read(&format!("texture/{name}"))?;
+                    sf_image::probe_shape(&bytes).ok().map(|(_, w, _)| w)
+                })
+        });
+        if let Some(width) = width {
+            crate::cutout::note_shipped_width(&data.name, width);
+        }
+    }
+
+    /// [`Art::texture`] without the mask's note.
+    fn texture_found(&self, stem: &str) -> Option<TextureData> {
         if self.streaming.get() {
             // The streaming load answers with the shape of the file the build would have read
             // (the curated copy first, then the shipped file), never with its pixels
@@ -1729,12 +1948,10 @@ impl Art {
             if !name.contains(['/', '\\']) {
                 // The curated copy first, as the build's own lookup reads it (the HD copy when
                 // the setting is on, else the converted one; PERF-01-RAM).
-                let curated = self.curated.borrow();
-                let found = if curated.hd_on() {
-                    curated.load_hd_mip0(&name)
-                } else {
-                    curated.load_mip0(&name)
-                };
+                // `load_mip0` takes the HD copy while the setting is on and else the converted
+                // one, the only copy a packed install may hold: a name the HD folder lacks
+                // falls to the shipped picture, never to nothing.
+                let found = self.curated.borrow().load_mip0(&name);
                 if let Some(blocks) = found {
                     if let Ok(image) = blocks.decode_mip0() {
                         return TextureData::from_decoded(&name, &image).ok();
@@ -1755,6 +1972,35 @@ impl Art {
     /// holds them ([`Art::prefetch_textures`]) and from the source otherwise, so the two paths
     /// decode the same bytes.
     fn texture_named(&self, name: &str) -> Option<TextureData> {
+        // A streamed answer has no pixels to share ([`Art::streamed`] keeps those).
+        if self.streaming.get() {
+            return self.texture_loaded(name);
+        }
+        let shared = || {
+            self.figures
+                .lock()
+                .ok()
+                .and_then(|cache| cache.held.get(name)?.upgrade())
+        };
+        if let Some(held) = shared() {
+            return Some(held);
+        }
+        let one = self.loading_lock(name);
+        let _one = one.as_ref().and_then(|lock| lock.lock().ok());
+        if let Some(held) = shared() {
+            return Some(held);
+        }
+        let found = self.texture_loaded(name);
+        if let (Some(data), Ok(mut cache)) = (&found, self.figures.lock()) {
+            if !data.pixels_released() {
+                cache.held.insert(name.to_string(), data.downgrade());
+            }
+        }
+        found
+    }
+
+    /// [`Art::texture_named`] read from the files.
+    fn texture_loaded(&self, name: &str) -> Option<TextureData> {
         if !name.contains(['/', '\\']) {
             // The read-ahead answered for the curated tiers and the install's own file alike:
             // its bytes are the ones the curated path would have read (the blocks) or the
@@ -1835,13 +2081,13 @@ impl Art {
         let mut next = crate::curated::CuratedTextures::at(dir);
         next.set_hd(hd);
         *self.curated.borrow_mut() = next;
-        self.forget_figure_textures();
+        self.forget_texture_names();
     }
 
     /// The `hd_textures` setting: prefer the upscaled textures when the folder has them.
     pub fn set_hd_textures(&self, on: bool) {
         self.curated.borrow_mut().set_hd(on);
-        self.forget_figure_textures();
+        self.forget_texture_names();
     }
 
     /// Drop the textures the figure models kept: the folder or the HD setting changed what a
@@ -1849,14 +2095,89 @@ impl Art {
     pub fn forget_figure_textures(&self) {
         if let Ok(mut cache) = self.figures.lock() {
             cache.textures.clear();
-            cache.bytes = 0;
+            cache.parsed.clear();
+        }
+    }
+
+    /// The file `path` parsed by `parse`, once for the art and its clones until
+    /// [`Art::forget_figure_textures`] (PERF-01-92): the models and objects of one load
+    /// name the same meshes, rigs and movies many times over. `None` when the file is missing
+    /// or does not parse.
+    fn parsed<T: std::any::Any + Send + Sync>(
+        &self,
+        path: &str,
+        parse: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Option<std::sync::Arc<T>> {
+        let known = self
+            .figures
+            .lock()
+            .ok()
+            .and_then(|cache| cache.parsed.get(path).cloned());
+        if let Some(known) = known {
+            return known.and_then(|file| file.downcast::<T>().ok());
+        }
+        let found = self
+            .read(path)
+            .and_then(|bytes| parse(&bytes))
+            .map(std::sync::Arc::new);
+        if let Ok(mut cache) = self.figures.lock() {
+            let kept = found.clone().map(|file| file as Parsed);
+            cache.parsed.insert(path.to_string(), kept);
+        }
+        found
+    }
+
+    /// The mesh at `path`, parsed once ([`Art::parsed`]).
+    pub fn msb(&self, path: &str) -> Option<std::sync::Arc<sf_assets::MsbDocument>> {
+        self.parsed(path, |b| sf_assets::MsbDocument::parse(b).ok())
+    }
+
+    /// The skin binding file at `path`, parsed once ([`Art::parsed`]).
+    pub fn bsi(&self, path: &str) -> Option<std::sync::Arc<sf_assets::BsiDocument>> {
+        self.parsed(path, |b| sf_assets::BsiDocument::parse(b).ok())
+    }
+
+    /// The rig at `path`, parsed once ([`Art::parsed`]).
+    pub fn bor(&self, path: &str) -> Option<std::sync::Arc<sf_assets::BorDocument>> {
+        self.parsed(path, |b| sf_assets::BorDocument::parse(b).ok())
+    }
+
+    /// The movie at `path` as a clip, read and converted once for the art's life: a movie
+    /// many (base, kind, grip) lookups fall back to is one set of keys (PERF-01-108).
+    pub fn movie(&self, path: &str) -> Option<Animation> {
+        let known = self
+            .figures
+            .lock()
+            .ok()
+            .and_then(|cache| cache.movies.get(path).cloned());
+        if let Some(known) = known {
+            return known;
+        }
+        let made = self.bob(path).map(|doc| Animation::from_bob(&doc));
+        if let Ok(mut cache) = self.figures.lock() {
+            cache.movies.insert(path.to_string(), made.clone());
+        }
+        made
+    }
+
+    /// The movie at `path`, parsed once ([`Art::parsed`]).
+    pub fn bob(&self, path: &str) -> Option<std::sync::Arc<sf_assets::BobDocument>> {
+        self.parsed(path, |b| sf_assets::BobDocument::parse(b).ok())
+    }
+
+    /// Forget what a texture name stands for: the folder or the HD setting changed.
+    fn forget_texture_names(&self) {
+        if let Ok(mut cache) = self.figures.lock() {
+            cache.textures.clear();
+            cache.held.clear();
+            cache.shapes.clear();
         }
     }
 
     /// [`Art::texture`] for a figure model's build: the second model that draws the same file
-    /// (another dressing of the unit, hitch-final) takes the first one's decode. Under the
-    /// streaming load the textures are shapes and nothing is kept; the cache is bounded
-    /// ([`FIGURE_TEXTURE_CACHE_BYTES`]) and a texture past the bound is simply read again.
+    /// (another dressing of the unit, hitch-final) takes the first one's decode and **shares its
+    /// buffer**. Under the streaming load the textures are shapes and nothing is kept; past
+    /// [`FIGURE_TEXTURE_CACHE_BYTES`] of textures only the cache holds, those are dropped.
     pub fn figure_texture(&self, name: &str) -> Option<TextureData> {
         if self.streaming.get() {
             return self.texture(name);
@@ -1869,10 +2190,20 @@ impl Art {
         let data = self.texture(name);
         if let Ok(mut cache) = self.figures.lock() {
             cache.decodes += 1;
-            let size = data.as_ref().map_or(0, TextureData::bytes);
-            if cache.bytes + size <= FIGURE_TEXTURE_CACHE_BYTES {
-                cache.bytes += size;
-                cache.textures.insert(name.to_string(), data.clone());
+            cache.textures.insert(name.to_string(), data.clone());
+            let alone = |t: &Option<TextureData>| match t {
+                Some(t) if !t.pixels_shared() => t.bytes(),
+                _ => 0,
+            };
+            // The new entry is not held by its asker yet: it is not counted.
+            let unreferenced: usize = cache
+                .textures
+                .iter()
+                .filter(|(n, _)| n.as_str() != name)
+                .map(|(_, t)| alone(t))
+                .sum();
+            if unreferenced > FIGURE_TEXTURE_CACHE_BYTES {
+                cache.textures.retain(|n, t| n == name || alone(t) == 0);
             }
         }
         data
@@ -1895,9 +2226,7 @@ impl Art {
         let shipped: Vec<Animation> = kind
             .variants_for(base)
             .iter()
-            .filter_map(|name| self.read(&format!("animation/{base}_{name}.bob")))
-            .filter_map(|bytes| sf_assets::BobDocument::parse(&bytes).ok())
-            .map(|doc| Animation::from_bob(&doc))
+            .filter_map(|name| self.movie(&format!("animation/{base}_{name}.bob")))
             .collect();
         if let Ok(mut cache) = self.figures.lock() {
             cache.variants.insert(key, shipped.clone());
@@ -1913,10 +2242,17 @@ impl Art {
             return None;
         }
         let started = Instant::now();
-        let (blocks, _) = self.curated.borrow().load(name)?;
+        let (blocks, _, verdicts) = self.curated.borrow().load_with_verdicts(name)?;
         let took = started.elapsed().as_nanos() as u64;
         let mut data = TextureData::from_blocks(name, blocks).ok()?;
-        self.attach_key_verdicts(&mut data);
+        if data.verdicts.is_none() && !self.streaming.get() {
+            data.verdicts = verdicts.map(|v| self.copy_verdicts(name, key_verdicts(v)));
+            // A copy without the key is judged from its texels later; a sheet's says so now.
+            if data.verdicts.is_none() && self.copy_of_black_sheet(name) {
+                let own = crate::scene::TexelVerdicts::from_texels(&data);
+                data.verdicts = Some(self.copy_verdicts(name, own));
+            }
+        }
         self.update_stats(|stats| {
             stats.native += 1;
             stats.curated += 1;
@@ -2280,11 +2616,8 @@ impl Art {
                 };
                 for c in candidates.iter().filter(|c| !c.is_empty()) {
                     let path = format!("animation/{base}_{c}.bob");
-                    let Some(bytes) = self.read(&path) else {
-                        continue;
-                    };
-                    if let Ok(doc) = sf_assets::BobDocument::parse(&bytes) {
-                        return Some(Animation::from_bob(&doc));
+                    if let Some(clip) = self.movie(&path) {
+                        return Some(clip);
                     }
                 }
             }

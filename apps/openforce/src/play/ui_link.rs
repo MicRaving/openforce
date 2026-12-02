@@ -12,6 +12,15 @@ impl Game {
         }
     }
 
+    /// Queue a line behind the HUD's current one (the engine's message queue, `0x0057FCD0`): the
+    /// free-game trigger can post several lines in one pass. Without a HUD it goes to the log.
+    pub fn queue_notice(&mut self, text: &str) {
+        eprintln!("spellforce: {text}");
+        if let Some(ui) = self.ui.as_mut() {
+            ui.queue_notice(text);
+        }
+    }
+
     /// The HUD picture for a modal window's frozen background: no hover tooltip, no notice.
     pub fn clean_hud_snapshot(&mut self, viewport: (u32, u32)) -> Option<sf_render::HudLayer> {
         let (hero, ui) = (self.hero, self.ui.as_mut()?);

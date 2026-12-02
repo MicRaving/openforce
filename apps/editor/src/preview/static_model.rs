@@ -85,7 +85,9 @@ impl StaticModel {
 
     /// The body's mesh, the model the panel frames.
     pub fn mesh(&self) -> Option<&sf_render::scene::Mesh> {
-        self.body.and_then(|m| self.scene.meshes.get(m))
+        self.body
+            .and_then(|m| self.scene.meshes.get(m))
+            .map(std::sync::Arc::as_ref)
     }
 }
 

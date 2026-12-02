@@ -189,6 +189,37 @@ pub struct LongRun {
     hooked: bool,
 }
 
+/// A named stopwatch over the steps of one job of the load: each [`Laps::done`] prints
+/// `profile: <job>, <step> <ms>` under `OPENFORCE_PROFILE`.
+pub struct Laps {
+    job: &'static str,
+    since: Instant,
+}
+
+impl Laps {
+    pub fn new(job: &'static str) -> Self {
+        Self {
+            job,
+            since: Instant::now(),
+        }
+    }
+
+    /// The step that just ended.
+    pub fn done(&mut self, step: &str) {
+        let now = Instant::now();
+        if profiling() {
+            eprintln!(
+                "profile: {}, {step} {:.1} ms",
+                self.job,
+                ms(self.since, now)
+            );
+        }
+        #[cfg(feature = "mem-count")]
+        crate::mem_probe::mark(&format!("{} {step}", self.job));
+        self.since = Instant::now();
+    }
+}
+
 /// Whether `OPENFORCE_PROFILE` asks for the long-run probe (read once).
 pub fn profiling() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

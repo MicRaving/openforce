@@ -24,7 +24,7 @@ use crate::catalog::icons::IconCache;
 use crate::catalog::IconSpec;
 use crate::dbedit::buildtree::{self, BuildNode, ProductKind};
 use crate::dbedit::model::TableDoc;
-use crate::faction::model::Faction;
+use crate::faction::model::{Faction, BUILDINGS, BUILDING_EXTENSION};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -118,9 +118,33 @@ impl GraphState {
 }
 
 /// The plan picture of every building (2003 items of type 7/9 name the 2012 layers the map's
-/// building plan shows; the catalogue's own lookup, `catalog::kinds::plan_pictures`).
+/// building plan shows; the catalogue's own lookup, `catalog::kinds::plan_pictures`). A building
+/// the project added, or one without a picture of its own, shows the picture of the building it
+/// plays (2033 `EngineBuilding`, FACTION-01): the one it was copied from.
 fn plan_pictures(doc: &TableDoc) -> BTreeMap<u16, IconSpec> {
-    crate::catalog::kinds::plan_pictures(doc.baseline()).buildings
+    let shipped = crate::catalog::kinds::plan_pictures(doc.baseline()).buildings;
+    let mut out = BTreeMap::new();
+    for key in doc.keys(BUILDINGS) {
+        let Ok(building) = u16::try_from(key) else {
+            continue;
+        };
+        // A stale plan row can name an id the shipped building table does not hold; a project's
+        // new building at that id must not wear that picture.
+        let own = doc
+            .has_baseline_row(BUILDINGS, key)
+            .then(|| shipped.get(&building))
+            .flatten();
+        let played = || {
+            doc.value_of(BUILDING_EXTENSION, key, "EngineBuilding")
+                .and_then(|v| v.as_u64())
+                .and_then(|v| u16::try_from(v).ok())
+                .and_then(|engine| shipped.get(&engine))
+        };
+        if let Some(icon) = own.or_else(played) {
+            out.insert(building, icon.clone());
+        }
+    }
+    out
 }
 
 /// The auto layout: layered top-down by prerequisite depth, siblings ordered after their
@@ -621,6 +645,8 @@ pub struct TechState {
     pub mode: TechMode,
     /// The race the selection and the camera belong to.
     pub race: Option<u8>,
+    /// The width left of the inspector, which what stands under the graph keeps to.
+    pub(crate) below_width: f32,
     /// Why the last edit was refused, shown under the header.
     pub notice: Option<(bool, String)>,
     /// The graph for `(race, document revision)`, so a redraw does not rescan the tables.
@@ -756,6 +782,7 @@ mod tests {
             name_text: 9000,
             source_race: None,
             ai: None,
+            ai_error: None,
             rune_race: 7,
             headquarters,
             monument: None,

@@ -10,7 +10,8 @@
 # save of the quest).
 #
 # Run: cargo xtask slot -- cargo xtask editor-scenarios --only quest_save --profile dev
-# Reference: golden/quest_save/ (PENDING until somebody looks at the captures).
+# Reference: golden/quest_save/ (approved; a capture a later change moves keeps a pending sidecar
+# until somebody has looked at it).
 
 set window 1280 800
 set timeout 240s

@@ -358,11 +358,6 @@ pub struct Bust {
     eye_pull: f32,
     /// The view's size in UI canvas pixels ([`Bust::with_view`]); `None`: the detail view's.
     view_canvas: Option<(u32, u32)>,
-    /// The view takes the screen's own camera angle (UI-01-195): the dialog's two portrait
-    /// squares, whose `0x00A31F30` fov comes from the display's render target and whose rectangle
-    /// only sets the viewport (and the `< 167` eye pull). False: the view's rectangle supplies the
-    /// angle (UI-01-194, the HUD's single detail view).
-    screen_angle: bool,
     /// The bust is a head crop ([`Bust::as_head_crop`]): a selection cell or group button of a
     /// unit the UiTypes table lacks, framed by [`HEAD_CROP`] and no camera row.
     head_crop: bool,
@@ -643,7 +638,6 @@ impl Bust {
             camera: crate::modelcam::lookup(&model.name).map(|c| c.scaled(model.scale())),
             eye_pull: 0.0,
             view_canvas: None,
-            screen_angle: false,
             head_crop: false,
         }
     }
@@ -824,7 +818,6 @@ impl Bust {
             camera: None,
             eye_pull: 0.0,
             view_canvas: None,
-            screen_angle: false,
             head_crop: false,
         })
     }
@@ -890,7 +883,6 @@ impl Bust {
             camera: self.camera,
             eye_pull: self.eye_pull,
             view_canvas: self.view_canvas,
-            screen_angle: self.screen_angle,
             head_crop: self.head_crop,
         }
     }
@@ -1014,17 +1006,6 @@ impl Bust {
         self
     }
 
-    /// Tell the bust the view it is drawn in takes the screen's own camera angle (UI-01-195):
-    /// `0x00A31F30` builds the fov from the display's render target, so a view's rectangle is its
-    /// viewport and the `< 167` eye pull only; the view's share of the screen (`view_tan_half`,
-    /// 0.0694 for 168 rows) is not the angle the picture is drawn at. The dialog's two 167 x 167
-    /// squares use this (0.3171 vertical half-tangent at 4:3). The HUD's single detail view keeps
-    /// the view's own angle (`with_view` alone: 0.2947, r22's approved framing, UI-01-194).
-    pub fn at_the_screens_angle(mut self) -> Bust {
-        self.screen_angle = true;
-        self
-    }
-
     /// The screen (pixels) a `w` x `h` picture of this bust's view stands for: the canvas is
     /// stretched to the screen per axis, as the original stretches its 1024 x 768 layout.
     fn screen_for(&self, w: u32, h: u32) -> ((f32, f32), (u32, u32)) {
@@ -1059,19 +1040,12 @@ impl Bust {
         !self.object && !self.window_class().hero && self.camera.is_some()
     }
 
-    /// The vertical half-tangent a figure's **camera row** is drawn with. The engine builds the
-    /// view's fov from the display's render target (`screen_vertical_tan`, UI-01-195), never from
-    /// the view rectangle: the dialog's 167 square sees 0.3171 at 4:3, the whole creature. Ours
-    /// keeps the view's own angle (0.2947 for 166 px, UI-01-194, r22's approved look) for the HUD's
-    /// single detail view, and the share-based cut-out for a bust that was not told its view.
+    /// The vertical half-tangent a figure's **camera row** is drawn with: the view is a cut-out
+    /// of the screen-wide projection (`0x00A31F30` builds it for the display, `0x00B078F0` shifts
+    /// it to the view's centre, the rectangle clips), so it sees its share of the screen's angle -
+    /// the HUD's detail view and the dialog's squares alike.
     fn row_tan_half(&self, canvas: (f32, f32), screen: (u32, u32)) -> f32 {
-        if self.screen_angle {
-            crate::modelcam::screen_vertical_tan(screen.0, screen.1)
-        } else if self.view_canvas.is_some() {
-            crate::modelcam::view_fov_tan(canvas.0, canvas.1)
-        } else {
-            crate::modelcam::view_tan_half(canvas.1, screen.0, screen.1)
-        }
+        crate::modelcam::view_tan_half(canvas.1, screen.0, screen.1)
     }
 
     /// Draw the bust into a `w` x `h` surface (transparent background): the top `view` fraction
@@ -1179,11 +1153,8 @@ impl Bust {
             None
         } else {
             // A figure that is not hero-class is framed by its model's own camera row (0x00A33050
-            // -> 0x00A32A10): a perspective look from the eye at the target through the view's
-            // projection. The dialog's 167 x 167 squares take the screen's own angle (UI-01-195,
-            // [`Bust::at_the_screens_angle`]: 0.3171, the whole creature); the HUD's 166 x 166
-            // detail view keeps the view's own (0.2947, UI-01-194), and a bust that was not told
-            // its view keeps the share-based cut-out.
+            // -> 0x00A32A10): a perspective look from the row's eye at its target through the
+            // view's cut-out of the screen's projection.
             let tan_half =
                 self.row_tan_half((canvas_w, canvas_h), (screen_w.max(1), screen_h.max(1)));
             self.camera
@@ -1347,7 +1318,6 @@ mod tests {
             }),
             eye_pull: 0.0,
             view_canvas: None,
-            screen_angle: false,
             head_crop: false,
         }
     }
@@ -1572,58 +1542,26 @@ mod tests {
         );
     }
 
-    /// UI-01-194: a camera.des row is drawn through the **view's own** angle (0x00A31F30 fed with
-    /// the view's rectangle): the 166 x 166 detail view sees 0.2947, so the troll titan's row
-    /// (distance 10.66) frames its whole 5.2 units. A bust that was not told its view keeps the
-    /// share-based cut-out of the screen (0.0685 at 166 rows of 768).
+    /// 0x00B078F0: a camera row is drawn through the view's cut-out of the screen's projection -
+    /// the HUD's 166 detail view (eye pulled 1.2) and the dialog's 167 square (not pulled) see
+    /// the same 0.069 on every 4:3..16:9 screen, so the two pictures look alike.
     #[test]
-    fn a_row_camera_takes_the_views_own_angle_when_the_view_is_known() {
+    fn a_row_camera_sees_the_views_share_of_the_screens_angle() {
         let mut bust = test_bust();
         bust.camera = Some(crate::modelcam::ModelCamera {
-            eye: [0.0, 2.5, 10.66],
-            target: [0.0, 2.5, 0.0],
+            eye: [0.0, 1.6, 8.5],
+            target: [0.0, 1.6, 0.0],
         });
         let detail = bust.clone().with_view(166, 166);
-        let tan = detail.row_tan_half((166.0, 166.0), (1920, 1080));
-        assert!((tan - 0.2947).abs() < 1e-3, "{tan}");
-        let shown = 2.0 * tan * 10.66;
-        assert!(
-            (shown - 6.282).abs() < 0.02,
-            "the picture shows {shown} units"
-        );
-        // Without a view size the old cut-out stands.
-        let untold = bust.row_tan_half((166.0, 166.0), (1920, 1080));
-        assert!((untold - 0.0685).abs() < 1e-3, "{untold}");
-        assert!(detail.row_tan_half((166.0, 166.0), (1280, 1024)) > 0.29);
-    }
-
-    /// UI-01-195: the dialog's 167 x 167 speaker square takes the **screen's** angle, not the
-    /// view's share of it. At 1024 x 768 that is 0.3171 - the troll titan's row (distance 10.66)
-    /// frames 6.76 units for its 5.17-unit body, 77 % of the square. The square's 167 width is the
-    /// eye-pull threshold exactly, so the row keeps its own distance.
-    #[test]
-    fn a_dialog_square_takes_the_screens_angle_and_keeps_the_rows_distance() {
-        let mut bust = test_bust();
-        bust.camera = Some(crate::modelcam::ModelCamera {
-            eye: [0.0, 2.5, 10.66],
-            target: [0.0, 2.5, 0.0],
-        });
-        let square = bust.clone().with_view(167, 167).at_the_screens_angle();
+        let square = bust.clone().with_view(167, 167);
+        assert_eq!(detail.eye_pull, crate::modelcam::EYE_PULL);
         assert_eq!(square.eye_pull, 0.0, "167 is not under the threshold");
-        let tan = square.row_tan_half((167.0, 167.0), (1024, 768));
-        assert!((tan - 0.3171).abs() < 1e-3, "{tan}");
-        let shown = 2.0 * tan * 10.66;
-        assert!((shown - 6.76).abs() < 0.05, "the picture shows {shown}");
-        assert!(
-            (5.17 / shown - 0.77).abs() < 0.02,
-            "the titan fills 77 % of the square: 5.17 of {shown}"
-        );
-        // The share angle the old speaker square used is 4.6x narrower, a head crop.
-        let share = bust.row_tan_half((167.0, 167.0), (1024, 768));
-        assert!((share - 0.0689).abs() < 1e-3, "{share}");
-        // A 167 square on a 16:9 screen reads the same formula (0.3171).
-        let wide = square.row_tan_half((209.0, 156.0), (1280, 720));
-        assert!((wide - 0.3169).abs() < 2e-3, "{wide}");
+        for screen in [(1024, 768), (1920, 1080)] {
+            let a = detail.row_tan_half((166.0, 166.0), screen);
+            let b = square.row_tan_half((167.0, 167.0), screen);
+            assert!((a - 0.0685).abs() < 1e-3, "{a}");
+            assert!((b - 0.0689).abs() < 1e-3, "{b}");
+        }
     }
 
     /// 0x007DF350: the quick-select portrait shows 1.2 times its 0.5 window (0.6 model units)

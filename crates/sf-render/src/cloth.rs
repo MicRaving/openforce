@@ -56,6 +56,31 @@ fn fixed_step() -> Option<f32> {
     }
 }
 
+/// A scenario's own simplification share over the tuning key (`u32::MAX`: none).
+static SIMPLIFY: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Override `render.cloth_simplify_screen_share` (`Some(0.0)`: every seen figure runs full
+/// cloth), or give it back (`None`): the scenarios' `cloth full` and `cloth on`.
+pub fn set_simplify_share(share: Option<f32>) {
+    SIMPLIFY.store(share.map_or(u32::MAX, f32::to_bits), Ordering::Relaxed);
+}
+
+fn simplify_share() -> f32 {
+    match SIMPLIFY.load(Ordering::Relaxed) {
+        u32::MAX => sf_config::f32(sf_config::render::CLOTH_SIMPLIFY_SCREEN_SHARE),
+        bits => f32::from_bits(bits),
+    }
+}
+
+/// The last step's cloth figures: running their cloth, resting for being small, unseen.
+static FIGURES: [std::sync::atomic::AtomicU32; 3] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; 3];
+
+/// The last step's cloth figures as `[running, resting small, unseen]` (the probes').
+pub fn figure_counts() -> [u32; 3] {
+    [0, 1, 2].map(|i| FIGURES.get(i).map_or(0, |a| a.load(Ordering::Relaxed)))
+}
+
 /// Turn the cloth on or off (the `cloth_physics` setting).
 pub fn set_enabled(on: bool) {
     if ENABLED.swap(on, Ordering::Relaxed) != on {
@@ -1299,6 +1324,10 @@ fn cloth(@builtin(local_invocation_id) lid: vec3<u32>) {
         if (!(dot(off, off) <= 4.0)) {
             p = tg;
         }
+        // A figure going over to plain skinning or back (carry.w: how much of the cloth shows).
+        if (job.carry.w < 1.0) {
+            p = mix(tg, p, job.carry.w);
+        }
         let o = m.x * 8u;
         dst[o] = p.x;
         dst[o + 1u] = p.y;
@@ -1322,6 +1351,46 @@ struct MeshCloth {
     last: Option<([f32; 3], f64, f32)>,
 }
 
+/// How a cloth figure is seen this frame (PERF-01-106).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClothView {
+    /// Whether any of it can be in the picture or the water's mirror (with a margin).
+    pub visible: bool,
+    /// Its standing height as a share of the picture's height.
+    pub screen_share: f32,
+}
+
+/// The seconds a figure takes to blend from its cloth to plain skinning, or back.
+const LOD_BLEND_SECONDS: f32 = 0.25;
+
+/// How much of figure `view`'s cloth shows this step, from its weight before (`None`: it was not
+/// stepped, being unseen or new) and the threshold share (0: off): `(weight, wants full cloth)`.
+/// A figure unseen last time takes its side at once; a seen one changes side only past the
+/// threshold's margin and blends.
+fn lod_weight(held: Option<(f32, bool)>, share: f32, threshold: f32, dt: f32) -> (f32, bool) {
+    if threshold <= 0.0 {
+        return (1.0, true);
+    }
+    let full = match held {
+        Some((_, true)) => share >= threshold * 0.9,
+        Some((_, false)) => share > threshold * 1.1,
+        None => share >= threshold,
+    };
+    let target = if full { 1.0 } else { 0.0 };
+    let weight = match held {
+        Some((weight, _)) => {
+            let step = dt / LOD_BLEND_SECONDS;
+            if target > weight {
+                (weight + step).min(target)
+            } else {
+                (weight - step).max(target)
+            }
+        }
+        None => target,
+    };
+    (weight, full)
+}
+
 /// One figure's job this frame, as the skinner hands it over.
 pub struct ClothJob<'a> {
     pub mesh: usize,
@@ -1339,6 +1408,12 @@ pub struct ClothJob<'a> {
 /// The GPU side: the pipeline, each figure's upload and state, the frame's jobs.
 pub struct GpuCloth {
     pipeline: wgpu::ComputePipeline,
+    /// How this frame's cloth figures are seen, by mesh (empty: all in full view).
+    views: std::collections::HashMap<usize, ClothView>,
+    /// Each seen cloth figure's `(weight, wants full cloth)` ([`lod_weight`]).
+    lod: std::collections::HashMap<usize, (f32, bool)>,
+    /// The threshold `lod` was decided with.
+    lod_threshold: Option<f32>,
     /// Poses a figure's capsules for the cloth of the figures near it (RENDER-10-J).
     pose_pipeline: wgpu::ComputePipeline,
     /// The frame's posed bodies, MAX_CAPSULES slots of two vec4s per active figure.
@@ -1420,6 +1495,9 @@ impl GpuCloth {
         });
         GpuCloth {
             pipeline,
+            views: Default::default(),
+            lod: Default::default(),
+            lod_threshold: None,
             pose_pipeline,
             posed: None,
             mesh_layout,
@@ -1429,6 +1507,12 @@ impl GpuCloth {
             clock: None,
             seconds: 0.0,
         }
+    }
+
+    /// How the cloth figures are seen from now on, by mesh ([`ClothView`]); a figure not
+    /// named is in full view.
+    pub fn set_views(&mut self, views: std::collections::HashMap<usize, ClothView>) {
+        self.views = views;
     }
 
     /// Step every job's cloth once, inside the skinning pass (after the figures' meshes were
@@ -1457,15 +1541,55 @@ impl GpuCloth {
         // The figures this frame: every cloth figure, then the plain bodies near one (a cloth
         // meets the bodies of the figures within reach, RENDER-10-J).
         let extras = extra_collision();
+        // Which figures run their cloth (PERF-01-106): those in view and large enough
+        // on screen. The rest keep the skinned pose the skinning pass just wrote; their solver
+        // starts again from it when they come back.
+        let threshold = simplify_share();
+        if self.lod_threshold.replace(threshold) != Some(threshold) {
+            // A changed rule decides every figure anew: the margin belongs to the old one.
+            self.lod.clear();
+        }
+        let mut weights: std::collections::HashMap<usize, f32> = Default::default();
+        let mut counts = [0u32; 3];
+        for job in jobs.iter().filter(|j| !j.source.particles.is_empty()) {
+            let view = self.views.get(&job.mesh).copied().unwrap_or(ClothView {
+                visible: true,
+                screen_share: 1.0,
+            });
+            if !view.visible {
+                counts[2] += 1;
+                self.lod.remove(&job.mesh);
+                if let Some(entry) = self.meshes.get_mut(&job.mesh) {
+                    entry.last = None;
+                }
+                continue;
+            }
+            let held = self.lod.get(&job.mesh).copied();
+            let (weight, full) = lod_weight(held, view.screen_share, threshold, dt);
+            self.lod.insert(job.mesh, (weight, full));
+            if weight > 0.0 {
+                counts[0] += 1;
+                weights.insert(job.mesh, weight);
+            } else {
+                counts[1] += 1;
+                if let Some(entry) = self.meshes.get_mut(&job.mesh) {
+                    entry.last = None;
+                }
+            }
+        }
+        for (held, now) in FIGURES.iter().zip(counts) {
+            held.store(now, Ordering::Relaxed);
+        }
         let mut active: Vec<&ClothJob<'_>> = jobs
             .iter()
-            .filter(|j| !j.source.particles.is_empty())
+            .filter(|j| weights.contains_key(&j.mesh))
             .take(MAX_FIGURES)
             .collect();
         let cloth_count = active.len();
+        // The bodies a cloth may meet: the plain ones, and the figures whose cloth rests.
         let bodies: Vec<&ClothJob<'_>> = jobs
             .iter()
-            .filter(|j| j.source.particles.is_empty() && !j.source.capsules.is_empty())
+            .filter(|j| !weights.contains_key(&j.mesh) && !j.source.capsules.is_empty())
             .collect();
         // Each cloth figure's nearest neighbours among the cloth and plain bodies: (the slot in
         // `active`, once the plain ones are added, and the distance).
@@ -1589,7 +1713,12 @@ impl GpuCloth {
                 drive: [delta[0], delta[1], delta[2], if reset { 1.0 } else { 0.0 }],
                 wind: [wind[0], wind[1], wind[2], self.seconds as f32],
                 shape: [tune::DAMPING, tune::GRAVITY, tune::RELAX, steps as f32],
-                carry: [carry.sin(), carry.cos(), tune::TOP_SPEED, 0.0],
+                carry: [
+                    carry.sin(),
+                    carry.cos(),
+                    tune::TOP_SPEED,
+                    weights.get(&job.mesh).copied().unwrap_or(1.0),
+                ],
                 origin: [position[0], position[1], position[2], 0.0],
                 ids,
                 near: neighbours,
@@ -1800,6 +1929,28 @@ mod tests {
         ] {
             assert!(CLOTH_WGSL.contains(&want), "{want}");
         }
+    }
+
+    /// The switch has a margin, blends over its seconds, and an unseen figure takes its side
+    /// at once (PERF-01-106).
+    #[test]
+    fn a_small_figures_cloth_rests_with_a_margin_and_a_blend() {
+        let t = 0.028;
+        assert_eq!(lod_weight(None, 0.030, t, 0.01), (1.0, true));
+        assert_eq!(lod_weight(None, 0.026, t, 0.01), (0.0, false));
+        assert_eq!(lod_weight(None, 0.001, 0.0, 0.01), (1.0, true), "0 is off");
+        // Between the margins each side keeps its own.
+        assert_eq!(lod_weight(Some((1.0, true)), 0.0255, t, 0.01), (1.0, true));
+        assert_eq!(
+            lod_weight(Some((0.0, false)), 0.0305, t, 0.01),
+            (0.0, false)
+        );
+        // Past them it blends, a quarter second from end to end.
+        let (w, full) = lod_weight(Some((1.0, true)), 0.020, t, 0.05);
+        assert!(!full && (w - 0.8).abs() < 1e-6, "{w}");
+        let (w, full) = lod_weight(Some((0.0, false)), 0.040, t, 0.1);
+        assert!(full && (w - 0.4).abs() < 1e-6, "{w}");
+        assert_eq!(lod_weight(Some((0.9, true)), 0.040, t, 0.1), (1.0, true));
     }
 
     #[test]

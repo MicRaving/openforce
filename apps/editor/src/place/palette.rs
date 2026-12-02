@@ -121,14 +121,14 @@ pub fn pane(
                 .selectable_label(shown == family, title)
                 .on_hover_text(match family {
                     Family::Building if map.building_source().is_none() => {
-                        "The map's starting buildings (chunk 0xB): it carries none yet, so a save \
-                         adds the chunk with the first building"
+                        "The map's starting buildings: it carries none yet, so a save adds \
+                         them with the first building"
                     }
                     Family::Building => {
-                        "The map's starting buildings (chunk 0xB): what the game's start builds"
+                        "The map's starting buildings: what the game's start builds"
                     }
-                    Family::Unit => "Units placed on the map (chunk 0xC)",
-                    _ => "Objects and monuments on the map (chunks 0x1D and 0x1E)",
+                    Family::Unit => "Units placed on the map",
+                    _ => "Objects and monuments on the map",
                 })
                 .clicked()
             {
@@ -369,8 +369,8 @@ fn refused(ui: &mut egui::Ui, state: &mut PlaceState, catalog: &CatalogState, ki
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new(
-                    "These types sit outside the id ranges the map loader accepts (MAP-01-T1); a \
-                 placed one is kept in the file but draws nothing in the game.",
+                    "These types sit outside the id ranges the map loader accepts; a placed \
+                     one is kept in the file but draws nothing in the game.",
                 )
                 .small()
                 .color(ui.visuals().weak_text_color()),

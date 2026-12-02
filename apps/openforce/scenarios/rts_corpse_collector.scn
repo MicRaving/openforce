@@ -69,6 +69,11 @@ speed 1
 pan_to figure $w
 wait 1s
 capture collector_cuts
+# The map's roaming monsters are on their way here by now, and one of a race that attacks buildings
+# (RACE-01-10 bit 5; `setup peace` shields figures only) beside the other tore the hut down before
+# the load came home. The clear takes the one that is the avatar's enemy; the other (unit 1148) is
+# none and still chops at the hut, which outlasts the delivery. The cut corpse is dead and stays.
+setup clear cell 205 270
 speed 20
 wait_until rts.stock.food_dark >= 20 within 300s
 speed 1

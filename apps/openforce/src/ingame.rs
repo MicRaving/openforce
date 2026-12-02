@@ -186,11 +186,17 @@ pub struct GameUi {
     /// A transient line the HUD shows in the name slot (save and load results), with the ticks
     /// it has left.
     notice: Option<(String, u32)>,
+    /// Lines waiting behind it: the engine's message queue (`0x0057FCD0` shows one entry at a
+    /// time, UI-01-MSGQ), which 0x00593E30 needs when a player's and a team's line fall in one
+    /// pass.
+    notice_queue: std::collections::VecDeque<String>,
+    /// Whether the line on screen came through the queue (an ordinary hint gives way to one).
+    notice_queued: bool,
     /// The in-game chat and the player list (NET-02): the lines the HUD draws and the input
     /// line while it is open (`Game::feed_mp_hud`).
     chat: Vec<String>,
-    chat_input: Option<String>,
-    players: Option<Vec<String>>,
+    chat_input: Option<(u16, String)>,
+    players: Option<Vec<sf_ui::PlayerRow>>,
     /// The minimap alerts (SCRIPT-02's `SetMinimapAlert`, a player figure's sighting): the cell,
     /// the ring's tint and the ticks left (UI-01-54).
     alerts: Vec<(Cell, [u8; 3], u16)>,
@@ -343,6 +349,10 @@ pub struct GameUi {
     avatar_names: BTreeMap<u16, String>,
     /// The race quick-access buttons last set by the world (UI-01-51).
     worker_slots: [Option<sf_ui::hud::WorkerSlot>; sf_ui::hud::WORKER_SLOTS],
+    /// The auto-set button's build, the session's kit index (UI-01-305).
+    autoset_build: u8,
+    /// Whether the avatar's points are the auto-set's alone (UI-01-312).
+    autoset_only: bool,
     /// The control groups' member counts, selected slots and leaders' busts (INPUT-01-13).
     control_groups: [Option<u16>; sf_ui::hud::CONTROL_GROUPS],
     control_group_active: [bool; sf_ui::hud::CONTROL_GROUPS],
@@ -526,6 +536,8 @@ impl GameUi {
             sweep_hovers: 0,
             hud_profile: std::env::var_os("OPENFORCE_PROFILE").is_some(),
             notice: None,
+            notice_queue: std::collections::VecDeque::new(),
+            notice_queued: false,
             chat: Vec::new(),
             chat_input: None,
             players: None,
@@ -609,6 +621,8 @@ impl GameUi {
             worker_names: BTreeMap::new(),
             avatar_names: BTreeMap::new(),
             worker_slots: [None; sf_ui::hud::WORKER_SLOTS],
+            autoset_build: sf_game::autoset::CAMPAIGN_BUILD,
+            autoset_only: false,
             control_groups: [None; sf_ui::hud::CONTROL_GROUPS],
             control_group_active: [false; sf_ui::hud::CONTROL_GROUPS],
             control_group_busts: std::array::from_fn(|_| None),
@@ -990,6 +1004,21 @@ impl GameUi {
         }
     }
 
+    /// The session's kit index (UI-01-305). A kit the sheet tables do not hold (the
+    /// add-on's seventh and eighth hero) keeps the campaign's build (ours).
+    pub fn set_autoset_only(&mut self, only: bool) {
+        self.autoset_only = only;
+    }
+
+    pub fn set_autoset_build(&mut self, kit: u8) {
+        let held = sf_game::autoset::attribute_target(kit, 0, 1).is_some();
+        self.autoset_build = if held {
+            kit
+        } else {
+            sf_game::autoset::CAMPAIGN_BUILD
+        };
+    }
+
     /// The race quick-access buttons (UI-01-51): their counts and the hit test.
     pub fn set_worker_slots(
         &mut self,
@@ -1155,6 +1184,21 @@ impl GameUi {
         // The playtest's notice log (`notices`, `scenario/observe.rs`).
         crate::scenario::observe::note_notice(&text);
         self.notice = Some((text, NOTICE_TICKS));
+        self.notice_queued = false;
+    }
+
+    /// Queue `text` behind a queued line on screen (the engine's message queue `0x0057FCD0` shows one
+    /// entry at a time; the free-game trigger can post a player's and a team's line in one pass).
+    /// With nothing but an ordinary hint on screen it shows at once.
+    pub fn queue_notice(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        crate::scenario::observe::note_notice(&text);
+        if self.notice.is_none() || !self.notice_queued {
+            self.notice = Some((text, NOTICE_TICKS));
+            self.notice_queued = true;
+        } else {
+            self.notice_queue.push_back(text);
+        }
     }
     /// The transient notice currently on screen, if any (UI-01-54).
     pub fn notice_text(&self) -> Option<&str> {
@@ -1162,13 +1206,13 @@ impl GameUi {
     }
 
     /// The session's chat lines and its open input line (NET-02).
-    pub fn set_chat(&mut self, lines: Vec<String>, input: Option<String>) {
+    pub fn set_chat(&mut self, lines: Vec<String>, input: Option<(u16, String)>) {
         self.chat = lines;
         self.chat_input = input;
     }
 
     /// The player list's rows, or `None` to hide the panel (NET-02).
-    pub fn set_player_list(&mut self, rows: Option<Vec<String>>) {
+    pub fn set_player_list(&mut self, rows: Option<Vec<sf_ui::PlayerRow>>) {
         self.players = rows;
     }
 
@@ -1178,7 +1222,7 @@ impl GameUi {
     }
 
     /// The player list's rows while it is shown.
-    pub fn player_rows(&self) -> Option<&[String]> {
+    pub fn player_rows(&self) -> Option<&[sf_ui::PlayerRow]> {
         self.players.as_deref()
     }
 
@@ -1303,7 +1347,11 @@ impl GameUi {
         if let Some((_, left)) = self.notice.as_mut() {
             *left = left.saturating_sub(1);
             if *left == 0 {
-                self.notice = None;
+                self.notice = self
+                    .notice_queue
+                    .pop_front()
+                    .map(|text| (text, NOTICE_TICKS));
+                self.notice_queued = self.notice.is_some();
             }
         }
         for alert in &mut self.alerts {

@@ -354,12 +354,14 @@ fn building_overlays(
                 int("Flags", footprint.flags),
             ],
         }],
+        append_rows: Vec::new(),
         row_sets: Vec::new(),
         outline_sets: Vec::new(),
     };
     let polygon = TextOverlay {
         chunk: 2030,
         rows: Vec::new(),
+        append_rows: Vec::new(),
         row_sets: Vec::new(),
         outline_sets: vec![OutlineSet {
             key: u64::from(footprint.id),
@@ -383,6 +385,7 @@ fn building_overlays(
     let requirements = TextOverlay {
         chunk: 2031,
         rows: Vec::new(),
+        append_rows: Vec::new(),
         row_sets: vec![RowSet {
             key: u64::from(footprint.id),
             rows: costs,

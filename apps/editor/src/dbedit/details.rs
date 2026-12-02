@@ -223,8 +223,8 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
                     value: life.to_string(),
                     source: None,
                     note: Some(
-                        "FIG-STAT-04: Stamina (2005) × the level's HealthFactor (2048) / 100; worn \
-                         gear adds to the maximum in play. Stamina is editable below."
+                        "Stamina (from the creature row) × the level's health factor / 100; \
+                         worn gear adds to the maximum in play. Stamina is editable below."
                             .to_string(),
                     ),
                 });
@@ -234,7 +234,7 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
                     label: "Armour base".to_string(),
                     value: armour.to_string(),
                     source: Some((UNITS, "ACBase")),
-                    note: Some("worn items add their armour bonus (FIG-STAT-07)".to_string()),
+                    note: Some("worn items add their armour bonus".to_string()),
                 });
             }
             if let Some(scaling) = number(doc, CREATURES, creo, "Scaling").filter(|n| *n != 0) {
@@ -289,7 +289,7 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
                     label: "Cost".to_string(),
                     value: costs,
                     source: Some((ARMY_UNIT_COSTS, "Count")),
-                    note: Some("army costs, chunk 2028 (good + amount)".to_string()),
+                    note: Some("army costs (good + amount)".to_string()),
                 });
             }
             if let Some(ticks) = number(doc, CREATURES, creo, "CastTime").filter(|n| *n != 0) {
@@ -297,9 +297,7 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
                     label: "Build time".to_string(),
                     value: simple::seconds_text(ticks),
                     source: Some((CREATURES, "CastTime")),
-                    note: Some(
-                        "an army unit's build time is its creature's CastTime (2005)".to_string(),
-                    ),
+                    note: Some("an army unit's build time is its creature's CastTime".to_string()),
                 });
             }
         }
@@ -321,7 +319,7 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
                     label: "Footprint".to_string(),
                     value: format!("{outlines} outline(s), {points} point row(s)"),
                     source: Some((BUILDINGS, "OutlineCount")),
-                    note: Some("the shape a placement occupies (chunk 2030)".to_string()),
+                    note: Some("the shape a placement occupies".to_string()),
                 });
             }
             let places = number(doc, BUILDINGS, id, "WorkerPlaces").unwrap_or(0);
@@ -359,7 +357,7 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
                 label: "Build time".to_string(),
                 value: simple::ticks_text(i64::from(work)),
                 source: None,
-                note: Some("twice the sum of the cost rows (0x006D6A80)".to_string()),
+                note: Some("twice the sum of the cost rows".to_string()),
             });
         }
         Kind::Objects => {
@@ -446,10 +444,7 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
                         label: label.to_string(),
                         value: value.to_string(),
                         source: Some((ITEM_STATS, field)),
-                        note: Some(
-                            "an item-stat word: it adds to the wearer's block (FIG-STAT-07)"
-                                .to_string(),
-                        ),
+                        note: Some("an item-stat word: it adds to the wearer's block".to_string()),
                     });
                 }
             }
@@ -482,7 +477,7 @@ pub fn summary(doc: &TableDoc, kind: Kind, id: i64) -> Vec<SummaryRow> {
                 label: "Spell rows".to_string(),
                 value: format!("{levels} level(s) in the spell table"),
                 source: None,
-                note: Some("chunk 2002 rows whose SpellLine is this line".to_string()),
+                note: Some("the spell rows whose SpellLine is this line".to_string()),
             });
             if let Some(icon) = text(doc, SPELL_LINES, id, "MeshName").filter(|s| !s.is_empty()) {
                 rows.push(SummaryRow {
@@ -1278,14 +1273,8 @@ fn fields(
 /// The secondary tables a kind's own row refers to, with their headings.
 fn secondary(kind: Kind) -> &'static [(u16, &'static str)] {
     match kind {
-        Kind::Units => &[(
-            CREATURES,
-            "Creature (2005): level, attributes, size, speeds",
-        )],
-        Kind::Items => &[
-            (ITEM_STATS, "Item stats (2004)"),
-            (ITEM_WEAPON, "Weapon (2015)"),
-        ],
+        Kind::Units => &[(CREATURES, "Creature: level, attributes, size, speeds")],
+        Kind::Items => &[(ITEM_STATS, "Item stats"), (ITEM_WEAPON, "Weapon")],
         _ => &[],
     }
 }

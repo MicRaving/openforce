@@ -34,7 +34,7 @@ impl Game {
     pub(super) fn side_of(&self, f: &Figure) -> sf_render::marks::Side {
         use sf_render::marks::Side;
         let Some(hero) = self.figure(self.hero) else {
-            return Side::Neutral;
+            return Side::Object;
         };
         if f.owner == hero.owner && f.job.task == sf_game::figure::KIND_PET {
             // A summon (creation task 12, SPELL-01-27) is its caster's creature but not the
@@ -51,10 +51,8 @@ impl Game {
         } else if looting::is_hostile(&self.world, hero, f) {
             Side::Hostile
         } else {
-            // A neutral takes the palette's friendly-or-neutral entry, `kUi_csFacAllied` 0x63C6FF
-            // (the minimap's relation colours, UI-01, give friendly and neutral the same blue):
-            // the beige `Side::Neutral` the ring had before vanished on the grass (the owner's
-            // "neutral units show no circle on hover").
+            // Another owner's figure that is not hostile is category 11, blue (0x009A1D80,
+            // UI-01-294).
             Side::Object
         }
     }
@@ -66,6 +64,24 @@ impl Game {
         self.figure(slot).map(|f| self.side_of(f))
     }
 
+    /// The ring category of a monument or bindstone (`0x009A1D80`: the player's own 1, an owner
+    /// the player is hostile to 5, any other or none 9; UI-01-294).
+    pub(super) fn side_of_monument(&self, owner: u16) -> sf_render::marks::Side {
+        use sf_render::marks::Side;
+        let hero_owner = self.figure(self.hero).map(|f| f.owner);
+        if owner == 0 {
+            return Side::Monument;
+        }
+        if Some(owner) == hero_owner {
+            return Side::OwnBuilding;
+        }
+        let race = self.world.player_race(owner).unwrap_or(0);
+        match self.side_of_building(owner, race) {
+            Side::Hostile => Side::HostileMonument,
+            _ => Side::Monument,
+        }
+    }
+
     /// Which side a building is on, for the colour of its ring: the player's own, else how the
     /// player regards it (0x00968741 through 0x006DA4F0, [`sf_game::World::standing_of_building`]).
     /// A friendly or neutral building takes the blue the neutral figures take (`side_of`); only a
@@ -73,10 +89,10 @@ impl Game {
     pub(super) fn side_of_building(&self, owner: u16, race: u8) -> sf_render::marks::Side {
         use sf_render::marks::Side;
         let Some(hero) = self.figure(self.hero) else {
-            return Side::Neutral;
+            return Side::Object;
         };
         if owner == hero.owner {
-            return Side::Own;
+            return Side::OwnBuilding;
         }
         match self.world.standing_of_building(hero.owner, owner, race) {
             sf_game::Standing::Hostile => Side::Hostile,
@@ -89,12 +105,12 @@ impl Game {
     pub fn hover_ring_sides(&self) -> Vec<String> {
         let marks = self.build_marks(self.viewport);
         marks
-            .figures
+            .rings
             .iter()
             .map(|f| &f.circle)
             .chain(&marks.circles)
             .filter(|c| c.hover)
-            .map(|c| format!("{:?}", c.side))
+            .map(|c| c.side.relation_name().to_string())
             .collect()
     }
 
@@ -102,6 +118,35 @@ impl Game {
     /// subject, whether or not the object is talkable (UI-01-116, the probe `rts.hover_object`).
     pub fn hovered_map_object(&self) -> Option<(u16, sf_game::Cell)> {
         self.hovered_talk_object(self.viewport)
+    }
+
+    /// A map object's or a chest's mouse-over ring: the engine's torus at the entity's own
+    /// position, 0.1 above the ground there (0x00887F30, UI-01-299).
+    pub(super) fn object_ring_mark(
+        &self,
+        circle: sf_render::marks::Circle,
+    ) -> sf_render::marks::SceneRing {
+        self.level_ring(circle, sf_render::effects::ring::RING_LIFT)
+    }
+
+    /// A building's: the same torus 0.65 above the ground (the entry's kind byte 2).
+    pub(super) fn building_ring_mark(
+        &self,
+        circle: sf_render::marks::Circle,
+    ) -> sf_render::marks::SceneRing {
+        self.level_ring(circle, sf_render::effects::ring::BUILDING_RING_LIFT)
+    }
+
+    fn level_ring(
+        &self,
+        circle: sf_render::marks::Circle,
+        lift: f32,
+    ) -> sf_render::marks::SceneRing {
+        sf_render::marks::SceneRing {
+            circle,
+            ground: self.live.heights.world_height(circle.at[0], circle.at[1]),
+            lift,
+        }
     }
 
     /// The figure's drawn select extent for its marks (FIG-STAT-T9, 0x008AC3D0): the body
@@ -205,7 +250,7 @@ impl Game {
     /// The marks of this frame: selection circles and bars, the hover marker and bar, the bars of
     /// the figures in a fight, the damage numbers and the selection rectangle being dragged.
     pub(super) fn build_marks(&self, viewport: (u32, u32)) -> sf_render::marks::Marks {
-        use sf_render::marks::{BarReason, Circle, FigureCircle, Floater, Marks, Occluder};
+        use sf_render::marks::{BarReason, Circle, Floater, Marks, Occluder, SceneRing};
         // The `HealthBars` row (ours, UI-01-43): the level and the reveal key decide which bars
         // are drawn; the bars are still collected, so the gate is the only place one is dropped.
         let mut marks = Marks {
@@ -241,7 +286,8 @@ impl Game {
             }
             with_bar.insert(slot);
             let (x, y, ground) = self.drawn_at(slot, f);
-            marks.figures.push(FigureCircle {
+            marks.rings.push(SceneRing {
+                lift: sf_render::effects::ring::RING_LIFT,
                 circle: Circle {
                     at: [x, y],
                     // The ring's radius is the figure's own select size times its record
@@ -353,11 +399,12 @@ impl Game {
                 } else {
                     sf_render::marks::Side::Hostile
                 };
-                marks.circles.push(sf_render::marks::Circle {
-                    side,
-                    ..object_circle(chest.object, chest.cell, true)
-                });
-                self.push_object_occluders(&mut marks.occluders, chest.object, chest.cell);
+                marks
+                    .rings
+                    .push(self.object_ring_mark(sf_render::marks::Circle {
+                        side,
+                        ..object_circle(chest.object, chest.cell, true)
+                    }));
             }
         }
         // The hovered lootable corpse takes the chest's ring (r63, UNIMPLEMENTED "corpse
@@ -374,7 +421,8 @@ impl Game {
             });
             if let Some(f) = corpse {
                 let (x, y, ground) = self.drawn_at(slot, f);
-                marks.figures.push(FigureCircle {
+                marks.rings.push(SceneRing {
+                    lift: sf_render::effects::ring::RING_LIFT,
                     circle: Circle {
                         at: [x, y],
                         radius: self.figure_ring_radius(slot, f),
@@ -398,29 +446,31 @@ impl Game {
             .monument
             .and_then(|m| self.world.rts.monuments.get(&m).cloned())
         {
-            marks.circles.push(object_circle(
-                self.world.engine_monument(m.kind),
-                m.cell,
-                false,
-            ));
-            self.push_object_occluders(&mut marks.occluders, m.kind, m.cell);
+            marks
+                .rings
+                .push(self.object_ring_mark(sf_render::marks::Circle {
+                    side: self.side_of_monument(m.owner),
+                    ..object_circle(self.world.engine_monument(m.kind), m.cell, false)
+                }));
         }
         if let Some(object) = self.rts.object {
             selected_objects.push(object);
             if let Some((kind, cell)) = self.object_kind_cell(object) {
-                marks
-                    .circles
-                    .push(object_circle(self.world.engine_monument(kind), cell, false));
-                self.push_object_occluders(&mut marks.occluders, kind, cell);
+                marks.rings.push(self.object_ring_mark(object_circle(
+                    self.world.engine_monument(kind),
+                    cell,
+                    false,
+                )));
             }
         }
         if let Some(object) = self.hovered_object(viewport) {
             if !selected_objects.contains(&object) {
                 if let Some((kind, cell)) = self.object_kind_cell(object) {
-                    marks
-                        .circles
-                        .push(object_circle(self.world.engine_monument(kind), cell, true));
-                    self.push_object_occluders(&mut marks.occluders, kind, cell);
+                    marks.rings.push(self.object_ring_mark(object_circle(
+                        self.world.engine_monument(kind),
+                        cell,
+                        true,
+                    )));
                 }
             }
         }
@@ -453,40 +503,39 @@ impl Game {
                             self.world.engine_building(record.kind),
                         ));
                         let side = self.side_of_building(record.owner, record.race);
-                        marks.circles.push(Circle {
+                        marks.rings.push(self.building_ring_mark(Circle {
                             at,
                             radius,
                             side,
                             hover: true,
-                        });
-                        marks
-                            .occluders
-                            .extend(self.building_occluder(record.kind, cell, at));
+                        }));
                     }
                 }
             } else if let Some((kind, cell, side)) = self.hovered_stone(viewport) {
-                marks.circles.push(sf_render::marks::Circle {
-                    side,
-                    ..object_circle(kind, cell, true)
-                });
-                self.push_object_occluders(&mut marks.occluders, kind, cell);
-            } else if let Some((kind, cell)) = self.hovered_talk_object(viewport) {
                 marks
-                    .circles
-                    .push(object_circle(self.world.engine_monument(kind), cell, true));
-                self.push_object_occluders(&mut marks.occluders, kind, cell);
+                    .rings
+                    .push(self.object_ring_mark(sf_render::marks::Circle {
+                        side,
+                        ..object_circle(kind, cell, true)
+                    }));
+            } else if let Some((kind, cell)) = self.hovered_talk_object(viewport) {
+                marks.rings.push(self.object_ring_mark(object_circle(
+                    self.world.engine_monument(kind),
+                    cell,
+                    true,
+                )));
             }
         }
         // The queue place under the pointer in the build menu: its ghost or site wears the
         // building's mouse-over ring (ours, bqueue21).
         if let Some((kind, cell, angle)) = self.queue_hover_target() {
             let at = self.building_ring_at(kind, cell, angle);
-            marks.circles.push(Circle {
+            marks.rings.push(self.building_ring_mark(Circle {
                 at,
                 radius: sf_render::objects::building_select_ring_radius(u16::from(kind)),
                 side: sf_render::marks::Side::Own,
                 hover: true,
-            });
+            }));
         }
         marks.rect = self.drag_rect(viewport);
         self.rts_marks(&mut marks);
@@ -524,16 +573,7 @@ impl Game {
         if !self.cloak_shows_object(m.cell) {
             return None;
         }
-        let hero_owner = self.figure(self.hero).map(|f| f.owner);
-        let side = if m.owner == 0 {
-            sf_render::marks::Side::Object
-        } else if Some(m.owner) == hero_owner {
-            sf_render::marks::Side::Own
-        } else {
-            let race = self.world.player_race(m.owner).unwrap_or(0);
-            self.side_of_building(m.owner, race)
-        };
-        Some((m.kind, m.cell, side))
+        Some((m.kind, m.cell, self.side_of_monument(m.owner)))
     }
 
     /// The map object under the pointer (a gravestone, a cave, a gate, a prop), its kind and
@@ -561,32 +601,6 @@ impl Game {
             return None;
         }
         Some((object.kind, object.cell))
-    }
-
-    /// The body of a selected/hovered world object hides the back of its ring: the renderer has
-    /// no depth buffer on the overlay, so the object's mesh becomes an occluder the way a figure
-    /// does (UI-01-55).
-    fn push_object_occluders(
-        &self,
-        occluders: &mut Vec<sf_render::marks::Occluder>,
-        kind: u16,
-        cell: sf_game::Cell,
-    ) {
-        for node in &self.live.scene.nodes {
-            let Some((k, c)) = sf_render::objects::parse_object_label(&node.label) else {
-                continue;
-            };
-            if k != kind || c != cell {
-                continue;
-            }
-            let Some(solid) = sf_render::scene::solid_of_node(&self.live.scene, node) else {
-                continue;
-            };
-            occluders.push(sf_render::marks::Occluder::from_solid(
-                &solid,
-                [solid.cx, solid.cy, solid.base],
-            ));
-        }
     }
 
     /// The one ring the selected building draws (the selection ring of `rts_marks`): its kind,

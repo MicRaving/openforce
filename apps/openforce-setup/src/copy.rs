@@ -77,24 +77,40 @@ pub const SKIPPED_DIRS: [&str; 16] = [
 /// The top-level files of the original that are copied (the install's identification); the
 /// original's programs, libraries, logs and documents are not.
 pub const KEPT_FILE_SUFFIXES: [&str; 2] = ["_install.vdf", "steam_appid.txt"];
-/// OpenForce's programs, copied from the setup's own folder when they are there.
+/// OpenForce's programs, by stem, copied from the setup's own folder when they are there.
 ///
-/// The release zip ships the editor as `openforce-editor.exe`; a build tree has `editor.exe`.
-/// Either is accepted and lands as `openforce-editor.exe`. The setup itself is copied too: it is
-/// the updater of the install.
-/// `spellforce.exe` was the game's name before the rename to openforce: a build tree or an
+/// The release ships the editor as `openforce-editor` (`openforce-editor.exe` on Windows); a
+/// build tree has `editor`. Either is accepted and lands under `openforce-editor`. The setup
+/// itself is copied too: it is the updater of the install.
+/// `spellforce` was the game's name before the rename to openforce: a build tree or an
 /// install made then still has it, and it is copied under that name (the fallback for old installs).
-pub const PROGRAMS: [&str; 7] = [
-    "spellforce.exe",
-    "openforce.exe",
-    "openforce-setup.exe",
-    "sfkit.exe",
-    "openforce-editor.exe",
-    "editor.exe",
-    "ffmpeg.exe",
+/// [`sf_install::program_file`] gives the spelling this platform uses (`.exe` on Windows only).
+pub const PROGRAM_STEMS: [&str; 7] = [
+    "spellforce",
+    "openforce",
+    "openforce-setup",
+    "sfkit",
+    "openforce-editor",
+    "editor",
+    "ffmpeg",
 ];
-/// Program names that land under another name in the install.
-const PROGRAM_RENAMES: [(&str, &str); 1] = [("editor.exe", "openforce-editor.exe")];
+/// Program stems that land under another name in the install.
+const PROGRAM_RENAMES: [(&str, &str); 1] = [("editor", "openforce-editor")];
+
+/// The programs in this platform's spelling, in copy order (see [`PROGRAM_STEMS`]).
+pub fn programs() -> Vec<String> {
+    PROGRAM_STEMS
+        .iter()
+        .map(|stem| sf_install::program_file(stem))
+        .collect()
+}
+
+/// Whether the file `name` is one of the programs the copy ships.
+pub fn is_program(name: &str) -> bool {
+    PROGRAM_STEMS
+        .iter()
+        .any(|stem| sf_install::is_program_file(name, stem))
+}
 
 /// One file to copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,14 +168,14 @@ impl Uncopied {
     }
 }
 
-/// Whether a failure concerns the setup programme itself (`openforce-setup.exe`). The setup is
+/// Whether a failure concerns the setup programme itself (`openforce-setup`). The setup is
 /// the install's updater and may be the programme that is running the copy: a copy of it that
 /// fails is a warning, never a stage failure (and never a reason to skip packing every folder).
 pub fn is_setup_programme(failed: &Uncopied) -> bool {
     failed
         .to
         .file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case("openforce-setup.exe"))
+        .is_some_and(|n| sf_install::is_program_file(&n.to_string_lossy(), "openforce-setup"))
 }
 
 /// What the copy did.
@@ -324,17 +340,18 @@ pub fn plan_programs(here: &Path, location: &Path) -> Vec<Item> {
         return Vec::new();
     }
     let mut out: Vec<Item> = Vec::new();
-    for name in PROGRAMS {
-        let from = here.join(name);
+    for stem in PROGRAM_STEMS {
+        let name = sf_install::program_file(stem);
+        let from = here.join(&name);
         if !from.is_file() {
             continue;
         }
         let target = PROGRAM_RENAMES
             .iter()
-            .find(|(from_name, _)| *from_name == name)
-            .map_or(name, |(_, to)| *to);
-        let to = location.join(target);
-        // Two sources for one target (`openforce-editor.exe` and `editor.exe`): the first wins.
+            .find(|(from_stem, _)| *from_stem == stem)
+            .map_or(stem, |(_, to)| *to);
+        let to = location.join(sf_install::program_file(target));
+        // Two sources for one target (`openforce-editor` and `editor`): the first wins.
         if out.iter().any(|i| i.to == to) {
             continue;
         }
@@ -379,6 +396,15 @@ pub fn run(items: &[Item], cancel: &AtomicBool, progress: &dyn Fn(u64, u64)) -> 
                 Ok(bytes) => {
                     out.copied += 1;
                     out.bytes += bytes;
+                    // A program must be runnable: `std::fs::copy` keeps the source's mode, the
+                    // sharing fallback below writes a new file (no executable bit on Unix).
+                    if item
+                        .to
+                        .file_name()
+                        .is_some_and(|n| is_program(&n.to_string_lossy()))
+                    {
+                        make_executable(&item.to);
+                    }
                     // `CopyFileExW` keeps the write time; elsewhere it is set so the next run
                     // sees the file as current.
                     if let Ok(time) = std::fs::metadata(&item.from).and_then(|m| m.modified()) {
@@ -467,6 +493,22 @@ fn copy_via_temp(from: &Path, to: &Path) -> std::io::Result<u64> {
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+/// Give a copied program the executable bit. `std::fs::copy` copies the source's mode on Unix,
+/// so this matters for [`copy_via_temp`], which creates a plain file.
+fn make_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut permissions = meta.permissions();
+            permissions.set_mode(permissions.mode() | 0o755);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// A refusal when the location would be the original itself (a copy onto the source).
@@ -727,12 +769,13 @@ mod tests {
         let root = scratch("programs");
         let here = root.join("zip");
         std::fs::create_dir_all(&here).unwrap();
+        let name = |stem: &str| sf_install::program_file(stem);
         for n in [
-            "openforce.exe",
-            "openforce-setup.exe",
-            "openforce-editor.exe",
+            name("openforce"),
+            name("openforce-setup"),
+            name("openforce-editor"),
         ] {
-            std::fs::write(here.join(n), b"x").unwrap();
+            std::fs::write(here.join(&n), b"x").unwrap();
         }
         let location = root.join("OpenForce");
         let names = |h: &Path| -> Vec<String> {
@@ -742,14 +785,14 @@ mod tests {
                 .collect()
         };
         let shipped = names(&here);
-        assert!(shipped.contains(&"openforce-editor.exe".to_string()));
-        assert!(shipped.contains(&"openforce-setup.exe".to_string()));
-        // A build tree's `editor.exe` lands under the shipped name.
-        std::fs::remove_file(here.join("openforce-editor.exe")).unwrap();
-        std::fs::write(here.join("editor.exe"), b"x").unwrap();
+        assert!(shipped.contains(&name("openforce-editor")));
+        assert!(shipped.contains(&name("openforce-setup")));
+        // A build tree's `editor` lands under the shipped name.
+        std::fs::remove_file(here.join(name("openforce-editor"))).unwrap();
+        std::fs::write(here.join(name("editor")), b"x").unwrap();
         let built = names(&here);
-        assert!(built.contains(&"openforce-editor.exe".to_string()));
-        assert!(!built.contains(&"editor.exe".to_string()));
+        assert!(built.contains(&name("openforce-editor")));
+        assert!(!built.contains(&name("editor")));
         let _ = std::fs::remove_dir_all(&root);
     }
 

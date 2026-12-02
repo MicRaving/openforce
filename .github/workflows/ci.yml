@@ -28,7 +28,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Free disk space
         # The preinstalled runner images (dotnet, Android, Haskell, CodeQL, boost) hold tens of

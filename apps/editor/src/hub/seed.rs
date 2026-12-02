@@ -41,6 +41,10 @@ use crate::ui::start::{NewProjectRequest, Template};
 pub const SAMPLE_SIDE: u16 = 64;
 /// The shipped blank map's ground tile (`map/campaign/test.map`).
 pub const SAMPLE_TILE: u8 = 6;
+/// The unit the sample map places: the first row of the shipped unit table (2024). The table's
+/// ids start at 21; an id it does not hold is dropped by the game's loader, so the sample's unit
+/// would never appear.
+pub const SAMPLE_UNIT: u16 = 21;
 
 /// What a seed wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -150,6 +154,16 @@ pub fn sample_map(side: u16, units: usize) -> Vec<u8> {
             if let Some(byte) = entry.get_mut(7) {
                 *byte = tile as u8; // base
             }
+            // The ground's texture (MAP-01-T2): byte 0 is the texture slot, byte 3 its weight.
+            // As in the shipped `map/campaign/test.map`, tile n in 1..=31 draws slot n.
+            if (1..32).contains(&tile) {
+                if let Some(slot) = entry.get_mut(0) {
+                    *slot = tile as u8;
+                }
+                if let Some(weight) = entry.get_mut(3) {
+                    *weight = 255;
+                }
+            }
         }
     }
     chunks.push(MapChunk {
@@ -159,6 +173,17 @@ pub fn sample_map(side: u16, units: usize) -> Vec<u8> {
         version: 3,
         flags: 0,
         payload: table,
+    });
+    // The slot table (chunk 4, MAP-01-T2): which material row each of the 63 texture slots
+    // names. `test.map`'s: slots 0..=31 are rows 0..=31, slots 32..=62 the rows 120..=150.
+    // Without it every slot names no ground and the map draws flat.
+    chunks.push(MapChunk {
+        id: u32::from(sf_map::CHUNK_MAP_INFO),
+        slot: 0,
+        base_id: sf_map::CHUNK_MAP_INFO,
+        version: 4,
+        flags: 0,
+        payload: (0u8..32).chain(120u8..=150).collect(),
     });
     // The settings payload the shipped test map carries (four bytes).
     chunks.push(MapChunk {
@@ -185,7 +210,7 @@ pub fn sample_map(side: u16, units: usize) -> Vec<u8> {
         payload: points,
     });
     // The units: bare 14-byte v5 records (chunk 0xC, cell, unit id, the unestablished words,
-    // the owner clan; no count word). Unit 1 is the shipped data's first unit.
+    // the owner clan; no count word). The unit is [`SAMPLE_UNIT`], the unit table's first row.
     let units = units.min(64);
     if units > 0 {
         let mut records = Vec::with_capacity(units * 14);
@@ -194,7 +219,7 @@ pub fn sample_map(side: u16, units: usize) -> Vec<u8> {
             records.extend_from_slice(&cell.to_le_bytes()); // x
             records.extend_from_slice(&cell.to_le_bytes()); // y
             records.extend_from_slice(&0u16.to_le_bytes()); // +4
-            records.extend_from_slice(&1u16.to_le_bytes()); // UnitID
+            records.extend_from_slice(&SAMPLE_UNIT.to_le_bytes()); // UnitID
             records.extend_from_slice(&0u16.to_le_bytes()); // +8
             records.extend_from_slice(&0u16.to_le_bytes()); // +10
             records.push(0); // owner clan: none
@@ -383,6 +408,25 @@ mod tests {
         // The map writes and re-reads unchanged (the document preserves every payload).
         let again = sf_map::MapDocument::parse(&bytes).expect("parse again");
         assert_eq!(again.chunks.len(), doc.chunks.len());
+    }
+
+    /// The sample map's unit is a row of the shipped unit table with a creature, so the game's
+    /// loader places it (an id the table lacks is dropped without a word; the editor's Play proof,
+    /// `hub25_play.scn`, found the first version doing that).
+    #[test]
+    fn the_sample_unit_is_a_shipped_unit_the_game_places() {
+        let Some(install) = install() else {
+            return;
+        };
+        let cff = crate::install::data_dir(&install).join("GameData.cff");
+        let database = sf_data::Database::load(&cff).expect("the shipped database");
+        let catalog = sf_game::UnitCatalog::from_database(&database);
+        assert!(
+            catalog
+                .build_figure(SAMPLE_UNIT, sf_game::Cell::new(1, 1), 0, 0)
+                .is_some(),
+            "unit {SAMPLE_UNIT} builds"
+        );
     }
 
     /// Every template's own content builds over the real game folder: a copied race, a raised

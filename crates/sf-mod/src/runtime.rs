@@ -172,6 +172,29 @@ pub fn mods_root(install: &Path) -> PathBuf {
         .unwrap_or_else(|| install.to_path_buf())
 }
 
+/// The player's stored mod options as the process started with them (`"<mod id>.<key>"`, the
+/// settings file's `Mods.<id>.<key>`): the values a bound overlay folder is merged by
+/// (`ModManifest::overlays`). **Set once**: the first call wins and later ones are ignored, so a
+/// change made on the Mods page while the game runs is never half-applied - the database, the
+/// set's identity and a save's record all read the same snapshot, and the change takes effect
+/// at the next start.
+static STORED_OPTIONS: std::sync::OnceLock<std::collections::BTreeMap<String, i32>> =
+    std::sync::OnceLock::new();
+
+/// Record the process's stored mod options (see [`stored_option`]). Returns whether this call
+/// set them (`false`: they were already set, and the earlier values stay).
+pub fn set_stored_options(values: std::collections::BTreeMap<String, i32>) -> bool {
+    STORED_OPTIONS.set(values).is_ok()
+}
+
+/// The stored value of option `key` of mod `mod_id` from the process snapshot
+/// ([`set_stored_options`]); `None` when none was recorded (the manifest's default applies).
+pub fn stored_option(mod_id: &str, key: &str) -> Option<i32> {
+    STORED_OPTIONS
+        .get()
+        .and_then(|m| m.get(&format!("{mod_id}.{key}")).copied())
+}
+
 /// One script a mod carries: the mod, the script's key (`script/<path>.lua`, lower case, the key
 /// the VFS would serve it under) and its bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,9 +231,63 @@ pub struct ModSet {
     variant: Option<Variant>,
     /// How many of the first `mods` are the session's layers (the variant's and the campaign's).
     session_layers: usize,
+    /// Option values this set was given directly ([`ModSet::with_option`]); they win over the
+    /// process snapshot. A tool or a test that merges with chosen options uses it.
+    options: std::collections::BTreeMap<String, i32>,
 }
 
 impl ModSet {
+    /// This set with option `key` of mod `mod_id` at `value` (instead of the process's stored
+    /// value or the manifest's default): the database [`ModSet::load_database`] merges, the
+    /// hash and the labels follow it.
+    #[must_use]
+    pub fn with_option(mut self, mod_id: &str, key: &str, value: i32) -> ModSet {
+        self.options.insert(format!("{mod_id}.{key}"), value);
+        self
+    }
+
+    /// The stored value of an option: given to this set, else the process snapshot.
+    fn stored(&self, mod_id: &str, key: &str) -> Option<i32> {
+        self.options
+            .get(&format!("{mod_id}.{key}"))
+            .copied()
+            .or_else(|| stored_option(mod_id, key))
+    }
+
+    /// Each bound overlay folder of the set's mods with whether its option is on:
+    /// `(mod id, option key, on)`, in load order then manifest order.
+    pub fn overlay_options(&self) -> Vec<(String, String, bool)> {
+        let mut out = Vec::new();
+        for m in &self.mods {
+            let Ok(files) = ModFiles::open(&m.directory) else {
+                continue;
+            };
+            let Ok(Some(manifest)) = files.manifest() else {
+                continue;
+            };
+            for binding in &manifest.overlays {
+                let Some(option) = manifest.options.iter().find(|o| o.key == binding.option) else {
+                    continue;
+                };
+                let on =
+                    option.clamp(self.stored(&m.id, &option.key).unwrap_or(option.default)) != 0;
+                out.push((m.id.clone(), option.key.clone(), on));
+            }
+        }
+        out
+    }
+
+    /// What a save records beside a mod's id for each bound overlay option that is **on**:
+    /// `"<mod id> (option <key>)"`. The save's mismatch warning lists these with the mods, so a
+    /// save made with an option on and loaded with it off names that option.
+    pub fn overlay_labels(&self) -> Vec<String> {
+        self.overlay_options()
+            .into_iter()
+            .filter(|(_, _, on)| *on)
+            .map(|(id, key, _)| format!("{id} (option {key})"))
+            .collect()
+    }
+
     /// Resolve the set a mount root declares, with the game variant the process plays
     /// ([`crate::variant::active_id`]). Never fails: an absent `mods.json` is the empty set, an
     /// invalid one is the empty set with the problems in [`ModSet::notes`].
@@ -452,6 +529,7 @@ impl ModSet {
                     notes,
                     variant: None,
                     session_layers: 0,
+                    options: Default::default(),
                 };
             }
             Err(reason) => {
@@ -463,6 +541,7 @@ impl ModSet {
                     notes,
                     variant: None,
                     session_layers: 0,
+                    options: Default::default(),
                 };
             }
         };
@@ -500,6 +579,7 @@ impl ModSet {
             notes,
             variant: None,
             session_layers: 0,
+            options: Default::default(),
         }
     }
 
@@ -541,7 +621,18 @@ impl ModSet {
                 }
             })
             .collect();
-        mod_set_hash(&self.mods, &hashes)
+        // A bound overlay option is part of the identity: a peer with it on must differ from one
+        // with it off, whatever the folder's files are. Only mods that bind an option carry it,
+        // so a set without bound overlays hashes as before.
+        let mut canonical_extra: Vec<String> = vec![String::new(); self.mods.len()];
+        for (id, key, on) in self.overlay_options() {
+            if let Some(at) = self.mods.iter().position(|m| m.id == id) {
+                if let Some(slot) = canonical_extra.get_mut(at) {
+                    slot.push_str(&format!("overlay:{key}={}\n", u8::from(on)));
+                }
+            }
+        }
+        mod_set_hash_with(&self.mods, &hashes, &canonical_extra)
     }
 
     /// The mount root the set was resolved from.
@@ -607,6 +698,22 @@ impl ModSet {
             .map(|m| m.directory.clone())
             .filter(|path| path.is_dir())
             .collect()
+    }
+
+    /// The value of the option `key` of the enabled mod `mod_id` (its manifest's, with the
+    /// player's `stored` value over the default, clamped to the option's range); `None` when no
+    /// such mod is on or it has no such option. For a layer that is not a script, such as a list
+    /// the shell widens (`RESTORE-02-33`).
+    pub fn option_value(
+        &self,
+        mod_id: &str,
+        key: &str,
+        stored: &dyn Fn(&str, &str) -> Option<i32>,
+    ) -> Option<i32> {
+        let m = self.mods.iter().find(|m| m.id == mod_id)?;
+        let manifest = ModFiles::open(&m.directory).ok()?.manifest().ok()??;
+        let option = manifest.options.iter().find(|o| o.key == key)?;
+        Some(option.clamp(stored(mod_id, key).unwrap_or(option.default)))
     }
 
     /// The add-on definitions of `platform` (`RESTORE-01-2`, `docs/MODS.md` 4a): for each mod in
@@ -711,7 +818,7 @@ impl ModSet {
             return Ok(base);
         }
         self.plan
-            .merge_overlays(base)
+            .merge_overlays_with(base, &|id, key| self.stored(id, key))
             .map(|merged| merged.database)
             .map_err(|e| e.to_string())
     }
@@ -953,12 +1060,19 @@ impl ModSet {
 
 /// The stable hash of a mod set: id, version and file hash of every mod, in load order. The
 /// empty set hashes to the empty string (see the module doc).
+#[cfg(test)]
 fn mod_set_hash(mods: &[LoadedMod], hashes: &[String]) -> String {
+    mod_set_hash_with(mods, hashes, &[])
+}
+
+/// [`mod_set_hash`] with one extra identity text per mod (the bound overlay options' state); an
+/// empty text adds nothing, so a mod without bound overlays hashes as it always did.
+fn mod_set_hash_with(mods: &[LoadedMod], hashes: &[String], extra: &[String]) -> String {
     if mods.is_empty() {
         return String::new();
     }
     let mut canonical = String::new();
-    for (m, hash) in mods.iter().zip(hashes) {
+    for (i, (m, hash)) in mods.iter().zip(hashes).enumerate() {
         canonical.push_str(&m.order.to_string());
         canonical.push('\0');
         canonical.push_str(&m.id);
@@ -966,6 +1080,10 @@ fn mod_set_hash(mods: &[LoadedMod], hashes: &[String]) -> String {
         canonical.push_str(&m.version);
         canonical.push('\0');
         canonical.push_str(hash);
+        if let Some(more) = extra.get(i).filter(|e| !e.is_empty()) {
+            canonical.push('\0');
+            canonical.push_str(more);
+        }
         canonical.push('\n');
     }
     format!("{:016x}", fnv1a64(canonical.as_bytes()))

@@ -392,6 +392,10 @@ pub struct LiveFrame {
     /// is as wide as the original's map of that box draws it (RENDER-01-70). `None`: the camera's
     /// target distance plus the standard margin.
     pub shadow_half: Option<f32>,
+    /// The standard camera's zoom distance, for our own shadow box: its centre lies this far
+    /// along the view and its width follows it (`gpu::sun_box_half_width`; RENDER-01-81).
+    /// `None` (third person, directed and pinned views): the camera's target distance.
+    pub shadow_focus: Option<f32>,
     /// The visual effects to draw over the scene this frame (EFFECT-01-11); `None` draws none.
     pub effects: Option<crate::effects::EffectBatch>,
     /// Scene nodes an effect fades or tints, `(node, value)` with the value made by `effects::pack_fade_tint` (EFFECT-01-10).
@@ -457,6 +461,7 @@ impl LiveFrame {
             day_fraction: None,
             fog_shift: None,
             shadow_half: None,
+            shadow_focus: None,
             effects: None,
             fades: Vec::new(),
             splashes: Vec::new(),
@@ -780,6 +785,7 @@ struct FrameJob {
     splashes: Vec<(Vec3, f32)>,
     fog_shift: Option<f32>,
     shadow_half: Option<f32>,
+    shadow_focus: Option<f32>,
     mesh_updates: Vec<crate::live::MeshUpdate>,
     hud: Option<HudLayer>,
     marks: Option<MarksLayer>,
@@ -1595,6 +1601,7 @@ impl RenderHost {
             self.renderer.set_fog_shift(job.fog_shift);
         }
         self.renderer.set_original_shadow_half(job.shadow_half);
+        self.renderer.set_shadow_focus(job.shadow_focus);
         for (at, strength) in &job.splashes {
             self.renderer.splash(*at, *strength);
         }
@@ -1603,6 +1610,9 @@ impl RenderHost {
         // (~7k vertices) and the copy was pure waste (framerate-r45).
         self.renderer
             .set_effect_batch(job.effects.unwrap_or_default());
+        if job.capture.is_some() {
+            self.renderer.settle_for_capture();
+        }
         self.capture_to = job.capture;
         self.thumb_wanted = job.thumbnail;
         // The poses the app held back (its late answer to the pose question).
@@ -1998,10 +2008,14 @@ impl RenderHost {
                 pending.scene.as_ref()
             };
             if let (Some(scene), Some(art)) = (scene, pending.art.as_ref()) {
+                let target = pending.built.as_ref().unwrap_or(&self.renderer);
                 let names: Vec<String> = scene
                     .textures
                     .iter()
+                    .enumerate()
                     .skip(pending.upload_at)
+                    .filter(|(index, _)| !target.draws_earlier_file(*index))
+                    .map(|(_, t)| t)
                     .filter(|t| {
                         t.pixels_released()
                             && !pending
@@ -2025,6 +2039,21 @@ impl RenderHost {
             }
         };
         let state = &self.context;
+        // Nothing of the game is on screen while a rebuilt renderer fills (PERF-01-102):
+        // the slices take more at a time. A grown or still-drawing renderer keeps the small ones.
+        let cold = !pending.extended && !pending.keep_old;
+        let budget = |max_ms: f64| {
+            let mut budget = slice_budget(max_ms);
+            if cold {
+                if std::env::var_os("OPENFORCE_UPLOAD_SLICE_MS").is_none() {
+                    budget.ms = COLD_SLICE_MS;
+                }
+                if std::env::var_os("OPENFORCE_UPLOAD_SLICE_MB").is_none() {
+                    budget.bytes = COLD_SLICE_BYTES;
+                }
+            }
+            budget
+        };
         // A streaming build (PERF-01-RAM) left the textures' pixels out: they are read and
         // uploaded here, one file at a time, and dropped again.
         let uploader = |name: &str| {
@@ -2044,7 +2073,7 @@ impl RenderHost {
         };
         // The rebuild left the terrain's ground layers out (perf-r48): they come first, one
         // layer per step, under the same budget.
-        if !target.fill_ground(&state.device, &state.queue, scene, slice_budget(max_ms)) {
+        if !target.fill_ground(&state.device, &state.queue, scene, budget(max_ms)) {
             return Ok(None);
         }
         // Face heads' textures that joined as placeholders are filled by the same slices
@@ -2058,7 +2087,7 @@ impl RenderHost {
                 scene,
                 &uploader,
                 &mut pending.upload_at,
-                slice_budget(max_ms),
+                budget(max_ms),
             )
         };
         pending.uploaded = pending.uploaded.saturating_add(bytes);
@@ -2157,6 +2186,10 @@ fn swap_in_rebuilt(
     art: Option<&crate::effects::EffectArt>,
     keep: &[(String, u32, u32)],
 ) {
+    let mut built = built;
+    if !keep.is_empty() && slot.same_terrain(&built) {
+        built.take_over_temporal_state(slot);
+    }
     if !keep.is_empty() {
         // A same-map reload (PERF-01-SCENE-47): the old renderer's textures are the new one's now.
         // Its handles are dropped and the rest freed; the shared ones only lose a reference, so
@@ -2528,6 +2561,13 @@ fn hud_freeze() -> bool {
     std::env::var("OPENFORCE_HUD_FREEZE").ok().as_deref() != Some("0")
 }
 
+/// A slice of a **cold** hand-over (a rebuilt renderer, only the loading screen behind): it may
+/// take this long and this many bytes, so the map's textures go up in fewer frames and fewer
+/// submissions (PERF-01-102; a 1.8 GiB save's upload). While anything of the game is
+/// drawn, the slices below hold.
+const COLD_SLICE_MS: f64 = 200.0;
+const COLD_SLICE_BYTES: u64 = 256 << 20;
+
 /// How long one hand-over slice may upload streamed textures (PERF-01-SCENE-47): the window
 /// spends this much of a frame on the map's textures and presents the loading screen for the
 /// rest. `OPENFORCE_UPLOAD_SLICE_MS` is the A/B and the slower-card lever; 0 means one texture a
@@ -2767,10 +2807,26 @@ impl Host<'_> {
         true
     }
 
+    /// A captured frame shows the whole scene (PERF-01-103): every hand-over in flight,
+    /// and every scene the app made while one ran, is finished before it is drawn, at the same
+    /// tick. How much of a reload was in its renderer depended on how fast the slices went, so
+    /// a capture could come from the old renderer still drawing or from a scene half grown.
+    fn complete_scene_for_capture(&mut self) -> bool {
+        loop {
+            if !self.finish_handover(true) || !self.hand_scene() {
+                return false;
+            }
+            if !self.scene_job {
+                return true;
+            }
+        }
+    }
+
     /// Finish a scene hand-over now, because this frame draws the 3-D scene and needs the whole
     /// renderer (PERF-01-SCENE-47). A same-map reload's build keeps the old renderer whole
-    /// ([`HandoverStep::Drawing`]): the frame draws with it and the hand-over finishes later.
-    fn finish_handover(&mut self) -> bool {
+    /// ([`HandoverStep::Drawing`]): the frame draws with it and the hand-over finishes later,
+    /// unless the frame must be `complete`.
+    fn finish_handover(&mut self, complete: bool) -> bool {
         if !self.scene_job {
             return true;
         }
@@ -2793,7 +2849,11 @@ impl Host<'_> {
                     return true;
                 }
                 // The old renderer is whole and drawing this same map: let the frame go.
-                Ok(HandoverStep::Drawing) => return true,
+                Ok(HandoverStep::Drawing) if !complete => return true,
+                // The build is on its own thread: this one waits for it.
+                Ok(HandoverStep::Drawing) => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
                 Ok(HandoverStep::Busy) => {}
                 Err(e) => {
                     self.failure = Some(format!("scene change: {e}"));
@@ -2930,6 +2990,7 @@ impl Host<'_> {
             day_fraction,
             fog_shift,
             shadow_half,
+            shadow_focus,
             effects,
             fades,
             splashes,
@@ -2985,7 +3046,12 @@ impl Host<'_> {
         } else {
             // The 3-D scene needs the whole renderer: a hand-over still in flight is finished
             // here (only a visible 3-D frame does this; the loading screen's slices never do).
-            if !self.finish_handover() {
+            let whole = if capture.is_some() {
+                self.complete_scene_for_capture()
+            } else {
+                self.finish_handover(false)
+            };
+            if !whole {
                 event_loop.exit();
                 return;
             }
@@ -3046,6 +3112,7 @@ impl Host<'_> {
                 splashes,
                 fog_shift,
                 shadow_half,
+                shadow_focus,
                 mesh_updates,
                 hud,
                 marks,

@@ -211,6 +211,105 @@ pub fn from_file(path: &Path) -> Option<ImportedAvatar> {
     from_bytes(&std::fs::read(path).ok()?, path)
 }
 
+/// The avatar one **savegame** carries: a character save's hero block, else the map save's player
+/// database (the block of that moment and its bag page).
+///
+/// The add-on's import panel lists the savegames (`0x00A09B70`) and its Accept starts the game
+/// from the picked row (`0x00A097B0` copies that row's save into the start record), so the picked
+/// file alone decides the hero - never a name looked up again among the folders.
+pub fn from_savegame(path: &Path) -> Option<ImportedAvatar> {
+    let bytes = std::fs::read(path).ok()?;
+    let file = sf_save::SaveFile::parse(&bytes).ok()?;
+    if let Some(char_save) = file.char_save() {
+        return Some(from_hero(&char_save.hero, &char_save.items, path));
+    }
+    let db = file.player_db()?;
+    let hero = db.player_main.as_ref()?;
+    from_database(&file, hero, &db, path)
+}
+
+/// A map save's player database as an avatar: its hero block and the pages of the database the
+/// engine's import reads from the **picked savegame** (`0x0058A140`: the inner `DB.sav` of the
+/// save, then `0x7D9` the spell book, `0x7DA` slots 0..5 the worn items, `0x7DB` the spell
+/// memory and `0x7E3` 1..7 the rune board). `None` for the empty block a database without a
+/// player carries.
+fn from_database(
+    save: &sf_save::SaveFile,
+    hero: &Hero,
+    db: &sf_save::playerdb::PlayerDb,
+    path: &Path,
+) -> Option<ImportedAvatar> {
+    if hero.name.is_empty() || hero.level == 0 {
+        return None;
+    }
+    let mut imported = from_hero(hero, &[], path);
+    // The pages of the save's player database. `0x7DA`/`0x7DB` slot 0 is the avatar (slot `k`
+    // is the hero of hero slot `k - 1`, HERO-01-10); a page row is `{player, slot, item, ...}`.
+    if let Some(name) = sf_gamesave::lootsave::db_dump_name(save) {
+        if let Ok(container) = save.dump(&name) {
+            let player = sf_gamesave::dbpages::HUMAN_PLAYER;
+            let rows = |chunk: u16, slot: u16| -> Vec<sf_gamesave::lootsave::PageRow> {
+                container
+                    .chunk(chunk, slot)
+                    .and_then(|c| sf_gamesave::lootsave::decode_rows(&c.payload).ok())
+                    .map(|rows| {
+                        rows.into_iter()
+                            .filter(|r| r.player == player && r.item != 0)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            // The worn items of the avatar.
+            for row in rows(sf_gamesave::herosave::EQUIP_CHUNK, 0) {
+                if let Ok(slot) = u8::try_from(row.slot) {
+                    imported.worn.push((slot, row.item));
+                }
+            }
+            // The memorised spell bar, in slot order.
+            let mut memory: Vec<(u16, u16)> = rows(sf_gamesave::herosave::MEMORY_CHUNK, 0)
+                .into_iter()
+                .map(|r| (r.slot, r.item))
+                .collect();
+            memory.sort_unstable();
+            imported.memory = memory.into_iter().map(|(_, item)| item).collect();
+            // The item pages the character save takes (bag, spell pages, the rune page).
+            for t in sf_gamesave::lootsave::PAGES
+                .iter()
+                .filter(|t| t.page <= 0x10)
+            {
+                for row in rows(t.chunk, t.slot) {
+                    if row.slot < sf_game::loot::page_capacity(t.page) {
+                        imported.bag.entries.push(InventoryEntry {
+                            slot: row.slot,
+                            item: row.item,
+                            count: row.count.max(1),
+                            page: t.page,
+                        });
+                    }
+                    if t.page == KIND_SPELLBOOK {
+                        imported.spellbook.push(row.item);
+                    }
+                }
+            }
+        }
+    }
+    // A database whose container does not expose the pages: its equip-list records still give
+    // the bag (the 11-byte rows the world's own bag reader uses).
+    if imported.bag.entries.is_empty() {
+        for record in &db.records {
+            if let Some(item) = record.item_id() {
+                imported.bag.entries.push(InventoryEntry {
+                    slot: record.slot(),
+                    item,
+                    count: 1,
+                    page: 1,
+                });
+            }
+        }
+    }
+    Some(imported)
+}
+
 /// Find the avatar `name` in the folders `dirs` (walked recursively, add-on folders included):
 /// a character save of that hero wins - the one with the highest level, then the newest - else the
 /// player database of the highest-level map save of that player. `None` when nothing names it.
@@ -266,23 +365,10 @@ pub fn find(dirs: &[PathBuf], name: &str) -> Option<ImportedAvatar> {
                     let Some(hero) = db.player_main.as_ref() else {
                         continue;
                     };
-                    if hero.name.is_empty() || hero.level == 0 {
-                        continue;
-                    }
                     if fallback.as_ref().is_none_or(|(l, _)| hero.level > *l) {
-                        // The player database's item list has the bag page only, as 11-byte rows.
-                        let mut imported = from_hero(hero, &[], &path);
-                        for record in &db.records {
-                            if let Some(item) = record.item_id() {
-                                imported.bag.entries.push(InventoryEntry {
-                                    slot: record.slot(),
-                                    item,
-                                    count: 1,
-                                    page: 1,
-                                });
-                            }
+                        if let Some(imported) = from_database(&file, hero, &db, &path) {
+                            fallback = Some((hero.level, imported));
                         }
-                        fallback = Some((hero.level, imported));
                     }
                 }
             }

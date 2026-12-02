@@ -866,9 +866,9 @@ fn status_line(ui: &mut egui::Ui, state: &SaveQuestState) {
     let Some(save) = &state.save else {
         ui.label(
             egui::RichText::new(
-                "Open a save game. Its player database (DB.sav) carries the quest book in chunk \
-                 0x0812 (QUEST-01-2); the editor changes a quest's state and solved counter and \
-                 writes the whole save to a new file.",
+                "Open a save game. Its player database (DB.sav) carries the quest book; the \
+                 editor changes a quest's state and solved counter and writes the whole save \
+                 to a new file.",
             )
             .weak(),
         );
@@ -1079,7 +1079,7 @@ fn book_panel(ui: &mut egui::Ui, state: &mut SaveQuestState) {
                     facts.push_str(&format!("  \u{b7}  x{}", row.counter));
                 }
                 if !row.known {
-                    facts.push_str("  \u{b7}  not in table 2061");
+                    facts.push_str("  \u{b7}  not in the quest table");
                 }
                 let subtitle = format!("{indent}{facts}");
                 let state_word = row.state.label();

@@ -79,7 +79,9 @@ pub struct DumpChunk {
     pub id: u16,
     pub slot: u16,
     pub version: u16,
-    pub payload: Vec<u8>,
+    /// Shared: the session and the application each keep the visited maps' dumps, and a clone
+    /// of one holds the same bytes (PERF-01-93).
+    pub payload: std::sync::Arc<Vec<u8>>,
 }
 
 impl DumpChunk {
@@ -88,7 +90,7 @@ impl DumpChunk {
             id: c.id,
             slot: c.slot,
             version: c.version,
-            payload: c.payload,
+            payload: c.payload.into(),
         }
     }
 }
@@ -108,7 +110,9 @@ pub struct PlatformDump {
     pub chunks: Vec<DumpChunk>,
     /// The host's script state at the capture (`0x1770` machines; the variables and the quest
     /// book are the player database's and ride in the carried player state).
-    pub scripts: Option<ScriptChunks>,
+    /// Shared: a clone of the dump (the session's and the application's copies) holds the one
+    /// set of parsed tables (PERF-01-107).
+    pub scripts: Option<std::sync::Arc<ScriptChunks>>,
     /// What the player had seen of the map (FOG-01).
     pub fog: Option<FogOfWar>,
     /// Each chest's items by object handle (LOOT-01-9).
@@ -189,7 +193,7 @@ impl PlatformDump {
                     version: c.version,
                     decompressed_size: 0,
                     payload_offset: 0,
-                    payload: c.payload.clone(),
+                    payload: c.payload.to_vec(),
                 })
                 .collect(),
         }
@@ -301,7 +305,7 @@ impl PlatformDump {
                 id,
                 slot,
                 version,
-                payload,
+                payload: payload.into(),
             });
         }
         // The sections after the chunks. Each one that fails to read is dropped on its own when
@@ -367,7 +371,7 @@ impl PlatformDump {
             platform,
             map_path,
             chunks,
-            scripts,
+            scripts: scripts.map(std::sync::Arc::new),
             fog,
             chests,
             corpses,
@@ -521,7 +525,8 @@ pub fn capture_leaving(
                 }
                 c.payload = stream
                     .to_bytes()
-                    .map_err(|e| image(&format!("figures: {e}")))?;
+                    .map_err(|e| image(&format!("figures: {e}")))?
+                    .into();
             }
         }
     }
@@ -557,7 +562,7 @@ pub fn capture_leaving(
         platform: input.platform,
         map_path: input.map_path.to_string(),
         chunks,
-        scripts: input.scripts,
+        scripts: input.scripts.map(std::sync::Arc::new),
         fog: input.fog,
         chests,
         corpses,
@@ -584,7 +589,7 @@ pub fn current_map_buildings(
         return None;
     }
     let chunk = dump.chunk(0x0A, 0).filter(|c| c.version == 11)?;
-    Some(chunk.payload.clone())
+    Some(chunk.payload.to_vec())
 }
 /// Whether the world's building table is the live one: its RTS state was set up (`init_rts` gives
 /// it the catalog and a record per building the map places) or it holds records. Then an empty
@@ -625,7 +630,7 @@ fn filter_formations(chunks: &mut Vec<DumpChunk>, left: &[u16]) {
     }
     if let Ok(payload) = table.encode(version) {
         if let Some(c) = chunks.get_mut(at) {
-            c.payload = payload;
+            c.payload = payload.into();
         }
     }
 }
@@ -634,13 +639,13 @@ fn set_chunk(chunks: &mut Vec<DumpChunk>, id: u16, slot: u16, version: u16, payl
     match chunks.iter_mut().find(|c| c.id == id && c.slot == slot) {
         Some(c) => {
             c.version = version;
-            c.payload = payload;
+            c.payload = payload.into();
         }
         None => chunks.push(DumpChunk {
             id,
             slot,
             version,
-            payload,
+            payload: payload.into(),
         }),
     }
 }
@@ -777,32 +782,31 @@ pub fn retail_dumps(
     let db_name = crate::lootsave::db_dump_name(source);
     let db = db_name.as_ref().and_then(|n| source.dump(n).ok());
     let player = crate::scripts::player_tables_of(source);
-    let mut out = Vec::new();
-    for name in source.dump_names() {
+    let read = |name: &str, issues: &mut Vec<String>| -> Option<PlatformDump> {
         if name.eq_ignore_ascii_case(current)
             || db_name
                 .as_ref()
-                .is_some_and(|d| d.eq_ignore_ascii_case(&name))
+                .is_some_and(|d| d.eq_ignore_ascii_case(name))
         {
-            continue;
+            return None;
         }
         let stem = name
             .strip_suffix(".sav")
             .or_else(|| name.strip_suffix(".SAV"))
-            .unwrap_or(&name)
+            .unwrap_or(name)
             .to_string();
         if have.iter().any(|d| d.stem.eq_ignore_ascii_case(&stem)) {
-            continue;
+            return None;
         }
-        let Ok(dump) = source.dump(&name) else {
-            continue;
+        let Ok(dump) = source.dump(name) else {
+            return None;
         };
         let Some(map_path) = dump
             .chunk(crate::CHUNK_MAP_PATH, 0)
             .and_then(|c| crate::read_wstr(&c.payload).ok())
         else {
             issues.push(format!("{stem}: the saved map has no map path (0x1C)"));
-            continue;
+            return None;
         };
         let platform = crate::lootsave::platform_of(&dump);
         let scripts = match (dump.chunk(0x1770, 0), &player) {
@@ -831,25 +835,53 @@ pub fn retail_dumps(
         };
         let chunks = dump
             .chunks
-            .iter()
+            .into_iter()
             .map(|c| DumpChunk {
                 id: c.base_id,
                 slot: c.slot,
                 version: c.version,
-                payload: c.payload.clone(),
+                payload: c.payload.into(),
             })
             .collect();
-        out.push(PlatformDump {
+        Some(PlatformDump {
             version: PLATFORM_DUMP_VERSION,
             stem,
             platform: platform.unwrap_or(0),
             map_path,
             chunks,
-            scripts,
+            scripts: scripts.map(std::sync::Arc::new),
             fog: None,
             chests,
             corpses,
-        });
+        })
+    };
+    // Each map the player left is inflated and read on a thread of its own
+    // (PERF-01-99); the dumps and their issues are put together in the save's order.
+    let names = source.dump_names();
+    let read = &read;
+    let results: Vec<(Option<PlatformDump>, Vec<String>)> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = names
+            .iter()
+            .map(|name| {
+                scope.spawn(move || {
+                    let mut said = Vec::new();
+                    let dump = read(name, &mut said);
+                    (dump, said)
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .zip(&names)
+            .map(|(job, name)| {
+                job.join()
+                    .unwrap_or_else(|_| (None, vec![format!("{name}: the saved map was not read")]))
+            })
+            .collect()
+    });
+    let mut out = Vec::new();
+    for (dump, said) in results {
+        issues.extend(said);
+        out.extend(dump);
     }
     out
 }
@@ -1208,13 +1240,13 @@ mod tests {
                     id: 0x09,
                     slot: 0,
                     version: 3,
-                    payload: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0],
+                    payload: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0].into(),
                 },
                 DumpChunk {
                     id: 0x10,
                     slot: 0,
                     version: 27,
-                    payload: vec![0; 6],
+                    payload: vec![0; 6].into(),
                 },
             ],
             scripts: None,

@@ -153,6 +153,15 @@ impl Record {
         Some(full.split('\0').next().unwrap_or_default().to_string())
     }
 
+    /// [`Record::string_display`] in the row's own language: a text row (it has a
+    /// `LanguageID`) is decoded in that language's code page, any other row as Windows-1252.
+    pub fn display_text(&self, name: &str) -> Option<String> {
+        match self.u8("LanguageID") {
+            Some(language) => self.text_in(name, language),
+            None => self.string_display(name),
+        }
+    }
+
     /// A fixed string field of a text row, NUL-cut and decoded in `language`'s own code page
     /// (Windows-1251 for language 5, 1250 for language 6, else 1252; `crate::language`).
     pub fn text_in(&self, name: &str, language: u8) -> Option<String> {

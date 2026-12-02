@@ -1,0 +1,29 @@
+# rend27_gateshadow (lane rend27; fxshadow26): Mirraw Thur's elf gate (script portal n5952,
+# cell 260,129) draws its leaves as the registered `ElfGateClose` effect, which carries
+# `shadow=1` (RENDER-01-79): a solid effect mesh in the shadow map. Evening sun.
+set covers render
+set map map/campaign2/P101_Mirraw_Thur.map
+set window 1920 1080
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait 8s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+hour 16.5
+setup hero_at 255 135
+key space
+pan_to cell 260 129
+wheel 6
+wait 8s
+print script_fx
+print render.effects.named
+capture 01_gate_evening
+hour 10
+wait 8s
+capture 02_gate_morning

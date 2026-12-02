@@ -1393,6 +1393,129 @@ pub fn ranged_release_sound(base: &str) -> Option<&'static str> {
         .map(|(_, cue)| *cue)
 }
 
+/// One `sound = {name, offset, length}` row of an economy job, from `object_figure_init.lua`'s
+/// `CreateMovieLib` registration of a figure library.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorkJobSound {
+    /// The `DrwSound` cue name.
+    pub cue: &'static str,
+    /// The row's `offset` on the clip, in seconds (0 when the row gives none).
+    pub offset: f32,
+    /// The row's `length` on the clip, in seconds (0.5 when the row gives none, the
+    /// registration's `length or 0.5`).
+    pub length: f32,
+    /// `true` for a `kDrwPlayLooped` clip: the sound range repeats every `length` while the job
+    /// lasts; `false` for a stretched clip: the range plays once per play of the clip.
+    pub looping: bool,
+}
+
+/// The figure library a model name belongs to, for the economy rows: `object_figure_init.lua`
+/// gives each `CreateMovieLib` block its own `kGdJob*Work` rows, and the dwarf variants
+/// (`DwarfAnims`) share one block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorkLibrary {
+    Human,
+    Elf,
+    Dwarf,
+    Orc,
+    DarkElfWorker,
+    Troll,
+}
+
+/// The `CreateMovieLib` block names of `object_figure_init.lua` and the library each one is. The
+/// dwarf variants (`figure_dwarf_battlepriest`, `figure_dwarf_elder`) share `DwarfAnims`, and
+/// `Movies.figure_elf_bow = Movies.figure_elf` (`object_figure_init.lua:537`).
+const WORK_LIBRARIES: &[(&str, WorkLibrary)] = &[
+    ("figure_human", WorkLibrary::Human),
+    ("figure_elf", WorkLibrary::Elf),
+    ("figure_elf_bow", WorkLibrary::Elf),
+    ("figure_dwarf", WorkLibrary::Dwarf),
+    ("figure_dwarf_battlepriest", WorkLibrary::Dwarf),
+    ("figure_dwarf_elder", WorkLibrary::Dwarf),
+    ("figure_orc", WorkLibrary::Orc),
+    ("figure_darkelf_worker", WorkLibrary::DarkElfWorker),
+    ("figure_troll", WorkLibrary::Troll),
+];
+
+fn work_library(stem: &str) -> Option<WorkLibrary> {
+    WORK_LIBRARIES
+        .iter()
+        .find(|(name, _)| *name == stem)
+        .map(|(_, library)| *library)
+}
+
+/// The `sound` row a figure library gives economy `job`, if it names one. This is the data's
+/// per-template rule (`object_figure_init.lua`): the food worker's row names `work_get_food` in
+/// the human library and no sound in the elf, dwarf, orc, dark-elf and troll blocks; the fisher's
+/// and the cattle breeder's sounds exist only in the human block; the woodcutter's and the
+/// gatherer's rows differ in offset/length (and the dwarf/dark-elf blocks have no woodcutter
+/// row). `None` for a job's row that carries no `sound =` and for a model whose library has no
+/// economy rows at all.
+///
+/// Rows read: human 390-397, 404-410; elf 509-534; dwarf 622-639; orc 761-779; dark-elf worker
+/// 973-997; troll 1130-1141 (`game_data/lua_sources/object/object_figure_init.lua`).
+pub fn job_work_sound(base: &str, job: u16) -> Option<WorkJobSound> {
+    let stem = base.split('+').next().unwrap_or(base);
+    let library = work_library(stem)?;
+    let row = |cue, offset, length, looping| WorkJobSound {
+        cue,
+        offset,
+        length,
+        looping,
+    };
+    match (library, job) {
+        // Woodcutter (26): human 1 s, elf 2 s, orc 2 s, troll 1 s; no dwarf or dark-elf row.
+        (WorkLibrary::Human | WorkLibrary::Troll, 26) => {
+            Some(row("work_cut_tree", 0.20, 1.0, false))
+        }
+        (WorkLibrary::Elf, 26) => Some(row("work_cut_tree", 0.19, 2.0, false)),
+        (WorkLibrary::Orc, 26) => Some(row("work_cut_tree", 0.16, 2.0, false)),
+        // Stone miner (35, 113): every block that has an economy table names the chisel.
+        (
+            WorkLibrary::Human
+            | WorkLibrary::Elf
+            | WorkLibrary::Dwarf
+            | WorkLibrary::Orc
+            | WorkLibrary::DarkElfWorker
+            | WorkLibrary::Troll,
+            35 | 113,
+        ) => Some(row("work_cut_stone", 0.15, 1.4, false)),
+        // The builder (18) is fired per stroke by its own path; the row is here for the record.
+        (
+            WorkLibrary::Human
+            | WorkLibrary::Elf
+            | WorkLibrary::Dwarf
+            | WorkLibrary::Orc
+            | WorkLibrary::DarkElfWorker
+            | WorkLibrary::Troll,
+            18,
+        ) => Some(row("work_build", 0.0, 1.4, false)),
+        // The food store's keeper (57): only the human block names a sound, a 1.4 s stretched
+        // range.
+        (WorkLibrary::Human, 57) => Some(row("work_get_food", 0.0, 1.4, false)),
+        // The berry gatherer (60): only the elf block has the row.
+        (WorkLibrary::Elf, 60) => Some(row("work_get_food", 0.0, 1.4, false)),
+        // The fisher (98): only the human block names a cue, looped every second.
+        (WorkLibrary::Human, 98) => Some(row("work_johnthefisherman", 1.0, 1.0, true)),
+        // The cattle breeder (135): only the human block, a 8.2 s stretched range.
+        (WorkLibrary::Human, 135) => Some(row("work_cattlebreeding", 2.2, 8.2, false)),
+        _ => None,
+    }
+}
+
+/// Whether a figure library gives the smith job (120) its two-variant loop
+/// (`kGdJobSmithWork = {{anim="smithhold", sound={work_smithhold, 0, 5.8}},
+/// {anim="smithhammer", sound={work_smithhammer, 0, 7}}}; mode = kDrwPlayLooped`). Only the
+/// human block (405-408) and the dark-elf worker block (991-994) carry it; the elf, dwarf, orc
+/// and troll smith rows (`work_armory`, `work_forge`, `work_clubmaker`, ...) name no sound.
+pub fn smith_work_sound(base: &str) -> bool {
+    let stem = base.split('+').next().unwrap_or(base);
+    matches!(
+        work_library(stem),
+        Some(WorkLibrary::Human | WorkLibrary::DarkElfWorker)
+    )
+}
+
 /// Whether a figure stands in the "nothing" job (id 1) rather than the warrior's idle (42): the
 /// engine starts a figure created with task 2 (a civilian) in job 1 and every other in 42
 /// (0x0070002E). The sim keeps no creation task, so a map-placed unit-table figure that belongs
@@ -2295,6 +2418,97 @@ mod tests {
         assert_eq!(job_loop_sound("figure_npc_manticore"), None);
         // The manticore's idle special carries no voice either (object_figure_init.lua:1872).
         assert_eq!(idle_special_sound("figure_npc_manticore", 1), None);
+    }
+
+    /// The economy work cue is each `CreateMovieLib` block's own row (SOUND-01-40):
+    /// the food worker's, fisher's and cattle breeder's rows exist only in the human block, the
+    /// gatherer's only in the elf block, and the dwarf/dark-elf blocks have no woodcutter row.
+    #[test]
+    fn the_work_sounds_follow_the_figure_template() {
+        let row = |cue, offset, length, looping| WorkJobSound {
+            cue,
+            offset,
+            length,
+            looping,
+        };
+        assert_eq!(
+            job_work_sound("figure_human", 26),
+            Some(row("work_cut_tree", 0.20, 1.0, false))
+        );
+        assert_eq!(
+            job_work_sound("figure_elf", 26),
+            Some(row("work_cut_tree", 0.19, 2.0, false))
+        );
+        assert_eq!(
+            job_work_sound("figure_orc", 26),
+            Some(row("work_cut_tree", 0.16, 2.0, false))
+        );
+        // No woodcutter row in the dwarf, dark-elf or dark-elf worker blocks.
+        for model in ["figure_dwarf", "figure_darkelf", "figure_darkelf_worker"] {
+            assert_eq!(job_work_sound(model, 26), None, "{model}");
+        }
+        // The chisel is in every block that has an economy table.
+        for model in [
+            "figure_human",
+            "figure_elf",
+            "figure_dwarf_battlepriest",
+            "figure_orc",
+            "figure_darkelf_worker",
+            "figure_troll",
+        ] {
+            assert_eq!(
+                job_work_sound(model, 35),
+                Some(row("work_cut_stone", 0.15, 1.4, false)),
+                "{model}"
+            );
+            assert_eq!(
+                job_work_sound(model, 113),
+                Some(row("work_cut_stone", 0.15, 1.4, false)),
+                "{model}"
+            );
+        }
+        // The food store's keeper: the human 1.4 s range only.
+        assert_eq!(
+            job_work_sound("figure_human", 57),
+            Some(row("work_get_food", 0.0, 1.4, false))
+        );
+        for model in [
+            "figure_elf",
+            "figure_dwarf",
+            "figure_orc",
+            "figure_darkelf_worker",
+            "figure_troll",
+        ] {
+            assert_eq!(job_work_sound(model, 57), None, "{model}");
+        }
+        // The gatherer and the fisher: the elf gatherer, the human fisher (looped).
+        assert_eq!(
+            job_work_sound("figure_elf", 60),
+            Some(row("work_get_food", 0.0, 1.4, false))
+        );
+        assert_eq!(job_work_sound("figure_human", 60), None);
+        assert_eq!(
+            job_work_sound("figure_human", 98),
+            Some(row("work_johnthefisherman", 1.0, 1.0, true))
+        );
+        assert_eq!(job_work_sound("figure_orc", 98), None);
+        // The cattle breeder: human only.
+        assert_eq!(
+            job_work_sound("figure_human", 135),
+            Some(row("work_cattlebreeding", 2.2, 8.2, false))
+        );
+        assert_eq!(job_work_sound("figure_dwarf", 135), None);
+        // A model name with a variant suffix still resolves its library.
+        assert_eq!(
+            job_work_sound("figure_human+02", 26),
+            job_work_sound("figure_human", 26)
+        );
+        // The smith's two-variant loop: human and dark-elf worker only.
+        assert!(smith_work_sound("figure_human"));
+        assert!(smith_work_sound("figure_darkelf_worker"));
+        for model in ["figure_elf", "figure_dwarf", "figure_orc", "figure_troll"] {
+            assert!(!smith_work_sound(model), "{model}");
+        }
     }
 
     #[test]

@@ -208,34 +208,34 @@ fn a_changed_gate_frees_its_footprint_and_the_path_follows() {
         "the road to the soul stone is walkable once the gate is open"
     );
 
-    // The live update leaves exactly the node graph a full rebuild would (SCRIPT-02 open 1's
-    // residual, closed in round 51): `blocking_changed` rebuilds the tree wholesale, so the
-    // change path and the load path (`rebuild_quads`) agree, and a rebuild changes no route.
+    // The live update leaves the node graph a full rebuild makes (PATH-01-13), so the change
+    // path and the load path of a save without a table (`rebuild_quads`) agree: the same leaves,
+    // sectors and neighbour sets, and the same routes. The node numbers and the lists' order are
+    // the in-place table's own; with the lists in the build's order the routes are the build's
+    // leaf for leaf, and for these probes the table as it stands answers the same too.
+    use crate::quad_incremental::{assert_same_graph, in_order_of, route_blocks};
     let probes = [
         (Cell::new(140, 395), Cell::new(176, 436)),
         (Cell::new(165, 440), Cell::new(150, 415)),
     ];
-    assert_eq!(
-        world.quads,
-        sf_game::quad::QuadTree::build(&world.grid),
-        "the change path's graph is the full rebuild's"
-    );
-    let routes: Vec<_> = probes
-        .iter()
-        .map(|&(a, b)| world.quads.route(a, b))
-        .collect();
-    assert!(
-        routes.iter().any(Option::is_some),
-        "the probes cross a coarse route"
-    );
+    let live = world.quads.clone();
     world.rebuild_quads();
-    for (&(a, b), was) in probes.iter().zip(routes) {
-        assert_eq!(
-            was,
-            world.quads.route(a, b),
-            "a rebuild changes the route {a:?} -> {b:?}"
-        );
+    let whole = world.quads.clone();
+    assert_same_graph(&live, &whole, 0);
+    let ordered = in_order_of(&live, &whole);
+    let mut crossed = false;
+    for (a, b) in probes {
+        let reference = whole.route(a, b).map(|r| route_blocks(&whole, &r));
+        crossed |= reference.is_some();
+        for tree in [&ordered, &live] {
+            assert_eq!(
+                tree.route(a, b).map(|r| route_blocks(tree, &r)),
+                reference,
+                "a rebuild changes the route {a:?} -> {b:?}"
+            );
+        }
     }
+    assert!(crossed, "the probes cross a coarse route");
 
     // And the planner agrees: a figure beside the hut ordered to the stone's area walks (no
     // no-way), through the opened gate. The hut's own cell is the bindstone's blocked anchor,

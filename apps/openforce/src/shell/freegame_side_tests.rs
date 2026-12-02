@@ -1105,11 +1105,20 @@ fn a_ranger_shoots_every_22_ticks_and_a_worker_dies_in_about_430() {
     );
     // The bow rolls 6..11 (its ranged block) and the reduction against the worker's armour 75
     // gives the dealt hits; none may exceed the block's maximum widened by the strength scaling
-    // by more than a fifth, and each must be at least the block's minimum. With the default (the
-    // engine's planning) the killing shot's drop is a full roll too.
+    // by more than a fifth, and each must be at least the block's minimum. The last drop is the
+    // killing shot's, clamped to the life it found (COMBAT-01-04's damage application: life
+    // floors at 0), so it is 1..16 where the shot itself was a full 6..16; which tick the last
+    // shot falls on, and so what is left, moves with every draw of the sim's one RNG.
+    let (full, killing) = hits
+        .split_last()
+        .map_or((&[][..], None), |(last, rest)| (rest, Some(*last)));
     assert!(
-        hits.iter().all(|d| (6..=16).contains(d)),
-        "each shot deals the bow's damage against armour 75: {hits:?}"
+        full.iter().all(|d| (6..=16).contains(d)),
+        "each shot deals the bow's damage against armour 75: {full:?} of {hits:?}"
+    );
+    assert!(
+        killing.is_none_or(|d| (1..=16).contains(&d)),
+        "the killing shot's drop is its damage clamped to the life left: {hits:?}"
     );
     // Nineteen shots for the worker's 216 life: 19 * 22.5 = about 430 ticks, not one per 100.
     assert!(

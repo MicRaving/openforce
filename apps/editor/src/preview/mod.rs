@@ -602,7 +602,7 @@ impl PreviewState {
                 .add_enabled(ready, egui::Button::new("Save portrait"))
                 .on_hover_text(format!(
                     "write the preview as the game's portrait, {PORTRAIT} x {PORTRAIT} pixels \
-                     (the HUD's detail window, UI-01-86)"
+                     (the size of the HUD's detail window)"
                 ))
                 .clicked()
             {

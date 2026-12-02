@@ -92,8 +92,11 @@ wait 1s
 keydown alt
 rclick building 75
 keyup alt
-wait 1f
-expect hero.job == 141
+# The attack-building order is taken by the next order tick, not on the click's own frame: on a
+# loaded machine the one-frame check failed while the order was still in flight (orders26 proved
+# the order itself lands). Waiting for the job keeps the proof - job 141 with the building's
+# owner as the target - and stops the check from failing on latency.
+wait_until hero.job == 141 within 10s
 expect hero.job_target.kind == 2
 expect rts.hero_attack_target.kind == 75
 expect rts.hero_attack_target.owner == 1

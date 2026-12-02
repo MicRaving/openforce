@@ -21,3 +21,5 @@ mod mod_event_scripts;
 mod mod_script_shadow;
 #[path = "real_overhaul.rs"]
 mod real_overhaul;
+#[path = "restored_spells.rs"]
+mod restored_spells;

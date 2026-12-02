@@ -1122,12 +1122,9 @@ fn import_page(ui: &mut egui::Ui, state: &mut AssetsState, host: &mut Host<'_>) 
                         .hint_text("a PNG, DDS, TGA, WAV, MP3, AAC or glTF 2.0 .glb file")
                         .desired_width(360.0),
                 );
-                if widgets::controls::button(
+                if widgets::browse_button(
                     ui,
-                    ButtonKind::Ghost,
-                    Some(Icon::Folder),
                     "Browse…",
-                    true,
                     "Choose the file in the system's file dialog",
                 )
                 .clicked()

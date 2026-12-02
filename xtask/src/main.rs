@@ -173,6 +173,14 @@ enum Cmd {
         /// the references. Look at the captures first.
         #[arg(long)]
         approve: Option<String>,
+        /// With --approve or --golden --no-run: take the captures from this run folder (one folder per scenario)
+        /// instead of `target/scenario-runs`.
+        #[arg(long)]
+        from: Option<PathBuf>,
+        /// With --approve: a CSV file `scenario,capture,...`; only the captures it names are
+        /// approved (a pending mark on them is dropped), every other reference stays.
+        #[arg(long = "list-file", value_name = "FILE")]
+        approve_list: Option<PathBuf>,
         /// Take the machine's suite lock even if another live suite holds it (a stuck run).
         #[arg(long)]
         force: bool,
@@ -276,6 +284,10 @@ enum Cmd {
         /// Only lay the texture upscaler out (the release workflow's step; no build).
         #[arg(long)]
         esrgan_only: bool,
+        /// Only lay the included mods out as `mods-included/<id>/` (the release workflow's
+        /// step for the Windows zip; no build).
+        #[arg(long)]
+        mods_only: bool,
         /// Write a delta patch instead: the state the patch is against (a game folder: loose
         /// files and the `.ofpak`s at its top level). Needs --patch-to, --patch-id and
         /// --patch-version; `out` is then the `.ofpak` to write.
@@ -431,6 +443,7 @@ fn main() -> ExitCode {
             ict,
             realesrgan,
             esrgan_only,
+            mods_only,
             patch_from,
             patch_to,
             patch_id,
@@ -461,6 +474,7 @@ fn main() -> ExitCode {
                     ict,
                     esrgan: realesrgan,
                     esrgan_only,
+                    mods_only,
                 };
                 match package::run_package(&rust_root(), &options) {
                     Ok(()) => 0,
@@ -582,6 +596,8 @@ fn main() -> ExitCode {
             golden,
             no_run,
             approve,
+            from,
+            approve_list,
             force,
             review,
             changed,
@@ -606,6 +622,8 @@ fn main() -> ExitCode {
                         compare: golden,
                         no_run,
                         approve: approve.as_deref(),
+                        from: from.as_deref().and_then(|p| p.to_str()),
+                        list: approve_list.as_deref().and_then(|p| p.to_str()),
                     },
                     review,
                     changed: changed.as_deref(),
@@ -812,16 +830,25 @@ fn cargo(args: &[&str]) -> bool {
 /// list tests nothing. Format, lints and the source scans always cover the whole tree: they are
 /// cheap.
 fn ci(packages: Option<&[String]>) -> i32 {
-    let mut test_args: Vec<String> = vec!["test".into()];
-    match packages {
-        None => test_args.push("--workspace".into()),
-        Some(list) => {
-            for p in list {
-                test_args.push("-p".into());
-                test_args.push(p.clone());
+    let test_args: Vec<String> = {
+        let mut args: Vec<String> = vec!["test".into()];
+        match packages {
+            None => args.push("--workspace".into()),
+            Some(list) => {
+                for p in list {
+                    args.push("-p".into());
+                    args.push(p.clone());
+                }
             }
         }
-    }
+        // A workspace run keeps going after the first failing test binary: one red binary must
+        // not hide the state of every crate behind it (the 2026-11-28 Linux run stopped at
+        // `openforce-setup` and never reached the rest). Cargo still exits non-zero.
+        if !packages.is_some_and(<[String]>::is_empty) {
+            args.push("--no-fail-fast".into());
+        }
+        args
+    };
     let test_refs: Vec<&str> = test_args.iter().map(String::as_str).collect();
     let skip_tests = packages.is_some_and(<[String]>::is_empty);
     println!("[ci] root {}", rust_root().display());

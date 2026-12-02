@@ -229,7 +229,7 @@ fn a_new_races_monument_builds_a_worker_and_the_worker_raises_its_first_building
 /// The faction limit is the race table, not seven: races 7, 8 and 9 each build, produce and raise.
 #[test]
 fn races_seven_eight_and_nine_build_and_produce_on_mod_monument_kinds() {
-    for (race, kind) in [(7u8, 0x400u16), (8, 0x401), (9, 0x402)] {
+    for (race, kind) in [(7u8, 0x1000u16), (8, 0x1001), (9, 0x1002)] {
         run_new_race(race, kind);
     }
 }
@@ -238,7 +238,7 @@ fn races_seven_eight_and_nine_build_and_produce_on_mod_monument_kinds() {
 /// building whose requirement stands unmet can be placed while the requirements are waived.
 #[test]
 fn the_dev_switches_make_production_instant_and_waive_requirements() {
-    let Some((mut world, monument)) = new_race_world(7, 0x400) else {
+    let Some((mut world, monument)) = new_race_world(7, 0x1000) else {
         println!("skip: install or corpus absent");
         return;
     };

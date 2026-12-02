@@ -1,0 +1,54 @@
+# factionai26_profile: a faction's AI override reaches the computer seat of a free game
+# (AI-02-40/-41, EDITOR-FACTION-14). The fixture mod's ai/profiles.json is exactly what the
+# editor's Faction AI tab writes (unit test the_games_scenario_fixture_is_what_the_editor_writes):
+# for every playable race, defence Fortified, attack margin +0.10, first raid -3000 ticks, home
+# crew +2. The game reads it through its own free-game loader; the `computer.0.profile` probe is
+# the seat's own state. A Medium seat without a mod resolves to margin 1.10, wait 12000, home crew
+# 5 and choke points, so each expectation below differs from the game without the section.
+#
+# env OPENFORCE_MODS_ROOT=fixtures/mods_factionai26
+set covers ui,rts
+set window 1280 720
+set scripts off
+set timeout 600
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 275
+wait 1s
+click canvas 925 699
+wait 1s
+# The second seat becomes a computer player.
+click canvas 860 225
+wait 1s
+click canvas 860 254
+wait 1s
+expect lobby.slots.1 == Computer
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect map.stem == Coop_02_light
+
+expect computer.0.owner == 2
+expect computer.0.difficulty == medium
+expect computer.0.profile.automatic == false
+expect computer.0.profile.defence == fortified
+expect computer.0.profile.attack_margin == 1.2
+expect computer.0.profile.first_raid_wait == 9000
+expect computer.0.profile.home_crew == 7
+wait 2s
+capture seat_profile
+
+# The seat plays on with the profile.
+speed 12
+wait_until computer.0.monuments >= 1 within 300s
+expect computer.0.profile.defence == fortified
+capture seat_playing

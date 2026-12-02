@@ -231,6 +231,39 @@ fn the_avatar_still_fights_with_its_bare_hands() {
     );
 }
 
+/// A figure stripped of its weapon loses the band: the refresh clears both blocks before it writes
+/// them (0x006AE9C0 at the top of 0x006FF9F5), so the order is refused afterwards.
+#[test]
+fn a_figure_stripped_of_its_weapon_loses_the_band() {
+    let Some((mut world, units)) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let fighter = world
+        .spawn_figure(GOBLIN_MILITIA, SPOT, 1)
+        .expect("the goblin wildling spawns");
+    let enemy = world
+        .spawn_figure(UNIQUE_HUMAN, Cell::new(SPOT.x + 4, SPOT.y), 0)
+        .expect("the NPC spawns");
+    assert!(armed(&world.figure(fighter).unwrap().melee));
+    {
+        let f = world.figure_mut(fighter).unwrap();
+        f.equipment[MELEE_SLOT] = 0;
+        units.rearm(f);
+    }
+    assert_eq!(world.figure(fighter).unwrap().melee, Weapon::default());
+    assert!(!world.issue(
+        fighter,
+        Order::Attack {
+            target: enemy,
+            all: false,
+            forced: false,
+        },
+        OrderMode::Now,
+    ));
+    assert!(idle(&world, fighter));
+}
+
 /// The census of the shipped table: a unit row has an armed block exactly when its slot 1 carries
 /// an item with a damage row, or its slot 3 an item with a damage row of sub-category 7 or 12 (the
 /// only two the refresh writes block 1 for), and the seven rows the original's trace shows with a

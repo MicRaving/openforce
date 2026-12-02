@@ -14,6 +14,8 @@ workspace = true
 [features]
 # A counting allocator for the window thread (appcpu-r61 bench build; off in every shipped build).
 alloc-count = []
+# The memory attribution build (mem27, `mem_probe.rs`); off in every shipped build.
+mem-count = []
 
 [dependencies]
 # The renderer, its bounded windowed front and the review-sheet instrument (layer 4).

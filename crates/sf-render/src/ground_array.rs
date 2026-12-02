@@ -505,7 +505,7 @@ fn mean_colour(layer: &TextureData) -> R<[u8; 4]> {
                 .map_err(|e| schema(format!("ground layer '{}': {e}", layer.name)))?
                 .pixels
         }
-        TexturePixels::Rgba8(texels) => texels.clone(),
+        TexturePixels::Rgba8(texels) => texels.to_vec(),
     };
     let mut sum = [0u64; 4];
     for px in texels.as_chunks::<4>().0 {
@@ -531,7 +531,7 @@ mod tests {
             name: name.into(),
             width: side,
             height: side,
-            pixels: TexturePixels::Rgba8(colour.repeat((side * side) as usize)),
+            pixels: TexturePixels::rgba(colour.repeat((side * side) as usize)),
             verdicts: None,
         }
     }
@@ -567,7 +567,7 @@ mod tests {
             name: name.into(),
             width: side,
             height: side,
-            pixels: TexturePixels::Rgba8(Vec::new()),
+            pixels: TexturePixels::rgba(Vec::new()),
             verdicts: None,
         }
     }

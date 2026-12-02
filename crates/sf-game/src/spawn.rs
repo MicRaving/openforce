@@ -25,6 +25,15 @@ pub const SPAWN_FLAG: u32 = 0x4000_0000;
 /// The engine's `-1` sector argument: accept any non-zero walk sector.
 pub const ANY_WALK_SECTOR: u16 = u16::MAX;
 
+/// The unit the follow order's pair test exempts (0x006F9215 tests 0x006799A0 against 0x55D): the
+/// cutscene companions of `P101` are this unit, so an order cannot be refused for them.
+pub const FOLLOW_EXEMPT_UNIT: u16 = 0x55D;
+
+/// The 0x005BE4D0 test: a used slot whose flag word has neither DEAD nor RESERVED_ONLY.
+fn usable(f: &Figure) -> bool {
+    !f.is_free() && f.flags & (figure_flags::DEAD | figure_flags::RESERVED_ONLY) == 0
+}
+
 /// The offsets a spawn group's units are placed at, in order; past the ninth unit the search
 /// continues in square rings (not seen in T-001).
 const PLACEMENT: [(i32, i32); 9] = [
@@ -228,13 +237,29 @@ impl World {
     /// order first cancels the activity in force and the queued orders (0x006FBBA0 calls 0x006FA3CE
     /// before 0x006B6D10), so a figure that is hunting an enemy far from its master (job 39)
     /// falls idle and its idle turn walks it back (r70: it kept hunting before).
-    pub fn set_follow(&mut self, index: u16, master: Option<u16>) {
-        let master = master.filter(|&m| m != 0 && m != index);
+    ///
+    /// A follow order is subject to the engine's validity test 0x006F9215 ([`follow_order_valid`]);
+    /// a refused one changes nothing - not the master, not the job. A **stop** is not tested: the
+    /// engine's 0x006FBBA0 reads the target only for `on != 0`, so `StopFollow` works on a figure
+    /// whose target died. Returns whether the order was taken.
+    ///
+    /// [`follow_order_valid`]: World::follow_order_valid
+    pub fn set_follow(&mut self, index: u16, master: Option<u16>) -> bool {
+        // A target of 0 is "no target" in the action's own layout (`Target = 0` in many shipped
+        // scripts, GdsActions.lua 100-127); the figure itself is a refused *order*, not a stop
+        // (0x006F9215's `param_1 != param_2`), so it is left in for the test to refuse.
+        let master = master.filter(|&m| m != 0);
+        if let Some(m) = master {
+            if !self.follow_order_valid(index, m) {
+                return false;
+            }
+        }
         if master.is_some() && self.figure(index).is_some_and(|f| !f.is_free()) {
+            // The cancel part of 0x006FBBA0/0x006FA3CE: it empties the base point (SCRIPT-01-B3).
             self.order_stop(index);
         }
         let Some(f) = self.figure_mut(index) else {
-            return;
+            return false;
         };
         match master {
             Some(m) => {
@@ -245,6 +270,61 @@ impl World {
                 f.master = 0;
                 f.flags &= !figure_flags::FOLLOW;
             }
+        }
+        true
+    }
+
+    /// The follow order's validity test (0x006F9215, SCRIPT-01-101): may `index` be
+    /// ordered to follow `target`? In the body's order:
+    ///
+    /// 1. neither figure is dead/reserved (0x005BE4D0: slot used, flags 0x0A clear);
+    /// 2. a nameless target that is not the avatar is refused when the owner words differ
+    ///    (0x006B2A70, 0x00679DA0, 0x00679530);
+    /// 3. two figures of **different clans** (player byte `+0x14E`, 0x00678D30) are refused, and
+    ///    so is a hostile pair: 0x006FE953 (relation race of the follower against the target > 0)
+    ///    and 0x006FEBA4 (that relation == 0, the neutral arm) must both fail for a refusal - a
+    ///    friendly pair passes, an enemy pair fails both. Unit 0x55D escapes the pair test (the
+    ///    cutscene companions);
+    /// 4. a pet/summon (kind 12) may not follow, and neither may a figure itself.
+    ///
+    /// A campaign never sets the recall bit (mask 4 of `+0x131`; 0x00756E80/0x00756DB0 are
+    /// free-game player commands), so the avatar's own follow is not refused in a campaign.
+    pub fn follow_order_valid(&self, index: u16, target: u16) -> bool {
+        let (Some(me), Some(t)) = (self.figure(index), self.figure(target)) else {
+            return false;
+        };
+        if !usable(me) || !usable(t) {
+            return false;
+        }
+        if me.job.task == crate::figure::KIND_PET || index == target {
+            return false;
+        }
+        // 2. The nameless target of another owner.
+        if t.npc_id == 0 && t.job.task != crate::figure::KIND_AVATAR && me.owner != t.owner {
+            return false;
+        }
+        // 3. The pair test: a different clan refuses outright; otherwise the two friendly looks
+        // must not both fail, and the cutscene-companion unit is exempt.
+        let both_owned = me.owner != 0 && t.owner != 0;
+        if both_owned && me.owner != t.owner && self.clan_of(me.owner) != self.clan_of(t.owner) {
+            return false;
+        }
+        if self.engine_unit(me.unit_id) == FOLLOW_EXEMPT_UNIT {
+            return true;
+        }
+        let relation = self
+            .battle
+            .as_ref()
+            .map(|rules| rules.relation(self.relation_race_of(me), self.relation_race_of(t)));
+        match relation {
+            // 0x006FE953: friendly when the relation is positive.
+            Some(v) if v > 0 => true,
+            // 0x006FEBA4: the neutral arm answers true for a relation of exactly 0.
+            Some(0) => true,
+            // No battle rules (a fixture without the race matrix): the owner words decide, as
+            // `enemies` does.
+            None => me.owner == t.owner,
+            Some(_) => false,
         }
     }
 
@@ -294,9 +374,24 @@ impl World {
         }
     }
 
-    /// `ChangeRace{Race}` (command 0xFDD -> 0x006FCC35): the race byte changes and the figure
-    /// forgets its fights (the engine also leaves its formation and re-runs the battle setup,
-    /// not modelled).
+    /// `ChangeRace{Race}` (command 0xFDD -> 0x006FCC35): the race byte changes, the figure
+    /// forgets its fights both ways, and it is re-registered in the player's population counts.
+    ///
+    /// Read (round 26, script26): the command is `0x00726E40(slot)` (remove, with the **old** race
+    /// still on the record), `0x006B6DD0(race)` (the record byte at `+0x1A`), `0x00727F20(slot)`
+    /// (add, with the **new** race), then the hate clear `0x006AE7D0` + `0x006FAC2D`. The two
+    /// registrations are the army/worker count of RTS-01-108: the removal lowers the player's word
+    /// for the old race, the add raises the one for the new race, so a soldier of race 1 that
+    /// becomes race 6 leaves the light side's army and joins the dark side's - a figure whose new
+    /// race is not a player race (0 or above 6) is counted in neither. The hate clear also clears
+    /// the figure's AGGROED flag (0x006AE7D0 masks bit 0x4) and empties its ten hate slots; the
+    /// registry of every other figure it left is not touched, but a figure that loses its only
+    /// entry loses AGGROED (0x006FAC2D).
+    ///
+    /// Ours: `forget_hate` is exactly that clear; the counts are derived from the live figures
+    /// (`World::army_count`/`worker_count`), so the re-registration needs no stored word and the
+    /// rule is automatically right. Not modelled: nothing else - the command does no formation or
+    /// battle set-up (the older note "the formation and battle set-up it also runs" was wrong).
     pub fn change_race(&mut self, index: u16, race: u8) {
         if self.figure(index).is_none_or(Figure::is_free) {
             return;
@@ -481,5 +576,91 @@ mod tests {
         w.vanish(slot);
         assert_eq!(w.find_npc(77), None);
         assert!(w.figure(slot).unwrap().has_flag(figure_flags::DEAD));
+    }
+
+    /// SCRIPT-01-101: the follow order's validity test (0x006F9215) refuses a pair of
+    /// different owners without battle rules, a dead follower or target, a pet, and a figure
+    /// following itself - and a refused order changes nothing.
+    #[test]
+    fn a_follow_order_runs_the_engine_validity_test() {
+        let mut w = world();
+        let mine = w.spawn_figure(476, Cell::new(3, 3), 1).unwrap();
+        let same_side = w.spawn_figure(476, Cell::new(5, 3), 1).unwrap();
+        let other_side = w.spawn_figure(476, Cell::new(6, 3), 2).unwrap();
+        let nameless_of_my_side = w.spawn_figure(476, Cell::new(7, 3), 1).unwrap();
+
+        // The same owner: taken, master and FOLLOW written.
+        assert!(w.set_follow(mine, Some(same_side)));
+        assert_eq!(w.figure(mine).unwrap().master, same_side);
+        assert!(w.figure(mine).unwrap().has_flag(figure_flags::FOLLOW));
+
+        // Another owner's figure: refused and the state it had stays.
+        assert!(!w.set_follow(mine, Some(other_side)));
+        assert_eq!(w.figure(mine).unwrap().master, same_side);
+
+        // A nameless figure of another owner is refused by the target's own arm.
+        assert!(!w.follow_order_valid(mine, other_side));
+        assert!(w.follow_order_valid(mine, nameless_of_my_side));
+
+        // Itself: refused (the Lua wrapper asserts it too, but a mod may reach the class).
+        assert!(!w.set_follow(mine, Some(mine)));
+
+        // A dead target: refused (0x005BE4D0).
+        w.figure_mut(nameless_of_my_side).unwrap().flags |= figure_flags::DEAD;
+        assert!(!w.set_follow(mine, Some(nameless_of_my_side)));
+
+        // A pet (kind 12) may not be made a follower (0x006798C0).
+        w.figure_mut(mine).unwrap().job.task = crate::figure::KIND_PET;
+        assert!(!w.set_follow(mine, Some(same_side)));
+        assert_eq!(w.figure(mine).unwrap().master, same_side);
+    }
+
+    /// SCRIPT-01-104 (0x006FCC35's body, round 26): `ChangeRace` re-registers the
+    /// figure in the population counts - the remove runs with the old race, the add with the new
+    /// (RTS-01-108). Ours derives both counts from the live figures, so a soldier that changes from
+    /// race 1 to 6 leaves the light side's army and joins the dark side's, and one whose new race is
+    /// no player race is counted nowhere.
+    #[test]
+    fn a_race_change_moves_the_figure_between_the_army_counts() {
+        let mut w = world();
+        let mut soldier = Figure {
+            owner: 1,
+            unit_id: 476,
+            ..Figure::default()
+        };
+        soldier.job.task = crate::figure::KIND_UNIT;
+        soldier.race = 1;
+        let slot = w.free_slot().unwrap();
+        w.insert(slot, soldier);
+        let (light, dark) = (w.army_count(1, 0), w.army_count(1, 1));
+        assert_eq!(
+            (light, dark),
+            (1, 0),
+            "a race-1 soldier is in the light army"
+        );
+        w.change_race(slot, 6);
+        assert_eq!(
+            (w.army_count(1, 0), w.army_count(1, 1)),
+            (0, 1),
+            "after the change it is in the dark army, not the light one"
+        );
+        // A race that is no player race counts in neither side.
+        w.change_race(slot, 152);
+        assert_eq!((w.army_count(1, 0), w.army_count(1, 1)), (0, 0));
+    }
+
+    /// SCRIPT-01-101: a **stop** is not tested (0x006FBBA0 reads the target only for
+    /// `on != 0`), so a follower whose master died still stops.
+    #[test]
+    fn a_stop_follow_needs_no_live_target() {
+        let mut w = world();
+        let follower = w.spawn_figure(476, Cell::new(3, 3), 1).unwrap();
+        let master = w.spawn_figure(476, Cell::new(5, 3), 1).unwrap();
+        assert!(w.set_follow(follower, Some(master)));
+        w.figure_mut(master).unwrap().flags |= figure_flags::DEAD;
+        assert!(!w.follow_order_valid(follower, master));
+        assert!(w.set_follow(follower, None));
+        assert_eq!(w.figure(follower).unwrap().master, 0);
+        assert!(!w.figure(follower).unwrap().has_flag(figure_flags::FOLLOW));
     }
 }

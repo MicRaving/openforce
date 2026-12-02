@@ -396,7 +396,7 @@ impl DbEditState {
             crate::faction::FactionTemplate::Blank => "blank".to_string(),
         };
         let summary = format!(
-            "new faction {} (race {}, faction {}, {}): {} building(s), {} unit(s), {} creature(s), {} item(s), {} / {} checklist item(s) complete ({})",
+            "new faction {} (race {}, faction {}, {}): {} building(s), {} unit(s), {} creature(s), {} item(s), {} / {} checklist item(s) complete",
             created.faction.name,
             created.faction.race,
             created.faction.faction,
@@ -406,12 +406,7 @@ impl DbEditState {
             created.report.creatures.len(),
             created.report.items.len(),
             created.checklist.passed,
-            created.checklist.items.len(),
-            if created.checklist.is_complete() {
-                "complete"
-            } else {
-                "incomplete"
-            }
+            created.checklist.items.len()
         );
         self.view.notice = Some((false, summary.clone()));
         self.view.revision += 1;

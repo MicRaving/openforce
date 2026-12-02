@@ -1,0 +1,4 @@
+# restore26c: the two quest-record layers on; every other row at its default. Copied per run.
+Mods.restored-content.mage-war = 1
+Mods.restored-content.skerg-path = 1
+Mods.restored-content.restored-wares = 1

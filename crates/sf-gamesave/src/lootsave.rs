@@ -577,8 +577,11 @@ pub(crate) fn store_loot_of(db: &sf_save::Dump, platform: u32) -> (HandleItems, 
     (chests, corpses)
 }
 
-/// The name of the dump that holds the player database.
-pub(crate) fn db_dump_name(save: &SaveFile) -> Option<String> {
+/// The name of the dump that holds the player database: the save's `DB.sav` (or the dump whose
+/// chunks are a hero block and a bag page, for a file that names it differently). The
+/// character save's writer and the import both read the pages from it (`0x0058A140`'s import
+/// reads the picked savegame's inner `DB.sav`).
+pub fn db_dump_name(save: &SaveFile) -> Option<String> {
     save.dump_names().into_iter().find(|n| {
         n.eq_ignore_ascii_case("DB.sav")
             || save

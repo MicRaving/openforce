@@ -98,6 +98,53 @@ fn a_changed_unit_takes_the_units_kind_and_keeps_its_head() {
     );
 }
 
+/// 0xFDB -> 0x00700C45: the figure keeps its **race** byte (record +0x1A) - the rebuild writes
+/// the unit id, level, stats and equipment only, and none of its writers calls the race setter
+/// 0x006B6DD0 (RTS-01-127). The two pairs are shipped scripts' `ChangeUnit` calls
+/// (P10/n2189.lua:20 npc 2189 -> unit 926; P107/n5668.lua:24 npc 5668 -> unit 1586); a figure of
+/// another race changed into the pair's unit keeps its own race, so the NPC does not turn hostile.
+#[test]
+fn a_changed_scripted_unit_keeps_its_race() {
+    let Some(install) = common::install_root() else {
+        eprintln!("skipped: install not found");
+        return;
+    };
+    let Some(units) = common::unit_catalog(&install) else {
+        eprintln!("skipped: no unit table");
+        return;
+    };
+    for (npc, unit) in [(2189u16, 926u16), (5668, 1586)] {
+        let target_race = units.unit(unit).map(|u| u.race);
+        let Some(target_race) = target_race else {
+            eprintln!("skipped: unit {unit} is not in the table");
+            return;
+        };
+        // A real unit row of a different race as the figure's own (the placed NPC's).
+        let Some(old_unit) = units.unit_ids().find(|u| {
+            units.unit(*u).is_some_and(|d| d.race != target_race) && units.is_spawnable(*u)
+        }) else {
+            eprintln!("skipped: no second race");
+            return;
+        };
+        let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        world.units = Some(units.clone());
+        let Some(figure) = units.build_figure(old_unit, Cell::new(10, 10), 0, npc.into()) else {
+            eprintln!("skipped: unit {old_unit} has no figure");
+            return;
+        };
+        let old_race = figure.race;
+        assert_ne!(old_race, target_race, "the pair must change the row's race");
+        world.insert(3, figure);
+        sf_scriptapi::figures::change_unit(&mut world, 3, unit, false);
+        let f = world.figure(3).expect("the figure stays");
+        assert_eq!(f.unit_id, unit, "npc {npc}: the unit is the script's");
+        assert_eq!(
+            f.race, old_race,
+            "npc {npc} -> unit {unit}: the rebuild writes no +0x1A, the race stays (RTS-01-127)"
+        );
+    }
+}
+
 /// 0xFDB -> 0x00700C45: the figure becomes the unit - its row's scaling included, so a changed
 /// unit also changes size (`ChangeUnit` of a goblin into a bigger unit).
 #[test]

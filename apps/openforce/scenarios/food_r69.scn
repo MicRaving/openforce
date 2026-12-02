@@ -7,6 +7,7 @@
 # home with the meat (132) - so its wait fails.
 # Fixtures: the buildings' cost (`setup stock`), the store's and farm's plan scrolls, peace, and
 # the farm's ripe fields (74 minutes of growth, `setup ripe_fields`).
+# The headquarters' and the farm's cells keep open ground all round (RTS-01-129).
 set covers rts,ui
 set window 1280 720
 set autostart on
@@ -58,7 +59,7 @@ pan_to cell 214 288
 wait 10f
 click rts Place(2)
 expect rts.placing == 2
-click cell 217 287
+click cell 217 285
 wait 10f
 # reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
 expect rts.placed.2 >= 1
@@ -124,10 +125,10 @@ click rts Place(12)
 expect rts.placing == 12
 pan_to cell 222 278
 wait 10f
-move cell 222 278
+move cell 220 276
 wait 5f
 print rts.preview.fits
-click cell 222 278
+click cell 220 276
 wait 10f
 # reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)
 expect rts.placed.12 >= 1

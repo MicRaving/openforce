@@ -139,28 +139,35 @@ pub fn read(dir: Option<&Path>) -> Census {
     let mut census = Census::default();
     let mut visited = 0usize;
 
-    // The maps: counted, and the first MAX_MAPS read for their placed units.
+    // The maps: the first MAX_MAPS are read for their placed units and counted only when they
+    // read and parse (a file that does not is named in the notes and left out); maps past the
+    // read bound are counted by name, unread.
     let mut maps: Vec<PathBuf> = Vec::new();
+    let mut unread = 0usize;
     walk(&dir.join("maps"), 0, &mut visited, &mut |path, name| {
         if has_extension(name, "map") {
-            census.maps = census.maps.saturating_add(1);
             if maps.len() < MAX_MAPS {
                 maps.push(path.to_path_buf());
+            } else {
+                unread = unread.saturating_add(1);
             }
         }
     });
+    census.maps = unread;
     for map in &maps {
         match read_bounded(map, MAX_MAP_BYTES) {
             Ok(bytes) => match sf_map::MapDocument::parse(&bytes) {
                 // `views.objects` is the unit placement family (chunk 0xC, MAP-01-P1): each
                 // record is one figure standing on the map.
-                Ok(doc) => census.units = census.units.saturating_add(doc.views.objects.len()),
+                Ok(doc) => {
+                    census.maps = census.maps.saturating_add(1);
+                    census.units = census.units.saturating_add(doc.views.objects.len());
+                }
                 Err(e) => census.notes.push(format!("{}: {e}", file_name(map))),
             },
             Err(e) => census.notes.push(format!("{}: {e}", file_name(map))),
         }
     }
-
     walk(&dir.join("script"), 0, &mut visited, &mut |_path, name| {
         if has_extension(name, "lua") {
             census.scripts = census.scripts.saturating_add(1);
@@ -378,6 +385,31 @@ mod tests {
         assert_eq!(rows[0].count, 1);
         assert_eq!(rows[1].count, 4);
         assert_eq!(rows[2].count, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// EDITOR-HUB.md: an unreadable file never adds to a count. A map that does not parse is
+    /// named and left out of the maps row; a good one beside it is counted.
+    #[test]
+    fn a_map_that_does_not_read_is_named_and_not_counted() {
+        let dir = scratch("broken-map");
+        std::fs::create_dir_all(dir.join("maps")).expect("maps");
+        std::fs::write(
+            dir.join("maps/good.map"),
+            crate::hub::seed::sample_map(32, 3),
+        )
+        .expect("good");
+        std::fs::write(dir.join("maps/broken.map"), b"not a map").expect("broken");
+        let census = read(Some(&dir));
+        assert_eq!(census.maps, 1);
+        assert!(
+            census
+                .notes
+                .iter()
+                .any(|note| note.starts_with("broken.map")),
+            "{:?}",
+            census.notes
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

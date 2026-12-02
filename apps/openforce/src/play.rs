@@ -196,6 +196,22 @@ pub enum QuickAction {
     ShortcutList,
 }
 
+thread_local! {
+    static WALL_CLOCK_STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Stop this thread's games taking real time into their frames: a smoke run advances the world by
+/// its own `tick` calls only, so the frames it plays to click through the menus and the loading
+/// screen add no tick of their own, however long they took (a loaded machine added one and the
+/// save-and-reload comparisons failed).
+pub(crate) fn stop_wall_clock() {
+    WALL_CLOCK_STOPPED.with(|c| c.set(true));
+}
+
+fn wall_clock_stopped() -> bool {
+    WALL_CLOCK_STOPPED.with(std::cell::Cell::get)
+}
+
 /// The fixed-step accumulator of `docs/PLAN.md` B.5.
 #[derive(Clone, Debug)]
 pub struct FixedStep {
@@ -562,6 +578,8 @@ pub struct Game {
     /// The chat line being typed in a session (NET-02, INPUT-02-06: Enter opens the chat):
     /// `None` while the field is closed.
     chat_input: Option<String>,
+    /// The channel the chat field was opened on (MP-01-30).
+    chat_channel: mp::ChatChannel,
     /// Whether the player-list panel is shown (NET-02, INPUT-02-06: `L` toggles it).
     player_list: bool,
 }
@@ -771,6 +789,7 @@ impl Game {
             mp: None,
             session: false,
             chat_input: None,
+            chat_channel: mp::ChatChannel::All,
             player_list: false,
         }
     }
@@ -1145,7 +1164,18 @@ impl Game {
     /// finds nothing new.
     pub fn warm_first_buildings(&mut self) {
         let started = std::time::Instant::now();
+        // Behind the loading screen the first upload reads every texture of the scene from its
+        // file, so these buildings take the files' shapes, as the scene build did: their texels
+        // are never all in RAM (PERF-01-110). The portraits paint from texels.
+        let streamed = self.figure_art().map(|art| {
+            let before = art.streaming();
+            art.stream_shapes(true);
+            before
+        });
         self.draw_new_buildings();
+        if let (Some(art), Some(before)) = (self.figure_art(), streamed) {
+            art.stream_shapes(before);
+        }
         self.warm_building_portraits();
         if std::env::var_os("OPENFORCE_PROFILE").is_some() {
             eprintln!(
@@ -1613,6 +1643,13 @@ impl Game {
                     eprintln!("spellforce: rune board action refused: {why:?}");
                 }
                 CommandResult::Rune(Ok(())) => {}
+                CommandResult::Equip(result) => {
+                    // The item-move answer (0x1F4D): the engine plays the destination page's
+                    // sample on a move that went through and kMnuSoundError on a refusal
+                    // (SOUND-01-37). The character window queues the command and
+                    // plays nothing itself, so the sample is heard here, at the answer.
+                    self.ui_sound(sf_sound::UiCue::equip_answer_cue(result.is_ok()));
+                }
                 CommandResult::Cast(Err(why)) => self.notice(casting::cast_refusal_text(why)),
                 CommandResult::Cast(Ok(())) | CommandResult::Issued(_) | CommandResult::Done => {}
                 CommandResult::Bindstone(Some((object, cell))) => {
@@ -1837,18 +1874,22 @@ impl Game {
                     .map(|id| ui.speaker_name_of(&self.world, id))
                     .unwrap_or_default();
                 ui.set_speaker_name(name);
-                if ui.dialog_npc_bust().is_none() {
-                    if let Some(slot) = ui.dialog_npc() {
-                        let bust = crate::ingame::figure_bust(
-                            &self.live,
-                            self.figure_art.as_ref().map(|(a, _)| a),
-                            slot,
-                        );
-                        ui.set_dialog_npc_bust(bust);
-                    }
-                }
             } else {
                 ui.set_dialog_npc_bust(None);
+            }
+        }
+        // `bust_of` tells the bust which camera the speaker takes (DIALOG-01-21: a hero-class
+        // speaker the fixed window, any other its `camera.des` row). Built without a class it
+        // defaulted to a male hero, and the window over a dwarf's head showed only his helmet.
+        let speaker = self
+            .ui
+            .as_ref()
+            .filter(|ui| ui.dialog_open() && ui.dialog_npc_bust().is_none())
+            .and_then(|ui| ui.dialog_npc());
+        if let Some(slot) = speaker {
+            let bust = self.bust_of(slot);
+            if let Some(ui) = self.ui.as_mut() {
+                ui.set_dialog_npc_bust(bust);
             }
         }
         self.ticks_run += 1;
@@ -2370,7 +2411,11 @@ impl LiveApp for Game {
     fn frame(&mut self, viewport: (u32, u32)) -> LiveFrame {
         self.viewport = viewport;
         let now = Instant::now();
-        let real = now.saturating_duration_since(self.last);
+        let real = if wall_clock_stopped() {
+            Duration::ZERO
+        } else {
+            now.saturating_duration_since(self.last)
+        };
         self.last = now;
         if let Some(probe) = self.longrun.as_mut() {
             probe.hook();
@@ -2910,15 +2955,21 @@ impl Game {
             self.ui.as_mut().and_then(|ui| ui.menu_layer(viewport))
         };
         crate::perf_probe::lap("menu_layer");
-        // The original's shadow box of the camera mode (0x007E6000, 0x007E6080): a pinned,
-        // directed or cutscene view says nothing here.
-        let shadow_half = (!directed && crate::scenario::view().is_none()).then(|| {
-            if self.camera.third_person {
+        // The original's shadow box of the camera mode (0x007E6000, 0x007E6080; a scripted or
+        // dialog camera keeps the base mode's, 0x007E5F90): a pinned capture view says nothing.
+        let pinned = crate::scenario::view().is_some();
+        let shadow_half = (!pinned).then(|| {
+            if directed {
+                sf_render::gpu::BASE_SHADOW_HALF
+            } else if self.camera.third_person {
                 sf_render::gpu::THIRD_PERSON_SHADOW_HALF
             } else {
                 sf_render::gpu::standard_shadow_half(self.camera.distance)
             }
         });
+        // Our own box follows the standard camera's zoom; the other views keep the fallback.
+        let shadow_focus =
+            (!pinned && !directed && !self.camera.third_person).then_some(self.camera.distance);
         // The frame's pointer answers go with it: between frames every question is asked afresh.
         self.frame_caches.borrow_mut().end();
         LiveFrame {
@@ -2943,6 +2994,7 @@ impl Game {
             day_fraction: Some(crate::scenario::frame_day_fraction(self.sim_tick(), alpha)),
             fog_shift: Some(self.camera.distance),
             shadow_half,
+            shadow_focus,
             effects: effect_batch,
             fades,
             splashes: self.take_splashes(),
@@ -3063,8 +3115,8 @@ impl Game {
                 // `Side`'s numbering, as the marks draw the rings': own, hostile, neutral —
                 // the shader's codes are 1 own, 2 neutral (both blue), 3 hostile (red).
                 let side = match self.side_of(f) {
-                    sf_render::marks::Side::Own => 1,
-                    sf_render::marks::Side::Hostile => 3,
+                    sf_render::marks::Side::Own | sf_render::marks::Side::OwnBuilding => 1,
+                    sf_render::marks::Side::Hostile | sf_render::marks::Side::HostileMonument => 3,
                     _ => 2,
                 };
                 Some((fig.node, side))

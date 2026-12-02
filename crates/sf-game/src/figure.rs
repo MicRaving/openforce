@@ -569,6 +569,14 @@ impl Figure {
         self.owner == 0xFFFF
     }
 
+    /// Whether one of the figure's action slots holds a blow, 10000 or 0x2711 (0x00679E30). The
+    /// re-arm writes them (0x006FF9F5): 10000 for a slot-1 weapon with damage and for a hero's or
+    /// the avatar's bare hands - each of which leaves a melee block with damage - and 0x2711 for
+    /// a second one-handed weapon (SPELL-01-50).
+    pub fn has_blow_action(&self) -> bool {
+        self.dual_wields || self.melee.min_damage != 0 || self.melee.max_damage != 0
+    }
+
     pub fn has_flag(&self, flag: u32) -> bool {
         self.flags & flag != 0
     }

@@ -15,7 +15,9 @@ const DENY_EXTENSIONS: &[&str] = &[
 ];
 
 /// Permitted fixture extensions when the file is small and registered.
-const FIXTURE_EXTENSIONS: &[&str] = &["chunk", "json", "jsonl", "txt", "md", "bin", "sample"];
+const FIXTURE_EXTENSIONS: &[&str] = &[
+    "chunk", "json", "jsonl", "txt", "md", "bin", "sample", "h264",
+];
 
 /// Files above this size are refused regardless of extension.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;

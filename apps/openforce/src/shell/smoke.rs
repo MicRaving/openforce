@@ -194,6 +194,7 @@ pub(super) fn smoke_reload(options: ShellOptions, ticks: u64) -> R<serde_json::V
 
 /// Boot, click Campaign (or boot into `--load`) and reach the game.
 pub(super) fn smoke_start(options: ShellOptions) -> R<Shell> {
+    crate::play::stop_wall_clock();
     let mut shell = Shell::new(options);
     shell.boot()?;
 

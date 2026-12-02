@@ -11,7 +11,7 @@
 mod import;
 pub use import::{
     apply as apply_import, find as find_importable, from_bytes as import_from_bytes,
-    from_file as import_from_file, ImportedAvatar,
+    from_file as import_from_file, from_savegame as import_from_savegame, ImportedAvatar,
 };
 
 use crate::play::Catalogs;
@@ -389,6 +389,7 @@ fn file_stem_of(path: &Path) -> String {
 pub fn row_from_file(path: &Path) -> sf_ui::SaveRow {
     let mut row = row_from_file_inner(path);
     row.player = player_of_path(path);
+    row.path = path.to_string_lossy().into_owned();
     row
 }
 
@@ -421,6 +422,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
                 equipment: Vec::new(),
                 damaged: Some(format!("read: {e}")),
                 tuning: None,
+                path: String::new(),
             };
         }
     };
@@ -438,6 +440,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
                 equipment: Vec::new(),
                 damaged: Some(format!("parse: {e}")),
                 tuning: None,
+                path: String::new(),
             };
         }
     };
@@ -478,6 +481,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
                     None
                 },
                 tuning: tuning.clone(),
+                path: String::new(),
             }
         }
         sf_save::SaveKind::Char => {
@@ -515,6 +519,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
                 equipment: Vec::new(),
                 damaged: None,
                 tuning: None,
+                path: String::new(),
             }
         }
         sf_save::SaveKind::Unknown => sf_ui::SaveRow {
@@ -528,6 +533,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
             equipment: Vec::new(),
             damaged: Some("unknown save kind".into()),
             tuning: None,
+            path: String::new(),
         },
     }
 }
@@ -610,6 +616,17 @@ pub fn campaign_of_map(map_path: &str) -> u8 {
     } else {
         0
     }
+}
+
+/// Whether a map is one of the versus maps (its folder is `map\\lan`, whatever the case and
+/// separators).
+pub fn is_versus_map(map_path: &std::path::Path) -> bool {
+    let path = map_path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('\\', "/");
+    let mut parts = path.rsplit('/');
+    parts.next().is_some() && parts.next() == Some("lan")
 }
 
 /// Whether a save's own map path lies in the free game's map folder (`map\LanFreeGame\`, the
@@ -718,12 +735,22 @@ pub fn rows_of_root_list(
     free_game: bool,
     free_maps: &[String],
 ) -> Vec<sf_ui::SaveRow> {
+    // The character save written beside a savegame (the same hero and name, SAVE-01-19) is the
+    // savegame's twin, not a second entry of the campaign's list.
+    let twin = |r: &sf_ui::SaveRow| {
+        (
+            clean_player(&r.player).to_lowercase(),
+            clean_player(&r.label).to_lowercase(),
+        )
+    };
+    let savegames: std::collections::BTreeSet<_> =
+        rows.iter().filter(|r| !r.is_char).map(twin).collect();
     rows.into_iter()
         .filter(|r| {
             if free_game {
                 r.is_char
             } else {
-                !is_free_game_row(r, free_maps)
+                !is_free_game_row(r, free_maps) && !(r.is_char && savegames.contains(&twin(r)))
             }
         })
         .collect()
@@ -821,6 +848,47 @@ pub fn rows_from_dirs(dirs: &[PathBuf]) -> Vec<sf_ui::SaveRow> {
         .collect();
     sort_newest_first(&mut rows);
     rows
+}
+
+/// The add-on import panel's rows, pass by pass: `0x00A09870` runs the save reader `0x00A09B70`
+/// for folder types 0 and 1 (`save\` and `save\campaign2\`) and colours the rows of the two
+/// passes apart. The engine lists the **savegames**, not the character saves under `save\char\`
+/// (SAVE-01-64), in the directory's name order; the flag marks the add-on folder's pass.
+pub fn import_rows(dirs: &[PathBuf]) -> Vec<(sf_ui::SaveRow, bool)> {
+    from_rows(rows_from_dirs(dirs))
+}
+
+/// [`import_rows`] of rows already parsed (the warm worker's cache): each row's own folder says
+/// its pass - the add-on's `campaign2` is pass 1, a row in no add-on folder pass 0, and a
+/// `campaign3`/variant row is in neither list (the engine's reader runs for folder types 0 and 1
+/// alone). Each pass is in the folder's name order (0x00A09B70's `FindFirstFile`).
+pub fn from_rows(rows: impl IntoIterator<Item = sf_ui::SaveRow>) -> Vec<(sf_ui::SaveRow, bool)> {
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+    for row in rows {
+        if row.path.is_empty() {
+            continue;
+        }
+        let addon = std::path::Path::new(&row.path).components().find_map(|c| {
+            let name = c.as_os_str().to_string_lossy();
+            ADDON_SAVE_DIRS
+                .iter()
+                .copied()
+                .find(|a| name.eq_ignore_ascii_case(a))
+        });
+        match addon {
+            None => first.push(row),
+            Some("campaign2") => second.push(row),
+            Some(_) => {}
+        }
+    }
+    first.sort_by(|a: &sf_ui::SaveRow, b| a.path.cmp(&b.path));
+    second.sort_by(|a: &sf_ui::SaveRow, b| a.path.cmp(&b.path));
+    first
+        .into_iter()
+        .map(|r| (r, false))
+        .chain(second.into_iter().map(|r| (r, true)))
+        .collect()
 }
 
 /// The parsed row of every save file seen so far, keyed by path and checked against the file's
@@ -944,6 +1012,62 @@ pub fn rows_of_player(rows: Vec<sf_ui::SaveRow>, player: &str) -> Vec<sf_ui::Sav
 mod tests {
     use super::*;
 
+    /// SAVE-01-75: the import list is the two folder passes (base first, then the
+    /// add-on's `campaign2`), each in name order; a `campaign3` or variant row is in neither, as
+    /// the engine's reader runs for folder types 0 and 1 alone.
+    #[test]
+    fn the_import_list_is_the_two_folder_passes_in_name_order() {
+        let row = |path: &str| sf_ui::SaveRow {
+            label: "AUTOSAVE".to_string(),
+            map: String::new(),
+            level: 25,
+            timestamp: 0,
+            is_char: false,
+            player: "Grarg".to_string(),
+            frame: None,
+            equipment: Vec::new(),
+            damaged: None,
+            tuning: None,
+            path: path.to_string(),
+        };
+        let rows = from_rows(vec![
+            row(r"D:\s\b.sav"),
+            row(r"D:\s\a.sav"),
+            row(r"D:\s\campaign2\z.sav"),
+            row(r"D:\s\campaign2\y.sav"),
+            row(r"D:\s\campaign3\q.sav"),
+            row(""),
+        ]);
+        let seen: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|(r, second)| (r.path.as_str(), *second))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (r"D:\s\a.sav", false),
+                (r"D:\s\b.sav", false),
+                (r"D:\s\campaign2\y.sav", true),
+                (r"D:\s\campaign2\z.sav", true)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_versus_map_is_one_whose_folder_is_map_lan() {
+        use std::path::Path;
+        assert!(super::is_versus_map(Path::new(
+            r"C:\game\map\Lan\The_Pit.map"
+        )));
+        assert!(super::is_versus_map(Path::new("map/lan/High_Frontier.map")));
+        assert!(!super::is_versus_map(Path::new(
+            "map/lanfreegame/Marketplace.map"
+        )));
+        assert!(!super::is_versus_map(Path::new(
+            "map/campaign/001_liannon.map"
+        )));
+    }
+
     #[test]
     fn the_list_is_newest_first_with_name_order_kept_among_equal_dates() {
         let row = |label: &str, timestamp: u32| sf_ui::SaveRow {
@@ -957,6 +1081,7 @@ mod tests {
             equipment: Vec::new(),
             damaged: None,
             tuning: None,
+            path: String::new(),
         };
         let mut rows = vec![
             row("a", 1_700_000_000),
@@ -1038,6 +1163,7 @@ mod tests {
             equipment: Vec::new(),
             damaged: None,
             tuning: None,
+            path: String::new(),
         };
         let rows = vec![
             row("Grarg", false),
@@ -1125,6 +1251,7 @@ mod tests {
             equipment: Vec::new(),
             damaged: None,
             tuning: None,
+            path: String::new(),
         };
         let free_maps = ["coop_02_dark".to_string(), "questplace".to_string()];
         let rows = vec![
@@ -1207,6 +1334,7 @@ mod tests {
             equipment: Vec::new(),
             damaged: None,
             tuning: None,
+            path: String::new(),
         };
         let coop = row("Coop_17_light", true);
         let autosave = row("AUTOSAVE", true);
@@ -1223,9 +1351,48 @@ mod tests {
             label: "Quicksave".into(),
             map: r"map\lanfreegame\Coop_02_dark.map".into(),
             is_char: false,
+            path: String::new(),
             ..row("", false)
         };
         assert!(is_free_game_row(&savegame, &[]));
+    }
+
+    /// SAVE-01-65: the character save written beside a savegame is not a second row
+    /// of the campaign's list; a character save with no savegame of its name stays.
+    #[test]
+    fn a_savegames_own_character_save_is_not_a_second_campaign_row() {
+        let row = |player: &str, label: &str, is_char: bool| sf_ui::SaveRow {
+            label: label.to_string(),
+            map: r"map\campaign\000_Greyfell.map".to_string(),
+            level: 3,
+            timestamp: 0,
+            is_char,
+            player: player.to_string(),
+            frame: None,
+            equipment: Vec::new(),
+            damaged: None,
+            tuning: None,
+            path: String::new(),
+        };
+        let rows = vec![
+            row("Grarg", "QUICKSAVE", false),
+            row("Grarg", "QUICKSAVE", true),
+            row("Grarg", "Old hero", true),
+            row("Other", "QUICKSAVE", true),
+        ];
+        let kept: Vec<_> = rows_of_root_list(rows.clone(), false, &[])
+            .into_iter()
+            .map(|r| (r.player, r.label, r.is_char))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("Grarg".into(), "QUICKSAVE".into(), false),
+                ("Grarg".into(), "Old hero".into(), true),
+                ("Other".into(), "QUICKSAVE".into(), true),
+            ]
+        );
+        assert_eq!(rows_of_root_list(rows, true, &[]).len(), 3);
     }
 
     fn scratch(name: &str) -> PathBuf {

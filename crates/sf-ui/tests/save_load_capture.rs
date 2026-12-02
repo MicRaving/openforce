@@ -39,6 +39,7 @@ fn rows() -> Vec<SaveRow> {
         equipment: Vec::new(),
         damaged: None,
         tuning: None,
+        path: String::new(),
     };
     vec![
         row("AUTOSAVE", 1_792_927_068),

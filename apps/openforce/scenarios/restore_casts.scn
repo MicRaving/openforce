@@ -1,0 +1,99 @@
+# restore_casts: three restored lines cast in the window from the restored-wares data mod
+# (RESTORE-02-28), each learned from its own scroll, on Greyfell: Guard (line 54,
+# on the avatar), Area Slowness (line 37, an area curse, through the cast tool onto a monster) and
+# Riposte (line 221, a warrior ability from its rune). The avatar's abilities are set by setup
+# steps. The bar tooltips of the restored lines and of the shipped spell 633 ("armour is reduced
+# by n%", written %%% in the data) read one percent sign (UI-01-223).
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore26c
+set covers sim,ui
+set window 1280 720
+set autostart on
+set config apps/openforce/scenarios/fixtures/restore27_wares.cfg.txt
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect tuning.mods.0 == "restored-content"
+setup hero_at 190 297
+setup vip
+setup hero_level 30
+# Guard 4.3, Area Slowness 7.2, Riposte 2.0 (level 17), and spell 633's 5.3.
+setup avatar_ability 4 3 1
+setup avatar_ability 7 2 1
+setup avatar_ability 2 0 17
+setup mana 4000
+
+# Each of the three is learned from its own scroll, dragged from the backpack onto the book.
+click hud Inventory
+wait 10f
+click charwin page spellbook
+wait 10f
+setup scroll 30146
+wait 10f
+drag charwin bag 0 to charwin book 1
+wait 10f
+setup scroll 30002
+wait 10f
+drag charwin bag 0 to charwin book 2
+wait 10f
+setup scroll 7314
+wait 10f
+drag charwin bag 0 to charwin book 3
+wait 10f
+print known
+expect known.len == 4
+capture casts_learned
+key i
+wait 10f
+
+# Slot 0 Guard, 1 Area Slowness, 2 Riposte, 3 the shipped spell 633.
+setup memorise 56 39 3440 633
+setup mana 4000
+setup select_hero
+pan_to hero
+wait 1s
+move hud Command(0)
+wait 1s
+capture casts_tip_guard
+move hud Command(1)
+wait 1s
+capture casts_tip_area_slowness
+move hud Command(2)
+wait 1s
+capture casts_tip_riposte
+move hud Command(3)
+wait 1s
+capture casts_tip_shipped
+
+# Guard: a friendly spell on the selected avatar casts in one click.
+click hud Command(0)
+expect armed_spell == null
+wait_until hero.spell_lines contains 54 within 20s
+wait 10f
+capture casts_guard
+
+# Riposte, the warrior ability: it lasts ten seconds.
+wait 3s
+setup mana 4000
+click hud Command(2)
+wait_until hero.spell_lines contains 221 within 20s
+wait 10f
+capture casts_riposte
+
+# Area Slowness: the cast tool, then the monster.
+wait 3s
+setup mana 4000
+setup spawn 1002 195 299 0 1
+wait 10f
+let e = nearest monster
+click hud Command(1)
+expect armed_spell == 39
+click figure $e
+wait_until figure.$e.spell_lines contains 37 within 20s
+wait 10f
+capture casts_area_slowness

@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use sf_game::sync::SyncHasher;
 use sf_game::Command;
-use sf_net::proto::{self, Message, Refusal, SeatByte, MAGIC, PROTOCOL_VERSION};
+use sf_net::proto::{self, Message, Refusal, SeatByte, CHAT_ALL, MAGIC, PROTOCOL_VERSION};
 use sf_net::rejoin::{self, Expect, Verdict};
 use sf_net::transfer::{Checkpoint, Receiver};
 use sf_net::{Desync, Link, PeerId, Session, UdpLink, HASH_EVERY};
@@ -85,12 +85,23 @@ pub enum MpEvent {
     Resume { epoch: u8, tick: u64, blob: Vec<u8> },
 }
 
+/// Whom a chat line is for: the engine's channel 2 "all" and channel 1 "team"
+/// (MP-01-30).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatChannel {
+    #[default]
+    All,
+    Team,
+}
+
 /// What a session hands over when the world is replaced by a checkpoint.
 pub struct MpParts {
     pub link: UdpLink,
     pub me: u16,
     pub players: Vec<u16>,
     pub names: BTreeMap<u16, String>,
+    /// The human players' alliance bytes, by owner (a player without a team has none).
+    pub alliances: BTreeMap<u16, u8>,
     /// The human players' hero cards (a checkpoint carries them, [`pack_checkpoint`]).
     pub cards: BTreeMap<u16, sf_net::hero::HeroCard>,
     pub host: Option<HostInfo>,
@@ -161,6 +172,8 @@ pub struct MpPlay {
     players: Vec<u16>,
     /// The human players' lobby names, by owner.
     names: BTreeMap<u16, String>,
+    /// The human players' alliance bytes, by owner (MP-01-30).
+    alliances: BTreeMap<u16, u8>,
     cards: BTreeMap<u16, sf_net::hero::HeroCard>,
     /// The host's rejoin material (`None` on a joiner).
     host: Option<HostInfo>,
@@ -190,6 +203,9 @@ pub struct MpPlay {
     frozen: bool,
     /// Lines for the player (what the game waits for, who is gone, who is back).
     notices: Vec<String>,
+    /// The peers whose silence reached [`LOST_NOTICE_MS`] (the shell's 0x1B90 "Player has left
+    /// the game" reads them; our session has no separate leave message).
+    parted: Vec<u16>,
     /// How far each peer's silence was told: 1 waiting, 2 lost.
     told: BTreeMap<u16, u8>,
     last_watch_ms: u64,
@@ -218,6 +234,7 @@ impl MpPlay {
                 me,
                 players: players.to_vec(),
                 names: BTreeMap::new(),
+                alliances: BTreeMap::new(),
                 cards: BTreeMap::new(),
                 host: None,
                 guard: None,
@@ -250,6 +267,7 @@ impl MpPlay {
             me,
             players: parts.players,
             names: parts.names,
+            alliances: parts.alliances,
             cards: parts.cards,
             host: parts.host,
             outbox: Vec::new(),
@@ -266,6 +284,7 @@ impl MpPlay {
             events: VecDeque::new(),
             frozen: false,
             notices: Vec::new(),
+            parted: Vec::new(),
             told: BTreeMap::new(),
             last_watch_ms: 0,
             go_pending: parts.go_pending,
@@ -284,6 +303,7 @@ impl MpPlay {
             me: self.me,
             players: self.players,
             names: self.names,
+            alliances: self.alliances,
             cards: self.cards,
             host: self.host,
             guard: self.guard.take(),
@@ -305,6 +325,22 @@ impl MpPlay {
         self.names = names;
         self.cards = cards;
         self.host = host;
+    }
+
+    /// The players' alliance bytes, by owner, from the lobby's seat table
+    /// ([`sf_net::lobby::team_bytes`]); a player that is not named has none.
+    pub fn set_alliances(&mut self, alliances: BTreeMap<u16, u8>) {
+        self.alliances = alliances;
+    }
+
+    /// A player's alliance byte, [`CHAT_ALL`] (0xFF, the engine's default) for none.
+    pub fn alliance(&self, owner: u16) -> u8 {
+        self.alliances.get(&owner).copied().unwrap_or(CHAT_ALL)
+    }
+
+    /// Whether a line addressed to `to` reaches `owner`.
+    fn chat_reaches(&self, to: u8, owner: u16) -> bool {
+        to == CHAT_ALL || self.alliance(owner) == to
     }
 
     /// The human players' hero cards (the checkpoint carries them).
@@ -369,6 +405,13 @@ impl MpPlay {
     /// The lines the player should read (drained).
     pub fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notices)
+    }
+
+    /// The peers whose silence became a loss since the last call (the shell posts the engine's
+    /// `0x1B90` "Player has left the game" for each; MP-01-22's lost watch has no other gone
+    /// event).
+    pub fn take_parted(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.parted)
     }
 
     /// The transfer's progress in percent, while a checkpoint is sent or received.
@@ -541,26 +584,71 @@ impl MpPlay {
     }
 
     /// Say a chat line (NET-02). The line joins this peer's own log at once - the sender sees
-    /// what it said, as the engine's chat does - and goes to every other player: a joiner sends
-    /// it to the host, the host sends it to everyone (and relays a joiner's to the others).
-    /// Bounded to the protocol's chat length. The engine's line is one string with a recipient
-    /// byte (`0x4B4`, NET-01-20: `0xFF` = every player); ours has no recipient byte, one channel.
-    pub fn say(&mut self, text: &str) {
+    /// what it said, as the engine's chat does. A team line is addressed to the sender's own
+    /// alliance, so a player without one says it to everyone (MP-01-30). A joiner sends
+    /// one copy to the host, which delivers and forwards it by the recipient byte; the host sends
+    /// it to the players it is for. Bounded to the protocol's chat length.
+    pub fn say(&mut self, text: &str, channel: ChatChannel) {
         let text: String = text.chars().take(sf_net::proto::MAX_TEXT).collect();
         if text.is_empty() {
             return;
         }
         self.chat.push((self.me, text.clone()));
+        let to = match channel {
+            ChatChannel::All => CHAT_ALL,
+            ChatChannel::Team => self.alliance(self.me),
+        };
+        if self.me == HOST_OWNER {
+            self.forward_chat(self.me, to, text);
+        } else {
+            self.send_chat(HOST_OWNER, self.me, to, text);
+        }
+    }
+
+    /// The host's half: `sender`'s line to every other player it is for.
+    fn forward_chat(&mut self, sender: u16, to: u8, text: String) {
+        let others: Vec<u16> = self
+            .players
+            .iter()
+            .copied()
+            .filter(|p| *p != sender && *p != self.me && self.chat_reaches(to, *p))
+            .collect();
+        for player in others {
+            self.send_chat(player, sender, to, text.clone());
+        }
+    }
+
+    fn send_chat(&mut self, peer: u16, sender: u16, to: u8, text: String) {
         let line = Message::Chat {
-            player: u8::try_from(self.me).unwrap_or(0),
+            player: u8::try_from(sender).unwrap_or(0),
+            to,
             text,
         };
         if let Ok(frame) = proto::encode_message(&line) {
-            for player in &self.players {
-                if *player != self.me {
-                    self.link.send(PeerId(*player), &frame);
-                }
-            }
+            self.link.send(PeerId(peer), &frame);
+        }
+    }
+
+    /// A chat line that arrived from the peer `from`. The host takes the sender from the link,
+    /// keeps the line when it is for itself and forwards it; a joiner takes lines from the host
+    /// only, which names the sender.
+    fn take_chat(&mut self, from: u16, player: u8, to: u8, text: &str) {
+        let sender = if self.me == HOST_OWNER {
+            from
+        } else if from == HOST_OWNER {
+            u16::from(player)
+        } else {
+            return;
+        };
+        if sender == self.me || !self.players.contains(&sender) {
+            return;
+        }
+        let text: String = text.chars().take(sf_net::proto::MAX_TEXT).collect();
+        if self.chat_reaches(to, self.me) {
+            self.chat.push((sender, text.clone()));
+        }
+        if self.me == HOST_OWNER {
+            self.forward_chat(sender, to, text);
         }
     }
 
@@ -672,29 +760,8 @@ impl MpPlay {
                             .push("The host gave up sending the game; play goes on.".to_string());
                     }
                 }
-                // In-game chat (NET-02): kept here; the host relays a joiner's line to the other
-                // joiners (the lobby registers only the host's address with them, MP-01-22).
-                Message::Chat { player: _, text } => {
-                    let sender = from.0;
-                    if !self.players.contains(&sender) {
-                        continue;
-                    }
-                    let text: String = text.chars().take(sf_net::proto::MAX_TEXT).collect();
-                    self.chat.push((sender, text.clone()));
-                    if self.me == HOST_OWNER {
-                        let line = Message::Chat {
-                            player: u8::try_from(sender).unwrap_or(0),
-                            text,
-                        };
-                        if let Ok(frame) = proto::encode_message(&line) {
-                            for player in &self.players {
-                                if *player != sender && *player != self.me {
-                                    self.link.send(PeerId(*player), &frame);
-                                }
-                            }
-                        }
-                    }
-                }
+                // In-game chat (NET-02, MP-01-30).
+                Message::Chat { player, to, text } => self.take_chat(from.0, player, to, &text),
                 _ => {}
             }
         }
@@ -732,6 +799,7 @@ impl MpPlay {
                             seats_total: u8::try_from(self.players.len()).unwrap_or(u8::MAX),
                             players,
                             password: info.password,
+                            difficulty: info.difficulty,
                         };
                         if let Ok(frame) = proto::encode_message(&announce) {
                             self.link.reply(addr, &frame);
@@ -985,6 +1053,9 @@ impl MpPlay {
             let name = self.name_of(*peer);
             if *ms >= LOST_NOTICE_MS && level < 2 {
                 self.told.insert(*peer, 2);
+                // The shell's 0x1B90 "Player has left the game" (our session has no separate
+                // leave message; the lost transition is its only gone event).
+                self.parted.push(*peer);
                 let line = if *peer == HOST_OWNER {
                     format!("The host ({name}) has left. Leave the game from the menu.")
                 } else if self.me == HOST_OWNER {
@@ -1158,6 +1229,7 @@ mod tests {
             me: 1,
             players: vec![1, 2],
             names: BTreeMap::new(),
+            alliances: BTreeMap::new(),
             cards: BTreeMap::new(),
             host: None,
             guard: None,
@@ -1220,7 +1292,7 @@ mod tests {
         host.set_roster(names.clone(), BTreeMap::new(), None);
         let mut joiner = MpPlay::new(b, 2, &[1, 2], 0);
         joiner.set_roster(names, BTreeMap::new(), None);
-        host.say("hello from the host");
+        host.say("hello from the host", ChatChannel::All);
         for _ in 0..50 {
             host.pump();
             joiner.pump();
@@ -1235,7 +1307,7 @@ mod tests {
             "the joiner read the host's line"
         );
         // The other way: the joiner's line reaches the host.
-        joiner.say("hello back");
+        joiner.say("hello back", ChatChannel::All);
         for _ in 0..50 {
             host.pump();
             joiner.pump();
@@ -1252,6 +1324,96 @@ mod tests {
         let rows = host.roster();
         let names: Vec<(&str, bool)> = rows.iter().map(|(o, n, _)| (n.as_str(), *o == 1)).collect();
         assert_eq!(names, [("host", true), ("joiner", false)]);
+    }
+
+    /// Three sessions over loopback UDP, set up as the lobby leaves them (a joiner knows only the
+    /// host's address): a team line reaches the sender's alliance and nobody else, whether the
+    /// host or a joiner says it; a line for all reaches each player once, under the sender's name
+    /// (MP-01-30).
+    #[test]
+    // Three peers, built here: the indices are 0..3.
+    #[allow(clippy::indexing_slicing)]
+    fn a_team_line_reaches_the_senders_alliance_only() {
+        let (mut a, mut b, mut c) = (link(), link(), link());
+        let (addr_a, addr_b, addr_c) = (a.local_addr(), b.local_addr(), c.local_addr());
+        a.set_peer(PeerId(2), addr_b);
+        a.set_peer(PeerId(3), addr_c);
+        b.set_peer(PeerId(1), addr_a);
+        c.set_peer(PeerId(1), addr_a);
+        // The host and player 3 share alliance 0, player 2 is in alliance 1.
+        let alliances = BTreeMap::from([(1u16, 0u8), (2, 1), (3, 0)]);
+        let mut peers: Vec<MpPlay> = [(a, 1u16), (b, 2), (c, 3)]
+            .into_iter()
+            .map(|(link, me)| {
+                let mut peer = MpPlay::new(link, me, &[1, 2, 3], 0);
+                peer.set_alliances(alliances.clone());
+                peer
+            })
+            .collect();
+        let settle = |peers: &mut Vec<MpPlay>| {
+            for _ in 0..60 {
+                peers.iter_mut().for_each(MpPlay::pump);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        let lines = |peer: &MpPlay| -> Vec<(u16, String)> { peer.chat().to_vec() };
+        let line = |owner: u16, text: &str| (owner, text.to_string());
+
+        // Player 3 (a joiner) to its team: the host reads it, player 2 does not.
+        peers[2].say("three to team", ChatChannel::Team);
+        settle(&mut peers);
+        assert_eq!(lines(&peers[0]), [line(3, "three to team")]);
+        assert_eq!(lines(&peers[1]), []);
+        assert_eq!(lines(&peers[2]), [line(3, "three to team")]);
+
+        // The host to its team: player 3 reads it, player 2 does not.
+        peers[0].say("host to team", ChatChannel::Team);
+        settle(&mut peers);
+        assert_eq!(lines(&peers[1]), []);
+        assert_eq!(lines(&peers[2]).last(), Some(&line(1, "host to team")));
+
+        // Player 2 is alone in its alliance: nobody else reads its team line.
+        peers[1].say("two to team", ChatChannel::Team);
+        settle(&mut peers);
+        assert_eq!(lines(&peers[0]).len(), 2);
+        assert_eq!(lines(&peers[2]).len(), 2);
+        assert_eq!(lines(&peers[1]), [line(2, "two to team")]);
+
+        // For all, from a joiner: everyone reads it once, under the joiner's number.
+        peers[1].say("two to all", ChatChannel::All);
+        settle(&mut peers);
+        for peer in [&peers[0], &peers[2]] {
+            let got: Vec<_> = peer
+                .chat()
+                .iter()
+                .filter(|(_, t)| t == "two to all")
+                .collect();
+            assert_eq!(got, [&line(2, "two to all")]);
+        }
+    }
+
+    /// A player without a team says a team line to everyone: its alliance byte is 0xFF, the
+    /// byte that addresses all (MP-01-30).
+    #[test]
+    fn a_team_line_without_a_team_goes_to_everyone() {
+        let (mut a, mut b) = (link(), link());
+        let (addr_a, addr_b) = (a.local_addr(), b.local_addr());
+        a.set_peer(PeerId(2), addr_b);
+        b.set_peer(PeerId(1), addr_a);
+        let mut host = MpPlay::new(a, 1, &[1, 2], 0);
+        let mut joiner = MpPlay::new(b, 2, &[1, 2], 0);
+        joiner.set_alliances(BTreeMap::from([(1u16, 0u8)]));
+        host.set_alliances(BTreeMap::from([(1u16, 0u8)]));
+        joiner.say("anyone", ChatChannel::Team);
+        for _ in 0..100 {
+            host.pump();
+            joiner.pump();
+            if !host.chat().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(host.chat(), [(2, "anyone".to_string())]);
     }
 
     /// Two sessions over loopback UDP: a command pushed on one side arrives on both at the

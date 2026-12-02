@@ -124,6 +124,19 @@ pub fn pregame_background(addons: AddOns) -> &'static str {
     }
 }
 
+/// The mod options a settings file holds, as `"<mod id>.<key>"` -> value: the lines
+/// `Mods.<id>.<key> = <number>` (the form `Settings::to_text` and the page write). A line that
+/// is not a whole number is skipped.
+pub(super) fn stored_mod_options(text: &str) -> std::collections::BTreeMap<String, i32> {
+    text.lines()
+        .filter_map(|line| line.trim().strip_prefix("Mods."))
+        .filter_map(|rest| {
+            let (key, value) = rest.split_once('=')?;
+            Some((key.trim().to_string(), value.trim().parse::<i32>().ok()?))
+        })
+        .collect()
+}
+
 impl Shell {
     /// The settings file's path for this run.
     pub(super) fn config_path(&self) -> Option<PathBuf> {
@@ -275,6 +288,11 @@ impl Shell {
         // this runs at boot, and hashing a package made before the index's `stream` line reads
         // every entry of it (lane modboot19). `Shell::mods_hash` answers it where a save or a load
         // asks for it.
+        // The player's stored mod options (`Mods.<id>.<key>` of the settings file) as this
+        // process starts: the snapshot a bound overlay folder is merged by, set once, so an
+        // option changed on the Mods page later takes effect at the next start and is never
+        // half-applied (`sf_mod::set_stored_options`).
+        sf_mod::set_stored_options(stored_mod_options(&self.settings.to_text()));
         let resolved = sf_mod::ModSet::resolve(&mods_root);
         let variant_mark = resolved.session_ids();
         match sf_mod::LoadPlan::build(&mods_root) {
@@ -300,6 +318,10 @@ impl Shell {
             }
             Err(reason) => self.note(format!("tuning: mods.json: {reason}")),
         }
+        // A bound overlay option that is on goes beside the mods ("restored-content (option
+        // restored-wares)"): a save names it, and the mod-mismatch warning of a load with the
+        // option off says which one differs.
+        mods.extend(resolved.overlay_labels());
         mods.splice(0..0, variant_mark);
 
         let (path, second) = self.tuning_paths();

@@ -477,6 +477,15 @@ impl GameUi {
             })
             .map(|(school, spec)| line_of(*school, *spec))
             .collect();
+        // A predefined hero's points are the auto-set's: no arrows, no picker, no taking back
+        // (ours: the down arrows are ours, UI-01-312).
+        view.autoset_only = self.autoset_only;
+        if view.autoset_only {
+            view.learn_open = false;
+            for line in &mut view.abilities {
+                line.lowerable = false;
+            }
+        }
         view.learnable = if view.learn_open {
             self.ability_names
                 .lines()
@@ -504,6 +513,9 @@ impl GameUi {
                     i32::from(f.stats.get(*id).base) > i32::from(sf_game::World::BASE_ATTRIBUTE);
             }
         }
+        if view.autoset_only {
+            view.lowerable_stats = [false; 7];
+        }
         if subject == hero {
             if let Some(p) = world.hero_progress_of(hero) {
                 view.stat_points = p.stat_points;
@@ -519,6 +531,9 @@ impl GameUi {
             workers: board.workers,
             open: world.open_hero_slots_of(f.owner),
             summoned: std::array::from_fn(|i| world.summoned_hero(f.owner, i as u8).is_some()),
+            held: std::array::from_fn(|i| {
+                world.places_holding(f.owner, sf_game::heroes::worker_place_code(i as u8)) > 0
+            }),
         };
         view.rune_tips = self.board_rune_tips(&view.runeboard);
         view
@@ -557,28 +572,45 @@ impl GameUi {
             .get(&(owner, character))
             .copied()
             .unwrap_or([0; 16]);
-        let stat_word = |i: usize| record.stats.get(i).copied().unwrap_or(0);
-        let line = |w: u16| StatLine {
-            base: i32::from(w),
-            current: i32::from(w),
+        // The sheet of the figure the summon would make (`World::hero_figure`: the record's
+        // base words in `RECORD_STATS` order, the worn items, armour and Life/Mana derived).
+        // Reading the record's words by position shifted every stat after Strength by one.
+        let would_be = world.hero_figure(owner, place, &record);
+        let line = |id: AttributeId| {
+            let a = would_be.stats.get(id);
+            StatLine {
+                base: i32::from(a.base),
+                current: i32::from(a.max()),
+            }
         };
+        let life_max = i32::from(would_be.stats.life.max());
+        let mana_max = i32::from(would_be.stats.mana.max());
         let mut view = CharView {
             name: record.name.clone(),
             level: record.level,
-            armor: line(stat_word(1)).base,
-            life: (0, 0),
-            mana: (0, 0),
+            armor: i32::from(would_be.stats.get(AttributeId::Armor).max()),
+            life: (life_max, life_max),
+            mana: (mana_max, mana_max),
             stats: [
-                line(stat_word(0)),
-                line(stat_word(2)),
-                line(stat_word(3)),
-                line(stat_word(4)),
-                line(stat_word(5)),
-                line(stat_word(6)),
-                line(stat_word(7)),
+                line(AttributeId::Strength),
+                line(AttributeId::Stamina),
+                line(AttributeId::Dexterity),
+                line(AttributeId::Agility),
+                line(AttributeId::Intelligence),
+                line(AttributeId::Wisdom),
+                line(AttributeId::Charisma),
             ],
-            resist: [line(0), line(0), line(0), line(0)],
-            speed: [line(100), line(100), line(100)],
+            resist: [
+                line(AttributeId::ResistFire),
+                line(AttributeId::ResistIce),
+                line(AttributeId::ResistBlack),
+                line(AttributeId::ResistMind),
+            ],
+            speed: [
+                line(AttributeId::WalkSpeed),
+                line(AttributeId::FightSpeed),
+                line(AttributeId::CastSpeed),
+            ],
             copper: world.loot.copper(owner),
             ..CharView::default()
         };
@@ -672,6 +704,9 @@ impl GameUi {
             workers: board.workers,
             open: world.open_hero_slots_of(owner),
             summoned: std::array::from_fn(|i| world.summoned_hero(owner, i as u8).is_some()),
+            held: std::array::from_fn(|i| {
+                world.places_holding(owner, sf_game::heroes::worker_place_code(i as u8)) > 0
+            }),
         };
         view.rune_tips = self.board_rune_tips(&view.runeboard);
         view
@@ -814,13 +849,16 @@ impl GameUi {
             .unwrap_or(hero)
     }
 
-    /// The item-move sample of a worn-slot change (`SOUND-01-24`): the client's answer
-    /// to the equip command (`0x1F4D`, `0x009786C0`) plays `kUiSoundEquipmentDrop`
-    /// (`ui_default_drop.wav`) for every destination page 1..8, so putting an item on (a worn
-    /// slot 2..7) and taking one off (page 1) sound the same. The engine plays it on the answer;
-    /// ours queues the command and sounds it as the window asks, which is the same moment in a
-    /// single game. A refused equip is the sim's answer (`EquipError`), and the app has no
-    /// answer channel for it - recorded open in `docs/spec/SOUND-01.md`.
+    /// The item-move sample of a worn-slot change (`SOUND-01-24`, SOUND-01-37): the
+    /// client's answer to the equip command (`0x1F4D`, `0x009786C0`) plays
+    /// `kUiSoundEquipmentDrop` (`ui_default_drop.wav`) for every destination page 1..8, so
+    /// putting an item on (a worn slot 2..7) and taking one off (page 1) sound the same. The
+    /// **character** move (`Command::EquipCharacter`/`UnequipCharacter`, a recorded hero and the
+    /// waiting hero's store edit) is answered at the sim: `Game::absorb_answers` plays
+    /// `sf_sound::UiCue::equip_answer_cue` on the command's result, so its refusal is the
+    /// engine's error sample. A move that has no answer channel yet (`Command::EquipAvatar`, the
+    /// paperdoll edit of a figure with no character record) plays this cue at the window, as
+    /// before.
     fn equip_cue(&mut self, wearing: bool) {
         let page = if wearing { 2 } else { 1 };
         if let Some(cue) = sf_sound::UiCue::move_cue(page) {
@@ -882,13 +920,15 @@ impl GameUi {
                             .and_then(|inv| inv.entries.get(index))
                             .map(|e| e.item);
                         if let Some(item) = item {
+                            // The move's sample plays on the answer (SOUND-01-37):
+                            // Game::absorb_answers plays it for the waiting hero's store edit
+                            // too (the same `CommandResult::Equip`).
                             self.pending.push(sf_game::Command::EquipWaitingHero {
                                 owner,
                                 place,
                                 slot,
                                 item,
                             });
-                            self.equip_cue(true);
                         }
                     }
                     CharEvent::Unequip { slot } => {
@@ -897,7 +937,6 @@ impl GameUi {
                             place,
                             slot,
                         });
-                        self.equip_cue(false);
                     }
                     _ => {}
                 }
@@ -950,10 +989,10 @@ impl GameUi {
             }
             CharEvent::AutoSetPoints => {
                 // The auto-set click (0x009AA210): the world spends the points towards the
-                // level's sheet of the campaign's build (the creation kit is not modelled yet).
+                // level's sheet of the session's kit (UI-01-305).
                 self.pending.push(sf_game::Command::AutoSetPoints {
                     owner,
-                    build: sf_game::autoset::CAMPAIGN_BUILD,
+                    build: self.autoset_build,
                 });
                 self.touch_windows();
                 return;
@@ -978,11 +1017,34 @@ impl GameUi {
                 self.touch_windows();
                 return;
             }
+            CharEvent::UnbindPlace { place } => {
+                // A board rune dragged out of the window: the board's drop (0x009C3E70) posts
+                // `0xFBF`, the player takes the place off the board (RTS-01-137,
+                // `World::unbind_monument_place`). The sim refuses a place none of the player's
+                // specials holds, so a wrong drop does nothing.
+                self.pending.push(sf_game::Command::UnbindMonumentPlace {
+                    player: owner,
+                    place,
+                });
+                self.touch_windows();
+                return;
+            }
             CharEvent::LearnSpell { .. }
             | CharEvent::Memorise { .. }
             | CharEvent::MoveMemory { .. }
             | CharEvent::Forget { .. } => {
                 self.apply_spell_event(world, hero, owner, event);
+                return;
+            }
+            CharEvent::BoardMessage(id) => {
+                // 0x009C3E70's guards post their UI strings (0x1BAA: the place's hero lives;
+                // 0x1B9C: a special holds the worker place) and the rune stays on the board
+                // (HERO-01-19). The window shows the engine's own text on the notice line.
+                let text = self.ui_word(id);
+                if !text.is_empty() {
+                    self.set_notice(text);
+                }
+                self.touch_windows();
                 return;
             }
             CharEvent::LearnPlan { item } => {
@@ -1016,13 +1078,11 @@ impl GameUi {
                             slot,
                             item,
                         });
-                        self.equip_cue(true);
                     }
                 }
                 CharEvent::Unequip { slot } => {
                     self.pending
                         .push(sf_game::Command::UnequipCharacter { subject, slot });
-                    self.equip_cue(false);
                 }
                 _ => {}
             }
@@ -1114,6 +1174,8 @@ impl GameUi {
             | CharEvent::LearnPlan { .. }
             | CharEvent::PlaceRune { .. }
             | CharEvent::TakeRune { .. }
+            | CharEvent::UnbindPlace { .. }
+            | CharEvent::BoardMessage(_)
             | CharEvent::LearnSpell { .. }
             | CharEvent::Memorise { .. }
             | CharEvent::MoveMemory { .. }

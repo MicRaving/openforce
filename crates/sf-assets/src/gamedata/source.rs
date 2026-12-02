@@ -93,6 +93,23 @@ pub fn mount_install_base(
     install: &Path,
     prefix: &str,
 ) -> sf_core::error::R<BaseMount> {
+    let mut mounted = mount_install_unpatched(vfs, install, prefix)?;
+    for patch in patch_packs(install) {
+        if let Some(mount) = mount_root_pack(vfs, &patch, prefix) {
+            mount?;
+            mounted.patches = mounted.patches.saturating_add(1);
+        }
+    }
+    Ok(mounted)
+}
+
+/// [`mount_install_base`] without the patch packs: the shipped layer under them, for a reader
+/// that has to know what a patch replaces (the cursors' shipped size).
+pub fn mount_install_unpatched(
+    vfs: &mut sf_io::vfs::Vfs,
+    install: &Path,
+    prefix: &str,
+) -> sf_core::error::R<BaseMount> {
     let mut mounted = BaseMount::default();
     let base = base_pack_path(install);
     if base.is_file() {
@@ -117,15 +134,6 @@ pub fn mount_install_base(
     for pak in paks {
         vfs.add_pak(prefix, &pak)?;
         mounted.paks = mounted.paks.saturating_add(1);
-    }
-    for patch in patch_packs(install) {
-        let archive = Archive::open(&patch).map_err(sf_pack::PackError::into_error)?;
-        let source = FolderPackSource {
-            archive,
-            strip: String::new(),
-        };
-        vfs.add_package(prefix, &patch, Arc::new(source))?;
-        mounted.patches = mounted.patches.saturating_add(1);
     }
     Ok(mounted)
 }
@@ -229,6 +237,12 @@ pub trait FileSource: Send + Sync + std::fmt::Debug {
     /// Whether `name` is present, without reading it.
     fn contains(&self, name: &str) -> bool;
 
+    /// The first `len` bytes of `name` (all of a shorter file), unverified, where the source can
+    /// give them without reading the whole of it; `None` otherwise ([`FileSource::read`] then).
+    fn read_prefix(&self, _name: &str, _len: usize) -> Option<Vec<u8>> {
+        None
+    }
+
     /// The names under `prefix` (a folder name with its trailing slash, or `""` for every
     /// name), in ascending order.
     fn names_under(&self, prefix: &str) -> Vec<String>;
@@ -263,6 +277,14 @@ impl FileSource for LooseFolder {
 
     fn contains(&self, name: &str) -> bool {
         self.root.join(name).is_file()
+    }
+
+    fn read_prefix(&self, name: &str, len: usize) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let file = std::fs::File::open(self.root.join(name)).ok()?;
+        let mut out = Vec::new();
+        file.take(len as u64).read_to_end(&mut out).ok()?;
+        Some(out)
     }
 
     fn names_under(&self, prefix: &str) -> Vec<String> {
@@ -355,6 +377,10 @@ impl FileSource for ArchiveSource {
         self.archive.contains(name)
     }
 
+    fn read_prefix(&self, name: &str, len: usize) -> Option<Vec<u8>> {
+        self.archive.read_prefix(name, len)
+    }
+
     fn names_under(&self, prefix: &str) -> Vec<String> {
         self.archive
             .entries()
@@ -429,8 +455,10 @@ impl Sources {
         Sources { all }
     }
 
+    /// A lookup takes the first source that holds the name, so the packs are added newest
+    /// first: a later file name wins, as in the VFS mount ([`mount_install_base`]).
     fn push_patch_packs(dir: &GamedataDir, all: &mut Vec<Arc<dyn FileSource>>) {
-        for path in patch_packs(dir.root()) {
+        for path in patch_packs(dir.root()).into_iter().rev() {
             if let Some(pack) = ArchiveSource::open(path) {
                 all.push(Arc::new(pack));
             }
@@ -469,6 +497,16 @@ impl Sources {
             sf_core::audit::record("sources", name, layer.map(|s| s.describe()).as_deref());
         }
         self.all.iter().find_map(|s| s.read(name))
+    }
+
+    /// [`FileSource::read_prefix`] of the first source that holds `name`; `None` when that
+    /// source gives none (the caller reads the whole file, from whichever source can).
+    pub fn read_prefix(&self, name: &str, len: usize) -> Option<Vec<u8>> {
+        let holder = self.all.iter().find(|s| s.contains(name))?;
+        if sf_core::audit::enabled() {
+            sf_core::audit::record("sources", name, Some(&holder.describe()));
+        }
+        holder.read_prefix(name, len)
     }
 
     /// Whether any source holds `name`.
@@ -612,6 +650,38 @@ mod tests {
                 "textures_hd/packed.ktx2".to_string()
             ]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A later patch pack's file name wins ([`PATCH_DIR`]): an overlay installed beside a set
+    /// (`x_edges.ofpak` after `x.ofpak`) replaces the textures it holds, and over the folder.
+    #[test]
+    fn the_later_patch_pack_wins_a_name_two_packs_hold() {
+        let root = std::env::temp_dir().join(format!("of-sources-{}-p", std::process::id()));
+        let dir = GamedataDir::at(&root);
+        std::fs::create_dir_all(dir.textures_hd_dir()).unwrap();
+        std::fs::create_dir_all(root.join(PATCH_DIR)).unwrap();
+        std::fs::write(dir.hd_texture("leaf"), b"folder").unwrap();
+        for (name, entries) in [
+            (
+                "set.ofpak",
+                &[("leaf", &b"set"[..]), ("rock", b"set rock")][..],
+            ),
+            ("set_edges.ofpak", &[("leaf", b"overlay")]),
+        ] {
+            let mut writer = PackWriter::new();
+            for (stem, bytes) in entries {
+                writer.add(EntryInput::new(
+                    format!("textures_hd/{stem}.ktx2"),
+                    bytes.to_vec(),
+                ));
+            }
+            std::fs::write(root.join(PATCH_DIR).join(name), writer.finish().unwrap()).unwrap();
+        }
+        let sources = Sources::for_dir(&dir);
+        let read = |stem: &str| sources.read(&format!("textures_hd/{stem}.ktx2"));
+        assert_eq!(read("leaf").as_deref(), Some(&b"overlay"[..]));
+        assert_eq!(read("rock").as_deref(), Some(&b"set rock"[..]));
         let _ = std::fs::remove_dir_all(&root);
     }
 

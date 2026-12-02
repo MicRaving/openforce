@@ -178,7 +178,7 @@ pub fn build(doc: &MapDocument, heights: &[u16], art: Option<&Art>) -> (Scene, S
         day,
     ));
     let terrain_mesh = scene.meshes.len();
-    scene.meshes.push(mesh);
+    scene.meshes.push(mesh.into());
     if let Some(surface) = surface {
         // The terrain pipeline draws the ground with the material of the mesh's first submesh
         // (the live view's own single white `terrain` material); the ground's texture is the
@@ -292,7 +292,7 @@ pub fn build_tiles(doc: &MapDocument, heights: &[u16]) -> (Scene, SceneReport) {
     let (mesh, materials) = flat_terrain(side, &tiles, base);
     scene.materials.extend(materials);
     let mesh_index = scene.meshes.len();
-    scene.meshes.push(mesh);
+    scene.meshes.push(mesh.into());
     // The light of the map's climate, as the textured view has it: the tile colours are lit by
     // the same tables, so the overlay reads as a map and not as a flat poster. The terrain
     // pipeline draws only a surface with a light map; the tile view's ground is drawn by the
@@ -442,13 +442,16 @@ fn add_passability_overlay(scene: &mut Scene, heights: &[u16], pass: &Passabilit
         return 0;
     }
     let mesh = scene.meshes.len();
-    scene.meshes.push(Mesh {
-        name: "passability".to_string(),
-        vertices,
-        indices,
-        submeshes,
-        skin: None,
-    });
+    scene.meshes.push(
+        Mesh {
+            name: "passability".to_string(),
+            vertices,
+            indices,
+            submeshes,
+            skin: None,
+        }
+        .into(),
+    );
     scene.materials.extend(materials);
     scene.nodes.push(Node {
         mesh,
@@ -712,13 +715,16 @@ fn add_start_building_columns(
     }
     let count = submeshes.len();
     let mesh = scene.meshes.len();
-    scene.meshes.push(Mesh {
-        name: "start buildings".to_string(),
-        vertices,
-        indices,
-        submeshes,
-        skin: None,
-    });
+    scene.meshes.push(
+        Mesh {
+            name: "start buildings".to_string(),
+            vertices,
+            indices,
+            submeshes,
+            skin: None,
+        }
+        .into(),
+    );
     scene.materials.extend(materials);
     scene.nodes.push(Node {
         mesh,
@@ -821,13 +827,16 @@ fn add_start_building_outlines(
         return;
     }
     let mesh = scene.meshes.len();
-    scene.meshes.push(Mesh {
-        name: "start building outlines".to_string(),
-        vertices,
-        indices,
-        submeshes,
-        skin: None,
-    });
+    scene.meshes.push(
+        Mesh {
+            name: "start building outlines".to_string(),
+            vertices,
+            indices,
+            submeshes,
+            skin: None,
+        }
+        .into(),
+    );
     scene.materials.extend(materials);
     scene.nodes.push(Node {
         mesh,
@@ -889,7 +898,7 @@ fn add_editor_water(
     for sm in &mut mesh.submeshes {
         sm.material += first;
     }
-    scene.meshes.push(mesh);
+    scene.meshes.push(mesh.into());
     scene.nodes.push(Node {
         mesh: scene.meshes.len() - 1,
         transform: Mat4::IDENTITY,
@@ -1564,7 +1573,7 @@ fn ground_layer(
         name: format!("ground {g:?}{kind}"),
         width: layer_side as u32,
         height: layer_side as u32,
-        pixels: TexturePixels::Rgba8(px),
+        pixels: TexturePixels::rgba(px),
         verdicts: None,
     };
     (make(base_px, ""), make(second_px, " D"), second.is_some())

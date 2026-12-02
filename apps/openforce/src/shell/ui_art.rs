@@ -27,6 +27,10 @@ pub struct InstallArt {
     /// The mod set's own trees, read before the install's loose folder and paks.
     mods: Vfs,
     vfs: Vfs,
+    /// The pak layers one by one for [`AssetSource::copies`], the winning one first: each
+    /// patch pack (newest first, ASSETS-04-PACK-13), then the shipped paks without them.
+    /// Mounted on the first question only (the cursors').
+    layers: std::sync::OnceLock<Vec<Vfs>>,
 }
 
 impl InstallArt {
@@ -43,6 +47,28 @@ impl InstallArt {
             root: install.to_path_buf(),
             mods,
             vfs,
+            layers: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// The pak layers, mounted once. A layer that cannot be mounted is left out.
+    fn pak_layers(&self) -> &[Vfs] {
+        self.layers.get_or_init(|| {
+            let mut layers = Vec::new();
+            for pack in sf_assets::gamedata::patch_packs(&self.root).iter().rev() {
+                let mut layer = Vfs::new();
+                if matches!(
+                    sf_assets::gamedata::mount_root_pack(&mut layer, pack, ""),
+                    Some(Ok(_))
+                ) {
+                    layers.push(layer);
+                }
+            }
+            let mut base = Vfs::new();
+            if sf_assets::gamedata::mount_install_unpatched(&mut base, &self.root, "").is_ok() {
+                layers.push(base);
+            }
+            layers
         })
     }
 }
@@ -62,11 +88,8 @@ impl AssetSource for InstallArt {
         if let Ok(bytes) = self.mods.read_virtual(&clean) {
             return Some(bytes);
         }
-        let mut full = self.root.clone();
-        for part in &parts {
-            full.push(part);
-        }
-        if let Ok(bytes) = std::fs::read(&full) {
+        // The install's loose folder may spell a sheet in mixed case (`texture/UI_x.tga`).
+        if let Some(bytes) = sf_io::casefs::read(&self.root, &clean) {
             return Some(bytes);
         }
         self.vfs.read_virtual(&clean).ok()
@@ -74,6 +97,24 @@ impl AssetSource for InstallArt {
 
     fn overridden(&self, path: &str) -> bool {
         self.mods.read_virtual(path).is_ok()
+    }
+
+    fn copies(&self, path: &str) -> Vec<Vec<u8>> {
+        if path.split('/').any(|p| p == "..") {
+            return Vec::new();
+        }
+        [
+            self.mods.read_virtual(path).ok(),
+            sf_io::casefs::read(&self.root, path),
+        ]
+        .into_iter()
+        .chain(
+            self.pak_layers()
+                .iter()
+                .map(|layer| layer.read_virtual(path).ok()),
+        )
+        .flatten()
+        .collect()
     }
 }
 
@@ -93,6 +134,7 @@ mod tests {
             root: dir.clone(),
             mods: Vfs::new(),
             vfs: Vfs::new(),
+            layers: std::sync::OnceLock::new(),
         };
         assert_eq!(
             source.read("texture/loose.tga").as_deref(),
@@ -101,6 +143,31 @@ mod tests {
         assert!(source.read("texture/absent.tga").is_none());
         // A path that tries to leave the folder reads nothing.
         assert!(source.read("../etc/passwd").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The copies of a path a patch pack replaces: every patch pack, newest first, then the base
+    /// pack (ASSETS-04-PACK-13), so the cursor loader sees the shipped size under a pack.
+    #[test]
+    fn a_patch_pack_shows_the_copies_it_replaces() {
+        let dir =
+            std::env::temp_dir().join(format!("openforce-uiart-patch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("patches")).unwrap();
+        let write = |path: std::path::PathBuf, bytes: &[u8]| {
+            let mut pack = sf_pack::PackWriter::new();
+            pack.add(sf_pack::EntryInput::new("cursor/a.tga", bytes.to_vec()));
+            std::fs::write(path, pack.finish().expect("the pack writes")).unwrap();
+        };
+        write(dir.join(sf_assets::gamedata::BASE_PACK), b"shipped");
+        write(dir.join("patches/01.ofpak"), b"older");
+        write(dir.join("patches/02.ofpak"), b"newer");
+        let source = InstallArt::new(&dir).expect("the source opens");
+        assert_eq!(source.read("cursor/a.tga").as_deref(), Some(&b"newer"[..]));
+        assert_eq!(
+            source.copies("cursor/a.tga"),
+            [b"newer".to_vec(), b"older".to_vec(), b"shipped".to_vec()]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

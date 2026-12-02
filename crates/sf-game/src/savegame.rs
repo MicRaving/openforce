@@ -415,8 +415,32 @@ pub fn write_cells(grid: &MapGrid) -> Vec<u8> {
 // the time and random-stream chunk (0x09, version 3)
 // ---------------------------------------------------------------------------
 
-/// The part of chunk `0x09` the world models: the random stream's three words and the step
-/// counter (SAVE-01-14). The payload's trailing `u8` and `u32` are not read.
+/// Where the option word lies in chunk `0x09`: after the three RNG words, the step and the
+/// flag byte (0x006AD350, CORE-01-14).
+const OPTION_AT: usize = 11;
+
+/// The state block's option word, the bindstone bullet's gate (WORLD-01-6); 0 for a payload
+/// too short to hold it (an older chunk layout, which the engine reads as 0).
+pub fn read_clock_option(payload: &[u8]) -> u32 {
+    payload
+        .get(OPTION_AT..OPTION_AT + 4)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u32::from_le_bytes)
+}
+
+/// `payload` with the option word `on` (1 or 0, the two the engine writes, 0x005BB650). A word
+/// that already reads the same way is kept, as is a payload too short to hold one.
+pub fn write_clock_option(payload: &mut [u8], on: bool) {
+    if (read_clock_option(payload) != 0) == on {
+        return;
+    }
+    if let Some(word) = payload.get_mut(OPTION_AT..OPTION_AT + 4) {
+        word.copy_from_slice(&u32::from(on).to_le_bytes());
+    }
+}
+
+/// The random stream's three words and the step counter of chunk `0x09` (SAVE-01-14). The
+/// flag byte at 10 is not read; the option word is [`read_clock_option`]'s.
 pub fn read_clock(payload: &[u8]) -> Result<(GameRng, u32), SaveCodecError> {
     let mut c = Cursor::new(payload);
     let (a, b, d) = (c.u16()?, c.u16()?, c.u16()?);
@@ -1154,6 +1178,34 @@ mod tests {
         assert_eq!(FigureStream::parse(&bytes).unwrap(), stream);
     }
 
+    /// SAVE-01-62: a slot a script added to the action list (0x006AE0B0: the first
+    /// entry of type 0xFFFF takes 12 bytes) is not modelled, and survives the load into a world
+    /// and the next save, also after the world changed the figure.
+    #[test]
+    fn a_script_action_slot_survives_a_save_round_trip() {
+        let slot: [u8; 12] = [0x34, 0x12, 7, 0, 1, 2, 3, 4, 5, 6, 7, 8];
+        let at = 182 + 12 * 14;
+        let mut world = formation_world();
+        let mut carried = SavedFigure::blank();
+        let figure = *world.figures().next().as_ref().map(|(h, _)| h).unwrap();
+        assert!(world
+            .figure(figure)
+            .unwrap()
+            .write_engine_record(&mut carried.image));
+        carried.image[at..at + 12].copy_from_slice(&slot);
+        let stream = FigureStream {
+            max_used: figure,
+            records: BTreeMap::from([(figure, carried)]),
+        };
+        let carry = apply_figures(&mut world, stream).unwrap();
+        world.figure_mut(figure).unwrap().countdown = 9;
+        let payload = collect_figures(&world, &carry).to_bytes().unwrap();
+        let back = FigureStream::parse(&payload).unwrap();
+        let record = &back.records[&figure];
+        assert_eq!(record.image[at..at + 12], slot);
+        assert_eq!(record.figure().unwrap().countdown, 9);
+    }
+
     #[test]
     fn a_truncated_stream_is_an_error() {
         let stream = FigureStream {
@@ -1177,6 +1229,28 @@ mod tests {
         let moved = write_clock(&original, &GameRng::from_words(4, 5, 6), 10).unwrap();
         assert_eq!(&moved[..10], &[4, 0, 5, 0, 6, 0, 10, 0, 0, 0]);
         assert_eq!(&moved[10..], &original[10..]);
+    }
+
+    /// CORE-01-14: the option word is the `u32` at bytes 11..15, after the flag byte.
+    #[test]
+    fn the_clocks_option_word_follows_the_flag_byte() {
+        let mut payload = [0u8; 15];
+        payload[10] = 0xEE; // the flag byte is not the option word
+        assert_eq!(read_clock_option(&payload), 0);
+        write_clock_option(&mut payload, true);
+        assert_eq!(&payload[10..], &[0xEE, 1, 0, 0, 0]);
+        assert_eq!(read_clock_option(&payload), 1);
+        write_clock_option(&mut payload, false);
+        assert_eq!(&payload[10..], &[0xEE, 0, 0, 0, 0]);
+        // A word the engine's other writers left keeps its bytes while it means the same.
+        payload[11] = 7;
+        write_clock_option(&mut payload, true);
+        assert_eq!(payload[11], 7);
+        assert_eq!(
+            read_clock_option(&payload[..14]),
+            0,
+            "too short a chunk holds none"
+        );
     }
 
     #[test]

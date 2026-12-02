@@ -1,0 +1,71 @@
+# ui26_statistics (UI-01-293): the free game's end statistics panel with the pointer over a
+# column header. Each header of 0x00A1C0B0 carries its own tooltip, shown in the panel's hint bar
+# (HintExtPreOptions): "Effeciency" (the data's spelling) over Overview's third column, "Defeated
+# Units" over Units' fourth, "Moonsilver" over Resources' sixth, and nothing off the headers.
+# The captures are judged by eye; the text per column is pinned by the sf-ui test.
+set covers ui,rts
+set window 1280 720
+set scripts off
+set timeout 900
+set speed 6
+
+wait_until phase == MainMenu within 90s
+click button FreeGame
+# r60: the free game starts on the pre-load screen (free-game mode): New Character opens the creator.
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+click canvas 450 275
+wait 1s
+click canvas 925 699
+wait 1s
+click canvas 451 647
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+wait 2s
+speed 12
+wait 20s
+setup defeat
+wait_until map.outcome == lost within 20s
+# The death screen takes the first click and the heartbeat closes it: wait for the avatar.
+wait_until post_mortem == false within 60s
+speed 6
+wait 1s
+expect hero.dead == false
+key escape
+wait_until game_menu == true within 10s
+wait 1s
+click canvas 504 404
+wait 1s
+# Main Menu asks its "quit the current game?" confirm.
+click canvas 442 425
+wait_until phase == Statistics within 20s
+wait 1s
+# Overview, over "Efficiency" (column 2: x 58 + 246 + 45, the header row at y 293).
+move canvas 349 293
+wait 10f
+# UI-01-301: the statistics panel shows the game's cursor.
+expect menu.cursor == true
+capture overview_hint
+click canvas 614 103
+wait 1s
+# Units, over "Defeated E." (column 3).
+move canvas 440 293
+wait 10f
+capture units_hint
+click canvas 855 103
+wait 1s
+# Resources, over the sixth column (column 5: x 58 + 519 + 45).
+move canvas 622 293
+wait 10f
+capture resources_hint
+# Off the headers the bar is empty again.
+move canvas 900 600
+wait 10f
+capture no_hint
+key enter
+wait_until phase == MainMenu within 30s

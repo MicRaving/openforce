@@ -452,6 +452,25 @@ pub fn burning_power(health: u16, max: u16) -> Option<f32> {
     (power > BURN_ABOVE && health > 0).then_some(power)
 }
 
+/// The construction dust's power (RENDER-01-77, slot 2 `Build`): the builders at
+/// work on the site times 0.3, at most 1. `None` with nobody at work (power 0 draws nothing:
+/// the effect's colour runs on its power).
+pub fn build_power(builders: usize) -> Option<f32> {
+    (builders > 0).then(|| (builders.min(4) as f32 * 0.3).min(1.0))
+}
+
+/// Per building record, the figures on the build stroke (job 18) at it: the count 0x006D81C0
+/// reads for slot 2's power.
+fn builders_at_work(world: &World) -> BTreeMap<u16, usize> {
+    let mut out = BTreeMap::new();
+    for (_, figure) in world.figures() {
+        if figure.job.id == sf_game::rts::workers::jobs::BUILDER_BUILD {
+            *out.entry(figure.building).or_insert(0) += 1;
+        }
+    }
+    out
+}
+
 /// The building effect slots that ride the effects pass at the day fraction `day`
 /// (`0..1` from midnight): every standing building's race lantern at each `light ..` bone
 /// (power 1 lit at night, 0 the day lantern) and its working smoke at each `smoke ..` bone.
@@ -467,7 +486,32 @@ pub fn scene_effects(
     falling: &BTreeMap<u16, f32>,
 ) -> Vec<SceneEffect> {
     let mut out = Vec::new();
+    let mut builders: Option<BTreeMap<u16, usize>> = None;
     for (id, record) in world.rts.records.iter() {
+        // Slot 2 (RENDER-01-77): a site with work left raises the `Build` dust at
+        // the centre of its body's box while builders strike it (0x0089D5D0).
+        if record.owner != sf_game::buildings::NO_OWNER
+            && !record.is_complete()
+            && record.health > 0
+        {
+            let at_work = builders.get_or_insert_with(|| builders_at_work(world));
+            if let Some(power) = build_power(at_work.get(id).copied().unwrap_or(0)) {
+                out.push(SceneEffect {
+                    effect: "Build",
+                    frame: fall_frame(
+                        world,
+                        record.kind,
+                        record.cell,
+                        record.angle,
+                        bones_of.get(&record.kind),
+                    ),
+                    cell: record.cell,
+                    power,
+                    window: None,
+                    key: (*id as u32) * 64 + 62,
+                });
+            }
+        }
         if !plays_slots(record) {
             continue;
         }
@@ -513,6 +557,19 @@ pub fn scene_effects(
                     key: (*id as u32) * 64 + 48 + n as u32,
                 });
             }
+        }
+        // Slot 1 (RENDER-01-78): while the flame's damage is over 25 % the pass
+        // also plays `BuildingFireSound` (`NoEffect` with the loop `object_house_burn`) at the
+        // building's own frame.
+        if burning_power(record.health, record.life_current_max).is_some() {
+            out.push(SceneEffect {
+                effect: "BuildingFireSound",
+                frame: frame_of(&base),
+                cell: record.cell,
+                power: 1.0,
+                window: None,
+                key: (*id as u32) * 64 + 63,
+            });
         }
         // The smoke: slot 3 while the building works.
         if record.flags & building_flags::WORKING != 0 {
@@ -663,6 +720,17 @@ impl AnimalModel {
 #[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// RENDER-01-77: the construction dust's power is the builders at work times
+    /// 0.3, at most 1, and nobody at work draws none.
+    #[test]
+    fn the_build_dust_grows_with_the_builders() {
+        assert_eq!(build_power(0), None);
+        assert!((build_power(1).unwrap_or(0.0) - 0.3).abs() < 1e-6);
+        assert!((build_power(3).unwrap_or(0.0) - 0.9).abs() < 1e-6);
+        assert_eq!(build_power(4), Some(1.0));
+        assert_eq!(build_power(200), Some(1.0));
+    }
 
     #[test]
     fn a_building_burns_only_over_a_quarter_damage() {

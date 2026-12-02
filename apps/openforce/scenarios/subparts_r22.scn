@@ -19,14 +19,14 @@ wait_until cutscene == false within 120s
 setup reveal all
 setup stop
 
-# The temple of light (17) at (178,291): its crystal in the middle of the pavilion, one turn a
+# The temple of light (17) at (178,289): its crystal in the middle of the pavilion, one turn a
 # second. The camera looks at the crystal's own place (the cell's x, the frame's footprint offset
 # less the movie's 2.5 along -y, the ground plus its 2) from the south-east, 4.5 over it.
 setup building 17 176 300 complete
 wait 2s
 expect render.effects.named contains Temple
 print render.effects
-view 258.2,29.0,400.1,249.2,24.5,409.1
+view 258.2,29.0,397.3,249.2,24.5,406.3
 wait 1s
 capture 01_temple_a
 wait 0.25s
@@ -34,21 +34,23 @@ capture 02_temple_b
 wait 0.25s
 capture 03_temple_c
 
-# The Soulforger's fountain (166) at (184,301), the black crystal floating 2 over its mouth.
+# The sites are the setup's legal ones nearest the asked cells (RTS-01-129); the cameras aim at the
+# places the probe names.
+# The Soulforger's fountain (166) at (183,291), the black crystal floating 2 over its mouth.
 setup building 166 186 300 complete
 wait 2s
 expect render.effects.named contains SoulforgerCrystal
-view 263.6,29.5,414.8,257.6,26.8,422.8
+view 250.2,30.5,400.8,256.2,26.8,408.8
 wait 1s
 capture 04_soulforger_black_a
 wait 0.25s
 capture 05_soulforger_black_b
 
-# The same fountain with the green crystal (165) at (191,297).
+# The same fountain with the green crystal (165) at (205,291).
 setup building 165 196 300 complete
 wait 2s
 expect render.effects.named contains SoulforgerCrystalGreen
-view 273.4,29.5,409.2,267.4,26.8,417.2
+view 293.0,29.5,400.8,287.0,26.8,408.8
 wait 1s
 capture 06_soulforger_green_a
 wait 0.25s

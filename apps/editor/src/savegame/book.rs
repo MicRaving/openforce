@@ -189,8 +189,8 @@ impl QuestSave {
                 let file = SaveFile::parse_preserving(bytes)
                     .map_err(|e| format!("{name}: {e} (the strict reader said: {strict})"))?;
                 notes.push(format!(
-                    "the strict reader refused a chunk ({strict}); the save was opened preserving \
-                     that chunk's bytes"
+                    "the strict reader refused part of the file ({strict}); the save was opened preserving \
+                     that part's bytes"
                 ));
                 file
             }
@@ -221,13 +221,12 @@ impl QuestSave {
         }
         let Some((db_dump, book_chunk, version, payload)) = found else {
             return Err(format!(
-                "{name}: the save holds no quest book (chunk 0x{QUEST_BOOK_CHUNK_ID:04X}); a map \
-                 save carries it in the player database DB.sav (SAVE-01-15)"
+                "{name}: the save holds no quest book; a map save carries it in the player database DB.sav"
             ));
         };
         if version != QUEST_BOOK_VERSION {
             return Err(format!(
-                "{name}: the quest book (0x{QUEST_BOOK_CHUNK_ID:04X}) is version {version}, only \
+                "{name}: the quest book is version {version}, only \
                  version {QUEST_BOOK_VERSION} is read"
             ));
         }

@@ -117,9 +117,20 @@ fn the_language_rule_is_an_index_and_not_a_path_component() {
         );
     }
 
-    // Negative: a language the file's comment does not cover is refused, not defaulted.
-    assert_eq!(Language::from_index(5), None);
-    assert!(LangId::parse("ClientLanguage = 5").is_err());
+    // Negative: an index no engine slot covers is refused, not defaulted. Slots 5 (Russian)
+    // and 6 (Polish) are the 1.61 additions and read like the other five (0x00AFECE0).
+    assert_eq!(Language::from_index(5), Some(Language::Russian));
+    assert_eq!(Language::from_index(6), Some(Language::Polish));
+    assert_eq!(
+        LangId::parse("ClientLanguage = 5").unwrap().client_language,
+        Language::Russian
+    );
+    assert_eq!(
+        LangId::parse("ClientLanguage = 6").unwrap().client_language,
+        Language::Polish
+    );
+    assert_eq!(Language::from_index(7), None);
+    assert!(LangId::parse("ClientLanguage = 7").is_err());
     assert!(LangId::parse("LangId = { }").is_err());
 }
 

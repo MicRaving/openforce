@@ -40,7 +40,7 @@ set autostart on
 set map map/lanfreegame/Coop_08_light.map
 set scripts off
 set speed 3
-set timeout 900s
+set timeout 1200s
 
 wait_until phase == InGame within 120s
 # The player's hero is the raider: level 25 from the first frame, and it visits the seat's start so
@@ -75,11 +75,17 @@ capture guard_1_base
 print hero
 print near
 
-# The seat's walking soldiers (a tower's archer and a bench worker are no marchers, AI-02-31/-33):
-# four soldiers of the HUD's list hold two walkers. The raid starts only then, so the guard has two.
+# The seat's walking soldiers (a tower's archer and a bench worker are no marchers, AI-02-31/-33).
+# The raid starts once two of them are gathered at the rally point. The HUD's soldier count is no
+# gate: it counts the tower archers and a recruit still walking out of its building, and in a
+# real-time run four "soldiers" held no walker at all, so the guard had nobody to send (AI-02-38
+# picks from the army's body). Gathered also keeps the garrison at its home point rather than
+# strung out along the huts; the guard's two are the soldiers nearest the raider.
 speed 3
-wait_until computer.0.soldiers >= 4 within 300s
+wait_until computer.0.mustered >= 2 within 600s
 speed 1
+print computer.0.army
+print computer.0.rally
 
 # 2. The raid: the level-25 hero stands by the seat's base. A closer RTS cut on the same spot,
 #    aimed between the mustering garrison (south of the hut line) and the raider.
@@ -92,18 +98,23 @@ capture guard_2_raid
 print hero
 print near
 
-# 3. The seat's walking soldiers see the hero: the home guard is called (its figure ids are in
-# `computer.0.guard_figures`, its cells in `near`).
+# 3. The seat answers with its guard: the two soldiers nearest the raider go for him
+# (`computer.0.guard` is their count, `computer.0.guard_figures` their ids; `computer.0.on_hero`
+# counts the seat's soldiers that stand on the raider, their own battle checks included). The
+# guard arm answers before the mustering pick (AI-02-44): a soldier's own check walks at a
+# visible enemy inside its 40-cell leash 5-6 ticks after the raid, and the seat's step (20-30
+# ticks at Medium) would otherwise find him within 5 cells and take the pick's fight instead.
 wait_until computer.0.guard >= 2 within 120s
+wait_until computer.0.on_hero >= 2 within 120s
 capture guard_3_called
 print computer
 print hero
 print near
 print render.effects.named
 
-# 4. The guard reaches the raider. The hero (a bare starter-kit avatar: 25 life) falls inside the
-#    fight, so the shot is taken while it still stands.
-wait 5s
+# 4. The soldiers reach the raider. The hero (a bare starter-kit avatar: 25 life) falls inside
+#    the fight (28 to 60 ticks after the raid), so the shot is taken 2 s after the answer.
+wait 2s
 capture guard_4_fight
 print hero
 print near

@@ -9,6 +9,8 @@
 //! [`view`] is the Factions rail item: the faction list, the Overview / Roster / Buildings & tech
 //! / Economy / Relations / AI & start tabs and the live completeness column.
 
+pub mod ai;
+pub mod ai_view;
 pub mod artifacts;
 pub mod economy;
 pub mod look;

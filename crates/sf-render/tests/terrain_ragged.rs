@@ -34,7 +34,7 @@ fn solid(name: &str, rgb: [u8; 3]) -> TextureData {
         name: name.to_string(),
         width: 16,
         height: 16,
-        pixels: TexturePixels::Rgba8(pixels),
+        pixels: TexturePixels::rgba(pixels),
         verdicts: None,
     }
 }
@@ -74,7 +74,7 @@ fn scene(over_weight: u8) -> Scene {
     for sm in &mut mesh.submeshes {
         sm.material = 0;
     }
-    scene.meshes.push(mesh);
+    scene.meshes.push(mesh.into());
     scene.nodes.push(Node {
         mesh: 0,
         transform: Mat4::IDENTITY,
@@ -168,7 +168,7 @@ fn strip_atlas(name: &str, rgb: [u8; 3]) -> TextureData {
         name: name.to_string(),
         width: 16,
         height: 16,
-        pixels: TexturePixels::Rgba8(pixels),
+        pixels: TexturePixels::rgba(pixels),
         verdicts: None,
     }
 }

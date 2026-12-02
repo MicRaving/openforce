@@ -236,18 +236,18 @@ pub fn toolbar(ui: &mut egui::Ui, terrain: &mut TerrainEditor) -> ToolbarRespons
                 out.linted = true;
             }
                     if ui
-                .add(egui::Button::new(
-                    egui::RichText::new("Regenerate minimap").small(),
-                ))
-                .on_hover_text(
-                    "Rebuild the map's 0x35 overview from the tiles and the ground colours; a save \
-                     writes it only after this button",
-                )
-                .clicked()
-            {
-                terrain.regenerate_minimap();
-                out.edited = true;
-            }
+                        .add(egui::Button::new(
+                            egui::RichText::new("Regenerate minimap").small(),
+                        ))
+                        .on_hover_text(
+                            "Rebuild the map's overview picture from the tiles and the ground \
+                     colours; a save writes it only after this button",
+                        )
+                        .clicked()
+                    {
+                        terrain.regenerate_minimap();
+                        out.edited = true;
+                    }
                     let show_tiles = terrain.show_tiles();
                     if ui
                         .selectable_label(show_tiles, "Tiles")
@@ -328,10 +328,10 @@ pub fn inspector(
                 (false, Some(tool)) => tool.label(),
                 _ => active.label(),
             };
-            style::slot_title(ui, &format!("Tool: {title}"));
+            style::slot_title(ui, &format!("Tool: {title} ({})", active.key_name()));
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new(active.hint())
+                    egui::RichText::new(active.detail())
                         .small()
                         .color(style::EMBER_FORGE.mute),
                 )
@@ -346,8 +346,8 @@ pub fn inspector(
                             .desired_width(160.0),
                     )
                     .on_hover_text(
-                        "A start point's name is a text row's id (chunk 2016, MAP-01-P2): a name \
-                         the game data has no row for is created in the mod's data/2016.json",
+                        "A start point's name is a text row's id: a name the game data has no \
+                         row for is created in the mod's data/2016.json",
                     );
                 });
             }
@@ -375,15 +375,11 @@ pub fn inspector(
 
 /// The placement toggles and the pointer's mode: the one paragraph a map maker needs.
 fn placement_options(ui: &mut egui::Ui, place_state: &mut PlaceState) {
-    let mode = match place_state.held.as_ref() {
-        Some(held) => format!("Placing {} · click the map", held.name),
-        None => {
-            "Selecting · click an element · Shift+click adds · drag a selected one to move it · \
-                 Del deletes"
-                .to_string()
-        }
-    };
-    ui.add(egui::Label::new(egui::RichText::new(mode).small().strong()).wrap());
+    // With nothing held, what a click does is the Select tool's text above.
+    if let Some(held) = place_state.held.as_ref() {
+        let mode = format!("Placing {} · click the map", held.name);
+        ui.add(egui::Label::new(egui::RichText::new(mode).small().strong()).wrap());
+    }
     if place_state.held.is_some() {
         match &place_state.verdict {
             crate::place::model::valid::Verdict::Invalid(why) => {
@@ -466,11 +462,6 @@ fn selection(
             .show(ui, |ui| {
                 edited |= crate::dbedit::entity_details(ui, &mut data.dbedit, kind, id);
             });
-    } else if selection == Selection::None {
-        style::pending(
-            ui,
-            "Nothing is selected. Click an element on the map, or pick a type in the palette.",
-        );
     }
     // A selected record keeps the terrain brush off the pointer; this gives the pointer back.
     if selection != Selection::None && ui.button("Clear the selection").clicked() {
@@ -516,13 +507,9 @@ pub fn overlay_areas(rect: egui::Rect) -> OverlayAreas {
         egui::pos2(rect.max.x - margin - FLOATING_MINIMAP, rect.min.y + margin),
         egui::vec2(FLOATING_MINIMAP, FLOATING_MINIMAP),
     );
-    let toggle_side = 26.0;
     let toggles = egui::Rect::from_min_size(
-        egui::pos2(
-            minimap.max.x - (TOGGLE_COUNT as f32 * (toggle_side + 2.0)),
-            minimap.max.y + 4.0,
-        ),
-        egui::vec2(TOGGLE_COUNT as f32 * (toggle_side + 2.0), toggle_side + 6.0),
+        egui::pos2(minimap.max.x - toggle_row_width(), minimap.max.y + 4.0),
+        egui::vec2(toggle_row_width(), TOGGLE_SIZE.y + TOGGLE_FRAME),
     );
     let status = egui::Rect::from_min_size(
         egui::pos2(
@@ -537,6 +524,63 @@ pub fn overlay_areas(rect: egui::Rect) -> OverlayAreas {
         toggles,
         status,
     }
+}
+
+/// One overlay toggle button, points.
+pub const TOGGLE_SIZE: egui::Vec2 = egui::vec2(26.0, 22.0);
+/// The gap between two toggle buttons.
+const TOGGLE_GAP: f32 = 2.0;
+/// What the row's frame adds to its buttons: the inner margin and the stroke on both sides.
+const TOGGLE_FRAME: f32 = 6.0;
+
+/// The whole toggle row's width with its frame.
+fn toggle_row_width() -> f32 {
+    TOGGLE_COUNT as f32 * TOGGLE_SIZE.x
+        + (TOGGLE_COUNT.saturating_sub(1)) as f32 * TOGGLE_GAP
+        + TOGGLE_FRAME
+}
+
+/// Draw the overlay toggle row with its right edge on the minimap's, and report the clicked
+/// button. The buttons have one fixed size: egui's own button padding made them wider than the
+/// area's arithmetic and the row ran past the view's right edge into the inspector.
+fn toggle_row<T: Copy>(
+    ui: &mut egui::Ui,
+    areas: &OverlayAreas,
+    toggles: &[(Icon, &str, bool, T)],
+) -> (Option<T>, egui::Rect) {
+    let theme = style::EMBER_FORGE;
+    let mut clicked = None;
+    let shown = egui::Area::new(egui::Id::NULL.with("map-overlay-toggles"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_TOP)
+        .fixed_pos(egui::pos2(areas.minimap.max.x, areas.toggles.min.y))
+        .show(ui.ctx(), |ui| {
+            egui::Frame::NONE
+                .fill(theme.scrim)
+                .stroke(egui::Stroke::new(1.0, theme.line_strong))
+                .corner_radius(egui::CornerRadius::same(style::RADIUS_ROW))
+                .inner_margin(egui::Margin::same(2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(TOGGLE_GAP, 0.0);
+                        ui.spacing_mut().button_padding = egui::Vec2::ZERO;
+                        ui.spacing_mut().interact_size = TOGGLE_SIZE;
+                        for (icon, hint, on, toggle) in toggles {
+                            let colour = if *on { theme.accent } else { theme.dim };
+                            let button = egui::Button::new(icon.rich(style::ICON, colour))
+                                .fill(if *on { theme.accent_bg } else { theme.scrim });
+                            if ui
+                                .add_sized(TOGGLE_SIZE, button)
+                                .on_hover_text(*hint)
+                                .clicked()
+                            {
+                                clicked = Some(*toggle);
+                            }
+                        }
+                    });
+                });
+        });
+    (clicked, shown.response.rect)
 }
 
 /// Whether a window point is over one of the floating controls: the raw placement input must not
@@ -609,7 +653,7 @@ pub fn overlays(
         ),
         (
             Icon::Shield,
-            "Passability overlay (MAP-01-08)",
+            "Passability overlay",
             terrain.overlay == terrain_ui::OverlayMode::Passability,
             Toggle::Passability,
         ),
@@ -621,36 +665,12 @@ pub fn overlays(
         ),
         (
             Icon::Layers,
-            "Blocking footprint of the placements (EDITOR-PLACE-06)",
+            "Blocking footprint of the placements",
             place_state.show_blocking,
             Toggle::Blocking,
         ),
     ];
-    let mut clicked = None;
-    egui::Area::new(egui::Id::NULL.with("map-overlay-toggles"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(areas.toggles.min)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::NONE
-                .fill(theme.scrim)
-                .stroke(egui::Stroke::new(1.0, theme.line_strong))
-                .corner_radius(egui::CornerRadius::same(style::RADIUS_ROW))
-                .inner_margin(egui::Margin::same(2))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
-                        for (icon, hint, on, toggle) in toggles {
-                            let colour = if on { theme.accent } else { theme.dim };
-                            let button = egui::Button::new(icon.rich(style::ICON, colour))
-                                .min_size(egui::vec2(26.0, 22.0))
-                                .fill(if on { theme.accent_bg } else { theme.scrim });
-                            if ui.add(button).on_hover_text(hint).clicked() {
-                                clicked = Some(toggle);
-                            }
-                        }
-                    });
-                });
-        });
+    let (clicked, _) = toggle_row(ui, &areas, &toggles);
     if let Some(toggle) = clicked {
         match toggle {
             Toggle::Tiles => {
@@ -709,10 +729,11 @@ fn status_line(terrain: &TerrainEditor, place_state: &PlaceState) -> String {
     let active = tool_strip::active(terrain, place_state);
     let mut line = match place_state.held.as_ref() {
         Some(held) => format!("Placing: {}", held.name),
+        // What the click does; the tool's name and key are in the strip and the inspector.
         None => format!(
             "{} — {}",
             active.label(),
-            active.hint().split('\n').next().unwrap_or("")
+            active.detail().split('\n').next().unwrap_or("")
         ),
     };
     if let Some((x, y)) = terrain.hover {
@@ -972,6 +993,45 @@ mod tests {
         assert!(pointer_in_controls(&areas, areas.strip.center()));
         assert!(pointer_in_controls(&areas, areas.minimap.center()));
         assert!(!pointer_in_controls(&areas, rect.center()));
+    }
+
+    /// The overlay toggles' drawn row stays inside the view: its right edge is the minimap's and
+    /// never past the view into the inspector (edt07's note).
+    #[test]
+    fn the_overlay_toggle_row_is_drawn_inside_the_view() {
+        let rect = egui::Rect::from_min_size(egui::pos2(270.0, 80.0), egui::vec2(700.0, 500.0));
+        let areas = overlay_areas(rect);
+        let ctx = egui::Context::default();
+        let mut drawn = None;
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..egui::RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                style::apply(ui.ctx());
+                let toggles = [
+                    (Icon::Grid, "a", false, 0u8),
+                    (Icon::Shield, "b", false, 1),
+                    (Icon::Alert, "c", true, 2),
+                    (Icon::Layers, "d", false, 3),
+                ];
+                drawn = Some(toggle_row(ui, &areas, &toggles).1);
+            });
+            output.textures_delta.clear();
+        }
+        let drawn = drawn.expect("drawn");
+        assert!(drawn.right() <= rect.right(), "{drawn:?} past {rect:?}");
+        assert!(drawn.left() >= rect.left(), "{drawn:?}");
+        assert!(
+            (drawn.width() - areas.toggles.width()).abs() <= 1.0,
+            "{drawn:?} vs {:?}",
+            areas.toggles
+        );
+        assert!(drawn.top() >= areas.minimap.bottom(), "{drawn:?}");
     }
 
     /// A digit alone is the tool strip's, Alt with it is the brush's, and neither a digit nor T

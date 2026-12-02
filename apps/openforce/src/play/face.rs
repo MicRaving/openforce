@@ -1462,7 +1462,7 @@ impl Game {
         } else {
             *avatar
         };
-        let recipe = art.dress(figure, look)?;
+        let recipe = art.dress_colour(figure, look, self.world.body_colour(figure.owner))?;
         let scale = sf_render::live::record_scale(figure.scale)
             .unwrap_or_else(|| art.unit_scale(figure.unit_id));
         Some((recipe, scale))

@@ -110,11 +110,7 @@ pub fn path_row(
             Pick::File(_) => "Browse...",
             Pick::Save(_) => "Choose file...",
         };
-        if ui
-            .button(label)
-            .on_hover_text("Open the system's file dialog")
-            .clicked()
-        {
+        if crate::ui::widgets::browse_button(ui, label, "Open the system's file dialog").clicked() {
             if let Some(chosen) = browse(pick, value) {
                 *value = chosen;
                 out.picked = true;

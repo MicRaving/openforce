@@ -12,7 +12,9 @@
 # (`name@cell` + record kind/line) must be
 # - the same on a map after the portal as when the map was left (the dump's round trip; kept on
 #   the cloak's pan, where the dump is taken and the world stands still: the rows the dump writes,
-#   `map.objects_dumped`, and the effects anchored in the world, `identity_world` - the avatar is out
+#   `map.objects_dumped` - on the return to Eloni without the growing trees, `map.objects_standing`,
+#   as cut trees grow back there (RTS-01-16) - and the effects anchored in the world,
+#   `identity_world` - the avatar is out
 #   of that world, so the figures it no longer sees carry no drawn effect), and
 # - the same after the portal as after a quicksave of that moment (F7/F9: the path the owner says
 #   is right);
@@ -72,7 +74,8 @@ move px 100 400
 # pan: this is the map exactly as its dump holds it.
 wait_until cloak == "pan" within 900s
 print tick
-keep E_OBJ map.objects_dumped
+keep E_OBJ map.objects_standing
+print map.young_trees
 keep E_SCR script_effects
 keep E_FX render.effects.identity_world
 wait_until cloak == "morph" within 900s
@@ -183,7 +186,12 @@ speed 1
 wait_until phase == InGame within 600s
 print tick
 expect map.platform == 2
-expect map.objects_dumped == %E_OBJ
+# A kept map entered again grows some of its cut trees back (RTS-01-16, 0x005B8D60 -> 0x006BC680,
+# run by the app since rts26, a04801b12): new rows of the tree list. Every other row of the table
+# is as it was left, and the growing trees are the ones of the departure and the grown-back ones.
+expect map.objects_standing == %E_OBJ
+print map.young_trees
+expect map.young_trees.len == 4
 expect script_effects == %E_SCR
 expect render.effects.identity_world == %E_FX
 expect rts.plan_rows == %PLANS

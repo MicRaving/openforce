@@ -3,6 +3,9 @@
 # list of the base campaign's saved avatars - instead of routing to the creation screen (the old
 # behaviour). The panel's own rectangles are the engine's; the app fills the list.
 set covers ui
+# The panel lists savegames of level 25 and up and stays shut with none (saves26c, SAVE-01-64,
+# SAVE-01-75, UI-01-84); the install ships none, so the fixture brings a retail one.
+set save_fixture target/scenario-saves/importhero
 set window 1280 720
 set intro off
 set timeout 300

@@ -79,8 +79,9 @@ pub enum Command {
     /// A figure talks to a scripted map object (`World::order_talk_object`, INPUT-01-07).
     TalkObject { figure: u16, object: u16 },
     /// A figure attacks a monument or bindstone (`World::order_attack_monument`, RTS-01-48; the
-    /// engine's monument-attack order, command `0xFB8`).
-    AttackMonument { figure: u16, object: u16 },
+    /// engine's monument-attack order, command `0xFB8`). `all` is that command's attack-anything
+    /// byte (RTS-01-122); the player's stone click never sets it.
+    AttackMonument { figure: u16, object: u16, all: bool },
     /// A figure gathers a resource object (`World::order_gather`, RTS-01-16).
     Gather { figure: u16, object: u16 },
     /// A figure gathers the resource kind around a cell (`World::order_gather_area`).
@@ -124,6 +125,9 @@ pub enum Command {
     ClaimMonument { player: u16, object: u16 },
     /// The holder gives a monument up (`0xFCA`, `World::release_monument`, UI-01-118).
     ReleaseMonument { player: u16, object: u16 },
+    /// The player takes a rune-board place off its board (`0xFBF`, `World::unbind_monument_place`,
+    /// HERO-01-09 / RTS-01-44): capacity-free, no figure dies, its own queue is cleaned.
+    UnbindMonumentPlace { player: u16, place: u8 },
     /// A monument queues a production (`World::queue_production`, RTS-01-05).
     QueueProduction {
         player: u16,
@@ -352,6 +356,10 @@ pub enum CommandResult {
     Traded(Result<crate::trade::Deal, crate::trade::TradeError>, bool),
     /// A rune board action's answer (HERO-01).
     Rune(Result<(), crate::heroes::RuneError>),
+    /// A character's equip or unequip answer (`World::equip_character` / `unequip_character`):
+    /// `Ok` carries the item that went back to the backpack, if any; `Err` is the equip check's
+    /// refusal (the answer `0x1F4D`'s first byte, SOUND-01-37).
+    Equip(Result<Option<u16>, crate::heroes::EquipError>),
     /// Nothing to report (the order ran, or the figure was gone).
     Done,
 }
@@ -527,13 +535,15 @@ impl Command {
                     false
                 })
             }
-            Command::AttackMonument { figure, object } => {
-                CommandResult::Issued(if orderable(world, figure) {
-                    world.order_attack_monument(figure, object)
-                } else {
-                    false
-                })
-            }
+            Command::AttackMonument {
+                figure,
+                object,
+                all,
+            } => CommandResult::Issued(if orderable(world, figure) {
+                world.order_attack_monument_checked(figure, object, all)
+            } else {
+                false
+            }),
             Command::Gather { figure, object } => {
                 CommandResult::Issued(if orderable(world, figure) {
                     world.order_gather(figure, object)
@@ -616,6 +626,9 @@ impl Command {
             Command::ReleaseMonument { player, object } => {
                 CommandResult::Issued(world.release_monument(player, object))
             }
+            Command::UnbindMonumentPlace { player, place } => {
+                CommandResult::Issued(world.unbind_monument_place(player, place))
+            }
             Command::DestroyBuilding { player, building } => {
                 CommandResult::Issued(world.destroy_own_building(player, building))
             }
@@ -675,25 +688,17 @@ impl Command {
                 place,
                 slot,
                 item,
-            } => {
-                let _ = world.equip_waiting_hero(owner, place, slot, item);
-                CommandResult::Done
-            }
+            } => CommandResult::Equip(world.equip_waiting_hero(owner, place, slot, item)),
             Command::UnequipWaitingHero { owner, place, slot } => {
-                let _ = world.unequip_waiting_hero(owner, place, slot);
-                CommandResult::Done
+                CommandResult::Equip(world.unequip_waiting_hero(owner, place, slot))
             }
             Command::EquipCharacter {
                 subject,
                 slot,
                 item,
-            } => {
-                let _ = world.equip_character(subject, slot, item);
-                CommandResult::Done
-            }
+            } => CommandResult::Equip(world.equip_character(subject, slot, item)),
             Command::UnequipCharacter { subject, slot } => {
-                let _ = world.unequip_character(subject, slot);
-                CommandResult::Done
+                CommandResult::Equip(world.unequip_character(subject, slot))
             }
             Command::EquipAvatar {
                 owner,
@@ -963,5 +968,56 @@ mod tests {
         assert_eq!(answers.len(), 3);
         assert_eq!(answers[2].frame, 8);
         assert!(queue.take_results().is_empty());
+    }
+
+    /// The equip command answers with the sim's own result, so the window can play the engine's
+    /// error sample on a refusal (`0x1F4D`'s first byte; SOUND-01-37). The check reads
+    /// the item's requirement rows and the wearer's level; item 625 asks level 99.
+    #[test]
+    fn a_refused_equip_answers_with_its_error() {
+        let mut world = World::new(crate::MapGrid::flat(16), crate::JobTable::from_millis(&[]));
+        let avatar = world.free_slot().unwrap();
+        world.insert(
+            avatar,
+            crate::Figure {
+                owner: 1,
+                job: crate::JobRecord {
+                    task: crate::figure::KIND_AVATAR,
+                    ..crate::JobRecord::default()
+                },
+                ..crate::Figure::default()
+            },
+        );
+        let mut catalog = crate::loot::LootCatalog::default();
+        catalog.items.insert_item(
+            625,
+            crate::items::ItemRow {
+                kind: 1,
+                kind2: 1,
+                ..crate::items::ItemRow::default()
+            },
+        );
+        catalog.items.insert_requirement(
+            625,
+            crate::items::Requirement {
+                skill: 0,
+                sub: 0,
+                level: 99,
+            },
+        );
+        world.loot.catalog = Some(catalog);
+        let mut inv = crate::loot::Inventory::default();
+        inv.put(625, 1, 1, |_| 1);
+        world.loot.set_inventory(1, inv);
+        assert_eq!(
+            Command::EquipCharacter {
+                subject: avatar,
+                slot: 0,
+                item: 625,
+            }
+            .apply(&mut world),
+            CommandResult::Equip(Err(crate::heroes::EquipError::Requirements)),
+            "the refusal reaches the recording side as the command's answer"
+        );
     }
 }

@@ -42,6 +42,9 @@ wait_until phase == PreGame within 30s
 expect custom.kit == "overlay"
 expect custom.intro == "intro"
 expect custom.kit_plans == 2
+# The save list's header names the campaign: the manifest's name here, since the fixture sets no
+# `campaign_name_id` (MOD-02-43).
+expect custom.title == "Greyfell Demo"
 capture custom_pregame
 
 # The hero step: a new character opens the creation screen; its Accept plays the campaign's intro.

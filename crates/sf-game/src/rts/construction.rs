@@ -222,8 +222,8 @@ pub fn employer_resource(kind: u8) -> Option<Resource> {
 }
 
 /// The unit a completed tower puts on its top (0x006D8DE0, by building type) [trace T-001:
-/// crossbow tower 13 -> unit 833, kind 28, job 142]. The mindbreaker (103) also starts an
-/// effect, not modelled.
+/// crossbow tower 13 -> unit 833, kind 28, job 142]. The mindbreaker (103) also starts its
+/// standing orb ([`World::complete_building`], EFFECT-02-10).
 pub fn tower_unit(kind: u8) -> Option<u16> {
     Some(match kind {
         0x0D => 833,
@@ -344,9 +344,9 @@ impl World {
     }
 
     /// Whether the footprint fits (0x006D7D30): every cell inside the map's rim, not blocked,
-    /// not part of a building, without a figure, an object, water, a shore or a work mark, in a
-    /// sector; and no gatherable object next to the anchor. Draft: the engine's per-cell owner
-    /// byte (`+0x1118E == 0xFF`) is not modelled.
+    /// not part of a building, without an object, water, a shore or a work mark, in a sector,
+    /// with all eight neighbours open (the path bits, RTS-01-129); and no gatherable
+    /// object next to the anchor.
     pub fn site_free(&self, kind: u8, cell: Cell, angle: u16) -> bool {
         self.site_blocker(kind, cell, angle).is_none()
     }
@@ -403,6 +403,9 @@ impl World {
             }
             if state.sector == 0 {
                 return Some("no sector");
+            }
+            if !state.open_all_round() {
+                return Some("blocked ground next to it");
             }
         }
         let near_resource = (0..8).any(|d| {
@@ -1201,5 +1204,36 @@ mod tests {
                 .any(|(_, r)| r.kind == effect_kind::TOWER_MENTAL_IDLE && r.stopped.is_none()),
             "and its orb stays stopped from the fall (the record fades out with the ruin)"
         );
+    }
+
+    /// RTS-01-129: the footprint test reads each cell's path bits (0x006D7D30, byte
+    /// `+0x1118E`), so one blocked cell beside the footprint - a diagonal one too - refuses the
+    /// site, and a cell two away does not.
+    #[test]
+    fn a_site_needs_its_eight_neighbours_open() {
+        use crate::map::cell_flags as cf;
+        for (dx, dy, free) in [
+            (1i32, 0i32, false),
+            (-1, -1, false),
+            (0, 1, false),
+            (2, 0, true),
+        ] {
+            let mut w = World::new(
+                crate::map::MapGrid::flat(32),
+                crate::job::JobTable::from_millis(&[]),
+            );
+            let site = Cell::new(12, 12);
+            assert!(w.site_free(2, site, 0), "open ground");
+            let beside = Cell::new((12 + dx) as u16, (12 + dy) as u16);
+            let state = *w.grid.cell(beside).expect("a cell");
+            w.grid.set_dynamic(
+                beside,
+                state.flags | cf::BLOCKED,
+                state.sector,
+                state.path_bits,
+            );
+            w.grid.refresh_region(beside, beside);
+            assert_eq!(w.site_free(2, site, 0), free, "blocked at {dx}, {dy}");
+        }
     }
 }

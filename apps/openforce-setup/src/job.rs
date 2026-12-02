@@ -170,6 +170,9 @@ pub struct Plan {
     /// The owner's HD textures: the `.7z` from Nexus Mods (or the folder it was unpacked to). A literal
     /// asset, not a mod pack: its images become `textures_hd/*.ktx2` as they are (`StageId::HdTextures`).
     pub hd_textures: Option<PathBuf>,
+    /// After a ready-made texture set was combined into `textures_hd.ofpak`: remove the old
+    /// `patches/hrt-x2*.ofpak` (the player's choice, never the default).
+    pub remove_hrt_patches: bool,
     /// The owner's soundtrack: the Steam Workshop item folder. Its lossless tracks replace the shipped
     /// MP3s before the encoder runs (`StageId::Soundtrack`, which takes the audio stage's place).
     pub soundtrack: Option<PathBuf>,
@@ -180,8 +183,12 @@ pub struct Plan {
     /// Only the first N clips, meshes and heads (a trial run; `None`: all). Not in the window.
     pub face_limit: Option<usize>,
     /// The speech language to import into `<location>\languages\<tag>` (`StageId::Speech`), from
-    /// the original's current speech. `None`: no import.
+    /// the original's speech or from `speech_source`. `None`: no import.
     pub speech: Option<&'static str>,
+    /// Where the speech is read from when it is not the original (`--speech-source`): another
+    /// SpellForce installation or a disc folder of any of the seven languages. `None`: the
+    /// original.
+    pub speech_source: Option<PathBuf>,
     /// The run is the speech import alone (`--import-speech`, the window's Import speech button):
     /// the copy and the conversions are not planned.
     pub speech_only: bool,
@@ -212,11 +219,13 @@ impl Default for Plan {
             audio: true,
             music_pack: None,
             hd_textures: None,
+            remove_hrt_patches: false,
             soundtrack: None,
             pack: true,
             faces: true,
             face_limit: None,
             speech: None,
+            speech_source: None,
             speech_only: false,
             resources_only: false,
             speech_limit: None,
@@ -1227,7 +1236,7 @@ fn run(
     let mut outcome = shared.outcome.lock().map(|o| o.clone()).unwrap_or_default();
     outcome.cancelled = cancel.load(Ordering::Relaxed);
     // A finished install tells the player what to start: the game's exe in the location.
-    let exe = settings.location.join("openforce.exe");
+    let exe = settings.location.join(crate::launcher::GAME);
     if installed && !outcome.cancelled && outcome.failures.is_empty() && exe.is_file() {
         outcome.start = Some(exe);
     }
@@ -1665,11 +1674,8 @@ fn pack(shared: &Shared, rep: &Reporter) -> R<Ended> {
         // Every folder is sealed already. The base pack may still need the prune that reads the
         // converted packs (the first run's install stage wrote it before they existed).
         let base = prune_base(shared)?;
-        return if base.is_empty() {
-            Ok(Ended::Finished("nothing to pack".to_string()))
-        } else {
-            Ok(Ended::Finished(format!("nothing to pack{base}")))
-        };
+        let combined = combine_ready_made(shared, rep)?;
+        return Ok(Ended::Finished(format!("nothing to pack{base}{combined}")));
     }
     // Progress by bytes: every file is written once and read back once.
     let sizes: Vec<u64> = folders
@@ -1753,7 +1759,33 @@ fn pack(shared: &Shared, rep: &Reporter) -> R<Ended> {
     // existed; this is the pass that prunes a first run's pack, and a re-run whose rows did not
     // change writes nothing (`pack_base` compares the wanted entries).
     let base = prune_base(shared)?;
-    Ok(Ended::Finished(format!("{line}{base}")))
+    let combined = combine_ready_made(shared, rep)?;
+    Ok(Ended::Finished(format!("{line}{base}{combined}")))
+}
+
+/// A run that installed a ready-made texture set (a pack route or the HD images) leaves one
+/// combined `textures_hd.ofpak` (`crate::hrtpack`).
+fn combine_ready_made(shared: &Shared, rep: &Reporter) -> R<String> {
+    let plan = &shared.settings.plan;
+    if (plan.texture_packs().is_empty() && plan.hd_textures.is_none()) || shared.cancelled() {
+        return Ok(String::new());
+    }
+    rep.progress(1.0, "textures_hd.ofpak: combining".to_string());
+    let watcher = sfkit::jobs::Watcher::silent().with_cancel(shared.cancel.clone());
+    let finished = crate::hrtpack::finish(
+        &shared.settings.gamedata(),
+        &shared.settings.original,
+        shared.settings.location.join(WORK_DIR).join("hrtpack"),
+        plan.remove_hrt_patches,
+        &watcher,
+    )?;
+    let mut summary = String::new();
+    for line in finished.lines {
+        shared.say(line.clone());
+        summary.push_str("; ");
+        summary.push_str(&line);
+    }
+    Ok(summary)
 }
 
 /// The base pack's prune pass (`crate::pack::pack_base` over the wanted entries): say what it
@@ -3213,6 +3245,13 @@ fn speech(shared: &Shared, rep: &Reporter) -> R<Ended> {
     let Some(tag) = settings.plan.speech else {
         return Ok(Ended::Finished("no speech language chosen".to_string()));
     };
+    // The recordings may come from another installation or a disc folder (`--speech-source`);
+    // the original's own speech is the default.
+    let source = settings
+        .plan
+        .speech_source
+        .clone()
+        .unwrap_or_else(|| settings.original.clone());
     let stage = format!("speech:{tag}");
     let tool = sfkit::audio_convert::CONVERTER;
     let tool_settings = format!("speech {tag}, opus complexity 10");
@@ -3221,16 +3260,16 @@ fn speech(shared: &Shared, rep: &Reporter) -> R<Ended> {
     });
     let trusted = shared.trusted(&stage, tool, &tool_settings);
     let report = crate::speech::import(
-        &settings.original,
+        &source,
         &settings.location,
-        tag,
+        Some(tag),
         &trusted,
         settings.plan.speech_limit,
         shared.dry(),
         &watcher,
     )?;
     let line = report.line(shared.dry());
-    shared.say(format!("speech ({tag}): {line}"));
+    shared.say(format!("speech ({tag}) from {}: {line}", source.display()));
     if !shared.dry() {
         let outputs = shared.keep_record(&stage, report.cancelled, report.outputs.clone());
         shared.record(
@@ -3531,7 +3570,7 @@ fn videos(shared: &Shared, rep: &Reporter) -> R<Ended> {
     let out = gamedata.join("videos");
     // An ffmpeg shipped beside the setup comes first, unless the player named one.
     let beside = sf_install::exe_dir()
-        .map(|dir| dir.join("ffmpeg.exe"))
+        .map(|dir| dir.join(sf_install::program_file("ffmpeg")))
         .filter(|p| p.is_file());
     let named = std::env::var_os(sf_io::bik_transcode::FFMPEG_ENV).is_some_and(|v| !v.is_empty());
     // A dry run needs no encoder: a pair is judged by what is there.

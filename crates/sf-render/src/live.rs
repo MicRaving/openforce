@@ -456,11 +456,13 @@ impl LiveScene {
         &mut self,
         art: &Art,
         look: HeroLook,
+        world: &sf_game::World,
         figures: &[sf_game::Figure],
     ) -> (usize, u64) {
         let mut wanted: Vec<(Recipe, u16, f32)> = Vec::new();
         for figure in figures {
-            let Some(recipe) = art.dress(figure, look) else {
+            let Some(recipe) = art.dress_colour(figure, look, world.body_colour(figure.owner))
+            else {
                 continue;
             };
             let scale =
@@ -489,8 +491,14 @@ impl LiveScene {
 
     /// Whether the model of `figure`'s dressing is already in the scene or read ahead, so
     /// [`LiveScene::push_figure`] would only attach it (no file is read, no texture decoded).
-    pub fn model_is_ready(&self, art: &Art, look: HeroLook, figure: &sf_game::Figure) -> bool {
-        let Some(recipe) = art.dress(figure, look) else {
+    pub fn model_is_ready(
+        &self,
+        art: &Art,
+        look: HeroLook,
+        world: &sf_game::World,
+        figure: &sf_game::Figure,
+    ) -> bool {
+        let Some(recipe) = art.dress_colour(figure, look, world.body_colour(figure.owner)) else {
             return true;
         };
         let scale = record_scale(figure.scale).unwrap_or_else(|| art.unit_scale(figure.unit_id));
@@ -509,10 +517,12 @@ impl LiveScene {
         figure: &sf_game::Figure,
         highlight: Option<u16>,
         art: Option<(&Art, HeroLook)>,
+        world: &sf_game::World,
     ) -> usize {
         let (x, y, z) = interpolated_position(&self.heights, figure.cell, figure.cell, 1.0);
         let heading = heading_of_direction(figure.direction.index());
-        let recipe = art.and_then(|(a, look)| a.dress(figure, look));
+        let recipe =
+            art.and_then(|(a, look)| a.dress_colour(figure, look, world.body_colour(figure.owner)));
         // (model index, scene mesh of the model's first instance). The record scale (a script may
         // change it) wins; else the unit's library scale.
         let scale = record_scale(figure.scale)
@@ -577,7 +587,7 @@ impl LiveScene {
                 .scene
                 .meshes
                 .get(first)
-                .cloned()
+                .map(|m| crate::scene::Mesh::clone(m))
                 .unwrap_or_else(|| marker_mesh("figure"));
             if let Some(m) = self.models.get(model_index) {
                 instance.vertices = m.pose(None, 0.0, heading);
@@ -590,10 +600,10 @@ impl LiveScene {
                 .filter(|&s| s < self.scene.meshes.len());
             let reused = spare.and_then(|s| self.scene.meshes.get_mut(s).map(|m| (s, m)));
             let mesh = if let Some((s, slot)) = reused {
-                *slot = instance;
+                *slot = instance.into();
                 s
             } else {
-                self.scene.meshes.push(instance);
+                self.scene.meshes.push(instance.into());
                 self.scene.meshes.len() - 1
             };
             (mesh, ground_transform(x, y, z), Some(model_index))
@@ -622,7 +632,7 @@ impl LiveScene {
             .scene
             .meshes
             .get(mesh)
-            .and_then(crate::scene::solid_of_mesh);
+            .and_then(|m| crate::scene::solid_of_mesh(m));
         let node = Node {
             mesh,
             transform,
@@ -766,7 +776,12 @@ impl LiveScene {
             let posed = anim.model.pose(Some(ClipKind::Idle), time, 0.0);
             // A pose fits only the vertex list it was skinned for; written over another (a
             // refined mesh, a different element list) it scatters the triangles.
-            let Some(mesh) = self.scene.meshes.get_mut(anim.mesh) else {
+            let Some(mesh) = self
+                .scene
+                .meshes
+                .get_mut(anim.mesh)
+                .map(std::sync::Arc::make_mut)
+            else {
                 continue;
             };
             if mesh.vertices.len() != posed.len() {
@@ -874,7 +889,7 @@ impl LiveScene {
         let Some(instance) = model.as_ref().and_then(|m| posable_instance(drawn, m)) else {
             return false;
         };
-        self.scene.meshes.push(instance);
+        self.scene.meshes.push(instance.into());
         let mesh = self.scene.meshes.len() - 1;
         if let Some(node) = self.scene.nodes.get_mut(state.node) {
             node.mesh = mesh;
@@ -959,7 +974,12 @@ impl LiveScene {
             // lid (a pose kept only in the upload snapped the chest shut again, round 48).
             let posed = model.pose(Some(ClipKind::Idle), time, 0.0);
             // Only onto the vertex list the pose was made for (see `open_object`).
-            let Some(mesh) = self.scene.meshes.get_mut(state.mesh) else {
+            let Some(mesh) = self
+                .scene
+                .meshes
+                .get_mut(state.mesh)
+                .map(std::sync::Arc::make_mut)
+            else {
                 continue;
             };
             if mesh.vertices.len() != posed.len() {
@@ -1009,13 +1029,15 @@ impl LiveScene {
 
     /// Follow the world's terrain after the ground moved under a building placed in play: the
     /// engine flattens a building's footprint to its mean height when it stamps it (0x006D6FB0,
-    /// MAP-01-07), and the drawn ground has to follow or the building stands in a hole. Returns
-    /// the terrain vertices to re-upload (the span of rows the cells touch) and updates the
-    /// height field the figures and camera read.
-    pub fn patch_terrain(&mut self, world: &World, cells: &[Cell]) -> Option<MeshUpdate> {
+    /// MAP-01-07), and the drawn ground has to follow or the building stands in a hole. The
+    /// decals already laid over those cells - a neighbour's, a monument's, a tree's - are laid
+    /// again (RENDER-01-73). Returns the vertices to re-upload (the span of terrain rows
+    /// the cells touch first, then each re-laid decal mesh) and updates the height field the
+    /// figures and camera read.
+    pub fn patch_terrain(&mut self, world: &World, cells: &[Cell]) -> Vec<MeshUpdate> {
         let side = usize::from(world.grid.size());
         if side == 0 {
-            return None;
+            return Vec::new();
         }
         let (mut lo, mut hi) = ((u16::MAX, u16::MAX), (0u16, 0u16));
         for cell in cells {
@@ -1034,9 +1056,13 @@ impl LiveScene {
             hi = (hi.0.max(cell.x), hi.1.max(cell.y));
         }
         if lo.0 == u16::MAX {
-            return None;
+            return Vec::new();
         }
-        let mesh = self.scene.meshes.get_mut(self.terrain_mesh)?;
+        let mut out = Vec::new();
+        let terrain = self.scene.meshes.get_mut(self.terrain_mesh);
+        let Some(mesh) = terrain.map(std::sync::Arc::make_mut) else {
+            return out;
+        };
         for y in lo.1..=hi.1 {
             for x in lo.0..=hi.0 {
                 let at = usize::from(y) * side + usize::from(x);
@@ -1048,11 +1074,36 @@ impl LiveScene {
         }
         let first = usize::from(lo.1) * side + usize::from(lo.0);
         let last = (usize::from(hi.1) * side + usize::from(hi.0) + 1).min(mesh.vertices.len());
-        Some(MeshUpdate::vertices(
-            self.terrain_mesh,
-            first,
-            mesh.vertices.get(first..last)?.to_vec(),
-        ))
+        if let Some(rows) = mesh.vertices.get(first..last) {
+            out.push(MeshUpdate::vertices(
+                self.terrain_mesh,
+                first,
+                rows.to_vec(),
+            ));
+        }
+        // A moved height changes the ground triangles that touch it: one cell around the
+        // patched ones.
+        let area = [
+            (f32::from(lo.0) - 1.0) * CELL_SIZE,
+            (f32::from(lo.1) - 1.0) * CELL_SIZE,
+            (f32::from(hi.0) + 1.0) * CELL_SIZE,
+            (f32::from(hi.1) + 1.0) * CELL_SIZE,
+        ];
+        let height = |x: f32, z: f32| crate::objects::terrain_height_at(world, x, z);
+        for (&index, decal) in &self.scene.draped {
+            let Some(mesh) = self
+                .scene
+                .meshes
+                .get_mut(index)
+                .map(std::sync::Arc::make_mut)
+            else {
+                continue;
+            };
+            if let Some((first, vertices)) = crate::objects::redrape(mesh, decal, area, &height) {
+                out.push(MeshUpdate::vertices(index, first, vertices));
+            }
+        }
+        out
     }
 }
 
@@ -1262,14 +1313,27 @@ struct GroundRows {
     hd_missing: Vec<String>,
 }
 
+/// Whether every texel of a ground's picture is the same, or none is drawn at all (alpha 0).
+fn looks_blank(texture: &crate::scene::TextureData) -> bool {
+    texture.texels().is_ok_and(|texels| {
+        let four = texels.as_chunks::<4>().0;
+        let first = four.first();
+        four.iter().all(|t| Some(t) == first) || four.iter().all(|t| t[3] == 0)
+    })
+}
+
 /// Whether the terrain takes its grounds from the HD folder (RENDER-01-T1, O5-33): only when
 /// every shipped ground texture (`shipped(path)`: its `.dds` or one of its levels) has an HD copy
 /// of one of those files (`has_hd(file)`). One gap puts the whole terrain on the shipped tier; the
-/// gaps are returned for the log. Names the install does not ship are ignored.
+/// gaps are returned for the log. Names the install does not ship are ignored. A ground whose
+/// shipped picture is one colour or wholly clear (`blank(name)`) looks the same in both tiers,
+/// so it opens no gap: the shipped `landscape_island_transparency` is such a one, and a ready-made
+/// set has no copy of it.
 fn ground_tier<'n>(
     names: impl IntoIterator<Item = &'n str>,
     shipped: impl Fn(&str) -> bool,
     has_hd: impl Fn(&str) -> bool,
+    blank: impl Fn(&str) -> bool,
 ) -> (bool, Vec<String>) {
     let mut missing: Vec<String> = Vec::new();
     let mut any = false;
@@ -1291,7 +1355,7 @@ fn ground_tier<'n>(
             continue;
         }
         any = true;
-        if !levels.iter().any(|file| has_hd(file)) {
+        if !levels.iter().any(|file| has_hd(file)) && !blank(&lower) {
             missing.push(lower);
         }
     }
@@ -1340,6 +1404,10 @@ impl GroundRows {
                     .map(String::as_str),
                 |path| art.exists(path),
                 |file| art.has_hd_texture(file),
+                |name| {
+                    art.ground_file(name, false)
+                        .is_some_and(|g| looks_blank(&g.data))
+                },
             )
         } else {
             (false, Vec::new())
@@ -1455,7 +1523,7 @@ impl GroundPicture {
                 name: data.name,
                 width: side as u32,
                 height: side as u32,
-                pixels: crate::scene::TexturePixels::Rgba8(resample_square(&image, side)),
+                pixels: crate::scene::TexturePixels::rgba(resample_square(&image, side)),
                 verdicts: None,
             },
             mirrored,
@@ -1469,7 +1537,7 @@ impl GroundPicture {
             name: self.data.name.clone(),
             width: self.data.width,
             height: self.data.height,
-            pixels: crate::scene::TexturePixels::Rgba8(Vec::new()),
+            pixels: crate::scene::TexturePixels::rgba(Vec::new()),
             verdicts: None,
         }
     }
@@ -2082,7 +2150,7 @@ fn flat_picture(ground: Ground) -> GroundPicture {
             name: format!("flat {ground:?}"),
             width: side,
             height: side,
-            pixels: crate::scene::TexturePixels::Rgba8(colour.repeat((side * side) as usize)),
+            pixels: crate::scene::TexturePixels::rgba(colour.repeat((side * side) as usize)),
             verdicts: None,
         },
         mirrored: false,
@@ -2768,7 +2836,12 @@ impl LiveScene {
                 if !done.insert(mesh) {
                     continue;
                 }
-                if let Some(scene_mesh) = self.scene.meshes.get_mut(mesh) {
+                if let Some(scene_mesh) = self
+                    .scene
+                    .meshes
+                    .get_mut(mesh)
+                    .map(std::sync::Arc::make_mut)
+                {
                     if scene_mesh.vertices.len() == verts.len() {
                         scene_mesh.vertices.copy_from_slice(verts);
                     }
@@ -3066,7 +3139,10 @@ pub fn build_live_scene_with(
     let mut dressed: Vec<Recipe> = Vec::new();
     if let Some(a) = art {
         for (_, figure) in world.figures().filter(|(_, f)| !f.is_free()) {
-            if let Some(recipe) = a.art.dress(figure, a.hero) {
+            if let Some(recipe) =
+                a.art
+                    .dress_colour(figure, a.hero, world.body_colour(figure.owner))
+            {
                 if !dressed.contains(&recipe) {
                     dressed.push(recipe);
                 }
@@ -3089,7 +3165,10 @@ pub fn build_live_scene_with(
     let mut wanted: Vec<(Recipe, u16, f32)> = Vec::new();
     if let Some(a) = art {
         for (_, figure) in world.figures().filter(|(_, f)| !f.is_free()) {
-            let Some(recipe) = a.art.dress(figure, a.hero) else {
+            let Some(recipe) = a
+                .art
+                .dress_colour(figure, a.hero, world.body_colour(figure.owner))
+            else {
                 continue;
             };
             let scale =
@@ -3142,7 +3221,13 @@ pub fn build_live_scene_with(
         source: art.map(|a| a.art.clone()),
     };
     for (index, figure) in world.figures().filter(|(_, f)| !f.is_free()) {
-        live.push_figure(index, figure, highlight, art.map(|a| (a.art, a.hero)));
+        live.push_figure(
+            index,
+            figure,
+            highlight,
+            art.map(|a| (a.art, a.hero)),
+            world,
+        );
     }
     stages.lap("figures");
     // The verdicts the object loop queued read texels (`black_sheet`): they are made here, while
@@ -3463,22 +3548,28 @@ mod tests {
         ];
         // The owner's folder: the D strip has no HD copy.
         let gap = |file: &str| file != "landscape_island_074_drymudd_l8.tga";
-        let (hd, missing) = ground_tier(names, shipped, gap);
+        let (hd, missing) = ground_tier(names, shipped, gap, |_| false);
         assert!(
             !hd,
             "one ground without an HD copy keeps every ground shipped"
         );
         assert_eq!(missing, vec!["landscape_island_074_drymudd".to_string()]);
+        // The same gap on a ground that looks the same in both tiers is none.
+        let blank = |name: &str| names[1].eq_ignore_ascii_case(name);
+        assert!(ground_tier(names, shipped, gap, blank).0);
         // Complete: HD.
-        let (hd, missing) = ground_tier(names, shipped, |_| true);
+        let (hd, missing) = ground_tier(names, shipped, |_| true, |_| false);
         assert!(hd);
         assert!(missing.is_empty());
         // HD off or an empty folder: shipped, every ground listed.
-        let (hd, missing) = ground_tier(names, shipped, |_| false);
+        let (hd, missing) = ground_tier(names, shipped, |_| false, |_| false);
         assert!(!hd);
         assert_eq!(missing.len(), 3);
         // No terrain grounds at all: never HD.
-        assert_eq!(ground_tier(["x"], shipped, |_| true), (false, Vec::new()));
+        assert_eq!(
+            ground_tier(["x"], shipped, |_| true, |_| false),
+            (false, Vec::new())
+        );
     }
 
     fn world() -> World {
@@ -3589,7 +3680,8 @@ mod tests {
     fn a_taken_over_figure_slot_reuses_its_hidden_node_and_mesh() {
         // RENDER-01-29 (the long-session leak): a slot taken over by another unit used to append
         // a node and a mesh, and the retired pair stayed in the scene for good.
-        let mut live = build_live_scene(&world(), Some(3)).unwrap();
+        let world = world();
+        let mut live = build_live_scene(&world, Some(3)).unwrap();
         let newcomer = Figure {
             cell: Cell::new(4, 4),
             destination: Cell::new(4, 4),
@@ -3599,11 +3691,11 @@ mod tests {
         // The first takeover makes the owner-colour box mesh once (the build coloured the slot as
         // the highlight); that shared mesh is not a per-takeover cost, so the count starts after it.
         live.retire_figure(0);
-        live.push_figure(3, &newcomer, None, None);
+        live.push_figure(3, &newcomer, None, None, &world);
         let meshes_before = live.scene.meshes.len();
         for _ in 0..20 {
             live.retire_figure(0);
-            let at = live.push_figure(3, &newcomer, None, None);
+            let at = live.push_figure(3, &newcomer, None, None, &world);
             assert_eq!(live.figures[at].index, 3);
             assert_eq!(live.figures[at].node, 1, "the hidden node is taken over");
         }

@@ -7,6 +7,9 @@
 //! byte-identical to its source (original zlib streams included), and a changed chunk is
 //! recompressed with the same flag as before.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
 use sf_core::error::{Error, ErrorKind, R};
 use sf_io::chunkfile::{nested_container_offset, ChunkFile};
 
@@ -73,7 +76,70 @@ fn container_at(payload: &[u8]) -> Option<usize> {
     (at == DUMP_NAME_BYTES).then_some(at)
 }
 
+/// What [`SaveFile::memo_dumps`] keeps: the chunk indices asked for once, and the decoded dumps
+/// asked for again. A copy of a save starts with none, and it takes no part in equality.
+#[derive(Default)]
+pub(crate) struct DumpMemo(Arc<Mutex<Option<MemoState>>>);
+
+#[derive(Default)]
+struct MemoState {
+    seen: BTreeSet<usize>,
+    held: BTreeMap<usize, Arc<Dump>>,
+}
+
+impl Clone for DumpMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for DumpMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DumpMemo {}
+
+impl std::fmt::Debug for DumpMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DumpMemo")
+    }
+}
+
+/// While this lives, a dump of the save it came from that is decoded a second time is kept, and
+/// later reads copy it ([`SaveFile::memo_dumps`]). Dropping it frees what was kept.
+#[must_use]
+pub struct DumpMemoGuard {
+    memo: Option<Arc<Mutex<Option<MemoState>>>>,
+}
+
+impl Drop for DumpMemoGuard {
+    fn drop(&mut self) {
+        if let Some(mut state) = self.memo.as_ref().and_then(|m| m.lock().ok()) {
+            *state = None;
+        }
+    }
+}
+
 impl SaveFile {
+    /// Keep the dumps that are read more than once for as long as the guard lives: a load reads
+    /// the player database's dump about eight times, and each read inflated every chunk of it
+    /// again (PERF-01-98). A dump read once is not kept. The save's chunks must not be
+    /// edited while the guard lives. A second guard while one lives does nothing.
+    pub fn memo_dumps(&self) -> DumpMemoGuard {
+        let started = self.memo.0.lock().ok().is_some_and(|mut state| {
+            let fresh = state.is_none();
+            if fresh {
+                *state = Some(MemoState::default());
+            }
+            fresh
+        });
+        DumpMemoGuard {
+            memo: started.then(|| Arc::clone(&self.memo.0)),
+        }
+    }
+
     /// The file names of the platform dumps in this save, in slot order.
     pub fn dump_names(&self) -> Vec<String> {
         self.chunks
@@ -94,6 +160,18 @@ impl SaveFile {
             .ok_or_else(|| {
                 Error::new(ErrorKind::Schema).context(format!("no platform dump named {file_name}"))
             })?;
+        let again = match self.memo.0.lock() {
+            Ok(mut state) => match state.as_mut() {
+                Some(state) => {
+                    if let Some(held) = state.held.get(&outer_index) {
+                        return Ok(Dump::clone(held));
+                    }
+                    !state.seen.insert(outer_index)
+                }
+                None => false,
+            },
+            Err(_) => false,
+        };
         let at = container_at(&chunk.payload).ok_or_else(|| {
             Error::new(ErrorKind::Parse)
                 .context(format!("dump {file_name}: no container after the name"))
@@ -116,11 +194,17 @@ impl SaveFile {
                 payload: container.payload_at(index, inner)?,
             });
         }
-        Ok(Dump {
+        let dump = Dump {
             outer_index,
             file_name: dump_name(&chunk.payload).unwrap_or_default(),
             chunks,
-        })
+        };
+        if again {
+            if let Some(state) = self.memo.0.lock().ok().as_mut().and_then(|s| s.as_mut()) {
+                state.held.insert(outer_index, Arc::new(dump.clone()));
+            }
+        }
+        Ok(dump)
     }
 
     /// Write the save with the given chunk payloads replaced.

@@ -78,6 +78,15 @@
 //! * The form needs a fixed-size record. A variable-length outline chunk (2030, 2057) uses
 //!   `outline_sets` instead, described below; the fixed-row forms are refused there.
 //!
+//! # The append form: a row added to a key's rows
+//!
+//! A repeating key (a merchant's stock) often needs **one more** row, and a row set would have to
+//! restate every row it keeps - which a mod that adds to the install's data cannot do without
+//! copying that data. `append_rows` takes the same shape as `rows` (`{ "key", "fields" }`) and
+//! inserts one new record after the key's last one (at the end of the chunk when the key has none),
+//! leaving every other record as it is. A field the row does not name is zero. Appends apply after
+//! `rows` and `row_sets`, so a mod's row set and a later mod's append compose.
+//!
 //! # The outline-set form: a key whose complete polygons are replaced
 //!
 //! Chunks 2030 (`building_polygon`) and 2057 (`object_outlines`) are variable-length: each record
@@ -210,6 +219,8 @@ pub struct TextOverlay {
     pub rows: Vec<OverlayRow>,
     /// The keys replaced as a set, in file order.
     pub row_sets: Vec<RowSet>,
+    /// The rows added after their key's last one (`append_rows`), in file order.
+    pub append_rows: Vec<OverlayRow>,
     /// The variable-length outline keys replaced as complete sets, in file order.
     pub outline_sets: Vec<OutlineSet>,
 }
@@ -254,6 +265,9 @@ impl TextOverlay {
         };
         let rows_json = object.get("rows").and_then(serde_json::Value::as_array);
         let sets_json = object.get("row_sets").and_then(serde_json::Value::as_array);
+        let appends_json = object
+            .get("append_rows")
+            .and_then(serde_json::Value::as_array);
         let outlines_json = object
             .get("outline_sets")
             .and_then(serde_json::Value::as_array);
@@ -263,16 +277,23 @@ impl TextOverlay {
         if object.get("row_sets").is_some() && sets_json.is_none() {
             return Err(format!("chunk {chunk}: \"row_sets\" is not an array"));
         }
+        if object.get("append_rows").is_some() && appends_json.is_none() {
+            return Err(format!("chunk {chunk}: \"append_rows\" is not an array"));
+        }
         if object.get("outline_sets").is_some() && outlines_json.is_none() {
             return Err(format!("chunk {chunk}: \"outline_sets\" is not an array"));
         }
-        if rows_json.is_none() && sets_json.is_none() && outlines_json.is_none() {
+        if rows_json.is_none()
+            && sets_json.is_none()
+            && appends_json.is_none()
+            && outlines_json.is_none()
+        {
             return Err(format!(
                 "chunk {chunk}: the overlay has no \"rows\", \"row_sets\" or \"outline_sets\" array"
             ));
         }
         let variable = spec.layout == fields::Layout::OutlinePoints;
-        if variable && object.get("rows").is_some() {
+        if variable && (object.get("rows").is_some() || appends_json.is_some()) {
             return Err(format!(
                 "chunk {chunk} ({}) has variable-length records; use \"outline_sets\" so every \
                  record carries its points",
@@ -288,9 +309,11 @@ impl TextOverlay {
         }
         let rows_json: Vec<serde_json::Value> = rows_json.cloned().unwrap_or_default();
         let sets_json: Vec<serde_json::Value> = sets_json.cloned().unwrap_or_default();
+        let appends_json: Vec<serde_json::Value> = appends_json.cloned().unwrap_or_default();
         let outlines_json: Vec<serde_json::Value> = outlines_json.cloned().unwrap_or_default();
         let total = rows_json
             .len()
+            .saturating_add(appends_json.len())
             .saturating_add(sets_json.len())
             .saturating_add(outlines_json.len());
         if total > MAX_OVERLAY_ROWS {
@@ -321,6 +344,13 @@ impl TextOverlay {
             }
             row_sets.push(set);
         }
+        let mut append_rows = Vec::with_capacity(appends_json.len());
+        for (i, row) in appends_json.iter().enumerate() {
+            append_rows.push(
+                parse_row(spec, i, row, width, None)
+                    .map_err(|e| format!("chunk {chunk} append row {i}: {e}"))?,
+            );
+        }
         let mut outline_sets: Vec<OutlineSet> = Vec::with_capacity(outlines_json.len());
         for (i, set) in outlines_json.iter().enumerate() {
             let (set, key) = parse_outline_set(spec, spec.id, i, set, width)
@@ -342,6 +372,7 @@ impl TextOverlay {
             chunk,
             rows,
             row_sets,
+            append_rows,
             outline_sets,
         })
     }
@@ -552,6 +583,18 @@ fn parse_row(
     if fields_json.is_empty() && set_key.is_none() {
         return Err("the row sets no field".to_string());
     }
+    // A text row's strings are stored in its language's code page (`sf_data::language`): the
+    // row names its language. A row that names none, or holds a character its page lacks (the
+    // editor before 0.2.1 read every language's bytes as Windows-1252 and wrote them back so), is
+    // written as Windows-1252, a character that page lacks too as its numeric reference: a mod
+    // made before this rule loads as it did, and its letters come out right.
+    let language = fields_json
+        .iter()
+        .find(|(name, _)| {
+            name.eq_ignore_ascii_case("Language") || name.eq_ignore_ascii_case("LanguageID")
+        })
+        .and_then(|(_, value)| value.as_u64())
+        .and_then(|l| u8::try_from(l).ok());
     let mut sets: Vec<FieldSet> = Vec::with_capacity(fields_json.len());
     for (name, value) in fields_json {
         let declared = spec
@@ -566,7 +609,7 @@ fn parse_row(
         if sets.iter().any(|s| s.field == declared.name) {
             return Err(format!("field {:?} is set twice", declared.name));
         }
-        let value = parse_value(declared.kind, value)
+        let value = parse_value(declared.kind, value, language)
             .map_err(|e| format!("field {:?}: {e}", declared.name))?;
         sets.push(FieldSet {
             field: declared.name,
@@ -585,7 +628,11 @@ fn width_name(width: crate::KeyWidth) -> &'static str {
 }
 
 /// Validate a JSON value against a field's kind and encode it.
-fn parse_value(kind: Kind, value: &serde_json::Value) -> Result<FieldValue, String> {
+fn parse_value(
+    kind: Kind,
+    value: &serde_json::Value,
+    language: Option<u8>,
+) -> Result<FieldValue, String> {
     let int_in = |min: i64, max: i64| -> Result<i64, String> {
         let n = value
             .as_i64()
@@ -616,10 +663,14 @@ fn parse_value(kind: Kind, value: &serde_json::Value) -> Result<FieldValue, Stri
             let text = value
                 .as_str()
                 .ok_or_else(|| format!("expected a string, got {value}"))?;
-            let (encoded, _, _) = encoding_rs::WINDOWS_1252.encode(text);
+            let code_page =
+                sf_data::language::encoding(language.unwrap_or(sf_data::language::ENGLISH)).name();
+            let encoded = language
+                .and_then(|language| sf_data::language::encode_text(text, language))
+                .unwrap_or_else(|| encoding_rs::WINDOWS_1252.encode(text).0.into_owned());
             if encoded.len() > len {
                 return Err(format!(
-                    "{text:?} is {} bytes in CP1252; the field holds {len}",
+                    "{text:?} is {} bytes in {code_page}; the field holds {len}",
                     encoded.len()
                 ));
             }
@@ -839,6 +890,7 @@ pub fn merge_text_overlays(base: Database, mods: &[ModOverlay]) -> R<TextMergeRe
                 &overlay_mod.mod_id,
                 &mut written,
             )?;
+            apply_append_rows(&mut table, overlay, width)?;
             apply_outline_sets(
                 &mut table,
                 overlay,
@@ -1074,6 +1126,43 @@ fn apply_row_sets(
         for (offset, record) in fresh.into_iter().enumerate() {
             table.records.insert(start + offset, record);
         }
+        renumber(table);
+    }
+    Ok(())
+}
+
+/// Apply the overlay's appended rows: each goes after its key's last record (the module doc).
+fn apply_append_rows(table: &mut Table, overlay: &TextOverlay, width: crate::KeyWidth) -> R<()> {
+    let chunk = overlay.chunk;
+    let decl = fields::spec(chunk).map(|s| s.fields).unwrap_or(&[]);
+    for row in &overlay.append_rows {
+        let mut raw = vec![0u8; table.record_size.max(width.bytes())];
+        let le = row.key.to_le_bytes();
+        let key_bytes = le.get(..width.bytes()).unwrap_or(&le);
+        for (d, s) in raw.iter_mut().zip(key_bytes.iter()) {
+            *d = *s;
+        }
+        for field in &row.fields {
+            let (off, kind) = field_span(chunk, field.field).ok_or_else(|| {
+                Error::new(ErrorKind::Schema)
+                    .context(format!("chunk {chunk}: no field {:?}", field.field))
+            })?;
+            write_value(&mut raw, off, kind, &field.value).map_err(|e| {
+                e.context(format!(
+                    "chunk {chunk} key {} appended field {}",
+                    row.key, field.field
+                ))
+            })?;
+        }
+        let at = table
+            .records
+            .iter()
+            .rposition(|r| r.bytes().get(..width.bytes()).map(le_u64) == Some(row.key))
+            .map_or(table.records.len(), |i| i.saturating_add(1))
+            .min(table.records.len());
+        table.records.insert(at, Record::from_raw(0, raw, decl));
+    }
+    if !overlay.append_rows.is_empty() {
         renumber(table);
     }
     Ok(())
@@ -1317,6 +1406,29 @@ mod tests {
         assert_eq!(spells_of(&base_db(), 1), vec![(0, 100), (1, 200)]);
     }
 
+    /// LANG-01-3: a row is written in its language's code page; a mod of an older editor, which read
+    /// the Russian bytes as Windows-1252, still loads and gets the very bytes it was made from.
+    #[test]
+    fn a_text_row_is_written_in_its_code_page_and_an_older_mods_row_loads_as_before() {
+        let bytes_of = |string: &str| -> Vec<u8> {
+            let json = format!(
+                r#"{{ "chunk": 2016, "row_sets": [ {{ "key": 9, "rows": [
+                    {{ "fields": {{ "Language": 5, "String": "{string}" }} }} ] }} ] }}"#
+            );
+            let overlay = TextOverlay::parse(2016, json.as_bytes()).expect("overlay parses");
+            let row = overlay.row_sets.first().and_then(|s| s.rows.first());
+            row.and_then(|r| r.fields.iter().find(|f| f.field == "String"))
+                .map(|f| match &f.value {
+                    FieldValue::Text(bytes) => bytes.iter().copied().take(4).collect(),
+                    other => panic!("{other:?}"),
+                })
+                .expect("the string")
+        };
+        let cp1251 = vec![0xd0, 0xe0, 0xf1, 0xe0];
+        assert_eq!(bytes_of("\u{420}\u{430}\u{441}\u{430}"), cp1251);
+        assert_eq!(bytes_of("\u{d0}\u{e0}\u{f1}\u{e0}"), cp1251);
+    }
+
     #[test]
     fn an_empty_row_set_removes_every_row_of_the_key() {
         let json = r#"{ "chunk": 2026, "row_sets": [ { "key": 1, "rows": [] } ] }"#;
@@ -1324,6 +1436,28 @@ mod tests {
         assert!(spells_of(&report.database, 1).is_empty());
         assert_eq!(spells_of(&report.database, 2), vec![(0, 300)]);
         assert_eq!(report.database.table(UNIT_SPELLS).map(Table::len), Some(1));
+    }
+
+    #[test]
+    fn an_appended_row_follows_its_keys_last_row_and_leaves_the_others() {
+        let set = r#"{ "chunk": 2026, "row_sets": [ { "key": 5000, "rows": [
+            { "fields": { "SpellID": 1 } } ] } ] }"#;
+        let base = merge(base_db(), "a", set).database;
+        let add = r#"{ "chunk": 2026, "append_rows": [
+            { "key": 5000, "fields": { "SpellID": 2 } },
+            { "key": 7000, "fields": { "SpellID": 3 } },
+            { "key": 5000, "fields": { "SpellID": 4 } } ] }"#;
+        let merged = merge(base, "b", add);
+        let rows: Vec<(u16, u16)> = merged
+            .database
+            .table(2026)
+            .unwrap()
+            .iter()
+            .map(|r| (r.u16("UnitID").unwrap(), r.u16("SpellID").unwrap()))
+            .filter(|(unit, _)| *unit >= 5000)
+            .collect();
+        assert_eq!(rows, vec![(5000, 1), (5000, 2), (5000, 4), (7000, 3)]);
+        assert!(merged.conflicts.is_empty());
     }
 
     #[test]

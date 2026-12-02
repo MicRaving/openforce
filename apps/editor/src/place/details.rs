@@ -360,7 +360,7 @@ pub fn instance_details(
                         .suffix("°"),
                 )
                 .on_hover_text(format!(
-                    "whole degrees, stored in the record's {} (MAP-01-P1)",
+                    "whole degrees, stored in the record's {}",
                     family.angle_field().unwrap_or("angle")
                 ))
                 .changed()
@@ -378,8 +378,8 @@ pub fn instance_details(
     if !rotation.size {
         ui.label(egui::RichText::new("No stored size").small().weak())
             .on_hover_text(
-                "A placement record has no size field (MAP-01-P1): a unit's size is its creature \
-             row's Scaling, an object's its type's own scale.",
+                "A placement record has no size field: a unit's size is its creature row's \
+                 Scaling, an object's its type's own scale.",
             );
     }
 
@@ -394,8 +394,8 @@ pub fn instance_details(
                 if ui
                     .add(egui::DragValue::new(&mut owner).range(0..=15))
                     .on_hover_text(
-                        "The building's owner word (0 is neutral). Saved with the map's starting \
-                         buildings (chunk 0xB).",
+                        "The building's owner word (0 is neutral). Saved with the map's \
+                         starting buildings.",
                     )
                     .changed()
                 {
@@ -424,9 +424,9 @@ pub fn instance_details(
         ui.horizontal(|ui| {
             ui.label("Owner");
             ui.label(line).on_hover_text(
-                "A unit's +12 byte is a clan id of the map's list (chunk 0x2E): 0 is neutral or the \
-                 animals, 1..=27 are AI clans (NPCs), 28 + the player's race byte is a player's clan \
-                 (SetClan 0x006CCB20, AI-01-03). The race's name is chunk 2022's row (RACE-01-16).",
+                "A unit's clan is an id of the map's clan list: 0 is neutral or the animals, \
+                 1..=27 are AI clans (NPCs), 28 + the player's race byte is a player's clan. \
+                 The race's name comes from the race table.",
             );
         });
     }
@@ -441,12 +441,11 @@ pub fn instance_details(
             ui.label("Name");
             match text {
                 Some(text) => {
-                    ui.label(text)
-                        .on_hover_text(format!("text id {id} (chunk 2016)"));
+                    ui.label(text).on_hover_text(format!("text id {id}"));
                 }
                 None => {
                     ui.label("Unnamed")
-                        .on_hover_text("the record's name word is 0 (MAP-01-P2)");
+                        .on_hover_text("the record's name word is 0");
                 }
             }
         });
@@ -481,8 +480,8 @@ pub fn instance_details(
                 .weak(),
             )
             .on_hover_text(
-                "A copy of a building or object type would lose its footprint and model: those \
-                 tables (2030, 2057) cannot be copied by a mod's data files (EDITOR-PLACE-02).",
+                "A copy of a building or object type would lose its footprint and model: \
+                 those tables cannot be copied by a mod's data files.",
             );
         }
         _ => {}

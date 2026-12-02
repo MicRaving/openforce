@@ -411,8 +411,9 @@ struct ColorUniform {
     /// shader read); y..w the self-illumination colour.
     sway: [f32; 4],
     /// The plant's own wind motion (RENDER-03-12, ours): the mass model's species numbers
-    /// (the sway period, the crown's amplitude, the leaf flutter's share, the hinge's height
-    /// share). `0` amplitude for everything that does not sway.
+    /// (the sway period, the crown's amplitude, the leaf flutter's share). `0` amplitude for
+    /// everything that does not sway. w: 1 and the mask's mip level for a cut-out whose magnified
+    /// outline may be drawn smooth ([`outline_material`], RENDER-05-4).
     swing: [f32; 4],
 }
 
@@ -491,6 +492,59 @@ struct FrameUniform {
 }
 
 const _: () = assert!(std::mem::size_of::<FrameUniform>() == 1232);
+
+/// What the last frame lit the ground with (the probe `render.ground.light`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundLightState {
+    /// `Original`, `Modern` or `Classic` (the calibrated light).
+    pub mode: crate::lighting::LightingMode,
+    /// The atmosphere's angle in degrees (0 sunrise, 180 sunset).
+    pub angle: f32,
+    pub map_sun: [f32; 3],
+    pub map_sky: [f32; 3],
+    pub ratio: f32,
+    pub brightness: f32,
+    pub ambient: [f32; 3],
+    pub directed: [f32; 3],
+    /// The landscape stage's cap.
+    pub cap: f32,
+    /// The ground tone's word (`lighting::GroundTone::frame_word`).
+    pub tone: f32,
+}
+
+static GROUND_LIGHT: std::sync::Mutex<Option<GroundLightState>> = std::sync::Mutex::new(None);
+
+/// [`GroundLightState`] of the last frame, once a frame with a world light was built.
+pub fn ground_light_state() -> Option<GroundLightState> {
+    GROUND_LIGHT.lock().ok().and_then(|slot| *slot)
+}
+
+fn publish_ground_light(l: &crate::lighting::SceneLight, original: bool, tone: f32) {
+    use crate::lighting::LightingMode;
+    let Some(angle) = l.angle else {
+        return;
+    };
+    if let Ok(mut slot) = GROUND_LIGHT.lock() {
+        *slot = Some(GroundLightState {
+            mode: if l.modern {
+                LightingMode::Modern
+            } else if original {
+                LightingMode::Original
+            } else {
+                LightingMode::Classic
+            },
+            angle,
+            map_sun: l.map_sun,
+            map_sky: l.map_sky,
+            ratio: l.ratio,
+            brightness: l.brightness,
+            ambient: l.ambient,
+            directed: l.directed,
+            cap: l.exposure()[0],
+            tone,
+        });
+    }
+}
 
 /// The device's alpha test (RENDER-01-03, 0x005D20B0): `ALPHAFUNC` GREATER against `ALPHAREF` 0
 /// on 8-bit alpha, i.e. a texel is drawn when its alpha is at least 1/255.
@@ -611,7 +665,8 @@ pub(crate) fn held_shadow_sun(held: Option<[f32; 3]>, sun: Vec3) -> [f32; 3] {
 
 /// The sun's angle step at which the light map's sun plane is re-swept, degrees (ours; the engine
 /// sweeps a few rows per frame, continuously). A full 256x256 sweep costs about 1 ms on the
-/// machine's cores (measured by `lighting`'s `a_sweep_is_fast_and_its_step_moves_few_levels`), so
+/// machine's cores (measured on a quiet machine by `lighting`'s ignored `a_sweep_is_fast`;
+/// `a_sweeps_step_moves_few_levels` is the gate on what one step moves), so
 /// the step is small enough to follow the sun: 0.05 degrees is 8 ticks of a 22.5-degree game hour,
 /// and no cell moves by more than a level or two between two sweeps (it was 0.5 degrees, a step of
 /// up to 7 levels every 2 game minutes - the owner's "the shadows jump").
@@ -1041,6 +1096,54 @@ fn box_distance(p: Vec3, lo: Vec3, hi: Vec3) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
+/// Half of a mesh's height.
+fn half_height(mesh: &crate::scene::Mesh) -> f32 {
+    mesh.bounds().map_or(0.0, |(lo, hi)| (hi.y - lo.y) * 0.5)
+}
+
+/// How a cloth figure with the bounds `(centre, radius)` is seen (PERF-01-106):
+/// whether the sphere, grown by a quarter for a cloth that swings out and for a shadow at the
+/// edge, is in the view or the water's mirror (a hidden figure has no radius and is not), and
+/// the share of the picture's height the standing figure (`2 * half_height` tall) covers.
+#[allow(clippy::too_many_arguments)]
+fn cloth_view(
+    view_projection: &Mat4,
+    planes: &[[f32; 4]; 6],
+    mirror: Option<&[[f32; 4]; 6]>,
+    reach: f32,
+    eye: Vec3,
+    centre: Vec3,
+    radius: f32,
+    half_height: f32,
+) -> crate::cloth::ClothView {
+    let grown = radius * 1.25;
+    let visible = radius > 0.0
+        && (centre - eye).length() - grown <= reach
+        && (sphere_inside(planes, centre, grown)
+            || mirror.is_some_and(|m| sphere_inside(m, centre, grown)));
+    // How tall it looks: head and feet projected. Seen from straight above the two meet while
+    // the body still covers its width, so the width (two fifths of the height) is the least.
+    let at = |c: usize, r: usize| {
+        view_projection
+            .0
+            .get(c)
+            .and_then(|col| col.get(r))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let clip = |p: Vec3, r: usize| at(0, r) * p.x + at(1, r) * p.y + at(2, r) * p.z + at(3, r);
+    let up = Vec3::new(0.0, half_height, 0.0);
+    let ndc_y = |p: Vec3| clip(p, 1) / clip(p, 3).max(0.1);
+    let tall = (ndc_y(centre + up) - ndc_y(centre - up)).abs() * 0.5;
+    // The second row's length is the projection's vertical scale.
+    let scale = (0..3).map(|c| at(c, 1) * at(c, 1)).sum::<f32>().sqrt();
+    let wide = 0.4 * half_height * scale / clip(centre, 3).max(0.1);
+    crate::cloth::ClothView {
+        visible,
+        screen_share: tall.max(wide),
+    }
+}
+
 /// The largest scale a transform applies along its three axes (bounds a sphere's radius).
 fn max_axis_scale(m: &Mat4) -> f32 {
     let len = |c: usize| {
@@ -1317,11 +1420,25 @@ pub(crate) const TERRAIN_DEPTH_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState
     clamp: 0.0,
 };
 
+/// Whether this frame's mirror is the sea's under the veil (FOG-01-VEIL-1): the only frames whose
+/// mirror is veiled and whose depth texture is sampled. A lake's mirror is drawn and read as it
+/// always was.
+fn sea_mirror_veiled(veil_drawn: bool, level: Option<f32>) -> bool {
+    veil_drawn && level.is_some_and(crate::fluid::is_sea_plane)
+}
+
 /// The planar reflection's colour and depth target, at [`crate::fluid::gpu::REFLECTION_SCALE`]
 /// of the frame (ours, RENDER-01-23).
 struct ReflectionTargets {
     width: u32,
     height: u32,
+    /// Whether the depth texture can be sampled (the veil's pass over the sea's mirror). It is
+    /// a texture of its own kind: a lake's mirror drew no reflection with the flag on, so only
+    /// a sea frame under the veil asks for it.
+    sampled_depth: bool,
+    /// Which target this is, counted over the renderer's life: the water's bind group over the
+    /// mirror is rebuilt when it changes.
+    epoch: u64,
     colour: wgpu::TextureView,
     depth: wgpu::TextureView,
     _textures: Vec<wgpu::Texture>,
@@ -1394,6 +1511,38 @@ struct CullScratch {
 /// A translucent submesh to draw: its distance from the eye, its node and its submesh.
 type Translucent = (f32, usize, usize);
 
+/// The water submeshes the last frame's draw list carried, by kind: lakes' first passes, the
+/// sea, the lakes' second passes (RENDER-01-67; the probe's `render.water`).
+static WATER_DRAW_KINDS: [std::sync::atomic::AtomicU32; 3] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; 3];
+
+/// The water submeshes the frame's translucent list held, and how many the blend/sheet filter
+/// dropped (the probe's `render.water.translucent`; a second pass that draws nothing shows here).
+static WATER_LIST_KINDS: [std::sync::atomic::AtomicU32; 4] =
+    [const { std::sync::atomic::AtomicU32::new(0) }; 4];
+
+/// The last frame's water draw counts, [`WATER_DRAW_KINDS`]' order (lakes, sea, second pass), and
+/// the water submeshes its translucent list held (`[lake, sea, second, other]`; the second pass
+/// that the blend/sheet filter drops shows a 0 here while the scene holds the submeshes).
+pub fn water_draw_stats() -> (u32, u32, u32) {
+    let read = |i: usize| {
+        WATER_DRAW_KINDS
+            .get(i)
+            .map_or(0, |c| c.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    (read(0), read(1), read(2))
+}
+
+/// [`WATER_LIST_KINDS`]: the water submeshes the frame's translucent list held.
+pub fn water_list_stats() -> (u32, u32, u32) {
+    let read = |i: usize| {
+        WATER_LIST_KINDS
+            .get(i)
+            .map_or(0, |c| c.load(std::sync::atomic::Ordering::Relaxed))
+    };
+    (read(0), read(1), read(2))
+}
+
 /// The water's mirror plane for one view, kept between a frame's two asks (perf-r47).
 #[derive(Clone, Copy, PartialEq)]
 struct MirrorLevel {
@@ -1443,6 +1592,8 @@ pub struct GpuRenderer {
     reflection_buffer: wgpu::Buffer,
     reflection_group: wgpu::BindGroup,
     reflection_targets: Mutex<Option<ReflectionTargets>>,
+    /// How many mirror targets this renderer has made (their [`ReflectionTargets::epoch`]).
+    reflection_epoch: std::sync::atomic::AtomicU64,
     reflection_enabled: bool,
     /// Whether metal and glass materials reflect (RENDER-01-25; the cost rig's `OPENFORCE_METAL`
     /// A/B, like [`GpuRenderer::reflection_enabled`] for the water).
@@ -1461,8 +1612,13 @@ pub struct GpuRenderer {
     clock: Option<f32>,
     /// Each mesh's bounding sphere in its own space (centre, radius), for culling and ordering.
     mesh_bounds: Vec<Option<(Vec3, f32)>>,
-    /// Whether a mesh has an opaque submesh (it can cast a shadow).
-    mesh_opaque: Vec<bool>,
+    /// Half of each mesh's height (its bounds along the scene's up axis): a figure's size on
+    /// screen. The sphere's radius is no measure of it, the bind pose standing with its arms out.
+    mesh_half_heights: Vec<f32>,
+    /// Whether a material casts a shadow ([`caster_materials`]), by material index.
+    material_caster: Vec<bool>,
+    /// Whether a mesh has a submesh that casts a shadow.
+    mesh_casts: Vec<bool>,
     /// Whether a mesh's materials are overlay markers drawn unlit ([`crate::scene::Material::unlit`]):
     /// every submesh's material ignores the scene light, so the instance stream marks the node unlit.
     mesh_unlit: Vec<bool>,
@@ -1544,6 +1700,9 @@ pub struct GpuRenderer {
     /// The original's shadow box half width for this frame's camera mode
     /// ([`GpuRenderer::set_original_shadow_half`]).
     original_shadow_half: Option<f32>,
+    /// The distance along the view our sun box centres on and sizes itself by
+    /// ([`GpuRenderer::set_shadow_focus`]).
+    shadow_focus: Option<f32>,
     /// The sun angle the light map's sun plane was last swept for, and a sweep in flight.
     swept_angle: Mutex<Option<f32>>,
     sweep: Mutex<Option<Sweep>>,
@@ -1566,6 +1725,8 @@ pub struct GpuRenderer {
     /// The textures taken from an earlier renderer of the same scene by name and size
     /// (PERF-01-SCENE-47): the streamed upload leaves them alone, their content is already there.
     reused_keys: Vec<(String, u32, u32)>,
+    /// The one GPU texture of each file streamed so far (PERF-01-97).
+    streamed_files: StreamedFiles,
     /// The scene textures of face heads that joined by [`GpuRenderer::extend`] as placeholders
     /// (FACE-02-36): the hand-over's slices fill them, one per slice, from the levels their
     /// loader thread staged ([`stage_head_texture`]).
@@ -2193,6 +2354,11 @@ pub fn standard_shadow_half(zoom_distance: f32) -> f32 {
 /// The half width of the original's shadow box under its third-person camera (0x007E6080).
 pub const THIRD_PERSON_SHADOW_HALF: f32 = 50.0;
 
+/// The half width of the original's shadow box under every camera mode that has no area of its
+/// own (the base mode's slot, 0x007E5F90): the scripted (cutscene), dialog, fly and free
+/// cameras.
+pub const BASE_SHADOW_HALF: f32 = 64.0;
+
 /// The original's shadow map's texel as a world size: 1024 texels (0x0088A0A0) across a box
 /// `half_width` either side.
 pub fn original_shadow_texel_world(half_width: f32) -> f32 {
@@ -2625,6 +2791,24 @@ fn sheet_materials(scene: &Scene, samples: u32) -> Vec<bool> {
         .collect()
 }
 
+/// Which materials are shadow casters: the opaque (alpha-tested) blocks, and the black sheets,
+/// which are cut-outs in the data and only drawn blended by our rim rule (RENDER-01-07). A block
+/// that is translucent by its own mode casts nothing (RENDER-01-82).
+fn caster_materials(scene: &Scene) -> Vec<bool> {
+    scene
+        .materials
+        .iter()
+        .map(|m| m.blend == Blend::Opaque || m.coverage_sheet)
+        .collect()
+}
+
+/// Whether any submesh of `mesh` casts ([`caster_materials`]); a material the list lacks counts.
+fn mesh_has_caster(mesh: &crate::scene::Mesh, casters: &[bool]) -> bool {
+    mesh.submeshes
+        .iter()
+        .any(|s| casters.get(s.material).copied().unwrap_or(true))
+}
+
 /// Which materials the water pipeline draws, by material index.
 fn water_materials(scene: &Scene) -> Vec<bool> {
     scene
@@ -2644,11 +2828,12 @@ fn plant_heights(scene: &Scene) -> Vec<f32> {
 
 /// [`plant_heights`] over the scene's two lists.
 fn plant_heights_of(
-    meshes: &[crate::scene::Mesh],
+    meshes: &[impl std::borrow::Borrow<crate::scene::Mesh>],
     materials: &[crate::scene::Material],
 ) -> Vec<f32> {
     let mut heights = vec![0.0f32; materials.len()];
     for mesh in meshes {
+        let mesh: &crate::scene::Mesh = mesh.borrow();
         let swaying = mesh
             .submeshes
             .iter()
@@ -2682,14 +2867,18 @@ fn upload_material(
     layout: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
     view: &wgpu::TextureView,
+    texture: Option<&wgpu::Texture>,
+    outline: Option<u32>,
     material: &crate::scene::Material,
     plant_height: f32,
     metal_enabled: bool,
-    curated_bc7: bool,
 ) -> (wgpu::BindGroup, wgpu::Buffer) {
+    let curated_bc7 = texture.is_some_and(|t| t.format() == wgpu::TextureFormat::Bc7RgbaUnormSrgb);
     let body = match material.shading {
         crate::scene::Shading::Water(crate::scene::WaterBody::Sea) => 1.0,
         crate::scene::Shading::Water(crate::scene::WaterBody::Lake) => 2.0,
+        // The lake's second draw pass (RENDER-01-58): still the lake pipeline, a darker pass.
+        crate::scene::Shading::Water(crate::scene::WaterBody::LakeSecond) => 3.0,
         _ => 0.0,
     };
     let (reflectivity, roughness, kind) = match material.shading {
@@ -2706,6 +2895,9 @@ fn upload_material(
                 crate::scene::MaterialClass::Other => 0.0,
             },
         ),
+        // A lake part's bump window rides in the water's own shading slots (RENDER-01-58): x the
+        // window's start, z the pause after it; both are 0 for every other material.
+        crate::scene::Shading::Water(_) => (material.lake_anim[0], material.lake_anim[1], 0.0),
         _ => (0.0, 1.0, 0.0),
     };
     let color = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2744,15 +2936,12 @@ fn upload_material(
             swing: {
                 // The species asks the mass model's numbers once, at upload.
                 let numbers = material.swing.numbers();
+                let edge = outline.map_or(0.0, |level| 1.0 + level as f32)
+                    * if material.coverage_sheet { -1.0 } else { 1.0 };
                 if material.sway > 0.0 {
-                    [
-                        numbers.period,
-                        numbers.amplitude,
-                        numbers.flutter,
-                        numbers.hinge,
-                    ]
+                    [numbers.period, numbers.amplitude, numbers.flutter, edge]
                 } else {
-                    [0.0; 4]
+                    [0.0, 0.0, 0.0, edge]
                 }
             },
         }),
@@ -2776,6 +2965,35 @@ fn upload_material(
         ],
     });
     (bind_group, color)
+}
+
+/// The mip level a material's magnified outline is read from (RENDER-05-4), or
+/// `None` when it keeps the plain test: only an opaque-pass material with a texture that may have
+/// holes, and a black sheet's HD copy ([`SHEET_PIPELINE`]; its value is negative and only
+/// `cutout::set_smooth_sheets` uses it). The water has its own shading.
+fn outline_material(
+    material: &crate::scene::Material,
+    textures: &[crate::scene::TextureData],
+    gpu: Option<&wgpu::Texture>,
+) -> Option<u32> {
+    if (material.blend != Blend::Opaque && !material.coverage_sheet)
+        || matches!(material.shading, crate::scene::Shading::Water(_))
+    {
+        return None;
+    }
+    let texture = material.texture.and_then(|t| textures.get(t))?;
+    // Known without a scan of the texels: the verdicts, or the blocks' own class. A decoded
+    // texture has transparent texels (RENDER-01-22) or is a small one of ours.
+    let opaque = match (&texture.verdicts, &texture.pixels) {
+        (Some(v), _) => v.fully_opaque,
+        (None, crate::scene::TexturePixels::Blocks(b)) => b.alpha.is_fully_opaque(),
+        (None, crate::scene::TexturePixels::Rgba8(_)) => false,
+    };
+    if opaque {
+        return None;
+    }
+    let level = crate::cutout::outline_level(&texture.name, gpu?.width());
+    (level > 0 || !material.coverage_sheet).then_some(level)
 }
 
 /// The per-device pipeline cache: `(format, samples)` to the pipelines built for it (perf-r47).
@@ -3554,16 +3772,12 @@ impl GpuRenderer {
                 Some((centre, (hi - lo).length() * 0.5))
             })
             .collect();
-        let mesh_opaque: Vec<bool> = scene
+        let mesh_half_heights: Vec<f32> = scene.meshes.iter().map(|m| half_height(m)).collect();
+        let material_caster = caster_materials(scene);
+        let mesh_casts: Vec<bool> = scene
             .meshes
             .iter()
-            .map(|m| {
-                m.submeshes.iter().any(|s| {
-                    material_blends
-                        .get(s.material)
-                        .is_none_or(|(b, _)| *b == Blend::Opaque)
-                })
-            })
+            .map(|m| mesh_has_caster(m, &material_caster))
             .collect();
         let mesh_unlit = mesh_unlit_of(scene);
         let mesh_sway: Vec<f32> = scene
@@ -3742,6 +3956,7 @@ impl GpuRenderer {
         // The textures taken from `shared`, by name and size (PERF-01-SCENE-47). The streamed
         // upload skips them: their content is already on the GPU.
         let mut reused_keys: Vec<(String, u32, u32)> = Vec::new();
+        let mut streamed_files = StreamedFiles::default();
         // The decoded textures' levels are made ahead on worker threads; the uploads stay in
         // scene order (perf-r68, [`with_decoded_ahead`]).
         with_decoded_ahead(&scene.textures, 0, block_device, false, |take| {
@@ -3755,12 +3970,15 @@ impl GpuRenderer {
                     None => {
                         // A streamed texture (PERF-01-RAM) is created at its file's shape and
                         // filled in by [`GpuRenderer::upload_released`].
-                        let gpu = if texture.pixels_released() {
-                            placeholder_texture(device, texture)
+                        let (gpu, new) = if texture.pixels_released() {
+                            streamed_files.texture(device, i, texture)
                         } else {
-                            upload_prepared_or_placeholder(device, queue, texture, prep)
+                            let gpu = upload_prepared_or_placeholder(device, queue, texture, prep);
+                            (gpu, true)
                         };
-                        flush.wrote(device, queue, crate::vram::texture_bytes(&gpu));
+                        if new {
+                            flush.wrote(device, queue, crate::vram::texture_bytes(&gpu));
+                        }
                         gpu
                     }
                 };
@@ -3800,19 +4018,18 @@ impl GpuRenderer {
                 .texture
                 .and_then(|t| texture_views.get(t))
                 .unwrap_or(&white_view);
+            let gpu_texture = material.texture.and_then(|t| textures.get(t));
             let (bind_group, color) = upload_material(
                 device,
                 queue,
                 &material_bgl,
                 &sampler,
                 view,
+                gpu_texture,
+                outline_material(material, &scene.textures, gpu_texture),
                 material,
                 plant_heights.get(index).copied().unwrap_or(0.0),
                 metal_enabled,
-                material
-                    .texture
-                    .and_then(|t| textures.get(t))
-                    .is_some_and(|t| t.format() == wgpu::TextureFormat::Bc7RgbaUnormSrgb),
             );
             materials.push(bind_group);
             color_buffers.push(color);
@@ -3945,7 +4162,7 @@ impl GpuRenderer {
                 let (chunked, chunks) = scene
                     .meshes
                     .get(surface.mesh)
-                    .map(chunk_terrain)
+                    .map(|m| chunk_terrain(m))
                     .unwrap_or_default();
                 let index = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("sf-render terrain chunks"),
@@ -4111,6 +4328,7 @@ impl GpuRenderer {
             reflection_buffer,
             reflection_group,
             reflection_targets: Mutex::new(None),
+            reflection_epoch: std::sync::atomic::AtomicU64::new(0),
             reflection_enabled: std::env::var("OPENFORCE_REFLECTION").map_or(true, |v| v != "0"),
             metal_enabled,
             shafts,
@@ -4139,7 +4357,9 @@ impl GpuRenderer {
             material_cull: cull_materials(scene),
             clock: None,
             mesh_bounds,
-            mesh_opaque,
+            mesh_half_heights,
+            material_caster,
+            mesh_casts,
             mesh_unlit,
             mesh_sway,
             frame_bind_group,
@@ -4167,6 +4387,7 @@ impl GpuRenderer {
             world_light: scene.light.is_some(),
             fog_shift: None,
             original_shadow_half: None,
+            shadow_focus: None,
             lit_day: None,
             shadow_sun_dir: None,
             swept_angle: Mutex::new(light.angle),
@@ -4186,6 +4407,7 @@ impl GpuRenderer {
             texture_keys: texture_keys(scene),
             streamed_seen: std::sync::atomic::AtomicUsize::new(0),
             reused_keys,
+            streamed_files,
             deferred_heads: std::collections::BTreeSet::new(),
             mesh_keys: mesh_keys(scene),
             terrain_key: terrain_key(scene),
@@ -4341,6 +4563,7 @@ impl GpuRenderer {
         // head's loader thread made (FACE-02-36: made and written here they cost the frame
         // 110-160 ms).
         let deferred = &mut self.deferred_heads;
+        let streamed_files = &mut self.streamed_files;
         with_decoded_ahead(
             &scene.textures,
             first_new,
@@ -4350,16 +4573,19 @@ impl GpuRenderer {
                 for (i, texture) in scene.textures.iter().enumerate().skip(first_new) {
                     // A streamed texture (PERF-01-RAM) uploads from its file once the caller has
                     // filled it in ([`GpuRenderer::upload_released`]).
-                    let gpu = if texture.pixels_released() {
-                        placeholder_texture(device, texture)
+                    let (gpu, new) = if texture.pixels_released() {
+                        streamed_files.texture(device, i, texture)
                     } else if defer_heads && is_head_texture(texture) {
                         deferred.insert(i);
-                        placeholder_texture(device, texture)
+                        (placeholder_texture(device, texture), true)
                     } else {
                         let prep = take(i);
-                        upload_prepared_or_placeholder(device, queue, texture, prep)
+                        let gpu = upload_prepared_or_placeholder(device, queue, texture, prep);
+                        (gpu, true)
                     };
-                    flush.wrote(device, queue, crate::vram::texture_bytes(&gpu));
+                    if new {
+                        flush.wrote(device, queue, crate::vram::texture_bytes(&gpu));
+                    }
                     self.texture_views
                         .push(gpu.create_view(&wgpu::TextureViewDescriptor::default()));
                     // `_textures` is the scene's textures, then the 1x1 white fallback `new` kept
@@ -4400,19 +4626,18 @@ impl GpuRenderer {
                 .texture
                 .and_then(|t| self.texture_views.get(t))
                 .unwrap_or(&self.white_view);
+            let gpu_texture = material.texture.and_then(|t| self._textures.get(t));
             let (bind_group, color) = upload_material(
                 device,
                 queue,
                 &self.material_bgl,
                 &self.sampler,
                 view,
+                gpu_texture,
+                outline_material(material, &scene.textures, gpu_texture),
                 material,
                 plant_heights.get(index).copied().unwrap_or(0.0),
                 self.metal_enabled,
-                material
-                    .texture
-                    .and_then(|t| self._textures.get(t))
-                    .is_some_and(|t| t.format() == wgpu::TextureFormat::Bc7RgbaUnormSrgb),
             );
             self.materials.push(bind_group);
             self._color_buffers.push(color);
@@ -4423,23 +4648,21 @@ impl GpuRenderer {
         self.material_decal = ground_decal_materials(scene);
         self.material_sheet = sheet_materials(scene, self.samples);
         self.material_cull = cull_materials(scene);
+        let held = self.mesh_half_heights.len();
+        self.mesh_half_heights
+            .extend(scene.meshes.iter().skip(held).map(|m| half_height(m)));
         for mesh in scene.meshes.iter().skip(self.mesh_bounds.len()) {
             self.mesh_bounds.push(
                 mesh.bounds()
                     .map(|(lo, hi)| ((lo + hi).scale(0.5), (hi - lo).length() * 0.5)),
             );
         }
-        let blends = &self.material_blends;
-        self.mesh_opaque = scene
+        self.material_caster = caster_materials(scene);
+        let casters = &self.material_caster;
+        self.mesh_casts = scene
             .meshes
             .iter()
-            .map(|m| {
-                m.submeshes.iter().any(|s| {
-                    blends
-                        .get(s.material)
-                        .is_none_or(|(b, _)| *b == Blend::Opaque)
-                })
-            })
+            .map(|m| mesh_has_caster(m, casters))
             .collect();
         lap!("opaque");
         self.mesh_unlit = mesh_unlit_of(scene);
@@ -4519,6 +4742,12 @@ impl GpuRenderer {
         }
     }
 
+    /// Whether the streamed scene texture `index` draws an earlier entry's GPU texture
+    /// (PERF-01-97): nothing of it is read or uploaded.
+    pub(crate) fn draws_earlier_file(&self, index: usize) -> bool {
+        self.streamed_files.aliases.contains(&index)
+    }
+
     /// One bounded slice of [`GpuRenderer::upload_released`] (PERF-01-SCENE-47): fill streamed
     /// textures from `*at` on until the slice's budget is spent (at least one texture),
     /// advancing `*at`. `(bytes uploaded, whether every streamed texture is filled)`.
@@ -4577,6 +4806,10 @@ impl GpuRenderer {
                 return (uploaded, *at >= len);
             }
             if !texture.pixels_released() {
+                continue;
+            }
+            // An earlier entry of the same file fills the texture both draw.
+            if self.streamed_files.aliases.contains(&index) {
                 continue;
             }
             // A texture the new renderer took from the old one (a same-map reload,
@@ -4732,6 +4965,7 @@ impl GpuRenderer {
         self.effects = None;
         self.terrain = None;
         self.reused_keys.clear();
+        self.streamed_files = StreamedFiles::default();
         for (index, texture) in self._textures.drain(..).enumerate() {
             if keys.get(index).is_some_and(|key| keep.contains(key)) {
                 drop(texture);
@@ -4829,6 +5063,11 @@ impl GpuRenderer {
 
     fn blend_of(&self, material: usize) -> Blend {
         self.pass_of(material).0
+    }
+
+    /// Whether a material is drawn into the shadow maps and the godray silhouette.
+    fn casts(&self, material: usize) -> bool {
+        self.material_caster.get(material).copied().unwrap_or(true)
     }
 
     /// Whether the main pass draws a material through [`SHEET_PIPELINE`].
@@ -5225,8 +5464,7 @@ impl GpuRenderer {
             );
         }
         let ahead = self.camera.target - self.camera.eye;
-        let distance = self.focus_distance();
-        let centre = self.camera.eye + ahead.normalize_or(Vec3::Y).scale(distance);
+        let centre = self.camera.eye + ahead.normalize_or(Vec3::Y).scale(self.shadow_distance());
         sun_box_matrix(
             self.frame_shadow_sun(),
             crate::quality::shadows(),
@@ -5242,13 +5480,25 @@ impl GpuRenderer {
             crate::quality::shadows(),
         ));
         let ahead = self.camera.target - self.camera.eye;
-        let centre = self.camera.eye + ahead.normalize_or(Vec3::Y).scale(self.focus_distance());
+        let centre = self.camera.eye + ahead.normalize_or(Vec3::Y).scale(self.shadow_distance());
         crate::shadow_motion::record(cast, matrix, centre, self.sun_box_radius());
     }
 
     /// The sun box's half width ([`sun_box_half_width`]).
     fn sun_box_radius(&self) -> f32 {
-        sun_box_half_width(self.focus_distance())
+        sun_box_half_width(self.shadow_distance())
+    }
+
+    /// What our sun box is built around: the standard camera's zoom distance when the app gives
+    /// it, else the camera's target distance.
+    fn shadow_distance(&self) -> f32 {
+        // `OPENFORCE_SHADOW_ZOOM=0` keeps the fallback box (the before/after capture pair).
+        static ZOOM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let zoom = *ZOOM
+            .get_or_init(|| std::env::var("OPENFORCE_SHADOW_ZOOM").ok().as_deref() != Some("0"));
+        self.shadow_focus
+            .filter(|d| zoom && d.is_finite() && *d > 0.0)
+            .unwrap_or_else(|| self.focus_distance())
     }
 
     /// The ground shadow's soft receiver (RENDER-02-11, H2): one texel of the original's shadow
@@ -5336,15 +5586,17 @@ impl GpuRenderer {
                         t.d_from,
                     )
                 });
-        // `fog_b.y` is the ground overlay's fade scale (graphics tweaks, r70), fog or not.
+        // `fog_b.y` is the ground overlay's fade scale (graphics tweaks, r70), fog or not; `z` the
+        // cut-outs' smooth magnified outline (RENDER-05-4).
+        let outline = crate::cutout::frame_word();
         let fade_scale = crate::quality::detail_fade_scale();
         let (fog_on, fog_a, fog_b) = match self.fog() {
             Some(([a, b, c, d, e], shift, _)) => (
                 1.0,
                 [a + shift, b + shift, c, d + shift],
-                [e, fade_scale, 0.0, 0.0],
+                [e, fade_scale, outline, 0.0],
             ),
-            None => (0.0, [0.0; 4], [0.0, fade_scale, 0.0, 0.0]),
+            None => (0.0, [0.0; 4], [0.0, fade_scale, outline, 0.0]),
         };
         let (right, up, forward) = camera_basis(&self.camera);
         let tan_v = (self.camera.fov_y_radians() * 0.5).tan();
@@ -5555,6 +5807,7 @@ impl GpuRenderer {
                         }
                     }
                 }
+                crate::wind::note_frame_gushes(&rows);
                 rows
             },
             light_pos,
@@ -5592,6 +5845,12 @@ impl GpuRenderer {
                 layer[2] = f32::from(u8::from(
                     bounce[3] > 0.0 && crate::quality::modern_point_lights(),
                 ));
+                // The correction of the Modern ground (RENDER-01-76): the
+                // Modern light's alone.
+                if l.modern && self.world_light {
+                    layer[3] = crate::lighting::ground_tone().frame_word(l.angle.unwrap_or(90.0));
+                }
+                publish_ground_light(l, look.light && self.world_light, layer[3]);
                 layer
             },
         }
@@ -5742,10 +6001,13 @@ impl GpuRenderer {
         device: &wgpu::Device,
         width: u32,
         height: u32,
+        sampled_depth: bool,
     ) -> Option<(wgpu::TextureView, wgpu::TextureView)> {
         let (w, h) = reflection_target_size(width, height);
         let mut guard = self.reflection_targets.lock().ok()?;
-        let fresh = guard.as_ref().is_none_or(|t| t.width != w || t.height != h);
+        let fresh = guard
+            .as_ref()
+            .is_none_or(|t| t.width != w || t.height != h || t.sampled_depth != sampled_depth);
         if fresh {
             let make = |format: wgpu::TextureFormat, label: &str, usage: wgpu::TextureUsages| {
                 device.create_texture(&wgpu::TextureDescriptor {
@@ -5768,16 +6030,26 @@ impl GpuRenderer {
                 "sf-render reflection colour",
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             );
+            // Sampled by the veil's pass over the sea's mirror (FOG-01-VEIL-1), and only then.
             let depth = make(
                 wgpu::TextureFormat::Depth32Float,
                 "sf-render reflection depth",
-                wgpu::TextureUsages::RENDER_ATTACHMENT,
+                if sampled_depth {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING
+                } else {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                },
             );
             let colour_view = colour.create_view(&wgpu::TextureViewDescriptor::default());
             let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
             *guard = Some(ReflectionTargets {
                 width: w,
                 height: h,
+                sampled_depth,
+                epoch: self
+                    .reflection_epoch
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    + 1,
                 colour: colour_view,
                 depth: depth_view,
                 _textures: vec![colour, depth],
@@ -6061,8 +6333,13 @@ impl GpuRenderer {
             );
         }
         clock.lap("prepare");
+        let mut effect_casters = false;
         if let Some(effects) = &self.effects {
+            effects.set_fog([frame.eye, frame.fog_colour, frame.fog_a, frame.fog_b]);
             effects.prepare(device, queue, &view_projection);
+            if casts_shadows {
+                effect_casters = effects.prepare_shadow(device, queue, &light_vp);
+            }
         }
         clock.lap("effects_prepare");
 
@@ -6137,7 +6414,7 @@ impl GpuRenderer {
             let casts = casts_shadows
                 && r > 0.0
                 && node.kind != NodeKind::Terrain
-                && self.mesh_opaque.get(node.mesh).copied().unwrap_or(false)
+                && self.mesh_casts.get(node.mesh).copied().unwrap_or(false)
                 && (!sways || tree_shadow_enabled());
             if casts && sphere_inside(&light_planes, world, r) {
                 // A caster that moves goes into the frame's own map: a figure that walks or a
@@ -6280,12 +6557,32 @@ impl GpuRenderer {
 
         // The translucent submeshes, back to front.
         translucent.clear();
+        for kind in WATER_LIST_KINDS.iter() {
+            kind.store(0, Ordering::Relaxed);
+        }
         for &i in visible.iter() {
             let Some(mesh) = scene.nodes.get(i).and_then(|n| scene.meshes.get(n.mesh)) else {
                 continue;
             };
             let distance = distance_of.get(i).copied().unwrap_or(0.0);
             for (s, submesh) in mesh.submeshes.iter().enumerate() {
+                if self
+                    .material_water
+                    .get(submesh.material)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    let body = match scene.materials.get(submesh.material).map(|m| m.shading) {
+                        Some(crate::scene::Shading::Water(crate::scene::WaterBody::Sea)) => 1,
+                        Some(crate::scene::Shading::Water(crate::scene::WaterBody::LakeSecond)) => {
+                            2
+                        }
+                        _ => 0,
+                    };
+                    if let Some(slot) = WATER_LIST_KINDS.get(body) {
+                        slot.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
                 if self.blend_of(submesh.material) != Blend::Opaque
                     && !self.is_sheet(submesh.material)
                 {
@@ -6388,6 +6685,30 @@ impl GpuRenderer {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if skinner.has_pending() {
+                // Which cloth figures are seen, and how tall (PERF-01-106).
+                let seen: Vec<usize> = skinner.cloth_meshes().collect();
+                let views = seen
+                    .into_iter()
+                    .filter_map(|mesh| {
+                        let i = *figure_mesh_node.get(&mesh)?;
+                        let transform = self.node_transforms.get(i)?;
+                        let (centre, radius) = self.mesh_bounds.get(mesh).copied().flatten()?;
+                        let scale = max_axis_scale(transform);
+                        let half = self.mesh_half_heights.get(mesh).copied().unwrap_or(radius);
+                        let view = cloth_view(
+                            &view_projection,
+                            &planes,
+                            mirror_planes.as_ref(),
+                            reach,
+                            eye,
+                            transform.transform_point(centre),
+                            radius * scale,
+                            half * scale,
+                        );
+                        Some((mesh, view))
+                    })
+                    .collect();
+                skinner.set_cloth_views(views);
                 skinner.encode(
                     device,
                     queue,
@@ -6447,7 +6768,7 @@ impl GpuRenderer {
                         continue;
                     };
                     for submesh in &mesh.submeshes {
-                        if self.blend_of(submesh.material) != Blend::Opaque {
+                        if !self.casts(submesh.material) {
                             continue;
                         }
                         let Some(bind_group) = self.materials.get(submesh.material) else {
@@ -6540,7 +6861,7 @@ impl GpuRenderer {
                 whole,
             );
             mark(&mut encoder, "shadow_copy");
-            if !moving.is_empty() {
+            if !moving.is_empty() || effect_casters {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("sf-render shadow pass (figures)"),
                     color_attachments: &[],
@@ -6562,6 +6883,11 @@ impl GpuRenderer {
                     moving_base,
                     figure_draws,
                 );
+                // The effect meshes that cast (gate doors, thrown rocks, arrows;
+                // RENDER-01-79), last: their pipeline has its own bindings.
+                if let (true, Some(effects)) = (effect_casters, &self.effects) {
+                    stats.shadow_draws += effects.draw_shadow(&mut pass);
+                }
             }
             mark(&mut encoder, "shadow_moving");
         }
@@ -6580,6 +6906,15 @@ impl GpuRenderer {
                 camera.eye,
                 (width, height),
                 self.sim,
+                (frame.fog_colour[3] >= 0.5).then_some(crate::fogveil::DistanceFog {
+                    curve: frame.fog_a,
+                    end: frame.fog_b[0],
+                    colour: [
+                        frame.fog_colour[0],
+                        frame.fog_colour[1],
+                        frame.fog_colour[2],
+                    ],
+                }),
             )
         };
         let msaa = self.msaa_targets(device, width, height);
@@ -6690,7 +7025,12 @@ impl GpuRenderer {
         let mirror_pass_on = mirror_pass_on && mirror_rect != MirrorScissor::NoWater;
         let reflection_targets =
             if !water_draws.is_empty() && reflection_view_projection.is_some() && mirror_pass_on {
-                self.reflection_targets(device, width, height)
+                self.reflection_targets(
+                    device,
+                    width,
+                    height,
+                    sea_mirror_veiled(veil.is_some(), reflection_level),
+                )
             } else {
                 None
             };
@@ -6818,9 +7158,51 @@ impl GpuRenderer {
             clouds.encode(device, &mut encoder, &self.frame_bind_group, depth);
         }
         mark(&mut encoder, "clouds");
-        let reflection_view = reflection_targets
-            .as_ref()
-            .map(|(colour, _)| colour.clone());
+        // The sea's mirror under the fog of war's veil (FOG-01-VEIL-1): the sea's own
+        // pixels pass the veil untouched, so what they mirror takes it here, or a cliff the
+        // veil darkens would show its lit texture in the water. A lake's water is fogged as a
+        // whole by the frame's own pass, so its mirror stays as it was drawn.
+        let veiled_mirror = match (
+            &veil,
+            reflection_targets.as_ref(),
+            reflection_view_projection.zip(reflection_eye),
+            reflection_level,
+        ) {
+            (Some(veil), Some((colour, depth)), Some((vp, eye_r)), Some(level))
+                if sea_mirror_veiled(true, Some(level)) =>
+            {
+                self.fog_veil.veil_mirror(
+                    veil,
+                    device,
+                    queue,
+                    &mut encoder,
+                    vp,
+                    eye_r,
+                    colour,
+                    depth,
+                    reflection_target_size(width, height),
+                    match mirror_rect {
+                        MirrorScissor::Rect(x, y, w, h) => Some((x, y, w, h)),
+                        _ => None,
+                    },
+                )
+            }
+            _ => None,
+        };
+        // Which texture the water reads: the target of this epoch, or its veiled copy.
+        let reflection_id = self
+            .reflection_targets
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|t| t.epoch))
+            .unwrap_or(0)
+            * 2
+            + u64::from(veiled_mirror.is_some());
+        let reflection_view = veiled_mirror.or_else(|| {
+            reflection_targets
+                .as_ref()
+                .map(|(colour, _)| colour.clone())
+        });
         // With the refraction the opaque pass is resolved apart (the water samples it) and the
         // water and the rest drawn in a second pass over the kept multisampled targets.
         let split = !water_draws.is_empty() && self.water.refracts() && scene_copy.is_some();
@@ -6839,6 +7221,7 @@ impl GpuRenderer {
                 reflection_view
                     .as_ref()
                     .map(|_| reflection_target_size(width, height)),
+                reflection_id,
                 scene_depth.filter(|_| split),
             )
         });
@@ -7289,18 +7672,45 @@ impl GpuRenderer {
             }
         }
         if let Some(group) = water_group {
+            for kind in WATER_DRAW_KINDS.iter() {
+                kind.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
             for &(_, i, s) in water {
                 let Some((gpu_mesh, submesh, bind_group, slot, mesh_index)) = lookup(i, s) else {
                     continue;
                 };
-                pass.set_bind_group(1, bind_group, &[]);
-                let sea = scene.materials.get(submesh.material).is_some_and(|m| {
+                let material = scene.materials.get(submesh.material);
+                let sea = material.is_some_and(|m| {
                     m.shading == crate::scene::Shading::Water(crate::scene::WaterBody::Sea)
                 });
+                // The lake's second pass draws the same index range again, over the first
+                // pass's own depth (RENDER-01-67); the Modern water draws one pass.
+                let second = material.is_some_and(|m| {
+                    m.shading == crate::scene::Shading::Water(crate::scene::WaterBody::LakeSecond)
+                });
+                if second && !crate::classic::classic().water {
+                    continue;
+                }
+                pass.set_bind_group(1, bind_group, &[]);
+                let bump = |i: usize| {
+                    WATER_DRAW_KINDS
+                        .get(i)
+                        .map(|c| c.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                };
                 if sea {
+                    bump(1);
                     stats.triangles += self.water.draw_sea(pass, group, slot);
                 } else {
-                    pass.set_pipeline(self.water.lake_pipeline());
+                    if second {
+                        bump(2);
+                    } else {
+                        bump(0);
+                    }
+                    pass.set_pipeline(if second {
+                        self.water.lake_second_pipeline()
+                    } else {
+                        self.water.lake_pipeline()
+                    });
                     pass.set_bind_group(3, group, &[]);
                     gpu_mesh.bind(pass, mesh_index, &mut None);
                     let first = submesh.first_index as u32;
@@ -7353,7 +7763,8 @@ impl GpuRenderer {
     }
 
     /// Draw shadow casters grouped by mesh (`runs` from [`group_by_mesh`], their instances from
-    /// `base` on): every opaque submesh, alpha-tested. The figure draws collect into the
+    /// `base` on): every caster submesh
+    /// ([`caster_materials`]), alpha-tested. The figure draws collect into the
     /// caller's scratch (`figure_draws`, framerate-r45). Returns the draw count.
     fn draw_casters(
         &self,
@@ -7377,7 +7788,7 @@ impl GpuRenderer {
                 continue;
             };
             for submesh in &mesh.submeshes {
-                if self.blend_of(submesh.material) != Blend::Opaque {
+                if !self.casts(submesh.material) {
                     continue;
                 }
                 let Some(bind_group) = self.materials.get(submesh.material) else {
@@ -7501,6 +7912,32 @@ impl GpuRenderer {
             height,
             rgba8,
         })
+    }
+
+    /// Show the next frame as settled where a pass eases over frames (the fog veil), for a
+    /// capture (PERF-01-104).
+    pub fn settle_for_capture(&self) {
+        self.fog_veil.settle();
+    }
+
+    /// Whether `other` draws the terrain this renderer drew.
+    pub(crate) fn same_terrain(&self, other: &GpuRenderer) -> bool {
+        self.terrain_key == other.terrain_key && self.terrain_hash == other.terrain_hash
+    }
+
+    /// Take over what `old`, the renderer drawing this same map, has built up frame by frame:
+    /// the weather's followed wind and drift, the fog veil's fade, the held light and shadow
+    /// sun, and the weather clock (PERF-01-105). A same-map reload swaps renderers
+    /// while the old one draws the loaded game; started afresh, the new one's picture depended
+    /// on which frame the swap came at (and the wind and clouds jumped).
+    pub(crate) fn take_over_temporal_state(&mut self, old: &mut GpuRenderer) {
+        std::mem::swap(&mut self.weather, &mut old.weather);
+        std::mem::swap(&mut self.fog_veil, &mut old.fog_veil);
+        self.light = old.light;
+        self.lit_day = old.lit_day;
+        self.shadow_sun_dir = old.shadow_sun_dir;
+        self.sim = old.sim;
+        self.clock = old.clock;
     }
 
     /// Replace the camera the next render uses (a live view moves it every frame).
@@ -7752,6 +8189,13 @@ impl GpuRenderer {
         self.original_shadow_half = half_width;
     }
 
+    /// The standard camera's zoom distance this frame (RENDER-01-81): our sun box then
+    /// centres that far along the view and its half width follows it, so a close zoom draws the
+    /// same 4096 map over less ground (finer texels). `None`: the camera's target distance.
+    pub fn set_shadow_focus(&mut self, distance: Option<f32>) {
+        self.shadow_focus = distance;
+    }
+
     /// What the last render drew.
     pub fn last_stats(&self) -> RenderStats {
         self.stats.lock().map(|s| *s).unwrap_or_default()
@@ -7850,7 +8294,7 @@ impl GpuRenderer {
         if index >= self.meshes.len()
             || index >= self.mesh_keys.len()
             || index >= self.mesh_bounds.len()
-            || index >= self.mesh_opaque.len()
+            || index >= self.mesh_casts.len()
             || self
                 .meshes
                 .get(index)
@@ -7858,14 +8302,7 @@ impl GpuRenderer {
         {
             return false;
         }
-        let opaque = {
-            let blends = &self.material_blends;
-            mesh.submeshes.iter().any(|s| {
-                blends
-                    .get(s.material)
-                    .is_none_or(|(b, _)| *b == Blend::Opaque)
-            })
-        };
+        let casts = mesh_has_caster(mesh, &self.material_caster);
         let bounds = mesh
             .bounds()
             .map(|(lo, hi)| ((lo + hi).scale(0.5), (hi - lo).length() * 0.5));
@@ -7875,12 +8312,15 @@ impl GpuRenderer {
             self.meshes.get_mut(index),
             self.mesh_keys.get_mut(index),
             self.mesh_bounds.get_mut(index),
-            self.mesh_opaque.get_mut(index),
+            self.mesh_casts.get_mut(index),
         ) {
             *m = uploaded;
             *k = key;
             *b = bounds;
-            *o = opaque;
+            *o = casts;
+        }
+        if let Some(h) = self.mesh_half_heights.get_mut(index) {
+            *h = half_height(mesh);
         }
         self.still_moved.store(true, Ordering::Relaxed);
         true
@@ -8930,6 +9370,50 @@ fn scene_texture_levels(gpu_format: wgpu::TextureFormat, width: u32, height: u32
     n
 }
 
+/// A streamed file's name, size and GPU format.
+type StreamedKey = (String, u32, u32, wgpu::TextureFormat);
+/// One GPU texture of a streamed file, with the verdicts its mips were made for.
+type StreamedTexture = (Option<crate::scene::TexelVerdicts>, wgpu::Texture);
+
+/// The streamed textures by file (PERF-01-97): every scene entry without pixels is filled
+/// from the file of its name, so two entries of one name, size, format and verdicts draw the
+/// same texels. They share one GPU texture, which the first entry's slot fills: the file is read
+/// and uploaded once. A map's models and buildings name the same files many times over.
+#[derive(Default)]
+struct StreamedFiles {
+    first: std::collections::HashMap<StreamedKey, Vec<StreamedTexture>>,
+    /// The scene texture indices that draw an earlier index's texture.
+    aliases: std::collections::BTreeSet<usize>,
+}
+
+impl StreamedFiles {
+    /// The texture the released scene texture `index` draws, and whether it is a new one.
+    fn texture(
+        &mut self,
+        device: &wgpu::Device,
+        index: usize,
+        texture: &crate::scene::TextureData,
+    ) -> (wgpu::Texture, bool) {
+        let block_device = device
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        let key = (
+            texture.name.clone(),
+            texture.width,
+            texture.height,
+            scene_texture_format(texture, block_device),
+        );
+        let held = self.first.entry(key).or_default();
+        if let Some((_, gpu)) = held.iter().find(|(v, _)| *v == texture.verdicts) {
+            self.aliases.insert(index);
+            return (gpu.clone(), false);
+        }
+        let gpu = placeholder_texture(device, texture);
+        held.push((texture.verdicts, gpu.clone()));
+        (gpu, true)
+    }
+}
+
 /// A texture with no pixels yet, at its file's shape and format (PERF-01-RAM): the streaming
 /// load's placeholder, filled in by [`GpuRenderer::upload_released`]. Its format is the one
 /// [`upload_texture`] would have chosen (the block format when the device samples it, RGBA8
@@ -9653,7 +10137,7 @@ mod tests {
                 name: name.to_string(),
                 width: w,
                 height: h,
-                pixels: crate::scene::TexturePixels::Rgba8(rgba),
+                pixels: crate::scene::TexturePixels::rgba(rgba),
                 verdicts: None,
             }
         };
@@ -9665,7 +10149,7 @@ mod tests {
             name: "short".to_string(),
             width: 4,
             height: 4,
-            pixels: crate::scene::TexturePixels::Rgba8(vec![0; 12]),
+            pixels: crate::scene::TexturePixels::rgba(vec![0; 12]),
             verdicts: None,
         });
         // More textures than the window, so the workers wait for the loop.
@@ -10083,7 +10567,7 @@ mod tests {
             x,
             1,
             1,
-            crate::scene::TexturePixels::Rgba8(vec![200, 100, 50, 255]),
+            crate::scene::TexturePixels::rgba(vec![200, 100, 50, 255]),
         );
     }
 
@@ -10246,11 +10730,11 @@ mod tests {
 
         let blocks = red_bc1_8x8();
         assert_eq!(blocks.levels.len(), 2, "the file's own chain is kept");
-        let native = render(8, 8, crate::scene::TexturePixels::Blocks(blocks.clone()));
+        let native = render(8, 8, crate::scene::TexturePixels::blocks(blocks.clone()));
         // The same blocks through the decoded path: the two pictures must agree (the GPU's
         // BC decode is the decode the CPU path performs, modulo a 1-ULP rounding difference).
         let decoded = blocks.decode_mip0().unwrap();
-        let fallback = render(8, 8, crate::scene::TexturePixels::Rgba8(decoded.pixels));
+        let fallback = render(8, 8, crate::scene::TexturePixels::rgba(decoded.pixels));
         let (a, b) = (centre_pixel(&native), centre_pixel(&fallback));
         assert!(
             a[0] > 200 && a[1] < 40 && a[2] < 40,
@@ -10282,7 +10766,7 @@ mod tests {
             0.0,
             8,
             8,
-            crate::scene::TexturePixels::Blocks(red_bc1_8x8()),
+            crate::scene::TexturePixels::blocks(red_bc1_8x8()),
         );
         let first = GpuRenderer::new(&context, &scene, format).unwrap();
         assert!(first.release_texture_data(&mut scene) > 0);
@@ -10323,7 +10807,7 @@ mod tests {
             0.0,
             8,
             8,
-            crate::scene::TexturePixels::Blocks(red_bc1_8x8()),
+            crate::scene::TexturePixels::blocks(red_bc1_8x8()),
         );
         let first = GpuRenderer::new(&context, &scene, format).unwrap();
         assert!(first.release_texture_data(&mut scene) > 0);
@@ -10404,6 +10888,35 @@ mod tests {
         let mut other = Scene::empty();
         add_triangle(&mut other, "else", 0.0);
         assert!(!renderer.extend(&context, &other).unwrap());
+    }
+
+    /// RENDER-01-07: a black sheet is a cut-out drawn blended only for its rim, so it keeps
+    /// casting its shadow; a block translucent by its own mode casts none.
+    #[test]
+    fn a_black_sheet_casts_and_a_translucent_block_does_not() {
+        let mut scene = Scene::empty();
+        for (blend, sheet) in [
+            (Blend::Opaque, false),
+            (Blend::Alpha, true),
+            (Blend::Alpha, false),
+        ] {
+            let mut m = crate::scene::Material::flat(None, [1.0; 4]);
+            m.blend = blend;
+            m.coverage_sheet = sheet;
+            scene.materials.push(m);
+        }
+        assert_eq!(caster_materials(&scene), [true, true, false]);
+    }
+
+    #[test]
+    fn only_the_sea_mirror_under_the_veil_is_veiled_and_sampled() {
+        let sea = crate::fluid::sea_level();
+        assert!(sea_mirror_veiled(true, Some(sea)));
+        // A lake's plane (Greyfell's lakes stand at 26 and above) is never replaced.
+        assert!(!sea_mirror_veiled(true, Some(26.0)));
+        // Nor is anything when the veil is not drawn, or there is no mirror.
+        assert!(!sea_mirror_veiled(false, Some(sea)));
+        assert!(!sea_mirror_veiled(true, None));
     }
 
     #[test]

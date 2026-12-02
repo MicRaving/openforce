@@ -1,0 +1,67 @@
+# restore_homunculus: the homunculus chain on the Howling Mounds (RESTORE-02-4,
+# RESTORE-02-23). The sleeping creature (the object at (205,335), script n3316) begins
+# 183 and 231 on its first answer; the Glowing Octagon (2625) opens 232, and its answer 3/4 sets
+# Q183HomunculusAlive and solves 232/183 (n3316.lua:61-88). The restored-content layer
+# `homunculus-233` then begins 233 (no file does), raises Q183HomunculusAwake from Alive, and puts
+# one Dream Thief (unit 720) by the cave - the data's only source of the Humming Obsidian (2166),
+# which the platform's own event turns into 234 (n0.lua:267-278). 234's solve on the Homunculus
+# reward is proven headless (`sf-scriptapi`
+# `restore_addons::the_homunculus_layer_opens_233_spawns_the_dream_thief_and_closes_234`).
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore26
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set map map/campaign/012_howling_mounds.map
+set config apps/openforce/scenarios/fixtures/restore26_layers.cfg.txt
+set speed 4
+set timeout 1500
+
+wait_until phase == InGame within 300s
+expect map.platform == 15
+wait 2s
+expect tuning.mods.0 == "restored-content"
+# The map opens with Korshar's cutscene, whose scripted camera owns the view; the scenario's
+# clicks and pans need it over.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 4
+
+# The creature's first conversation begins 183 and 231 (its begin answer is forced).
+setup peace
+setup reveal all
+setup hero_at 205 338
+wait 1s
+pan_to hero
+wait 1s
+rclick cell 205 335
+wait_until ui.dialog == true within 30s
+capture homunculus_begin
+wait_until ui.dialog == false within 120s
+wait 5s
+expect script.quest.231 == 3
+
+# The Glowing Octagon opens 232 (the platform's own item event); the creature then offers the
+# insertion as its first answer, and the next answer wakes it.
+setup give 2625 1
+wait_until script.quest.232 == 3 within 90s
+rclick cell 205 335
+wait_until ui.dialog == true within 30s
+wait_until ui.answers.len >= 1 within 120s
+capture homunculus_insert_offered
+key 1
+wait_until script.flags.gfQ183HomunculusAlive == 1 within 180s
+wait 2s
+capture homunculus_awake
+
+# The layer: 233 opens from the solved 232, and a Dream Thief appears by the cave.
+wait_until script.quest.233 == 3 within 90s
+capture homunculus_233_active
+print near
+
+# The Humming Obsidian: its only source is the Dream Thief's 100 % drop; the scenario takes the
+# item directly (a fixture) so the chain's own 233/234 event runs.
+setup give 2166 1
+wait_until script.quest.234 == 3 within 90s
+capture homunculus_234_active
+print script.quest

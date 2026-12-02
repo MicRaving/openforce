@@ -201,11 +201,7 @@ pub fn validate(doc: &TableDoc) -> Vec<Problem> {
     for key in doc.keys(BUILDINGS) {
         let race = u8_at(doc, BUILDINGS, key, "RaceID");
         if !races.contains(&race) {
-            push(
-                BUILDINGS,
-                key,
-                format!("RaceID {race} names no race row (2022)"),
-            );
+            push(BUILDINGS, key, format!("RaceID {race} names no race row"));
         }
         let requires = u16_at(doc, BUILDINGS, key, "DependentBuildingID");
         if requires != 0 && !doc.row_exists(BUILDINGS, i64::from(requires)) {
@@ -231,7 +227,7 @@ pub fn validate(doc: &TableDoc) -> Vec<Problem> {
                     push(
                         BUILDING_COSTS,
                         building,
-                        format!("cost row {index}: GoodID {good} names no goods row (2044)"),
+                        format!("cost row {index}: GoodID {good} names no goods row"),
                     );
                 }
                 let id = field("BuildingID");
@@ -259,7 +255,7 @@ pub fn validate(doc: &TableDoc) -> Vec<Problem> {
                     push(
                         2001,
                         unit,
-                        format!("requirement row {index}: UnitID {unit} names no unit row (2024)"),
+                        format!("requirement row {index}: UnitID {unit} names no unit row"),
                     );
                 }
                 let id = field("BuildingID");
@@ -283,11 +279,7 @@ pub fn validate(doc: &TableDoc) -> Vec<Problem> {
         for key in doc.keys(UNITS) {
             let creo = i64::from(u16_at(doc, UNITS, key, "CreoID"));
             if creo != 0 && !doc.row_exists(CREATURES, creo) {
-                push(
-                    UNITS,
-                    key,
-                    format!("CreoID {creo} names no creature row (2005)"),
-                );
+                push(UNITS, key, format!("CreoID {creo} names no creature row"));
             }
         }
     }
@@ -301,7 +293,7 @@ pub fn validate(doc: &TableDoc) -> Vec<Problem> {
                 push(
                     ITEMS,
                     key,
-                    format!("worker rune's CreoID {creo} names no creature row (2005)"),
+                    format!("worker rune's CreoID {creo} names no creature row"),
                 );
             }
         }
@@ -418,7 +410,7 @@ pub fn set_relation(doc: &mut TableDoc, faction: u16, target: u8, value: i8) -> 
                 == Some(i64::from(target))
         })
         .ok_or_else(|| {
-            format!("faction {faction} has no relation cell for target {target} (chunk {FACTIONS_AGGRO})")
+            format!("faction {faction} has no relation cell for target {target} (relations table)")
         })?;
     doc.set_child_field(
         FACTIONS_AGGRO,
@@ -484,13 +476,10 @@ pub fn copy_faction(doc: &mut TableDoc, source: u8) -> Result<FactionCopy, Strin
         return Err(format!("there is no race {source}"));
     }
     if !doc.chunks().contains(&BUILDINGS) {
-        return Err("the database has no buildings table (2029)".to_string());
+        return Err("the database has no buildings table".to_string());
     }
     let Some(new_race) = free_key(doc, RACES, 255) else {
-        return Err(
-            "no free race id in 1..=255: a race id is a byte on the figure record (RACE-01-01)"
-                .to_string(),
-        );
+        return Err("no free race id in 1..=255: a race id is a single byte".to_string());
     };
     // The source race's rows, fixed before anything is written.
     let row = doc

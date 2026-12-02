@@ -320,7 +320,21 @@ impl Game {
             let Some(f) = self.figure(figure).filter(|f| !f.is_free()) else {
                 continue;
             };
-            let name = crate::ingame::GameUi::hero_title(&self.world, figure).unwrap_or_default();
+            // The detail view's naming rule: the hero record's name, else the figure's own (a
+            // rune hero without a record read as "(Level 4)" with no name).
+            let name = crate::ingame::GameUi::hero_title(&self.world, figure)
+                .or_else(|| {
+                    self.ui.as_ref().map(|ui| {
+                        ui.figure_name(
+                            f.unit_id,
+                            f.race,
+                            self.world.is_worker(figure),
+                            figure,
+                            self.world.worker_role(figure),
+                        )
+                    })
+                })
+                .unwrap_or_default();
             *cell = Some((
                 figure,
                 sf_ui::hud::HeroButton {

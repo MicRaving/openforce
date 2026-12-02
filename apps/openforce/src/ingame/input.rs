@@ -293,11 +293,15 @@ impl GameUi {
             let view = self.char_view(world, hero);
             let event = self.window.as_mut().and_then(|w| w.release(x, y, &view));
             // A spell dragged out of the memory row is forgotten, one dropped on the HUD's
-            // command row is memorised there (SPELL-01-25); any other event is the window's.
+            // command row is memorised there (SPELL-01-25); a board rune dragged out of the
+            // window posts its place (0x009C3E70, HERO-01-19, `0xFBF`); any other event is the
+            // window's.
             if let Some(
                 event @ (CharEvent::Memorise { .. }
                 | CharEvent::MoveMemory { .. }
-                | CharEvent::Forget { .. }),
+                | CharEvent::Forget { .. }
+                | CharEvent::UnbindPlace { .. }
+                | CharEvent::BoardMessage(_)),
             ) = event
             {
                 self.apply_char_event(world, hero, event);

@@ -155,20 +155,15 @@ impl Source {
     /// install's or the corpus's). A file only a pack holds has no path: `None`, and the caller
     /// shows the virtual name instead.
     pub fn path_of(&self, name: &str) -> Option<PathBuf> {
-        let relative: PathBuf = name.split('/').filter(|part| !part.is_empty()).collect();
         let roots = self.mod_dir.iter().chain(self.loose.iter());
         for root in roots {
-            let path = root.join(&relative);
-            if path.is_file() {
+            // The speech folder's case is the install's (`sound/Speech/...`); a loose file is
+            // found ignoring case, as Windows does.
+            if let Some(path) = sf_io::casefs::resolve(root, name).filter(|p| p.is_file()) {
                 return Some(path);
             }
             if let Some(twin) = sf_audio::cues::opus_twin(name) {
-                let path = root.join(
-                    twin.split('/')
-                        .filter(|p| !p.is_empty())
-                        .collect::<PathBuf>(),
-                );
-                if path.is_file() {
+                if let Some(path) = sf_io::casefs::resolve(root, &twin).filter(|p| p.is_file()) {
                     return Some(path);
                 }
             }
@@ -350,8 +345,7 @@ impl Source {
         };
         for root in roots {
             for candidate in candidates() {
-                let relative: PathBuf = candidate.split('/').filter(|p| !p.is_empty()).collect();
-                if let Some(len) = file_len(root.join(relative)) {
+                if let Some(len) = sf_io::casefs::resolve(root, candidate).and_then(file_len) {
                     return Some(len);
                 }
             }
@@ -441,18 +435,14 @@ impl Source {
     /// The bytes of the candidate `name`: the mod's file, a loose file, else the base mount -
     /// each trying the converted `.opus` twin first, as the game's cue reader does.
     fn read(&self, name: &str) -> Option<Vec<u8>> {
-        let relative: PathBuf = name.split('/').filter(|part| !part.is_empty()).collect();
         let twin = sf_audio::cues::opus_twin(name);
-        let twin_path = twin
-            .as_deref()
-            .map(|t| t.split('/').filter(|p| !p.is_empty()).collect::<PathBuf>());
         for root in self.mod_dir.iter().chain(self.loose.iter()) {
-            if let Some(twin_path) = &twin_path {
-                if let Ok(bytes) = std::fs::read(root.join(twin_path)) {
+            if let Some(twin) = &twin {
+                if let Some(bytes) = sf_io::casefs::read(root, twin) {
                     return Some(bytes);
                 }
             }
-            if let Ok(bytes) = std::fs::read(root.join(&relative)) {
+            if let Some(bytes) = sf_io::casefs::read(root, name) {
                 return Some(bytes);
             }
         }

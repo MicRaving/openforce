@@ -14,7 +14,6 @@ use crate::scene::{
     Material, Mesh, Skeleton, SkinBinding, SkinVertex, SubMeshRange, TextureData, Vertex,
 };
 use crate::skinning::{SkinPose, SkinSource};
-use sf_assets::{BobDocument, BorDocument, BsiDocument, MsbDocument};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 /// The angle, about the game-space vertical axis, between a mesh's forward axis and game +x.
@@ -433,21 +432,18 @@ impl FigurePlan {
         } else {
             format!("mesh/{stem}.msb")
         };
-        let bytes = art.read(&msb_path)?;
-        let doc = MsbDocument::parse(&bytes).ok()?;
+        let doc = art.msb(&msb_path)?;
         let skeleton = match &hook {
             Some((_, body, _)) => body.clone(),
             None => art
-                .read(&format!("animation/{stem}.bor"))
-                .and_then(|b| sf_assets::BorDocument::parse(&b).ok())
+                .bor(&format!("animation/{stem}.bor"))
                 .map(|b| Skeleton::from_bor(&b))
                 .unwrap_or(Skeleton { bones: Vec::new() }),
         };
         let binding = if hook.is_some() {
             None
         } else {
-            art.read(&format!("skinning/b20/{stem}.bsi"))
-                .and_then(|b| BsiDocument::parse(&b).ok())
+            art.bsi(&format!("skinning/b20/{stem}.bsi"))
                 .and_then(|b| SkinBinding::from_bsi(&b, doc.submesh_count()).ok())
         };
         // `hd_models` (ASSETS-03-9): the refined mesh when it fits, else the shipped one.
@@ -790,19 +786,13 @@ impl FigureModel {
             } else {
                 format!("mesh/{stem}.msb")
             };
-            let Some(bytes) = art.read(&msb_path) else {
-                continue;
-            };
-            let Ok(doc) = MsbDocument::parse(&bytes) else {
+            let Some(doc) = art.msb(&msb_path) else {
                 continue;
             };
             // The clip is the object's own mesh name, or the state clip it names; the skeleton is
             // the stem's own `.bor` (or the rig stem's, for a mesh variant).
             let clip_stem = clip_name.unwrap_or(stem);
-            let animation = art
-                .read(&format!("animation/{clip_stem}.bob"))
-                .and_then(|b| BobDocument::parse(&b).ok())
-                .map(|b| Animation::from_bob(&b));
+            let animation = art.movie(&format!("animation/{clip_stem}.bob"));
             let rigged = animation
                 .as_ref()
                 .and_then(|_| object_skeleton(art, rig.unwrap_or(stem)));
@@ -824,7 +814,9 @@ impl FigureModel {
                 .map_or(0, |m| m + 1);
             let mut normal_from: Option<Vec<u32>> = None;
             if let (Some(skeleton), Some(animation)) = (&skeleton, animation.as_ref()) {
-                if animation.track_count() == skeleton.bone_count() && numbers == bone_of.len() {
+                if crate::anim::clip_fits(animation.track_count(), skeleton.bone_count())
+                    && numbers == bone_of.len()
+                {
                     // A vertex's `+0x24` field (u32, the static-weight sentinel `ff ff ff ff` in
                     // front of it) is its **skinned-vertex number**; the `.bor` names the bone
                     // that bind each number (`[B<n>] [SV0] [V<k>] { I = number, W }`). Bind each
@@ -1056,8 +1048,7 @@ impl FigureModel {
     }
 
     /// [`FigureModel::pose`] mid-crossfade: the clip `to` at its time, mixed with the outgoing
-    /// clip `from` (kind, time, weight of the outgoing one, `0..=1`). A model whose clips do
-    /// not share a bone count plays `to` alone.
+    /// clip `from` (kind, time, weight of the outgoing one, `0..=1`).
     pub fn pose_blended(
         &self,
         to: Option<(ClipKind, f32)>,
@@ -1262,9 +1253,9 @@ impl FigureModel {
     }
 
     /// The skinning matrices (`world_pose * inverse(world_reference)`) of every part the pose
-    /// skins: `None` for a part without a skin binding, without a pose, or whose skeleton does
-    /// not match the clip's track count (it keeps its bind pose). Parts of one rig share one
-    /// composition.
+    /// skins: `None` for a part without a skin binding, without a pose, or whose skeleton has
+    /// fewer bones than the clip has tracks (it keeps its bind pose, RENDER-06-I6). Parts of one
+    /// rig share one composition.
     /// Each movie is a `(kind, variant, time)`, the outgoing one with its weight.
     fn rig_matrices_variant(
         &self,
@@ -1277,9 +1268,7 @@ impl FigureModel {
         let mut pose = to.and_then(|(k, v, s)| self.clip_variant(k, v).map(|(_, a)| a.pose_at(s)));
         if let (Some(target), Some((kind, variant, seconds, weight))) = (pose.as_ref(), from) {
             if let Some((_, outgoing)) = self.clip_variant(kind, variant) {
-                if let Some(mixed) = target.mix(&outgoing.pose_at(seconds), weight) {
-                    pose = Some(mixed);
-                }
+                pose = Some(target.mix(&outgoing.pose_at(seconds), weight));
             }
         }
         // Every movie, the talk movies included, drives every bone with its own keys: the
@@ -1309,7 +1298,11 @@ impl FigureModel {
                     Some(own) => (own, part.clip.as_ref()),
                     None => (pose.as_ref()?.clone(), animation),
                 };
-                if animation.is_some_and(|a| a.track_count() != part.skeleton.bone_count()) {
+                // The engine's guard (RENDER-06-I6): a clip with more tracks than the part's
+                // skeleton has bones binds nothing; one with fewer leaves the rest unbound.
+                if animation.is_some_and(|a| {
+                    !crate::anim::clip_fits(a.track_count(), part.skeleton.bone_count())
+                }) {
                     return None;
                 }
                 // Parts that play their own movie do not share a rig with the still ones.
@@ -1354,6 +1347,34 @@ impl FigureModel {
                 crate::cloth::build(&self.mesh.vertices, &self.mesh.indices, &inputs).map(Arc::new)
             })
             .clone()
+    }
+
+    /// The parts a clip of this model binds only in part (fewer tracks than the part's
+    /// skeleton has bones, RENDER-06-I6): one line per part, clip and variant. For the census
+    /// tool and the corpus test.
+    pub fn short_clips(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for part in self.parts.iter().filter(|p| p.skin.is_some()) {
+            let bones = part.skeleton.bone_count();
+            let clips = self
+                .clips
+                .iter()
+                .map(|(k, a)| (Some(*k), 0usize, a))
+                .chain(self.variants.iter().flat_map(|(k, list)| {
+                    list.iter().enumerate().map(|(i, a)| (Some(*k), i + 1, a))
+                }))
+                .chain(part.clip.iter().map(|a| (None, 0usize, a)));
+            for (kind, variant, clip) in clips {
+                let tracks = clip.track_count();
+                if tracks > 0 && tracks < bones {
+                    out.push(format!(
+                        "part {} {kind:?}.{variant}: {tracks} tracks on {bones} bones",
+                        part.stem
+                    ));
+                }
+            }
+        }
+        out
     }
 
     /// The model's bind mesh and skin binding for the GPU, made once.
@@ -1518,7 +1539,7 @@ impl FigureModel {
         let animation = kind
             .and_then(|k| self.clip(k))
             .map(|(_, a)| a)
-            .filter(|a| a.track_count() == part.skeleton.bone_count());
+            .filter(|a| crate::anim::clip_fits(a.track_count(), part.skeleton.bone_count()));
         let bones = &part.skeleton.bones;
         let at: Vec<Option<usize>> = lookups
             .iter()
@@ -1536,7 +1557,7 @@ impl FigureModel {
             Some(a) => part.skeleton.world_of_bones(wanted, |b| {
                 a.tracks
                     .get(b)
-                    .map_or(crate::anim::LocalPose::IDENTITY, |t| t.sample(seconds))
+                    .map_or_else(|| part.skeleton.reference_local(b), |t| t.sample(seconds))
             }),
             None => part
                 .skeleton
@@ -1575,13 +1596,13 @@ impl FigureModel {
         let animation = kind
             .and_then(|k| self.clip(k))
             .map(|(_, a)| a)
-            .filter(|a| a.track_count() == part.skeleton.bone_count());
+            .filter(|a| crate::anim::clip_fits(a.track_count(), part.skeleton.bone_count()));
         let wanted = self.held.iter().map(|h| h.bone);
         let world = match animation {
             Some(a) => part.skeleton.world_of_bones(wanted, |b| {
                 a.tracks
                     .get(b)
-                    .map_or(crate::anim::LocalPose::IDENTITY, |t| t.sample(seconds))
+                    .map_or_else(|| part.skeleton.reference_local(b), |t| t.sample(seconds))
             }),
             None => part
                 .skeleton
@@ -1649,8 +1670,7 @@ impl FigureModel {
 /// food stores, the chest and the town gate bind each number once at weight 1 (measured,
 /// round 48).
 fn object_skeleton(art: &Art, stem: &str) -> Option<(Skeleton, Vec<SkinVertex>)> {
-    let bytes = art.read(&format!("animation/{stem}.bor"))?;
-    let bor = BorDocument::parse(&bytes).ok()?;
+    let bor = art.bor(&format!("animation/{stem}.bor"))?;
     let skeleton = Skeleton::from_bor(&bor);
     if skeleton.bones.is_empty() {
         return None;

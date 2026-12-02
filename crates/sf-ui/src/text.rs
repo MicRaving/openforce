@@ -327,14 +327,17 @@ impl FontSet {
                 .ok_or_else(|| err(ErrorKind::Io, format!("font sheet not found for {stem}")))?;
             let mut pixels = texture.rgba().to_vec();
             clamp_digit_slips(texture.width(), &mut pixels);
-            // The engine's face loader (`0x00887810`) opens the `_outline` sheet beside the plain
-            // one for every even face and its metric pass (`0x00B00840`) folds the two ink boxes
-            // into one cell record - the union box, with the plain sheet's advance
-            // (`UI-01-236`). The union is not applied here yet: our screens pitch their
-            // text rows and size their blocks by the face's ink extent (`Paint::line_height`),
-            // so folding the outline in would move every even-face label one row down and grow a
-            // text block by two rows per line, while the outline pass the wider box exists for is
-            // still not drawn (UI-01-83). `FontAtlas::merge_outline` is the door that pass takes.
+            // The `_outline` sibling is **not** folded in: the engine's face loader (`0x00887810`)
+            // opens it for every even face and the metric pass (`0x00B00840`) would widen each
+            // cell's box (UI-01-236), but the original's own screenshots show no outline ring
+            // around its text. Measured with the `outline` script over the owner's captures
+            // (`Screenshots/start_original.png`, `characterinfo_original`, `inventory_original`,
+            // `questbook_original`, `spellbook_original`): of the white glyph pixels, 1.9..6.4 %
+            // have a near-black texel at distance 1, where a one-texel outline gives 75.9 %
+            // (`target/review`'s synthetic control). UI-01-83's round-40 capture says the same.
+            // The two displays the draw path carries (UI-01-238) are therefore the same sheet for
+            // the faces the UI loads; `FontAtlas::merge_outline` stays the door for a face that
+            // really has a second display.
             set.insert(
                 index,
                 FontAtlas::from_rgba(stem, texture.width(), texture.height(), &pixels)?,
@@ -544,6 +547,46 @@ mod tests {
             digits.get(6).copied() >= Some(8),
             "'6' keeps a real width: {digits:?}"
         );
+    }
+
+    #[test]
+    fn the_loader_keeps_the_plain_box_of_an_even_face() {
+        let Some(corpus) = std::env::var_os("SPELLFORCE_CORPUS") else {
+            return;
+        };
+        let dir = std::path::Path::new(&corpus).join("texture");
+        let mut files = std::collections::HashMap::new();
+        for name in [
+            "font_fonttable_0512_14px_l9.tga",
+            "font_fonttable_0512_14px_neg_l9.tga",
+            "font_fonttable_0512_14px_outline_l9.tga",
+        ] {
+            let Ok(bytes) = std::fs::read(dir.join(name)) else {
+                return;
+            };
+            files.insert(format!("texture/{name}"), bytes);
+        }
+        let mut loader = AssetLoader::new(Folder(files));
+        let set = FontSet::load_in(&mut loader, 1080, &[6, 7], 1).expect("14 px sheets");
+        // The `_outline` sibling is not folded in: the original's screenshots show no outline
+        // (UI-01-83; measured in `UI-01-236`), so the cell keeps the plain box and the pitch.
+        for index in [6, 7] {
+            let face = set.get(index).expect("face");
+            assert!(!face.has_outline(), "face {index}");
+        }
+        let plain = sf_render::FontTable::from_tga(
+            &std::fs::read(dir.join("font_fonttable_0512_14px_l9.tga")).expect("plain sheet"),
+        )
+        .expect("plain table");
+        let face = set.get(6).expect("face 6").table();
+        for code in *b"Ag8" {
+            assert_eq!(
+                face.glyph(code).and_then(|g| g.ink),
+                plain.glyph(code).and_then(|g| g.ink),
+                "code {code}"
+            );
+        }
+        assert_eq!(face.line_height(), plain.line_height());
     }
 
     use crate::AssetSource;

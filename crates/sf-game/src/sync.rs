@@ -722,7 +722,9 @@ impl World {
             // 0 and both are out of the hash, so the free-game pin holds.
             monument_bullets_on: _monument_bullets_on,
             monument_shots: _monument_shots,
-            // Derived from the grid (`QuadTree::build`), never edited in place: a cache.
+            // The coarse node graph, updated in place (PATH-01-13) and carried by the save
+            // (PATH-01-14). Not hashed itself: peers with one history hold one table, and the
+            // hashed routes name its nodes.
             quads: _quads,
             // The block answers a rebuild reuses (placestutter20): derived from the grid as
             // `quads` is, and nothing the sim reads.

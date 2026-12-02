@@ -37,6 +37,7 @@ use sf_image::{BlockImage, DecodedImage};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 /// One vertex as the GPU sees it: position, normal, texture coordinates.
 ///
@@ -750,11 +751,12 @@ impl Skeleton {
     }
 
     /// The **world** pose at a `.bob` frame: the frame's local poses composed down the same
-    /// hierarchy. The pose is padded or truncated to the bone count, so a `.bob` with fewer
-    /// tracks than bones leaves the extra bones at their local identity rather than failing.
+    /// hierarchy. The pose is padded or truncated to the bone count: a bone past the pose's
+    /// last (a clip with fewer tracks than bones) is unbound and keeps its local **reference**
+    /// pose (RENDER-06-I6: the bone keeps the channel it had, the rest pose on a first play).
     pub fn world_pose(&self, pose: &Pose) -> Vec<Mat4> {
         let locals: Vec<LocalPose> = (0..self.bones.len())
-            .map(|b| pose.get(b).unwrap_or(LocalPose::IDENTITY))
+            .map(|b| pose.get(b).unwrap_or_else(|| self.reference_local(b)))
             .collect();
         compose_hierarchy(&locals, &self.parents())
     }
@@ -855,6 +857,9 @@ pub struct Material {
     /// a blended sheet that writes depth hid the foliage drawn after it behind its own faint
     /// rim, and the sky showed through the trees.
     pub coverage_sheet: bool,
+    /// A lake part's own bump window (RENDER-01-58, `crate::water::LakeAnim`): `0` for every
+    /// material that is not a lake.
+    pub lake_anim: [f32; 2],
 }
 
 /// How a material is shaded beyond texture x light (RENDER-01-13/14/24/25).
@@ -876,11 +881,16 @@ pub enum Shading {
     Reflective(Reflective),
 }
 
-/// Which water a surface is (RENDER-01-13): the sea (`Ocean`) or a lake (`Lake.Water`).
+/// Which water a surface is (RENDER-01-13): the sea (`Ocean`), a lake (`Lake.Water`), or the
+/// lake's second, darker pass (RENDER-01-58: the same surface drawn again with half the
+/// atmosphere colour; `crate::water`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaterBody {
     Sea,
     Lake,
+    /// The lake's second draw pass (0x007B8C60, RENDER-01-58). It is a lake for the pipeline and
+    /// the shader, and is drawn after every lake's first pass.
+    LakeSecond,
 }
 
 /// A reflective material's look (RENDER-01-25). The class and its strength are RENDER-01-24's
@@ -1226,6 +1236,7 @@ impl Material {
             self_illum: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            lake_anim: [0.0; 2],
         }
     }
 
@@ -1265,6 +1276,7 @@ impl Material {
             ],
             unlit: false,
             coverage_sheet: false,
+            lake_anim: [0.0; 2],
         }
     }
 
@@ -1331,6 +1343,40 @@ pub struct TextureData {
     pub verdicts: Option<TexelVerdicts>,
 }
 
+/// A texture someone may still hold: its facts, and its pixels only while another holder keeps
+/// them ([`TextureData::downgrade`]). What [`crate::art::Art`] remembers of a load, so a second
+/// asker shares the buffer without the cache keeping any of it alive (PERF-01-90).
+#[derive(Debug)]
+pub struct WeakTexture {
+    name: String,
+    width: u32,
+    height: u32,
+    pixels: WeakPixels,
+    verdicts: Option<TexelVerdicts>,
+}
+
+#[derive(Debug)]
+enum WeakPixels {
+    Rgba8(Weak<Vec<u8>>),
+    Blocks(Weak<BlockImage>),
+}
+
+impl WeakTexture {
+    /// The texture again, sharing the pixels; `None` once the last holder let them go.
+    pub fn upgrade(&self) -> Option<TextureData> {
+        Some(TextureData {
+            name: self.name.clone(),
+            width: self.width,
+            height: self.height,
+            pixels: match &self.pixels {
+                WeakPixels::Rgba8(texels) => TexturePixels::Rgba8(texels.upgrade()?),
+                WeakPixels::Blocks(image) => TexturePixels::Blocks(image.upgrade()?),
+            },
+            verdicts: self.verdicts,
+        })
+    }
+}
+
 /// What a texture's texels say about it, computed once (PERF-01-RAM): the alpha class a
 /// material's blend needs, the walk rule's opacity, the black-sheet and decal verdicts. A
 /// streamed texture's shape carries the alpha class the file's header declares
@@ -1383,13 +1429,27 @@ fn cut_out_of(data: &TextureData) -> bool {
     }
 }
 
-/// The pixels a [`TextureData`] carries.
+/// The pixels a [`TextureData`] carries. They are shared (PERF-01-89): a clone of a texture
+/// (a model's copy in the scene, the scene handed to the renderer) holds the same buffer, and
+/// [`TextureData::release_pixels`] drops this holder's share only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TexturePixels {
     /// RGBA8, `width * height * 4` bytes, mip 0.
-    Rgba8(Vec<u8>),
+    Rgba8(Arc<Vec<u8>>),
     /// The shipped BC1/BC2/BC3 blocks with the file's own mip chain.
-    Blocks(BlockImage),
+    Blocks(Arc<BlockImage>),
+}
+
+impl TexturePixels {
+    /// RGBA8 pixels, mip 0.
+    pub fn rgba(texels: Vec<u8>) -> TexturePixels {
+        TexturePixels::Rgba8(Arc::new(texels))
+    }
+
+    /// A block image.
+    pub fn blocks(image: BlockImage) -> TexturePixels {
+        TexturePixels::Blocks(Arc::new(image))
+    }
 }
 
 impl TextureData {
@@ -1465,6 +1525,28 @@ impl TextureData {
         }
     }
 
+    /// The texture's facts with a weak hold on its pixels ([`WeakTexture`]).
+    pub fn downgrade(&self) -> WeakTexture {
+        WeakTexture {
+            name: self.name.clone(),
+            width: self.width,
+            height: self.height,
+            pixels: match &self.pixels {
+                TexturePixels::Rgba8(texels) => WeakPixels::Rgba8(Arc::downgrade(texels)),
+                TexturePixels::Blocks(image) => WeakPixels::Blocks(Arc::downgrade(image)),
+            },
+            verdicts: self.verdicts,
+        }
+    }
+
+    /// Whether another holder keeps the same pixel buffer as this one.
+    pub fn pixels_shared(&self) -> bool {
+        match &self.pixels {
+            TexturePixels::Rgba8(texels) => Arc::strong_count(texels) > 1,
+            TexturePixels::Blocks(image) => Arc::strong_count(image) > 1,
+        }
+    }
+
     /// Bytes the held pixels occupy: the RGBA8 mip, or the shipped block surfaces.
     pub fn bytes(&self) -> usize {
         match &self.pixels {
@@ -1514,7 +1596,7 @@ impl TextureData {
             name: name.into(),
             width,
             height,
-            pixels: TexturePixels::Blocks(BlockImage {
+            pixels: TexturePixels::blocks(BlockImage {
                 format,
                 width,
                 height,
@@ -1563,9 +1645,19 @@ impl TextureData {
             self.verdicts = self.verdicts();
         }
         let freed = self.bytes();
+        // A new, empty buffer: the other holders of the shared one keep it, and the buffer goes
+        // with its last holder. (`Vec::clear` kept the RGBA8 buffer's memory.)
         match &mut self.pixels {
-            TexturePixels::Rgba8(rgba8) => rgba8.clear(),
-            TexturePixels::Blocks(blocks) => blocks.levels.clear(),
+            TexturePixels::Rgba8(rgba8) => *rgba8 = Arc::default(),
+            TexturePixels::Blocks(blocks) => {
+                *blocks = Arc::new(BlockImage {
+                    format: blocks.format,
+                    width: blocks.width,
+                    height: blocks.height,
+                    levels: Vec::new(),
+                    alpha: blocks.alpha,
+                });
+            }
         }
         freed
     }
@@ -1589,7 +1681,7 @@ impl TextureData {
             name: name.into(),
             width: image.width,
             height: image.height,
-            pixels: TexturePixels::Rgba8(image.pixels.clone()),
+            pixels: TexturePixels::rgba(image.pixels.clone()),
             verdicts: None,
         })
     }
@@ -1603,7 +1695,7 @@ impl TextureData {
             name: name.into(),
             width: first.width,
             height: first.height,
-            pixels: TexturePixels::Blocks(blocks),
+            pixels: TexturePixels::blocks(blocks),
             verdicts: None,
         })
     }
@@ -1936,10 +2028,20 @@ impl SceneStats {
     }
 }
 
+/// One mesh's decal triangles laid on the ground: its vertices from `first_vertex` on are
+/// the draped ones (the body's own come before them), local to `transform`.
+#[derive(Clone, Copy, Debug)]
+pub struct DrapedDecal {
+    pub first_vertex: usize,
+    pub transform: crate::math::Mat4,
+}
+
 /// The whole renderer input.
 #[derive(Clone, Debug)]
 pub struct Scene {
-    pub meshes: Vec<Mesh>,
+    /// Shared with the renderer's copy of the scene (PERF-01-95): a hand-over copies no
+    /// vertex, and a change goes through [Arc::make_mut].
+    pub meshes: Vec<Arc<Mesh>>,
     pub materials: Vec<Material>,
     pub textures: Vec<TextureData>,
     pub nodes: Vec<Node>,
@@ -1980,6 +2082,10 @@ pub struct Scene {
     /// default, ASSETS-03-12). Both meshes
     /// are uploaded; the twin costs the shipped mesh's memory.
     pub far_meshes: std::collections::BTreeMap<usize, usize>,
+    /// The meshes that hold decal triangles laid on the ground (`RENDER-01-02`), by mesh index:
+    /// when the ground moves under them (a building flattens its footprint) they are laid again
+    /// ([`crate::live::LiveScene::patch_terrain`]).
+    pub draped: std::collections::BTreeMap<usize, DrapedDecal>,
     /// A scene hand-over that carries only what the renderer's own copy lacks
     /// ([`Scene::growth_since`], PERF-01-SCENE-61): `meshes` and `textures` hold only the items
     /// past these two counts (the meshes and the textures the receiver already has), everything
@@ -2014,6 +2120,7 @@ impl Scene {
             weather_slots: self.weather_slots.clone(),
             adorn: self.adorn.clone(),
             far_meshes: self.far_meshes.clone(),
+            draped: self.draped.clone(),
             delta_base: Some((base_meshes, base_textures)),
         }
     }
@@ -2109,7 +2216,7 @@ impl Scene {
         let mut scene = Scene::empty();
         scene.materials = materials;
         scene.textures = model.textures.clone();
-        scene.meshes.push(mesh);
+        scene.meshes.push(mesh.into());
         scene.nodes.push(Node {
             mesh: 0,
             transform: Mat4::IDENTITY,
@@ -2147,6 +2254,7 @@ impl Scene {
             weather_slots: Vec::new(),
             adorn: Vec::new(),
             far_meshes: std::collections::BTreeMap::new(),
+            draped: std::collections::BTreeMap::new(),
             delta_base: None,
         }
     }
@@ -2170,7 +2278,7 @@ impl Scene {
             sm.material = sm.material.saturating_add(material_base);
         }
         self.textures.extend(textures);
-        self.meshes.push(mesh);
+        self.meshes.push(mesh.into());
         self.meshes.len() - 1
     }
 
@@ -2179,7 +2287,7 @@ impl Scene {
     }
 
     pub fn mesh(&self, index: usize) -> Option<&Mesh> {
-        self.meshes.get(index)
+        self.meshes.get(index).map(Arc::as_ref)
     }
 
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
@@ -2302,6 +2410,7 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
             self_illum: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            lake_anim: [0.0; 2],
         };
         let mesh_index = scene.add_model(mesh, vec![material], textures);
         scene.push_node(Node {
@@ -2391,7 +2500,7 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
     // Totals over the unique meshes and the drawn instances.
     stats.nodes = scene.nodes.len();
     stats.meshes = scene.meshes.len();
-    stats.submeshes = scene.meshes.iter().map(Mesh::submesh_count).sum();
+    stats.submeshes = scene.meshes.iter().map(|m| m.submesh_count()).sum();
     stats.materials = scene.materials.len();
     stats.materials_textured = scene
         .materials
@@ -2619,6 +2728,7 @@ fn load_msb(path: &Path, texture: Option<&Path>, texture_root: Option<&Path>) ->
             self_illum: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            lake_anim: [0.0; 2],
         };
         // A standalone mesh has no item column: its name is the label, the texture the last
         // resort (RENDER-01-24).
@@ -2711,6 +2821,7 @@ fn load_msh(path: &Path, texture_root: Option<&Path>) -> R<LoadedModel> {
             self_illum: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            lake_anim: [0.0; 2],
         };
         // The `.msh` path labels by the file stem and the diffuse map, like the `.msb` path
         // (RENDER-01-24).
@@ -2893,6 +3004,7 @@ fn figure_textures(
             self_illum: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
+            lake_anim: [0.0; 2],
         };
         built.classify(0, Some(mesh), sm.material_texture_name().as_deref());
         materials.push(built);
@@ -2991,7 +3103,7 @@ mod tests {
             name: "t".into(),
             width: alphas.len() as u32,
             height: 1,
-            pixels: TexturePixels::Rgba8(alphas.iter().flat_map(|a| [9, 9, 9, *a]).collect()),
+            pixels: TexturePixels::rgba(alphas.iter().flat_map(|a| [9, 9, 9, *a]).collect()),
             verdicts: None,
         };
         assert!(texture(&[0, 34, 204]).is_translucent_sheet(), "a cobweb");
@@ -3419,5 +3531,31 @@ mod tests {
         assert_eq!(foliage_sway(None, None), 0.0);
         // Water and terrain are not foliage either.
         assert_eq!(foliage_sway(None, Some("landscape_island_002_grass")), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod sharing_tests {
+    use super::*;
+
+    /// A clone shares the pixels; a release drops the releaser's share only, and a weak hold
+    /// finds the pixels while another holder keeps them.
+    #[test]
+    fn a_release_drops_one_share_of_shared_pixels() {
+        let mut first = TextureData {
+            name: "t".to_string(),
+            width: 1,
+            height: 1,
+            pixels: TexturePixels::rgba(vec![1, 2, 3, 255]),
+            verdicts: None,
+        };
+        let weak = first.downgrade();
+        let second = first.clone();
+        assert!(first.pixels_shared());
+        assert_eq!(first.release_pixels(), 4);
+        assert!(first.pixels_released() && !second.pixels_released());
+        assert_eq!(weak.upgrade().map(|t| t.bytes()), Some(4));
+        drop(second);
+        assert!(weak.upgrade().is_none());
     }
 }

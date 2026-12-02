@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 - 2026-11-30
+## 0.2.1 - 2026-12-02
 
 The first public release. The source is now public with the player and modder documentation, and
 this round brings multiplayer over IPv4 and IPv6, a much larger editor, and many engine-accuracy
@@ -21,9 +21,28 @@ fixes for combat, the computer player, saves and what you see on screen.
   - a mod's own loading screen is shown in free games and custom campaigns, and its versus maps appear in the map lists;
   - a mod's free-game AI settings are used by the computer player, and a mod can give a race its own AI profile (`ai/profiles.json`).
 - **OpenForce's own additions:** a home guard answers a lone raider, and banners move with the wind.
+- **LAN browser:** the games on your local network are listed with map, players, ping and version, and a
+  second click joins. Team chat, and the player list sits where the original puts it.
+- **Restored content (off by default, per option in the mods page):** cut quests and traders, 26 cut spells and
+  abilities as scrolls, unique equipment and hero runes, and 22 versus maps playable alone against the computer.
+  One mod with ten switches; the scrolls, items and runes are its `restored-wares` switch, which takes effect
+  after a restart. It comes with the program: the setup's Mods page lists it under **Included with OpenForce**
+  (Add copies it into your mods folder, switched off; a newer version offers Update). The Windows zip, the
+  Flatpak and the macOS app carry it beside the programs, never inside your mods folder.
+- **HD textures:** the HUD draws HD icons, the ground is drawn from the ground's own files (so HD ground packs
+  such as HRT reach it), and installing a ready-made set makes one pack instead of two.
+- **Mods:** the faction editor's AI tab, a mod's loading screen also for the shipped campaigns, and speech-only
+  imports in the setup, per language.
 - **Setup:** opens straight on the setup page. The big Play screen is gone; Play, Open folder and
   the update notice are on the setup page.
 - **Forced attack:** Alt + right click also targets friends and neutrals; Ctrl + right click forces the attack; Ctrl + right click on the ground is an attack-move.
+
+### Faster
+- Loading a map takes less than half as long with HD textures at 4K (Greyfell: 20 s before, under 8 s now; a large save
+  with many buildings: 36 s before, about 15 s now), and a quickload about a third.
+- A game holds much less memory: files are read once per load and textures, models and animations are shared. A large
+  save with HD textures went from 8 GB to under 5 GB.
+- Cloth physics (off by default) rests on figures that are small on screen or not visible.
 
 ### Closer to the original
 - **Combat:** a failed chase makes the fighter idle and pick again at the end of the fight cycle; a spell's effects end with it; area spells and the retarget rules follow the engine; a fallen building still belongs to its player while it sinks and keeps burning as it falls.
@@ -32,25 +51,49 @@ fixes for combat, the computer player, saves and what you see on screen.
 - **Saves:** more of the original's save chunks are read and written, an autosave is made when a session ends, and the load list shows the hero as that save has it.
 - **Loot:** scroll drops use the original's spell-class filter, and sealed combat arts can't be memorised.
 - **What you see:** ground shadows have the original's edge (its own 16 samples; before, the edge was 1.6 times as wide) and glide with the sun instead of jumping about twice a second; figures behind walls show the original's shine-through colours; rings and hover rings are sorted into the original's colour groups (the colours themselves are OpenForce's); the portrait plays the figure's own movement; the lake ripples the original's way.
+- **Ground:** every ground picture was drawn upside down and from the small files meant for the far view; it is
+  now the original's own file the right way up. Under the Original lighting the ground's colour follows the
+  original's formula exactly, and under the Modern lighting bright ground no longer overexposes.
+- **Selection:** the rings of figures, buildings, chests and objects are the original's, hidden behind walls; a
+  click on a worker button selects that worker instead of adding him.
+- **Units and orders:** long walks follow the original's route graph; forced orders may damage your own and allied
+  buildings; a soldier's clothes show his player's team; a figure changed by a script keeps its race.
+- **Heroes:** only the premade heroes have the auto-set button, as in the original, and all six of their plans work.
+- **Portraits:** a selected unit and a speaker in a dialog are framed as in the original, head and chest.
+- **Sound again:** work sounds fall on the stroke, the music ducks and refused equipment is heard as in the original.
 - **Sound:** 3-D sounds respect their fall-off distance and the original's voice pools; equip and smithy sounds, and single ambient sounds, follow the original.
 
 ### Fixed
 - The top bar's resource icons are cut out again (they had turned into black boxes).
 - Water reflections are no longer cut off in a band when the camera is tilted a little, as in the close-up view; changing the reflection level in the options now takes effect on the water at once.
+- Leaves, grass and hair had stepped, square edges in HD; they are smooth now, close up too.
+- Shadows no longer look blocky or jump, and are up to twice as fine when zoomed in.
+- A building's decal no longer floats when a neighbour is built, and debris sinks fully after a collapse.
+- With HD textures some thorn and creosote bushes turned solid black and firs lost part of their shadow.
+- A hero raised in OpenForce can be imported into the Phoenix campaign; the list left out OpenForce's own saves.
+- The sea mirrors the fog of war above it, a grey rectangle at far coasts is gone, and wind and fog no longer jump
+  after a quickload.
+- A waiting hero's stats, the upgrade line of some buildings, tutorial hints, the loading line and the level on the
+  experience bar show completely.
+- Several messages at once in a free game are shown one after the other, and the rune board says why it refuses a rune.
+- A new game's first save keeps the production queues; hunters keep their prey; the saves of the original keep
+  their route table.
+- A copied faction no longer replaces the water reeds of every map with its monument (make the faction again in
+  mods made before).
+- Linux: program names, file names in any case, the clipboard and the executable bit.
 - The update banner no longer promises an installation when you quit if automatic updates are off, and its Details opens the launcher on the right folder.
 - A click on an enemy that none of the selected figures may attack now walks them there, as in the original.
 - Loading a LAN checkpoint keeps each player's own view.
 - In free games, a team's win counts the players who took part, not closed seats.
 - A figure changed into another unit keeps its head; a placed building site takes the level of the first selected figure.
 - The end-of-session score screen, deleting quests, setting a hero's points with one click, and several wrong or missing words on screen.
+- Editor: Russian and Polish texts are read and written in their own code page, and the sample map has its ground.
 - Editor: autosave holds unsaved work, imports wait for Save, and fixes to the status bar, the Play popup, the campaign layout, the spells table and the cutscene map list.
 
 ### Known issues
 - Two computers on a real network are not yet tested; only two games on one machine are.
-- A mod's own loading screen does not show yet when a new game of a shipped campaign starts.
-- In the host's lobby the join addresses can run over the chat line.
-- With a faction copied in the editor, extra monuments can stand on a map where they do not belong.
 - With three or more players in a LAN game, a chat line can arrive twice, once under the host's name.
+- The Linux and macOS packages are built for this release but were never played.
 - See `docs/MISSING.md` for what is not built yet.
 
 ## 0.1.9 - 2026-11-28

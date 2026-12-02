@@ -1,0 +1,43 @@
+# sound26_gather: the gather click's success sample (SOUND-01-41) on Greyfell.
+#
+# The engine's cursor behaviours play their own success sample when a valid gather order is
+# posted: CutTree (ui_cut_tree_success.wav), CrushStone (ui_crush_stone_success.wav), CollectIron
+# (ui_collect_iron_success.wav). The probe reads the shell's played cue log; the delivery at the
+# store is silent (SOUND-01-6), so the click is the only cue this part adds.
+set covers ui,rts,audio
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+setup stock wood 500
+setup stock stone 500
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 300s
+wait 2s
+let w = nearest worker
+click figure $w
+expect figure.$w.selected == true
+# The selection's own line (101) takes the voice set's 1.5 s quiet time; the click's sample is a
+# UI cue and is not gated by it, but the wait keeps the log readable.
+wait 2s
+print sound.played
+
+# A tree under the click: the worker's gather order is accepted and the click plays the sample.
+pan_to resource tree
+rclick resource tree
+wait 1s
+print sound.played
+expect sound.played contains ui_cut_tree_success.wav

@@ -25,7 +25,7 @@ use super::manifest::{self, ImportRecord};
 use super::model::{self, ModelInfo};
 use super::texture::{self, Thumbnail};
 use super::{
-    detect_kind, file_name, import_file, read_source, ImportReport, Kind, Options, Provenance,
+    detect_kind_named, file_name, import_file, read_source, ImportReport, Kind, Options, Provenance,
 };
 
 /// The longest side of a queue thumbnail, in texels.
@@ -281,7 +281,7 @@ impl ImportState {
         }
         let bytes = read_source(path).map_err(|e| e.to_string())?;
         let name = file_name(path);
-        let detected = detect_kind(&bytes);
+        let detected = detect_kind_named(&name, &bytes);
         let preview = match detected {
             Some(Kind::Texture) => match texture::thumbnail(&name, &bytes, THUMB_SIDE) {
                 Ok(t) => match &t.problem {

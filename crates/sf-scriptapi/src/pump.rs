@@ -849,6 +849,29 @@ fn figure_of(world: &World, npc: f64) -> Option<u16> {
     }
 }
 
+/// The object a script's id names, when it is no figure (`CGdsFigureAttack`'s target resolver,
+/// 0x008F25D0 -> 0x006AC960: the npc-id map holds figures, map objects and the specials, and a
+/// kind-3 target is a map object - RTS-01-122/123). A monument or bindstone the world holds is
+/// found by its handler id first, then a map object whose **script id** is `npc` (the `0x1D`
+/// record's fifth word, the same id `n0.lua` names for a cutscene object) - and returns the
+/// monument's object id when that object is a slot the world keeps in its monument table.
+fn monument_object_of(world: &World, npc: f64) -> Option<u16> {
+    if npc <= 0.0 || npc > f64::from(u16::MAX) {
+        return None;
+    }
+    let id = npc as u16;
+    if world.rts.monuments.contains_key(&id) {
+        return Some(id);
+    }
+    let script_id = npc as u32;
+    world
+        .map_objects
+        .iter()
+        .find(|o| o.script_id == script_id)
+        .map(|o| o.id)
+        .filter(|object| world.rts.monuments.contains_key(object))
+}
+
 /// The damage `CGdsKillNpc` deals (0x00757730): the engine's "kill" amount, which also skips
 /// the owner's units-lost count (COMBAT-01-06 step 11).
 const KILL_DAMAGE: u16 = 0x7FFF;
@@ -2443,7 +2466,8 @@ impl PumpState {
                 }
             }
             "CGdsFigureFollow" => {
-                // (npc, target, on): `Follow` passes TRUE, `StopFollow` FALSE.
+                // (npc, target, on): `Follow` passes TRUE, `StopFollow` FALSE. 0x006F9215 tests a
+                // follow order before the cancel; a stop is not tested (SCRIPT-01-101).
                 if let Some(i) = figure_of(world, num(0)) {
                     let target = (num(2) != 0.0).then(|| figure_of(world, num(1))).flatten();
                     world.set_follow(i, target);
@@ -2458,10 +2482,18 @@ impl PumpState {
                 // Command 0xFE4 -> 0x007570A0 -> 0x006FAF7A (SCRIPT-02-37): the third argument is
                 // the attack validator's friendly-fire gate (FALSE: the target must be hostile,
                 // TRUE: the relation test is skipped), and a passed order writes its own 5000
-                // hate - a refused one writes nothing.
+                // hate - a refused one writes nothing. The target is resolved as 0x008F25D0 does
+                // (0x006AC960's id map): a live figure, else a kind-3 map object the world keeps a
+                // monument slot for - a script's `AttackTarget` on a stone (RTS-01-122) - which
+                // arms job 8 and drains the slot's power (RTS-01-48).
                 let me = figure_of(world, num(0));
-                if let (Some(i), Some(t)) = (me, figure_of(world, num(1))) {
-                    world.order_attack_checked(i, t, num(2) != 0.0, false);
+                if let Some(i) = me {
+                    let all = num(2) != 0.0;
+                    if let Some(t) = figure_of(world, num(1)) {
+                        world.order_attack_checked(i, t, all, false);
+                    } else if let Some(object) = monument_object_of(world, num(1)) {
+                        world.order_attack_monument_checked(i, object, all);
+                    }
                 }
             }
             "CGdsFigureCastSpell" => {
@@ -4155,6 +4187,224 @@ mod tests {
                 .any(|h| h.figure == 4 && h.aggro == 0 && h.hate == 5000),
             "the friendly-fire order writes {{target, 0, 5000}}, table {:?}",
             f.hate
+        );
+    }
+
+    /// SCRIPT-01-101: a script `Follow` runs the engine's validity test 0x006F9215. A
+    /// follower of another clan is refused (no master, no FOLLOW flag) and the same order across
+    /// the team line... in a campaign every player is clan 28, so the test with battle rules and
+    /// two owners is exercised by [`spawn::tests::a_follow_order_runs_the_engine_validity_test`].
+    /// Here: a building's npc id (P101's `Follow{Target = 5937}`) names no figure and is refused.
+    #[test]
+    fn a_follow_order_naming_a_building_is_refused() {
+        let mut m = Model::default();
+        let machine = m.add_machine(Machine {
+            name: "_NPC_7".into(),
+            npc_id: 7,
+            kind: 1,
+            states: Vec::new(),
+            current: None,
+            pos: (0, 0),
+            header: None,
+        });
+        let idle = m.add_state(machine, "_IDLE".into()).unwrap();
+        let done = m.add_state(machine, "DONE".into()).unwrap();
+        let t = m.add_transition(idle, "go".into(), done).unwrap();
+        // `Follow{Target = 5937}`: the target's npc id resolves to no live figure.
+        m.transitions[t].actions = vec![m.add_node(node(
+            "CGdsFigureFollow",
+            vec![Val::Num(7.0), Val::Num(5937.0), Val::Num(1.0)],
+        ))];
+        let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        world.insert(
+            3,
+            sf_game::Figure {
+                owner: 1,
+                npc_id: 7,
+                cell: Cell::new(10, 10),
+                ..sf_game::Figure::default()
+            },
+        );
+        let mut vars = Vars::default();
+        let mut cov = Coverage::default();
+        let mut pump = PumpState::new();
+        for _ in 0..6 {
+            world.tick += 1;
+            pump.run(
+                &mut m,
+                &mut vars,
+                &mut cov,
+                &mut world,
+                &EquippedItems,
+                &crate::cutscene::Silent,
+            );
+        }
+        let f = world.figure(3).unwrap();
+        assert_eq!(f.master, 0, "a building's npc id is no figure to follow");
+        assert!(!f.has_flag(figure_flags::FOLLOW));
+    }
+
+    /// SCRIPT-01-101: a `StopFollow` (`on = 0`) is not tested (0x006FBBA0 reads the
+    /// target only for `on != 0`), so a follower whose master died still stops.
+    #[test]
+    fn a_stop_follow_needs_no_live_target() {
+        let mut m = Model::default();
+        let machine = m.add_machine(Machine {
+            name: "_NPC_7".into(),
+            npc_id: 7,
+            kind: 1,
+            states: Vec::new(),
+            current: None,
+            pos: (0, 0),
+            header: None,
+        });
+        let idle = m.add_state(machine, "_IDLE".into()).unwrap();
+        let done = m.add_state(machine, "DONE".into()).unwrap();
+        let t = m.add_transition(idle, "go".into(), done).unwrap();
+        m.transitions[t].actions = vec![m.add_node(node(
+            "CGdsFigureFollow",
+            vec![Val::Num(7.0), Val::Num(8.0), Val::Num(0.0)],
+        ))];
+        let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        for (slot, npc) in [(3u16, 7u32), (4, 8)] {
+            world.insert(
+                slot,
+                sf_game::Figure {
+                    owner: 1,
+                    npc_id: npc,
+                    cell: Cell::new(10 + slot, 10),
+                    ..sf_game::Figure::default()
+                },
+            );
+        }
+        world.figure_mut(3).unwrap().master = 4;
+        world.figure_mut(3).unwrap().flags |= figure_flags::FOLLOW;
+        world.figure_mut(4).unwrap().flags |= figure_flags::DEAD;
+        let mut vars = Vars::default();
+        let mut cov = Coverage::default();
+        let mut pump = PumpState::new();
+        for _ in 0..6 {
+            world.tick += 1;
+            pump.run(
+                &mut m,
+                &mut vars,
+                &mut cov,
+                &mut world,
+                &EquippedItems,
+                &crate::cutscene::Silent,
+            );
+        }
+        let f = world.figure(3).unwrap();
+        assert_eq!(f.master, 0, "a stop clears a master whose figure died");
+        assert!(!f.has_flag(figure_flags::FOLLOW));
+    }
+
+    /// SCRIPT-01-103 / RTS-01-122: a script's `AttackTarget` resolves a kind-3 target
+    /// (0x008F25D0 -> 0x006AC960's id map). A stone named by its object id, and one named by its
+    /// map object's **script id**, both take the order; a script id that names no slot changes
+    /// nothing.
+    #[test]
+    fn a_script_attack_reaches_a_monument() {
+        use sf_game::rts::objects::SpecialObject;
+        use sf_game::rts::Monument;
+
+        let run = |npc: f64, script_id: u32| {
+            let mut m = Model::default();
+            let machine = m.add_machine(Machine {
+                name: "_NPC_7".into(),
+                npc_id: 7,
+                kind: 1,
+                states: Vec::new(),
+                current: None,
+                pos: (0, 0),
+                header: None,
+            });
+            let idle = m.add_state(machine, "_IDLE".into()).unwrap();
+            let done = m.add_state(machine, "DONE".into()).unwrap();
+            let t = m.add_transition(idle, "go".into(), done).unwrap();
+            // `AttackTarget{NpcId = 7, Target = npc, FriendlyFire = TRUE}`: the own stone.
+            m.transitions[t].actions = vec![m.add_node(node(
+                "CGdsFigureAttack",
+                vec![Val::Num(7.0), Val::Num(npc), Val::Num(1.0)],
+            ))];
+            let mut world = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+            let mut stone = Monument::placed(&SpecialObject {
+                id: 40,
+                kind: 0x303,
+                cell: Cell::new(20, 20),
+                angle: 0,
+                capacity: 1,
+            });
+            stone.owner = 1;
+            stone.power = 60;
+            stone.power_max = 60;
+            world.rts.monuments.insert(40, stone);
+            if script_id != 0 {
+                world.map_objects.place_at(
+                    40,
+                    sf_game::MapObject {
+                        id: 0,
+                        kind: 0x303,
+                        cell: Cell::new(50, 50),
+                        angle: 0,
+                        script_id,
+                        xdata: Default::default(),
+                        dialog: false,
+                    },
+                );
+            }
+            world.insert(
+                3,
+                sf_game::Figure {
+                    owner: 1,
+                    npc_id: 7,
+                    cell: Cell::new(14, 20),
+                    ..sf_game::Figure::default()
+                },
+            );
+            world.figure_mut(3).unwrap().melee = sf_game::figure::Weapon {
+                min_damage: 1,
+                max_damage: 2,
+                min_range: 1,
+                max_range: 1,
+                speed: 100,
+                ..sf_game::figure::Weapon::default()
+            };
+            let mut vars = Vars::default();
+            let mut cov = Coverage::default();
+            let mut pump = PumpState::new();
+            for _ in 0..6 {
+                world.tick += 1;
+                pump.run(
+                    &mut m,
+                    &mut vars,
+                    &mut cov,
+                    &mut world,
+                    &EquippedItems,
+                    &crate::cutscene::Silent,
+                );
+            }
+            world
+        };
+        // By the slot's object id.
+        let by_id = run(40.0, 0);
+        assert_eq!(
+            by_id.figure(3).unwrap().next_job.id,
+            sf_game::JobId::WALK_TO_ATTACK_MONUMENT,
+            "a stone named by its object id arms job 8"
+        );
+        // By the map object's script id (the id `n0.lua` names for the object).
+        let by_script = run(4439.0, 4439);
+        assert_eq!(
+            by_script.figure(3).unwrap().next_job.id,
+            sf_game::JobId::WALK_TO_ATTACK_MONUMENT,
+            "a stone named by its map object's script id arms job 8"
+        );
+        // An id that names no figure and no slot changes nothing.
+        let nowhere = run(9999.0, 0);
+        assert_ne!(
+            nowhere.figure(3).unwrap().next_job.id,
+            sf_game::JobId::WALK_TO_ATTACK_MONUMENT
         );
     }
 

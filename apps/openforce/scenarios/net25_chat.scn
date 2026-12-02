@@ -42,10 +42,27 @@ wait_until mp.session.tick >= 64 within 120s
 print mp.session.start
 print mp.session.tick
 expect mp.session.start != ""
-# The host's own line: Enter opens the chat, the text is typed, Enter sends it.
+# The team channel (MP-01-30): Ctrl+Enter opens the field on "Team". The seats are on
+# teams 1 and 2, so this line is for the host's team alone and the joiner must never read it. The
+# Ctrl release arrives while the field is open and must still let go of Ctrl.
+keydown ctrl
+key enter
+keyup ctrl
+wait 2f
+expect ui.chat_open == true
+expect ui.chat_channel == "team"
+text for my team only
+wait 2f
+capture net26_chat_team_field
+key enter
+wait 2f
+expect ui.chat_open == false
+expect mp.session.chat.len == 1
+# The host's own line: Enter alone opens the chat on "All", the text is typed, Enter sends it.
 key enter
 wait 2f
 expect ui.chat_open == true
+expect ui.chat_channel == "all"
 text hello from the host
 key enter
 wait 2f
@@ -53,6 +70,7 @@ expect ui.chat_open == false
 # The joiner's answer arrives over the session; the host reads it.
 wait_until mp.session.chat contains "2: hello from the joiner" within 60s
 print mp.session.chat
+expect mp.session.chat.len == 3
 print mp.session.hud_chat
 # `L`: the player list, one row per player, the local player's first.
 key l
@@ -61,6 +79,11 @@ expect ui.player_list == true
 print mp.session.players
 print mp.session.hud_players
 expect mp.session.hud_players.len == 2
+# The engine's list draws no race icon: each name takes its alliance's colour (team 1 the first,
+# blue; team 2 the second, red; MP-01-31).
+print mp.session.hud_player_inks
+expect mp.session.hud_player_inks contains "0804AB"
+expect mp.session.hud_player_inks contains "FF0000"
 capture net25_chat_host
 # The worlds still agree after the chat (it is no sim state).
 wait_until mp.session.tick >= 240 within 120s

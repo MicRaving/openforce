@@ -101,6 +101,9 @@ pub fn reset() {
     if let Ok(mut gushes) = GUSHES.lock() {
         gushes.clear();
     }
+    if let Ok(mut peak) = PROBE_PEAK.lock() {
+        *peak = 0.0;
+    }
     crate::wind_schedule::set_override(None);
 }
 
@@ -301,18 +304,81 @@ pub fn gush(origin: Vec3, radius: f32, strength: f32, now: Option<f32>) {
     }
 }
 
-/// A gush at a map cell (the scenario's `gush` step): the cell's game-space centre turned into
-/// renderer space and handed to [`gush`]. The vertical stays the ground's own.
+/// A gush at a map cell (the scenario's `gush` step and the shock wave): the cell's game-space
+/// centre turned into renderer space and handed to [`gush`]. The vertical stays the ground's
+/// own. `radius` is in **cells**, like the origin and a spell's `Params[4]`, and is scaled by
+/// `CELL_SIZE` into the renderer's world units the push is tested in (gush25).
 pub fn gush_cell(x: f32, y: f32, radius: f32, strength: f32, now: Option<f32>) {
     if !(x.is_finite() && y.is_finite()) {
         return;
     }
     gush(
         to_render(Vec3::new(x * CELL_SIZE, y * CELL_SIZE, 0.0)),
-        radius,
+        radius * CELL_SIZE,
         strength,
         now,
     );
+}
+
+/// The reach of a plant's push at full hinge, world units (the shader's `0.36`: 1.2x the
+/// strongest species' amplitude).
+pub const GUSH_PLANT_PUSH: f32 = 0.36;
+/// The offset, in cells east of a blast's centre, the probe `render.gush_push` samples at.
+pub const GUSH_PROBE_CELLS: f32 = 8.0;
+
+/// The push the plant shader gives a plant at full hinge whose root stands at renderer-space
+/// `at`, from a frame's gush rows `(origin x, origin z, radius, weight)` - the CPU twin of the
+/// vertex shader's loop (the pushes summed, then capped), in world units. For the probe and the
+/// tests.
+pub fn plant_push(rows: &[[f32; 4]], at: [f32; 2]) -> f32 {
+    let mut sum = [0.0f32; 2];
+    for row in rows {
+        let [ox, oz, radius, weight] = *row;
+        if radius <= 0.0 || weight <= 0.0 {
+            continue;
+        }
+        let d = [at[0] - ox, at[1] - oz];
+        let dist = (d[0] * d[0] + d[1] * d[1]).sqrt();
+        if dist >= radius {
+            continue;
+        }
+        let k = 1.0 - dist / radius;
+        let bell = k * k * (3.0 - 2.0 * k);
+        let out = if dist > 1e-4 {
+            [d[0] / dist, d[1] / dist]
+        } else {
+            [1.0, 0.0]
+        };
+        sum[0] += out[0] * bell * weight * GUSH_PLANT_PUSH;
+        sum[1] += out[1] * bell * weight * GUSH_PLANT_PUSH;
+    }
+    (sum[0] * sum[0] + sum[1] * sum[1])
+        .sqrt()
+        .min(GUSH_PLANT_PUSH)
+}
+
+/// The greatest plant push [`GUSH_PROBE_CELLS`] cells east of a drawn blast's centre since the
+/// last [`reset`], world units.
+static PROBE_PEAK: Mutex<f32> = Mutex::new(0.0);
+
+/// The frame's gush rows, as the renderer uploads them: raises the probe's peak.
+pub(crate) fn note_frame_gushes(rows: &[[f32; 4]]) {
+    let peak = rows
+        .iter()
+        .filter(|r| r[2] > 0.0 && r[3] > 0.0)
+        .map(|r| plant_push(rows, [r[0] + GUSH_PROBE_CELLS * CELL_SIZE, r[1]]))
+        .fold(0.0f32, f32::max);
+    let mut held = PROBE_PEAK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *held = held.max(peak);
+}
+
+/// See [`PROBE_PEAK`]'s doc: the probe `render.gush_push`.
+pub fn gush_probe_peak() -> f32 {
+    *PROBE_PEAK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The gushes alive at clock `now`, oldest first. Expired ones ([`GUSH_LINGER`] past their
@@ -501,6 +567,30 @@ mod tests {
         assert!((half_along - 1.0).abs() < 1e-5, "{half_dir:?}");
         let void = mid.push([30.0, 40.0], GUSH_LINGER * 0.1);
         assert_eq!(void, ([0.0, 0.0], 0.0), "beyond the radius no push, no dir");
+    }
+
+    /// A cell gush's radius is in cells (gush25): a plant 8 cells from a 10-cell blast is pushed
+    /// (11.2 world units of 14), one 10.1 cells out is not.
+    #[test]
+    fn a_cell_gush_reaches_its_radius_in_cells() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        reset();
+        gush_cell(100.0, 100.0, 10.0, 1.0, Some(0.0));
+        let live = gushes_active(GUSH_LINGER * 0.1);
+        let g = live.first().copied().unwrap();
+        assert!((g.radius - 10.0 * CELL_SIZE).abs() < 1e-4, "{}", g.radius);
+        let weight = g.strength * g.envelope(GUSH_LINGER * 0.1);
+        let rows = [[g.origin[0], g.origin[1], g.radius, weight]];
+        let at = |cells: f32| [g.origin[0] + cells * CELL_SIZE, g.origin[1]];
+        assert!(plant_push(&rows, at(8.0)) > 0.01);
+        assert!(g.push(at(8.0), GUSH_LINGER * 0.1).1 > 0.0);
+        assert_eq!(plant_push(&rows, at(10.1)), 0.0);
+        // The probe's peak is the push 8 cells out, and reset forgets it.
+        assert_eq!(gush_probe_peak(), 0.0);
+        note_frame_gushes(&rows);
+        assert!((gush_probe_peak() - plant_push(&rows, at(8.0))).abs() < 1e-6);
+        reset();
+        assert_eq!(gush_probe_peak(), 0.0);
     }
 
     /// A gush's list survives a hail: it caps at [`GUSH_MAX`] and sweeps on read.

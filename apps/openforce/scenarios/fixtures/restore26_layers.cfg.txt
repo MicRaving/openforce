@@ -1,0 +1,6 @@
+# OpenForce settings for the restore26b scenarios: the restored-content mod's layers switched on,
+# every other row at its default. Copied per run (`set config`), never written back.
+Mods.restored-content.hirin-epilogue = 1
+Mods.restored-content.uru-ereon = 1
+Mods.restored-content.coldmark-lore = 1
+Mods.restored-content.homunculus-233 = 1

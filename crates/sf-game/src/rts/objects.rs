@@ -214,17 +214,26 @@ pub struct TreeRegrowth {
 }
 
 /// The monument kinds a mod race may take beyond the engine's seven (`0x303..=0x309`; ours,
-/// RACE-NEW): 256 object types no engine range (placed by the `0x1D` loader or named by a script)
-/// uses. They are special objects like the engine's monuments, so the race table's rows (chunk
-/// 2037) decide how many races exist, not the loader's fixed list.
-pub const MOD_MONUMENT_KINDS: std::ops::RangeInclusive<u16> = 0x400..=0x4FF;
+/// RACE-NEW, FACTION-01-6): 256 object types above every range the `0x1D` loader
+/// places and above every row of the shipped object library (`sql_object.lua` ends at 3292). The
+/// range matters: `sql_object.lua`'s rows 1024.. are drawn scenery (1024 is the water reed), so a
+/// monument registered there would replace the drawing of every such object on every map. They are
+/// special objects like the engine's monuments, so the race table's rows (chunk 2037) decide how
+/// many races exist, not the loader's fixed list.
+pub const MOD_MONUMENT_KINDS: std::ops::RangeInclusive<u16> = 0x1000..=0x10FF;
+
+/// The range mod monuments were first written in. A mod made then still places its monument; the
+/// editor allocates from [`MOD_MONUMENT_KINDS`] only.
+pub const LEGACY_MOD_MONUMENT_KINDS: std::ops::RangeInclusive<u16> = 0x400..=0x4FF;
 
 /// Whether a `0x1E` special of this kind is placed: the bindstone, an engine monument or a mod
 /// race's monument.
 pub fn special_kind(kind: u16) -> bool {
-    kind == 0x301 || (0x303..=0x309).contains(&kind) || MOD_MONUMENT_KINDS.contains(&kind)
+    kind == 0x301
+        || (0x303..=0x309).contains(&kind)
+        || MOD_MONUMENT_KINDS.contains(&kind)
+        || LEGACY_MOD_MONUMENT_KINDS.contains(&kind)
 }
-
 /// A special object: a bindstone (`0x301`) or a monument (`0x303..=0x309`, or a mod race's kind
 /// in [`MOD_MONUMENT_KINDS`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -556,6 +565,22 @@ mod tests {
         assert_eq!(Deposit::of_type(0x83), Some(Deposit::BerryBush));
         assert_eq!(Deposit::of_type(0x606).map(Deposit::class), Some(7));
         assert_eq!(Deposit::of_type(0x301), None);
+    }
+
+    #[test]
+    fn a_mod_monument_kind_is_above_every_loader_range_and_the_old_ones_still_place() {
+        // FACTION-01-6: no 0x1D loader range reaches the mod's kinds.
+        for kind in MOD_MONUMENT_KINDS {
+            assert!(special_kind(kind) && !placed_type(kind), "{kind:#x}");
+        }
+        assert!(
+            *MOD_MONUMENT_KINDS.start() > 3292,
+            "above sql_object.lua's last row"
+        );
+        assert!(
+            special_kind(0x400),
+            "a mod made with the old range still places"
+        );
     }
 
     #[test]

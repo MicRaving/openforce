@@ -251,7 +251,7 @@ pub const JOB_INFO: &[JobInfo] = &[
         96,
         "TowerArrow",
         "TowerArrow",
-        "P0 power (damage factor of line 0x8F)",
+        "P0 power (damage factor of that spell line)",
     ),
     job(97, "HealingAura", "Heal", "P0 heal"),
     job(98, "IceStrike2", "IceStrike", "as 8"),

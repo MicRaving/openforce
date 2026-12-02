@@ -193,3 +193,47 @@ fn a_attacked_pet_answers_its_attacker() {
     }
     assert!(fought, "the pet never struck its attacker");
 }
+
+/// The engine never reads a pet's own hate table into its pick (0x0075E982 reads the master's
+/// ten slots in its place, COMBAT-01-39 items 2, 6 and 7): a pet whose own table names an
+/// attacker out of its reach, with no fight of its master's, does not walk to it.
+#[test]
+fn a_pets_own_hate_does_not_send_it_after_an_attacker_out_of_reach() {
+    let Some(mut world) = world() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let (caster, pet) = summon_for(&mut world);
+    let mut planner = GridPlanner;
+    for _ in 0..30 {
+        world.step(&mut planner);
+    }
+    let at = world.figure(pet).unwrap().cell;
+    let others: Vec<u16> = world
+        .figures()
+        .filter(|(_, f)| f.owner == 0 && !f.is_free())
+        .map(|(s, _)| s)
+        .collect();
+    for s in others {
+        world.figure_mut(s).unwrap().flags |= figure_flags::DEAD;
+    }
+    world.figure_mut(caster).unwrap().flags |= figure_flags::FREEZED;
+    let want = Cell::new(at.x + 8, at.y);
+    let cell = world.spawn_cell(want, &[]).unwrap();
+    let goblin = world.spawn_figure(783, cell, 0).unwrap();
+    world.figure_mut(goblin).unwrap().flags |= figure_flags::FREEZED;
+    {
+        let f = world.figure_mut(pet).unwrap();
+        f.flags |= figure_flags::AGGROED;
+        sf_game::combat::add_hate(f, goblin, 10_000);
+    }
+    for _ in 0..200 {
+        world.step(&mut planner);
+        let f = world.figure(pet).unwrap();
+        assert_ne!(
+            f.job.id,
+            sf_game::JobId::HUNT_TARGET,
+            "the pet's own table ranks nothing"
+        );
+    }
+}

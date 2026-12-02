@@ -1,0 +1,9 @@
+{
+  "id": "loadscreen26",
+  "name": "Loading screen (sample)",
+  "version": "0.1.0",
+  "author": "OpenForce sample",
+  "licence": "GPL-3.0-or-later",
+  "description": "A sample mod with one file: sfsf/screens.json, the SFSF custom loading screen it names for a map (docs/spec/SFSF-COMPAT.md 3, DOC-05).",
+  "kind": "mod"
+}

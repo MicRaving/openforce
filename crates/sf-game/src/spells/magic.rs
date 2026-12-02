@@ -150,7 +150,7 @@ impl World {
                 "no aura: the level table's AbilityMax",
             );
             // A passed band has no aura to end (the dispel runs out on its second run); a kept
-            // band reaches the engine's `FUN_0072A730(slot, 0)`, which ends the dispel at once.
+            // band reaches the engine's slot delete (0x0072A730), which ends the dispel at once.
             if !ends {
                 self.spell_done(index);
             }

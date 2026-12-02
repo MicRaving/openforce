@@ -288,7 +288,8 @@ impl Plan {
                 );
                 if tree.is_empty() {
                     plan.notes.push(
-                        "table 2061 is not loaded: the quest alone changes, no step and no parent"
+                        "the quest table is not loaded: the quest alone changes, no step and \
+                         no parent"
                             .to_string(),
                     );
                     return plan;
@@ -341,12 +342,13 @@ impl Plan {
             Edit::Solve => {
                 if tree.is_empty() {
                     plan.notes.push(
-                        "table 2061 is not loaded: the quest alone changes, no next step"
+                        "the quest table is not loaded: the quest alone changes, no next step"
                             .to_string(),
                     );
                 } else if !tree.knows(quest) {
                     plan.notes.push(format!(
-                        "table 2061 has no quest {quest}: the game's QuestSolve writes nothing"
+                        "the quest table has no quest {quest}: the game's QuestSolve writes \
+                         nothing"
                     ));
                     return plan;
                 }
@@ -585,7 +587,7 @@ mod tests {
         assert_eq!(
             states(&plan),
             vec![(42, 4), (43, 3)],
-            "the engine writes the solved row again (0x00650FD0) and opens the next step again"
+            "the engine writes the solved row again and opens the next step again"
         );
         assert_eq!(plan.writes[0].counter, Counter::PlusOne);
         assert_eq!(plan.writes[0].before, Some(QuestState::SOLVED));
@@ -624,7 +626,7 @@ mod tests {
             Flags::default(),
         );
         assert_eq!(states(&plan), vec![(999, 4)]);
-        assert!(plan.notes[0].contains("2061 is not loaded"));
+        assert!(plan.notes[0].contains("the quest table is not loaded"));
     }
 
     #[test]

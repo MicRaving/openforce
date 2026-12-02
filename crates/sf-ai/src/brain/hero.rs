@@ -53,17 +53,12 @@ fn flee_goal(obs: &Observation, me: &Unit, home: Cell) -> Option<Cell> {
         .filter(|e| armed(e) && dist(e.cell, me.cell) <= THREAT_RANGE)
         .min_by_key(|e| (dist(e.cell, me.cell), e.index))?;
     if dist(nearest.cell, home) > dist(me.cell, home) + 2 && dist(me.cell, home) > 4 {
-        return Some(super::toward(
-            me.cell,
-            home,
-            super::economy::LEG,
-            obs.map_size,
-        ));
+        return Some(obs.walkable_near(home));
     }
     let dx = i32::from(me.cell.x) - i32::from(nearest.cell.x);
     let dy = i32::from(me.cell.y) - i32::from(nearest.cell.y);
     let len = ((dx * dx + dy * dy) as f32).sqrt().max(1.0);
-    let leg = f32::from(super::economy::LEG - 2);
+    let leg = f32::from(super::STEP);
     let away = super::clamp_cell(
         f32::from(me.cell.x) + dx as f32 / len * leg,
         f32::from(me.cell.y) + dy as f32 / len * leg,
@@ -94,12 +89,7 @@ const RACE_MONUMENT_RANGE: u16 = 128;
 /// One leg of the walk from `from` towards `goal`, set down on ground that can be stood on (a
 /// straight leg that ends on a cliff or a tree is a walk that never starts).
 fn explore_leg(obs: &Observation, from: Cell, goal: Cell) -> Cell {
-    obs.walkable_near(super::toward(
-        from,
-        goal,
-        super::economy::LEG - 2,
-        obs.map_size,
-    ))
+    obs.walkable_near(super::toward(from, goal, super::STEP, obs.map_size))
 }
 
 /// Fractional bits of the ray table.
@@ -154,7 +144,7 @@ pub(crate) fn frontier_step(
 ) -> Option<Cell> {
     let sector = obs.sector_near(from);
     let turn = brain.style.as_ref().map_or(0, |s| s.opening_key % 16) + brain.explore_turn;
-    let leg = super::economy::LEG - 2;
+    let leg = super::STEP;
     let mut best: Option<(u32, u64, Cell)> = None;
     for k in 0..16u64 {
         let ray = ((k + turn) % 16) as usize;
@@ -598,7 +588,7 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
         if dist(me.cell, site.cell) > 5 {
             out.push(Command::Walk {
                 figure: me.index,
-                to: super::toward(me.cell, site.cell, super::economy::LEG, obs.map_size),
+                to: obs.walkable_near(site.cell),
                 run: true,
             });
         }
@@ -614,7 +604,7 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
         } else {
             out.push(Command::Walk {
                 figure: me.index,
-                to: super::toward(me.cell, v, super::economy::LEG, obs.map_size),
+                to: obs.walkable_near(v),
                 run: true,
             });
             return;

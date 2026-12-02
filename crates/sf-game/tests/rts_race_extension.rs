@@ -215,7 +215,7 @@ fn corpus_the_shipped_databases_races_are_the_defaults() {
 /// race), and a race the current table (2037) also names takes the current row.
 #[test]
 fn a_legacy_2027_race_row_is_read_and_the_current_table_wins() {
-    let legacy = race_row(9, 200, 201, 202, 0x400, 7);
+    let legacy = race_row(9, 200, 201, 202, 0x1000, 7);
     // Legacy alone: read.
     let catalog = catalog_of(&[(
         sf_game::rts::catalog::RACE_EXTENSION_LEGACY,
@@ -228,7 +228,7 @@ fn a_legacy_2027_race_row_is_read_and_the_current_table_wins() {
         "the legacy row is the race's own"
     );
     // Both tables name race 9: the current table's row is the one that plays.
-    let current = race_row(9, 210, 211, 212, 0x401, 8);
+    let current = race_row(9, 210, 211, 212, 0x1001, 8);
     let catalog = catalog_of(&[
         (sf_game::rts::catalog::RACE_EXTENSION_LEGACY, 1, legacy),
         (RACE_EXTENSION, 1, current),
@@ -239,14 +239,14 @@ fn a_legacy_2027_race_row_is_read_and_the_current_table_wins() {
         "2037 wins over the legacy 2027 row"
     );
     // A race only the legacy table names still reads beside a current row for another race.
-    let other = race_row(10, 220, 221, 222, 0x402, 9);
-    let legacy9 = race_row(9, 200, 201, 202, 0x400, 7);
+    let other = race_row(10, 220, 221, 222, 0x1002, 9);
+    let legacy9 = race_row(9, 200, 201, 202, 0x1000, 7);
     let catalog = catalog_of(&[
         (sf_game::rts::catalog::RACE_EXTENSION_LEGACY, 1, legacy9),
         (RACE_EXTENSION, 1, other),
     ]);
-    assert_eq!(catalog.race_def(9).map(|d| d.monument), Some(0x400));
-    assert_eq!(catalog.race_def(10).map(|d| d.monument), Some(0x402));
+    assert_eq!(catalog.race_def(9).map(|d| d.monument), Some(0x1000));
+    assert_eq!(catalog.race_def(10).map(|d| d.monument), Some(0x1002));
 }
 
 /// A faction's row names its engine race in the record's last byte (FACTION-01); the building
@@ -254,7 +254,7 @@ fn a_legacy_2027_race_row_is_read_and_the_current_table_wins() {
 /// its own engine race whatever its row says.
 #[test]
 fn a_factions_engine_race_and_engine_buildings_are_read() {
-    let mut copy = race_row(9, 200, 201, 202, 0x400, 7);
+    let mut copy = race_row(9, 200, 201, 202, 0x1000, 7);
     copy[7] = 1;
     let mut shipped = race_row(2, 41, 42, 43, 0x304, 3);
     shipped[7] = 5;
@@ -275,7 +275,7 @@ fn a_factions_engine_race_and_engine_buildings_are_read() {
     assert_eq!(catalog.engine_building(210), 4);
     assert_eq!(catalog.engine_building(211), 5);
     assert_eq!(catalog.engine_building(4), 4);
-    assert_eq!(catalog.engine_monument(0x400), 0x303);
+    assert_eq!(catalog.engine_monument(0x1000), 0x303);
     assert_eq!(catalog.engine_rune_race(7), 1);
 }
 
@@ -315,7 +315,7 @@ fn a_factions_units_and_upgrades_name_their_engine_rows() {
         r
     };
     // The race row makes race 7 a faction (a race the table names); its engine race is 1.
-    let mut copy = race_row(7, 50, 51, 54, 0x400, 7);
+    let mut copy = race_row(7, 50, 51, 54, 0x1000, 7);
     copy[7] = 1;
     let catalog = catalog_of(&[
         (RACE_EXTENSION, 1, copy),
@@ -402,7 +402,7 @@ fn corpus_the_shipped_database_translates_every_race_and_building_to_itself() {
 /// the engine's numbering; a race neither the table nor the engine names has none.
 #[test]
 fn a_races_rune_race_is_its_rows_else_the_engine_numbering() {
-    let mut copy = race_row(9, 200, 201, 202, 0x400, 8);
+    let mut copy = race_row(9, 200, 201, 202, 0x1000, 8);
     copy[7] = 1;
     let catalog = catalog_of(&[(RACE_EXTENSION, 1, copy)]);
     for race in 1..=6u8 {
@@ -427,7 +427,7 @@ fn a_races_rune_race_is_its_rows_else_the_engine_numbering() {
 /// creature, the item table's vote the level-1 one, so the figure tells them apart.
 #[test]
 fn a_copied_factions_monument_makes_the_workers_of_its_boards_rune() {
-    let mut copy = race_row(9, 200, 201, 202, 0x400, 8);
+    let mut copy = race_row(9, 200, 201, 202, 0x1000, 8);
     copy[7] = 1;
     let db = Database::parse(&cff(&[
         (RACE_EXTENSION, 1, copy),
@@ -458,7 +458,7 @@ fn a_copied_factions_monument_makes_the_workers_of_its_boards_rune() {
     assert_eq!(world.rune_race(9), Some(8), "the row's rune race");
     let special = SpecialObject {
         id: 9000,
-        kind: 0x400,
+        kind: 0x1000,
         cell: Cell::new(8, 8),
         angle: 0,
         capacity: 6,

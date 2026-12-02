@@ -19,6 +19,9 @@ sf-core = { path = "../sf-core" }
 zstd = "0.14.3"
 # The ZIP reader (`src/zip.rs`): mod packs and the pinned tool download are deflated archives.
 flate2 = "1"
+# The per-entry crc32 over every read (`src/format.rs`): the same IEEE polynomial, computed with
+# the CPU's carry-less multiply.
+crc32fast = "1"
 
 [[test]]
 name = "all"

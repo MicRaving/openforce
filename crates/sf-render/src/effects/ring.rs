@@ -19,8 +19,10 @@ use crate::std_camera::to_render;
 pub const RING_TUBE: f32 = 0.05;
 /// The torus's height as a share of its tube (0x00887F30 scales the vertical axis by 0.66).
 pub const RING_SQUASH: f32 = 0.66;
-/// How far the torus's centre stands above a figure's position (0x00887F30; 0.65 for a building).
+/// How far the torus's centre stands above a figure's or a map object's position (0x00887F30).
 pub const RING_LIFT: f32 = 0.1;
+/// The same for a building: the entry's kind byte 2 (0x00887F30, UI-01-299).
+pub const BUILDING_RING_LIFT: f32 = 0.65;
 /// The segments round the tube.
 const TUBE_SEGMENTS: usize = 8;
 
@@ -40,6 +42,8 @@ pub struct GroundRing {
     pub radius: f32,
     /// The category's colour as the screen shows it, with its alpha.
     pub rgba: [u8; 4],
+    /// How far the torus's centre stands above `at` ([`RING_LIFT`], [`BUILDING_RING_LIFT`]).
+    pub lift: f32,
 }
 
 impl GroundRing {
@@ -53,7 +57,7 @@ impl GroundRing {
             [
                 self.at[0] + r * a.cos(),
                 self.at[1] + r * a.sin(),
-                self.at[2] + RING_LIFT + RING_TUBE * b.sin() * RING_SQUASH,
+                self.at[2] + self.lift + RING_TUBE * b.sin() * RING_SQUASH,
             ]
         };
         let mut out = Vec::with_capacity(round * TUBE_SEGMENTS * 6);
@@ -88,6 +92,7 @@ impl EffectBatch {
                     uv: [0.5, 0.5],
                     colour,
                     layer: 0.0,
+                    fog: 0.0,
                 }
             }));
         }
@@ -107,6 +112,7 @@ mod tests {
             at: [10.0, 20.0, 3.0],
             radius,
             rgba: [120, 196, 140, 255],
+            lift: RING_LIFT,
         }
     }
 
@@ -139,6 +145,15 @@ mod tests {
                 (a / (std::f32::consts::TAU / 8.0)) as usize % 8 == k
             }));
         }
+    }
+
+    #[test]
+    fn a_buildings_ring_stands_higher() {
+        let mut r = ring(2.0);
+        r.lift = BUILDING_RING_LIFT;
+        let t = r.triangles();
+        let mean = t.iter().map(|p| p[2]).sum::<f32>() / t.len() as f32;
+        assert!((mean - 3.65).abs() < 1e-3, "{mean}");
     }
 
     #[test]

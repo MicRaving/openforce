@@ -6,7 +6,7 @@
 #
 # States: calm = the shipped weather's 6 units/s at a quarter turn (untouched). Medium = 90
 # degrees at 15 units/s (load 1.7). Storm = 135 degrees at 30 units/s, gustiness 0.7 (load 2.0,
-# the cap). The gush: a blast at (218, 257) with radius 8, pushing the fir at (219, 257) east.
+# the cap). The gush: a blast at (217, 257) with radius 5.7 cells, pushing the fir at (219, 257) east.
 set covers render
 set window 1280 720
 set autostart on
@@ -58,7 +58,8 @@ capture fir_closeup_b
 # THE GUSH: a blast just west of the fir, pushing the whole plant east for a moment. The
 # pinned clock walks the swell: born at its first frame, peaking ~0.5 s in, all but gone at
 # 1.5 s of the same clock.
-gush 217,257 8 2.0
+# The radius is in cells (gush25): 5.714286 cells are the 8 world units the goldens were taken at.
+gush 217,257 5.714286 2.0
 clock 30.2
 wait 3f
 capture gush_rise

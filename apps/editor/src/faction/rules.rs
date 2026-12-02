@@ -143,6 +143,7 @@ pub struct Checklist {
 }
 
 impl Checklist {
+    #[allow(dead_code)]
     pub fn is_complete(&self) -> bool {
         self.items.iter().all(ChecklistItem::is_ok)
     }
@@ -624,15 +625,44 @@ impl CompletenessRule for AiRule {
         "faction.ai"
     }
     fn check(&self, f: &Faction, _doc: &TableDoc) -> ChecklistItem {
+        // The profile is judged by the schema's bounds and against the race's own kit
+        // (AI-02-40..42); a file the editor cannot read is said here too.
+        let problem = match (&f.ai_error, &f.ai) {
+            (Some(why), _) => Some(format!("AI profiles are not read: {why}")),
+            (None, Some(profile)) => {
+                let unknown = super::ai_view::unknown_names(f, profile);
+                profile
+                    .validate()
+                    .err()
+                    .map(|why| format!("AI profile: {why}"))
+                    .or_else(|| {
+                        (!unknown.is_empty()).then(|| {
+                            format!(
+                                "AI profile names what this kit has not: {}",
+                                unknown.join(", ")
+                            )
+                        })
+                    })
+            }
+            (None, None) => None,
+        };
+        let passed = problem.is_none();
+        let message = problem.unwrap_or_else(|| match &f.ai {
+            Some(profile) => format!(
+                "AI profile: {} override(s)",
+                super::ai_view::override_count(profile)
+            ),
+            None => "AI personality: Automatic (the difficulty and the race's data)".to_string(),
+        });
         item(
             self.id(),
-            true,
-            if f.ai.is_some() {
-                "AI profile: a draft override is on this faction".to_string()
+            passed,
+            message,
+            if passed {
+                Severity::Info
             } else {
-                "AI personality: Automatic (the difficulty and the race's data)".to_string()
+                Severity::Warning
             },
-            Severity::Info,
             JumpTarget::tab(FactionTab::AiAndStart),
         )
     }
@@ -666,6 +696,36 @@ pub struct FactsOfRace {
     pub checklist: Checklist,
 }
 
+/// Which of a race's completeness checks the Problems list carries ([`Facts::problems`]). The
+/// completeness column evaluates every rule for the race it shows, so when the two counts differ
+/// this says why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    /// The project changes the race's tables: every failing check is listed.
+    All,
+    /// The project only has an AI profile for the race: only the AI check is listed.
+    AiOnly,
+    /// The game's own race, untouched: nothing of it is listed.
+    None,
+}
+
+impl Coverage {
+    /// What the completeness column says under its counts, when they are not all listed.
+    pub fn note(self) -> Option<&'static str> {
+        match self {
+            Coverage::All => None,
+            Coverage::AiOnly => Some(
+                "Your project changes only this faction's AI profile, so the Problems list shows \
+                 the AI check alone. The other checks judge the game's own tables.",
+            ),
+            Coverage::None => Some(
+                "Your project changes nothing of this faction (it is the game's own), so these \
+                 checks are not listed under Problems.",
+            ),
+        }
+    }
+}
+
 /// The one place a race's model and checklist are evaluated for a document revision
 /// (EDITOR-FACTION-4): the faction editor's completeness column and the Problems dock's faction
 /// feed both read this, so a rule cannot pass in one and fail in the other, and no race is
@@ -674,9 +734,24 @@ pub struct FactsOfRace {
 pub struct Facts {
     revision: Option<u64>,
     races: BTreeMap<u8, Rc<FactsOfRace>>,
+    /// The project's AI section and why it cannot be read: what the AI rule judges.
+    ai: sf_ai::AiProfileSet,
+    ai_error: Option<String>,
 }
 
 impl Facts {
+    /// Give the evaluations the project's AI section. A different section drops the cache, so
+    /// the next read judges it.
+    pub fn set_ai(&mut self, doc: &super::ai::AiDoc) {
+        if self.ai == *doc.set() && self.ai_error.as_deref() == doc.error() {
+            return;
+        }
+        self.ai = doc.set().clone();
+        self.ai_error = doc.error().map(str::to_string);
+        self.revision = None;
+        self.races.clear();
+    }
+
     /// The race's facts for this revision, evaluating once (the same `Rc` on a second read).
     pub fn get(&mut self, doc: &TableDoc, race: u8, revision: u64) -> Option<Rc<FactsOfRace>> {
         if self.revision != Some(revision) {
@@ -686,7 +761,9 @@ impl Facts {
         if let Some(cached) = self.races.get(&race) {
             return Some(Rc::clone(cached));
         }
-        let faction = Faction::load(doc, race).ok()?;
+        let mut faction = Faction::load(doc, race).ok()?;
+        faction.ai = self.ai.races.get(&race).cloned();
+        faction.ai_error = self.ai_error.clone();
         let checklist = RuleSet::default_rules().evaluate(&faction, doc);
         let facts = Rc::new(FactsOfRace { faction, checklist });
         self.races.insert(race, Rc::clone(&facts));
@@ -696,6 +773,17 @@ impl Facts {
     /// The race's facts when this revision already has them (the editor's dialog names).
     pub fn cached(&self, race: u8) -> Option<Rc<FactsOfRace>> {
         self.races.get(&race).map(Rc::clone)
+    }
+
+    /// What [`Facts::problems`] lists of `race`'s checklist.
+    pub fn coverage(&self, doc: &TableDoc, race: u8) -> Coverage {
+        if project_races(doc).contains(&race) {
+            Coverage::All
+        } else if self.ai.races.contains_key(&race) {
+            Coverage::AiOnly
+        } else {
+            Coverage::None
+        }
     }
 
     /// Every faction the document fields, as Problems-dock rows (UX-04): for each race with a
@@ -710,15 +798,27 @@ impl Facts {
 
         let touched = project_races(doc);
         let mut out = Vec::new();
+        // A section the editor cannot read is the project's own file, whatever race it names.
+        if let Some(why) = &self.ai_error {
+            out.push(Row::new(
+                crate::ui::problems::Severity::Warning,
+                Source::Faction,
+                super::ai::FILE.to_string(),
+                format!("AI profiles are not read: {why}"),
+            ));
+        }
         for kit in crate::dbedit::factions::factions(doc) {
-            if !touched.contains(&kit.race) {
+            // A race only the AI section names is judged by the AI rule alone: its tables are
+            // the game's own.
+            let ai_only = !touched.contains(&kit.race);
+            if ai_only && !self.ai.races.contains_key(&kit.race) {
                 continue;
             }
             let Some(facts) = self.get(doc, kit.race, revision) else {
                 continue;
             };
             for item in facts.checklist.failures() {
-                if item.is_ok() {
+                if item.is_ok() || (ai_only && item.id != "faction.ai") {
                     // A note that reads as passed (the AI placeholder): nothing to fix.
                     continue;
                 }

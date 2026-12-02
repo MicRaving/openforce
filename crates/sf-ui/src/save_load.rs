@@ -87,6 +87,10 @@ pub struct SaveRow {
     /// figure record's slot array, SAVE-01-04); empty when the save named none. The campaign
     /// screen dresses its 3-D preview from these.
     pub equipment: Vec<u16>,
+    /// The file the row was read from (empty for a synthetic row). The import panel lists the
+    /// savegames of two folders and imports the row's **own** file (`0x00A09B70`'s row names the
+    /// save; `0x00A097B0` starts the game from the picked row), so the path travels with it.
+    pub path: String,
 }
 
 /// The two lines of the mod-mismatch warning (`lbHeaderModDesync`, UI-01-64) for a save and the
@@ -1440,6 +1444,7 @@ mod tree_proof {
                     mods_hash: "aa11".to_string(),
                 }),
                 equipment: Vec::new(),
+                path: String::new(),
             })
             .collect()
     }

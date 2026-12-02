@@ -43,7 +43,7 @@ struct ProblemFeed {
     /// When the map's changed lint is due to run again (a stroke is still going).
     map_due: Option<std::time::Instant>,
     /// The table document's revision the faction rows were made from, and when to re-evaluate.
-    faction_rev: Option<u64>,
+    faction_rev: Option<(u64, u64)>,
     faction_due: Option<std::time::Instant>,
 }
 
@@ -673,6 +673,7 @@ impl Editor {
         self.entered = None;
         self.journal.forget();
         self.history.forget();
+        self.faction.ai = crate::faction::ai::AiDoc::default();
         self.play_target = None;
         self.pending_effect = None;
         self.pending_selection = None;
@@ -948,6 +949,8 @@ impl Editor {
         self.entered = None;
         self.journal.forget();
         self.history.forget();
+        // The open project's AI section is read from its own folder (EDITOR-FACTION-14).
+        self.faction.ai = crate::faction::ai::AiDoc::default();
         self.play_target = None;
         self.pending_effect = None;
         self.pending_selection = None;
@@ -961,8 +964,9 @@ impl Editor {
         }
         // Nothing waits for a Save of the project that was open before (UX-07).
         crate::staged::discard();
-        // The project's folder is its mod: the staged writes are held under it.
-        crate::staged::set_root(path.parent().map(std::path::Path::to_path_buf));
+        // The project's folder is its mod: the staged writes are held under it (`.` for a bare
+        // project name, which is this working folder).
+        crate::staged::set_root(Some(crate::package::validate::project_dir(&path)));
         self.start_open = false;
         self.settings.add_recent(&path, &name, settings::now_secs());
         self.settings_dirty = true;
@@ -989,8 +993,9 @@ impl Editor {
         self.path = Some(path.clone());
         self.dirty = false;
         self.project_session_dirty = false;
-        // The project's folder is its mod: staged writes land there and are written by the Save.
-        crate::staged::set_root(path.parent().map(std::path::Path::to_path_buf));
+        // The project's folder is its mod: staged writes land there and are written by the Save
+        // (`.` for a bare project name, which is this working folder).
+        crate::staged::set_root(Some(crate::package::validate::project_dir(&path)));
         // A saved project's folder is its mod: the particle editor writes its effect there.
         if let Some(dir) = self.project_dir() {
             self.particles.set_mod_dir(&dir);
@@ -1110,6 +1115,7 @@ impl Editor {
         self.journal.forget();
         self.journal = Journal::new();
         self.history.forget();
+        self.faction.ai = crate::faction::ai::AiDoc::default();
         self.spells_serial = None;
         self.pending_effect = None;
     }
@@ -1278,7 +1284,13 @@ impl Editor {
                 let entered =
                     response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {
-                    if ui.button("Browse...").clicked() {
+                    if crate::ui::widgets::browse_button(
+                        ui,
+                        "Browse...",
+                        "Open the system's file dialog",
+                    )
+                    .clicked()
+                    {
                         use crate::ui::dialog::{browse, Pick, MAPS, PROJECTS};
                         let pick = match dialog.mode {
                             Dialog::OpenMap => Pick::File(MAPS),
@@ -1344,6 +1356,10 @@ impl Editor {
         self.follow_terrain_notice();
         self.watch_map();
         self.follow_notice();
+        // The project's AI section follows the project folder, so the Problems checklist reads
+        // it before the Factions tab was ever opened (the same folder is a no-op).
+        let project = self.project_dir();
+        self.faction.ai.set_dir(project.as_deref());
         self.follow_edits();
         self.autosave_tick();
         self.refresh_problems(std::time::Instant::now());
@@ -1458,6 +1474,9 @@ impl Editor {
             for step in doc.take_steps() {
                 self.history.record(step.owner(), step.name());
             }
+        }
+        for step in self.faction.ai.take_steps() {
+            self.history.record(step.owner(), step.name());
         }
         // The campaign editor keeps one stack of its own (quest book, text drafts, a dialog
         // patch); a reloaded campaign has none of its earlier steps.
@@ -1748,7 +1767,8 @@ impl Editor {
             self.problems_feed.faction_rev = None;
             return;
         };
-        let revision = doc.revision();
+        // The table document and the project's AI section both feed the checklist.
+        let revision = (doc.revision(), self.faction.ai.serial());
         if self.problems_feed.faction_rev != Some(revision) {
             self.problems_feed.faction_rev = Some(revision);
             self.problems_feed.faction_due = Some(now + delay);
@@ -1765,6 +1785,7 @@ impl Editor {
                 // The same evaluations the faction editor's completeness column reads (one
                 // cache, no second rule run): `faction::rules::Facts`.
                 let revision = doc.revision();
+                self.faction.facts.set_ai(&self.faction.ai);
                 self.faction.facts.problems(doc, revision)
             }
             None => Vec::new(),
@@ -2207,13 +2228,12 @@ impl Editor {
         }
     }
 
-    /// The folder that holds the project's mod content: the one the project file lives in. `None`
-    /// until the project has been saved once.
+    /// The folder that holds the project's mod content: the one the project file lives in (`.` for
+    /// a bare file name). `None` until the project has been saved once.
     pub(crate) fn project_dir(&self) -> Option<PathBuf> {
         self.path
             .as_deref()
-            .and_then(std::path::Path::parent)
-            .map(std::path::Path::to_path_buf)
+            .map(crate::package::validate::project_dir)
     }
 
     /// The install the editor reads its data and art from: the open map's own tree first, else the
@@ -3153,6 +3173,8 @@ impl Editor {
         let model = DockModel {
             problems: &self.problems,
             check,
+            coverage: (self.tab == Tab::Factions && self.problems.is_checked(Source::Faction))
+                .then_some(crate::ui::problems::FACTION_COVERAGE),
             original: self.settings.original_check,
             undo: undo.enabled.then_some(undo.why.as_str()),
             redo: redo.enabled.then_some(redo.why.as_str()),
@@ -3442,6 +3464,9 @@ impl Editor {
         if self.data.has_unsaved() {
             out.push("game data");
         }
+        if self.faction.ai.has_unsaved() {
+            out.push("AI profiles");
+        }
         if self.script.buffer.is_dirty() && !self.script.readonly {
             out.push("script");
         }
@@ -3594,6 +3619,12 @@ impl Editor {
                 .doc
                 .as_mut()
                 .is_some_and(crate::dbedit::model::TableDoc::undo),
+            // The AI profiles are a document of their own (EDITOR-FACTION-14).
+            Owner::FactionAi => {
+                let done = self.faction.ai.undo();
+                self.data.dbedit.bump();
+                done
+            }
             // The spell editor's own document (UX-16).
             Owner::Spells => self.data.spells_mut().undo(),
             Owner::Cutscene => match self.cinematic.undo() {
@@ -3662,6 +3693,11 @@ impl Editor {
                 .doc
                 .as_mut()
                 .is_some_and(crate::dbedit::model::TableDoc::redo),
+            Owner::FactionAi => {
+                let done = self.faction.ai.redo();
+                self.data.dbedit.bump();
+                done
+            }
             // The spell editor's own document (UX-16).
             Owner::Spells => self.data.spells_mut().redo(),
             Owner::Cutscene => match self.cinematic.redo() {
@@ -4349,6 +4385,9 @@ impl Editor {
             revision,
         );
         self.data.dbedit.put_doc(doc);
+        if outcome.ai_edited {
+            self.data.dbedit.bump();
+        }
         if let Some(artifacts) = outcome.artifacts {
             self.data.dbedit.remember_faction_artifacts(artifacts);
             self.dirty = true;
@@ -4579,6 +4618,25 @@ impl Editor {
                     }
                     Err(e) => Err(e),
                 }
+            }
+            // One AI profile control, as a script can press it: `ai=VERB[,...]`
+            // (`faction::ai_view::parse_edit`), through the same code the buttons call.
+            "ai" => {
+                self.select_tab(Tab::Factions);
+                self.prepare_tab();
+                self.faction.set_tab(crate::faction::view::Tab::AiAndStart);
+                let project = self.project_dir();
+                self.faction
+                    .set_project(project.as_deref(), &self.project.mod_id);
+                let revision = self.data.dbedit.revision();
+                let Some(faction) = self.selected_faction(revision) else {
+                    return Err("faction:ai: no faction is loaded".to_string());
+                };
+                let edit = crate::faction::ai_view::parse_edit(&faction, &self.faction.ai, value)?;
+                if crate::faction::ai_view::apply(&mut self.faction.ai, &faction, edit)? {
+                    self.data.dbedit.bump();
+                }
+                Ok(())
             }
             // The add libraries, as a script can call them: `add=unit[,ID]` /
             // `add=building[,ID]`. Without an id the first row of another race is taken, so a
@@ -5808,6 +5866,87 @@ mod tests {
         assert_eq!(editor.tab, Tab::Particles);
     }
 
+    /// EDITOR-FACTION-14: an AI control is one step of the project History under
+    /// `Owner::FactionAi`, the project undo and redo act on the section from any tab, and the
+    /// section's work counts for the one Save and the Problems checklist.
+    #[test]
+    fn an_ai_profile_control_is_one_project_history_step() {
+        let mut editor = Editor::new();
+        let Some(install) = editor.install_dir() else {
+            println!("skip: no game folder");
+            return;
+        };
+        editor.data.load(&install);
+        if editor.data.dbedit.doc.is_none() {
+            println!("skip: the game data does not load");
+            return;
+        }
+        editor.faction_step("race=1").expect("the human race opens");
+        editor.follow_edits();
+        let before = editor.history.len();
+        editor
+            .faction_step("ai=defence,fortified")
+            .expect("the preset");
+        editor.faction_step("ai=margin,0.1").expect("the margin");
+        editor.faction_step("ai=add-unit").expect("a roster unit");
+        editor.follow_edits();
+        assert_eq!(editor.history.len(), before + 3, "one step per control");
+        let step = editor.history.undo_step().expect("a step");
+        assert_eq!(step.owner(), Owner::FactionAi);
+        assert!(step.name().contains("AI army adds"), "{}", step.name());
+        assert!(editor.dirty_items().contains(&"AI profiles"));
+        assert!(
+            !editor.dirty_items().contains(&"game data"),
+            "an AI edit is no table edit"
+        );
+        let profile = |editor: &Editor| editor.faction.ai.profile(1);
+        editor.select_tab(Tab::Spells);
+        assert!(editor.undo());
+        assert_eq!(profile(&editor).army, None);
+        assert_eq!(profile(&editor).defence, Some(sf_ai::Defence::Fortified));
+        assert!(editor.redo());
+        assert!(profile(&editor).army.is_some());
+        // The checklist reads the section: an id the race has not got is a warning row.
+        editor
+            .faction_step("ai=add-building,60000")
+            .expect("an id is not the schema's business");
+        editor.follow_edits();
+        let revision = editor.data.dbedit.revision();
+        editor.faction.facts.set_ai(&editor.faction.ai);
+        let doc = editor.data.dbedit.doc.as_ref().expect("the tables");
+        let facts = editor
+            .faction
+            .facts
+            .get(doc, 1, revision)
+            .expect("the race");
+        let rule = facts
+            .checklist
+            .items
+            .iter()
+            .find(|item| item.id == "faction.ai")
+            .expect("the AI rule");
+        assert!(!rule.passed && rule.message.contains("60000"), "{rule:?}");
+        // Problems lists that one row for the race: only the AI section touched it.
+        let rows = editor.faction.facts.problems(doc, revision);
+        let mine: Vec<_> = rows
+            .iter()
+            .filter(|row| row.place.starts_with("race 1 "))
+            .collect();
+        assert_eq!(mine.len(), 1, "{rows:?}");
+        assert!(mine.iter().all(|row| row.message.contains("60000")));
+        // Out of the schema's bounds: refused, and no step.
+        let steps = editor.history.len();
+        assert!(editor.faction_step("ai=margin,0.5").is_err());
+        editor.follow_edits();
+        assert_eq!(editor.history.len(), steps);
+        // Undoing everything leaves nothing waiting for the Save.
+        while editor.history.can_undo() {
+            assert!(editor.undo());
+        }
+        assert!(!editor.faction.ai.has_unsaved());
+        assert!(!editor.dirty_items().contains(&"AI profiles"));
+    }
+
     #[test]
     fn the_scripts_tab_takes_its_undo_from_the_project_history() {
         // UX-19: the script editor feeds the project History; Ctrl+Z names the script step, and
@@ -6048,6 +6187,19 @@ mod tests {
             Some(std::path::Path::new("C:\\mods\\demo\\demo.sfedit"))
         );
         assert_eq!(editor.settings.session.tab.as_deref(), Some("map"));
+    }
+
+    /// A bare project name lives in the working folder: its staged writes are held under `.`
+    /// (not under an empty parent, which matched nothing and let edits reach the disk at once).
+    #[test]
+    fn a_bare_project_name_stages_under_the_working_folder() {
+        let mut editor = Editor::new();
+        editor.opened(Project::new(), PathBuf::from("demo.sfedit"));
+        assert_eq!(editor.project_dir(), Some(PathBuf::from(".")));
+        assert!(crate::staged::holds(std::path::Path::new(
+            "./data/2016.json"
+        )));
+        crate::staged::set_root(None);
     }
 
     #[test]

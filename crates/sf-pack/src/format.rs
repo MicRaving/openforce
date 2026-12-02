@@ -177,34 +177,12 @@ impl From<PackError> for Error {
 }
 
 /// The byte-at-a-time table of the reflected polynomial `0xEDB88320`.
-#[allow(clippy::indexing_slicing)] // a const loop over exactly 256 slots
-const CRC_TABLE: [u32; 256] = {
-    let mut table = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut crc = i as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-            bit += 1;
-        }
-        table[i] = crc;
-        i += 1;
-    }
-    table
-};
-
 /// An incremental crc32: feed the bytes in pieces, read the same value [`crc32`] gives for them
-/// joined (the streaming packer and verifier hash a file without holding it).
-#[derive(Clone, Copy, Debug)]
-pub struct Crc32(u32);
-
-impl Default for Crc32 {
-    fn default() -> Self {
-        Crc32(0xFFFF_FFFF)
-    }
-}
+/// joined (the streaming packer and verifier hash a file without holding it). The CPU's
+/// carry-less multiply does the work where it has one (PERF-01-86: every entry read is
+/// verified, and a byte-at-a-time table took several ms for each 2-4 MiB HD texture).
+#[derive(Clone, Debug, Default)]
+pub struct Crc32(crc32fast::Hasher);
 
 impl Crc32 {
     /// A fresh hasher.
@@ -214,26 +192,19 @@ impl Crc32 {
 
     /// Take more bytes.
     pub fn update(&mut self, bytes: &[u8]) {
-        let mut crc = self.0;
-        for &b in bytes {
-            let index = usize::from((crc as u8) ^ b);
-            crc = (crc >> 8) ^ CRC_TABLE.get(index).copied().unwrap_or(0);
-        }
-        self.0 = crc;
+        self.0.update(bytes);
     }
 
     /// The hash of everything taken so far.
     pub fn finish(&self) -> u32 {
-        !self.0
+        self.0.clone().finalize()
     }
 }
 
 /// crc32 (the reflected polynomial `0xEDB88320`, seed `0xFFFFFFFF`, final xor), the hash the
 /// archive stores and the PAK's own checksum family uses.
 pub fn crc32(bytes: &[u8]) -> u32 {
-    let mut hasher = Crc32::new();
-    hasher.update(bytes);
-    hasher.finish()
+    crc32fast::hash(bytes)
 }
 fn le16(bytes: &[u8], at: usize) -> Option<u16> {
     let b = bytes.get(at..at.checked_add(2)?)?;

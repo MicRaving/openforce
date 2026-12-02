@@ -425,11 +425,9 @@ impl Game {
                 };
             // The original's one shot (over the hero's shoulder at the talker) and the
             // countershot for the option that cuts to the speaker's listener (DIALOG-01-20).
-            // Each end stands at its own figure's head bone (round 25, UIG-19).
-            let original =
-                CameraDirector::dialog_view_sized(listener, talker, listener_head, talker_head)?;
-            let counter =
-                CameraDirector::dialog_view_sized(talker, listener, talker_head, listener_head);
+            // Each aims at its own talker's head bone (round 25, UIG-19).
+            let original = CameraDirector::dialog_view_sized(listener, talker, talker_head)?;
+            let counter = CameraDirector::dialog_view_sized(talker, listener, listener_head);
             let hero_speaks = self
                 .ui
                 .as_ref()

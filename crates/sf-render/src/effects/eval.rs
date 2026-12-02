@@ -320,6 +320,11 @@ pub struct Emitted<'a> {
     /// The draws (indices into [`Self::draws`]) of the halos of a [`Self::world_light`] (the
     /// probe's count; their blend is every adding part's, EFFECT-02-06).
     pub world_halos: Vec<std::ops::Range<usize>>,
+    /// The draws (indices into [`Self::draws`]) of an instance whose registered effect object
+    /// casts a shadow (`CastShadow`, 0x008AA310): the engine redraws the whole object with the
+    /// shadow technique, its sub-objects with it. Their solid mesh parts go into the sun's map
+    /// (RENDER-01-79).
+    pub shadow_draws: Vec<std::ops::Range<usize>>,
 }
 
 /// One light an effect element puts in the world (game space, z up): its centre, its reach in
@@ -688,7 +693,14 @@ pub fn evaluate_with<'a>(
         player,
     };
     let root = inst.target.root();
+    let first_draw = walk.out.draws.len();
     walk.object(inst.object, &root, [1.0, 1.0, 1.0, inst.alpha], 0);
+    if lib.objects.get(inst.object).is_some_and(|o| o.casts_shadow) {
+        let end = walk.out.draws.len();
+        if end > first_draw {
+            walk.out.shadow_draws.push(first_draw..end);
+        }
+    }
     if let Some((template, palette)) = impact_light(lib, inst) {
         if matches!(inst.kind, 3 | 4) {
             // A hit on one target borrows the data's standard light as it stands (O5-39).

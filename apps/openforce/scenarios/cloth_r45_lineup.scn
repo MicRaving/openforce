@@ -16,7 +16,9 @@ setup vip
 setup peace
 setup reveal all
 weather clear
-setup hero_at 190 291
+# The standing cell by (190,291) in the offset table's order (PATH-01-12) is (189,292), two cells
+# north of the cell this view and its walk click were framed on, so the cell is named itself.
+setup hero_at 189 290
 setup wear 2 578
 key space
 wait 1s

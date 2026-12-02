@@ -1,0 +1,4 @@
+# restore26c: the dwarf traders layer on; every other row at its default. Copied per run.
+Mods.restored-content.dwarf-traders = 1
+Mods.restored-content.versus-solo = 1
+Mods.restored-content.restored-wares = 1

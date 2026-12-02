@@ -9,6 +9,7 @@
 # This run keeps its sound (no `--no-audio`): the audio clock is what paces the pictures. The
 # captures show the movie after 3 s and after 12 s.
 set covers ui,smoke
+set gamedata needed
 set window 1280 720
 set intro on
 set timeout 300
@@ -36,6 +37,9 @@ expect phase == Video
 wait 9s
 capture intro_12s
 expect phase == Video
+# The skip leads into the game. The world is built behind the movie (campload-r46), so after a
+# long first conversion the loading screen can be gone within the key's own frames: the step
+# waits for the game, not for the passing Loading phase.
 key space
-wait_until phase == Loading within 30s
-capture loading
+wait_until phase == InGame within 600s
+expect map.stem == "tutorial"

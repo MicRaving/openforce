@@ -22,6 +22,9 @@ use crate::world::World;
 pub const DEPOSIT_RADIUS: u16 = 30;
 /// A gatherer's stroke is the kind's work times 14 / 10 (0x006EAFF0).
 pub const GATHER_FACTOR: (u16, u16) = (14, 10);
+/// The longest route a deposit search accepts to its chosen deposit's standing place, in steps
+/// (0x006CF558 `< 0x259`; RTS-01-130).
+pub const ROUTE_STEPS: u32 = 600;
 /// With nothing to gather a gatherer farther than this from its building walks back
 /// (0x006EABD0: `8 <`), to a standing place in the rings 1..=5 (0x0074EAE0 with 0x50001).
 pub const HOME_RANGE: u16 = 8;
@@ -46,9 +49,15 @@ pub fn shrine_deposit(race: u8) -> Option<Deposit> {
 impl World {
     /// The nearest deposit of `kind` to `centre` within [`DEPOSIT_RADIUS`] that holds a take,
     /// no worker chose, and has a standing place on the ring around it (0x0074EAE0 with ring
-    /// 1, lenient); with that place. Draft: the engine also wants the place's path estimate from
-    /// the worker under 600 (0x006CF558 `< 0x259`), not modelled (as the stone search).
-    fn nearest_deposit(&self, index: u16, centre: Cell, kind: Deposit) -> Option<(u16, Cell)> {
+    /// 1, lenient); with that place. The one chosen must also be reachable from `from` by a
+    /// route to that place ([`World::deposit_route`]); no second deposit is tried.
+    fn nearest_deposit(
+        &self,
+        index: u16,
+        centre: Cell,
+        from: Cell,
+        kind: Deposit,
+    ) -> Option<(u16, Cell)> {
         let mut best: Option<(u16, u16)> = None;
         for (&id, o) in &self.rts.objects.resources {
             if o.deposit() != Some(kind)
@@ -72,7 +81,17 @@ impl World {
         }
         let (_, id) = best?;
         let at = self.rts.objects.resources.get(&id)?.cell;
-        Some((id, self.standing_place_from(index, at, 1, 1, false)?))
+        let place = self.standing_place_from(index, at, 1, 1, false)?;
+        self.deposit_route(from, place).then_some((id, place))
+    }
+
+    /// A deposit search's last test (RTS-01-130): the route from `from` to the chosen
+    /// deposit's standing place, figures ignored (0x006CF558), has at most [`ROUTE_STEPS`] steps.
+    /// No route is the engine's -1, which fails the same unsigned test.
+    pub(crate) fn deposit_route(&self, from: Cell, place: Cell) -> bool {
+        crate::path::Search::new(&self.grid, |_| None)
+            .steps(from, place)
+            .is_some_and(|n| n <= ROUTE_STEPS)
     }
 
     /// The gatherer's search (51, 0x006EABD0, every 2000 ms): an elf's gatherer whose building
@@ -87,7 +106,8 @@ impl World {
             return;
         };
         let found = if self.building_stands(building) && self.engine_race(race) == 3 {
-            self.nearest_deposit(index, home, Deposit::BerryBush)
+            // Ranked from the building, but the route is the gatherer's own (0x006EABD0).
+            self.nearest_deposit(index, home, me, Deposit::BerryBush)
         } else {
             None
         };
@@ -219,7 +239,7 @@ impl World {
         };
         let found = shrine_deposit(self.engine_race(race))
             .filter(|_| self.building_stands(building))
-            .and_then(|kind| self.nearest_deposit(index, home, kind));
+            .and_then(|kind| self.nearest_deposit(index, home, home, kind));
         let Some((deposit, spot)) = found else {
             self.rearm(index);
             return;
@@ -310,5 +330,79 @@ impl World {
             }
         }
         self.enter_search(index, jobs::SHRINE_SEARCH);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::job::JobTable;
+    use crate::map::{cell_flags as cf, MapGrid};
+    use crate::rts::objects::ResourceObject;
+
+    /// Walls on every second row of a 64 x 64 map, their gaps at alternating ends: from the top
+    /// corridor to row `2 * walls + 1` the way is about 60 steps a corridor.
+    fn maze(walls: u16) -> World {
+        let mut w = World::new(MapGrid::flat(64), JobTable::from_millis(&[]));
+        for row in 1..=walls {
+            let y = row * 2;
+            let gap = if row % 2 == 0 { 1 } else { 62 };
+            for x in (1..63u16).filter(|x| *x != gap) {
+                let c = Cell::new(x, y);
+                let state = *w.grid.cell(c).unwrap();
+                w.grid
+                    .set_dynamic(c, state.flags | cf::BLOCKED, state.sector, 0);
+            }
+        }
+        w.grid.recompute_path_bits();
+        w.grid.label_sectors();
+        w.insert(
+            1,
+            crate::figure::Figure {
+                cell: Cell::new(30, 1),
+                ..crate::figure::Figure::default()
+            },
+        );
+        w
+    }
+
+    /// RTS-01-130: a route of at most 600 steps passes, a longer one and no route do
+    /// not (0x006CF558 `< 0x259`), however near the goal is in a straight line.
+    #[test]
+    fn a_deposit_route_ends_at_600_steps() {
+        let w = maze(20);
+        let from = Cell::new(30, 1);
+        assert!(w.deposit_route(from, Cell::new(30, 7)), "three corridors");
+        assert!(
+            !w.deposit_route(from, Cell::new(30, 41)),
+            "twenty corridors"
+        );
+        let mut shut = maze(1);
+        for x in 1..63u16 {
+            let c = Cell::new(x, 2);
+            shut.grid.set_dynamic(c, cf::BLOCKED, 0, 0);
+        }
+        shut.grid.recompute_path_bits();
+        assert!(!shut.deposit_route(from, Cell::new(30, 3)), "no route");
+    }
+
+    /// Only the nearest deposit is tested: with it behind the long way, a farther one in easy
+    /// reach is not tried instead.
+    #[test]
+    fn only_the_chosen_deposit_is_tested_for_a_route() {
+        let mut w = maze(12);
+        let home = Cell::new(30, 1);
+        let bush = |at| ResourceObject::placed(0x80, at, 0, 100);
+        // 24 cells off in a straight line, twelve corridors away on foot.
+        w.rts.objects.resources.insert(1, bush(Cell::new(30, 25)));
+        assert_eq!(w.nearest_deposit(1, home, home, Deposit::BerryBush), None);
+        // A farther one in the top corridor changes nothing while the first is nearer...
+        w.rts.objects.resources.insert(2, bush(Cell::new(57, 1)));
+        assert_eq!(w.nearest_deposit(1, home, home, Deposit::BerryBush), None);
+        // ... and is taken once it is the only one.
+        w.rts.objects.resources.remove(&1);
+        let got = w.nearest_deposit(1, home, home, Deposit::BerryBush);
+        assert_eq!(got.map(|(id, _)| id), Some(2));
     }
 }

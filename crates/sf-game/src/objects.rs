@@ -269,7 +269,19 @@ impl MapObjectTable {
     }
 
     /// `ChangeObject{X, Y, Object, Angle}`: the misc object on `cell` becomes `kind`; its angle
-    /// changes only when one is given. An object that scripts may not change keeps its type.
+    /// A map object's angle as the object manager stores it (0x0071E040, SCRIPT-02-40): a value
+    /// below 0x167 (359) is stored, anything else becomes 0, so 359+ degrees wrap to 0 and the
+    /// stored domain is 0..=358.
+    pub fn stored_angle(angle: u16) -> u16 {
+        if angle < 0x167 {
+            angle
+        } else {
+            0
+        }
+    }
+
+    /// `ChangeObject{X, Y, Object, Angle}`: a changeable object type there becomes `kind`; the
+    /// angle changes only when one is given. An object that scripts may not change keeps its type.
     pub fn change(&mut self, cell: Cell, kind: u16, angle: Option<u16>) -> bool {
         if !is_misc(kind) {
             return false;
@@ -287,7 +299,8 @@ impl MapObjectTable {
         }
         object.kind = kind;
         if let Some(a) = angle {
-            object.angle = a;
+            // 0x00757240's ChangeAngle branch runs the manager's setter 0x0071E040.
+            object.angle = MapObjectTable::stored_angle(a);
         }
         true
     }
@@ -333,7 +346,9 @@ impl MapObjectTable {
             id: 0,
             kind,
             cell,
-            angle,
+            // The placement path 0x006C0260 runs the manager's angle setter 0x0071E040 too
+            // (SCRIPT-02-40), so a script's out-of-domain angle lands as 0.
+            angle: MapObjectTable::stored_angle(angle),
             script_id: 0,
             xdata: BTreeMap::new(),
             dialog: false,
@@ -434,6 +449,29 @@ mod tests {
             xdata: BTreeMap::new(),
             dialog: false,
         }
+    }
+
+    /// SCRIPT-02-40: the object manager's angle setter (0x0071E040) stores a value below 0x167
+    /// and 0 for anything else - a script's 359 / 720 / 0xFFFF lands as 0, on both the placement
+    /// and the change path.
+    #[test]
+    fn an_out_of_domain_angle_is_stored_as_zero() {
+        assert_eq!(MapObjectTable::stored_angle(358), 358);
+        assert_eq!(MapObjectTable::stored_angle(359), 0);
+        assert_eq!(MapObjectTable::stored_angle(720), 0);
+        assert_eq!(MapObjectTable::stored_angle(u16::MAX), 0);
+        let mut t = MapObjectTable::default();
+        let mut gate = object(0, 803, Cell::new(4, 4), 90);
+        t.add(gate.clone());
+        assert!(t.change(Cell::new(4, 4), 803, Some(361)));
+        assert_eq!(t.at(Cell::new(4, 4)).map(|o| o.angle), Some(0));
+        assert!(t.change(Cell::new(4, 4), 803, Some(180)));
+        assert_eq!(t.at(Cell::new(4, 4)).map(|o| o.angle), Some(180));
+        // The placement path runs the same setter.
+        gate.cell = Cell::new(6, 6);
+        gate.angle = 400;
+        assert!(t.set(Cell::new(6, 6), 803, 400, false, false));
+        assert_eq!(t.at(Cell::new(6, 6)).map(|o| o.angle), Some(0));
     }
 
     #[test]

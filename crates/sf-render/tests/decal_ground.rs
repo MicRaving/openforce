@@ -189,37 +189,48 @@ fn a_neighbours_flatten_keeps_every_decal_on_the_ground() {
         "steepest free site {start:?}: drawn height {}",
         sf_render::terrain::drawn_height(f.world.grid.height(start))
     );
-    let mut sites = vec![start];
-    for k in 0..6usize {
+    // Each neighbour is looked for after the one before it stands: a site keeps open ground all
+    // round (RTS-01-129), so the nearest cell that still fits stands farther out than a
+    // footprint alone would need. The neighbours alternate **north** and **south** of the last
+    // building: a neighbour to the north flattens up to seven rows south into the older
+    // building's ground, under its decal (Greyfell (342, 281) beside (346, 289): the older
+    // decal stood up to 1.2 above the ground until `patch_terrain` laid it again).
+    let mut sites: Vec<Cell> = Vec::new();
+    let mut north = 0;
+    for k in 0..7usize {
         let mut cell = None;
-        'find: for d in 3..7i32 {
-            for (ox, oy) in [
-                (d, 0),
-                (0, d),
-                (-d, 0),
-                (0, -d),
-                (d, d),
-                (-d, d),
-                (d, -d),
-                (-d, -d),
-            ] {
-                let base = sites[k.min(sites.len() - 1)];
-                let (x, y) = (i32::from(base.x) + ox, i32::from(base.y) + oy);
-                if !(0..i32::from(side)).contains(&x) || !(0..i32::from(side)).contains(&y) {
-                    continue;
-                }
-                let c = Cell::new(x as u16, y as u16);
-                if !sites.contains(&c) && f.world.site_free(2, c, 0) {
-                    cell = Some(c);
-                    break 'find;
+        if let Some(&base) = sites.last() {
+            // The square rings out from the last building, nearest ring first.
+            'find: for d in 3..24i32 {
+                for oy in 1..=d {
+                    let oy = if k % 2 == 1 { -oy } else { oy };
+                    for ox in -d..=d {
+                        if ox.abs().max(oy.abs()) != d {
+                            continue;
+                        }
+                        let (x, y) = (i32::from(base.x) + ox, i32::from(base.y) + oy);
+                        if !(0..i32::from(side)).contains(&x) || !(0..i32::from(side)).contains(&y)
+                        {
+                            continue;
+                        }
+                        let c = Cell::new(x as u16, y as u16);
+                        if !sites.contains(&c) && f.world.site_free(2, c, 0) {
+                            cell = Some(c);
+                            break 'find;
+                        }
+                    }
                 }
             }
+        } else {
+            cell = Some(start);
         }
-        if let Some(c) = cell {
-            sites.push(c);
+        let Some(cell) = cell else {
+            break;
+        };
+        if sites.last().is_some_and(|last| cell.y < last.y) {
+            north += 1;
         }
-    }
-    for (k, cell) in sites.into_iter().enumerate() {
+        sites.push(cell);
         let (x, y) = (cell.x, cell.y);
         if let Err(e) = f.world.place_building(player, 2, cell, 0, &[]) {
             eprintln!("site {k} at {x},{y} refused: {e:?}");
@@ -257,6 +268,7 @@ fn a_neighbours_flatten_keeps_every_decal_on_the_ground() {
     }
     eprintln!("{placed} placed; decal gaps {worst:?}");
     assert!(placed >= 2, "only {placed} sites accepted");
+    assert!(north >= 1, "no neighbour stood to the north: {sites:?}");
     assert!(
         worst.0 > 0.005 && worst.1 < 0.015,
         "a decal left its ground after a neighbour flattened: {worst:?}"

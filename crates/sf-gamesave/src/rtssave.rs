@@ -23,7 +23,7 @@ use crate::SaveGameError;
 
 const CHUNK_BUILDINGS: u16 = 0x0A;
 const CHUNK_PLAYERS: u16 = 0x15;
-const CHUNK_SLOTS: u16 = 0x33;
+pub(crate) const CHUNK_SLOTS: u16 = 0x33;
 const CHUNK_QUEUES: u16 = 0x21;
 const CHUNK_FIGURES: u16 = 0x10;
 const CHUNK_XDATA: u16 = 0x18;
@@ -47,6 +47,9 @@ mod xkey {
     pub const RING: u8 = 0x0F;
     pub const DELIVER: u8 = 0x10;
     pub const OBJECT: u8 = 0x1A;
+    /// The slot index a claiming figure holds on a special (0x0070094A in the claim 0x006DEB30
+    /// and its sibling 0x006DEA40; no routine clears it).
+    pub const SLOT: u8 = 0x2E;
     /// A building's loads delivered and not worked yet (0x006DA230 / 0x006D89D0).
     pub const LOADS: u8 = 0x28;
     /// A building's work flag, set while an army unit's production needs it (0x007028E5).
@@ -254,6 +257,111 @@ pub(crate) fn assign_corpse_keys(
         next = key.saturating_add(1);
     }
     added
+}
+
+/// The figures that hold a slot of a special, by the index of the cell in the object's own cell
+/// list - the index the claim writes into the figure's x-data key `0x2E` (0x006DEB30 /
+/// 0x006DEA40). The cell's word comes from [`World::slot_occupant`]; the index is the cell's
+/// place in the payload's list, which is the list the engine numbered at the claim.
+pub fn slot_holders(payload: &[u8], world: &World) -> BTreeMap<u16, u16> {
+    let mut out = BTreeMap::new();
+    let Ok(slots) = slot_layout(payload) else {
+        return out;
+    };
+    for s in &slots {
+        if !world.rts.monuments.contains_key(&s.object) {
+            continue;
+        }
+        let cells = payload.get(s.cells_at.0..s.cells_at.1).unwrap_or(&[]);
+        for (index, c) in cells.as_chunks::<SLOT_CELL>().0.iter().enumerate() {
+            let cell = sf_game::Cell::new(word16(c, 0), word16(c, 2));
+            let figure = world.slot_occupant(s.object, cell, word16(c, 5));
+            if figure != 0 {
+                let index = u16::try_from(index).unwrap_or(u16::MAX);
+                out.entry(figure).or_insert(index);
+            }
+        }
+    }
+    out
+}
+
+/// Give every figure that holds a slot of a special and whose record names no x-data packet one
+/// of the pool's next keys, so the claim's slot index (0x0070094A, key `0x2E`) can be written
+/// (SAVE-01-71). The engine's dispatcher carries the key in the job record
+/// (0x00754BE0's callers); ours models no key, so a figure that claims a slot after the load
+/// would otherwise have no packet to hold the index. A record that already names a packet keeps
+/// it, and a figure with no slot gets no key: an unchanged resave keeps its bytes.
+pub(crate) fn assign_slot_keys(
+    stream: &mut sf_game::savegame::FigureStream,
+    known: &BTreeSet<u16>,
+    first_free: u16,
+    holders: &BTreeMap<u16, u16>,
+) -> Vec<(u16, u16)> {
+    if holders.is_empty() {
+        return Vec::new();
+    }
+    let mut taken: BTreeSet<u16> = known.clone();
+    for saved in stream.records.values() {
+        let key = word16(&saved.image, JOB_XDATA_KEY);
+        if key != 0 {
+            taken.insert(key);
+        }
+    }
+    let mut next = taken
+        .iter()
+        .max()
+        .copied()
+        .unwrap_or(0)
+        .max(first_free.saturating_sub(1))
+        .saturating_add(1);
+    let mut added = Vec::new();
+    for (figure, saved) in stream.records.iter_mut() {
+        // A key whose packet the save carries (the source's, or one the workers'/corpses' step
+        // added) is the figure's; a dangling key (its packet left the pool, which nothing
+        // clears) is replaced by one of our own.
+        let key = word16(&saved.image, JOB_XDATA_KEY);
+        if key != 0 && known.contains(&key) {
+            continue;
+        }
+        if !holders.contains_key(figure) {
+            continue;
+        }
+        let key = next.max(1);
+        if let Some(dst) = saved.image.get_mut(JOB_XDATA_KEY..JOB_XDATA_KEY + 2) {
+            dst.copy_from_slice(&key.to_le_bytes());
+        }
+        taken.insert(key);
+        added.push((*figure, key));
+        next = key.saturating_add(1);
+    }
+    added
+}
+
+/// The packets [`assign_slot_keys`] added: key to the entry carrying the slot index under key
+/// `0x2E`.
+pub(crate) fn slot_packets(
+    added: &[(u16, u16)],
+    holders: &BTreeMap<u16, u16>,
+) -> BTreeMap<u16, [u8; 32]> {
+    added
+        .iter()
+        .filter_map(|(figure, key)| {
+            let index = holders.get(figure)?;
+            Some((*key, slot_packet(*index)))
+        })
+        .collect()
+}
+
+/// A slot holder's x-data entry: the slot index under key `0x2E`.
+fn slot_packet(index: u16) -> [u8; 32] {
+    let mut e = [0u8; 32];
+    if let Some(k) = e.get_mut(4) {
+        *k = xkey::SLOT;
+    }
+    if let Some(v) = e.get_mut(10..12) {
+        v.copy_from_slice(&index.to_le_bytes());
+    }
+    e
 }
 
 /// The packets [`assign_corpse_keys`] added: key to the 32-byte entry carrying the corpse's meat
@@ -1002,7 +1110,18 @@ struct SlotAt {
     /// the exit cell; RTS-01-44), and the byte range `u16 n` + bytes covers in the payload.
     places: Vec<u8>,
     places_span: (usize, usize),
+    /// The figure queue (the record's `m` u16 words, SAVE-01-61) and the byte range its
+    /// `u16 m` + words cover.
+    queue_span: (usize, usize),
+    /// The byte range of the slot cells (after their `u16` count): `k` x [`SLOT_CELL`] bytes.
+    cells_at: (usize, usize),
+    /// Where the next record starts (the payload's length for the last one).
+    end: usize,
 }
+
+/// One slot cell: `{u16 x, u16 y, u8 side, u16 occupant}` (built by 0x006B8140, written
+/// verbatim by 0x00755570).
+const SLOT_CELL: usize = 7;
 
 /// Every slot record of `0x33` v2.
 fn slot_layout(payload: &[u8]) -> Result<Vec<SlotAt>, SaveGameError> {
@@ -1033,10 +1152,14 @@ fn slot_layout(payload: &[u8]) -> Result<Vec<SlotAt>, SaveGameError> {
             let n = r.u16()?;
             let places = r.take(usize::from(n))?.to_vec();
             let places_span = (places_from, r.at);
+            let queue_from = r.at;
             let m = r.u16()?;
             r.take(usize::from(m) * 2)?;
+            let queue_span = (queue_from, r.at);
             let k = r.u16()?;
-            r.take(usize::from(k) * 7)?;
+            let cells_from = r.at;
+            r.take(usize::from(k) * SLOT_CELL)?;
+            let cells_at = (cells_from, r.at);
             Some(SlotAt {
                 object,
                 at,
@@ -1049,6 +1172,9 @@ fn slot_layout(payload: &[u8]) -> Result<Vec<SlotAt>, SaveGameError> {
                 exit: (ex != 0 || ey != 0).then(|| sf_game::Cell::new(ex, ey)),
                 places,
                 places_span,
+                queue_span,
+                cells_at,
+                end: r.at,
             })
         })()
         .ok_or_else(|| bad("0x33 record cut short"))?;
@@ -1057,33 +1183,103 @@ fn slot_layout(payload: &[u8]) -> Result<Vec<SlotAt>, SaveGameError> {
     Ok(out)
 }
 
+/// Every slot cell of `0x33` v2 as `(object, x, y, occupant word)`, in file order.
+pub fn slot_words(payload: &[u8]) -> Result<Vec<(u16, u16, u16, u16)>, SaveGameError> {
+    let mut out = Vec::new();
+    for s in slot_layout(payload)? {
+        let cells = payload.get(s.cells_at.0..s.cells_at.1).unwrap_or(&[]);
+        for c in cells.as_chunks::<SLOT_CELL>().0 {
+            out.push((s.object, word16(c, 0), word16(c, 2), word16(c, 5)));
+        }
+    }
+    Ok(out)
+}
+
 /// The slot chunk with the world's monument owners, timers and production times written over
-/// the source's, and each special's bound rune-board places (RTS-01-44; the list may change
-/// length, so the records are spliced back to back).
+/// the source's, each special's bound rune-board places (RTS-01-44) and its figure queue
+/// (SAVE-01-61; both lists may change length, so the records are spliced back to back).
 pub fn patch_slots(payload: &[u8], world: &World) -> Result<Vec<u8>, SaveGameError> {
     let slots = slot_layout(payload)?;
     let fixed = patch_slot_words(payload, &slots, world);
     let mut out = Vec::with_capacity(fixed.len());
     let mut from = 0;
     for s in &slots {
-        let (start, end) = s.places_span;
-        out.extend_from_slice(fixed.get(from..start).unwrap_or(&[]));
-        let places = if world.rts.monuments.contains_key(&s.object) {
-            world
+        let (places_start, places_end) = s.places_span;
+        let (queue_start, queue_end) = s.queue_span;
+        out.extend_from_slice(fixed.get(from..places_start).unwrap_or(&[]));
+        if world.rts.monuments.contains_key(&s.object) {
+            let places = world
                 .rts
                 .bound_places
                 .get(&s.object)
-                .map_or(&[][..], Vec::as_slice)
+                .map_or(&[][..], Vec::as_slice);
+            let n = u16::try_from(places.len()).unwrap_or(u16::MAX);
+            out.extend_from_slice(&n.to_le_bytes());
+            out.extend_from_slice(places.get(..usize::from(n)).unwrap_or(places));
+            out.extend_from_slice(fixed.get(places_end..queue_start).unwrap_or(&[]));
+            // The engine's figure queue: the figures a dispatcher sent to the special
+            // (0x00754BE0), until their job's teardown takes them off (0x00754D20).
+            // Those the source names keep its order (the engine's dispatch order); new ones follow.
+            let now = world.slot_queue(s.object);
+            let source = payload.get(queue_start..queue_end).unwrap_or(&[]);
+            let mut queue: Vec<u16> = source
+                .get(2..)
+                .unwrap_or(&[])
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|w| u16::from_le_bytes(*w))
+                .filter(|figure| now.contains(figure))
+                .collect();
+            let late: Vec<u16> = now.into_iter().filter(|f| !queue.contains(f)).collect();
+            queue.extend(late);
+            let m = u16::try_from(queue.len()).unwrap_or(u16::MAX);
+            out.extend_from_slice(&m.to_le_bytes());
+            for figure in queue.get(..usize::from(m)).unwrap_or(&queue) {
+                out.extend_from_slice(&figure.to_le_bytes());
+            }
         } else {
-            &s.places[..]
-        };
-        let n = u16::try_from(places.len()).unwrap_or(u16::MAX);
-        out.extend_from_slice(&n.to_le_bytes());
-        out.extend_from_slice(places.get(..usize::from(n)).unwrap_or(places));
-        from = end;
+            // A special the world does not hold: its record is the source's.
+            out.extend_from_slice(fixed.get(places_start..queue_end).unwrap_or(&[]));
+        }
+        out.extend_from_slice(fixed.get(queue_end..s.end).unwrap_or(&[]));
+        from = s.end;
     }
     out.extend_from_slice(fixed.get(from..).unwrap_or(&[]));
     Ok(out)
+}
+
+/// Every slot record's figure queue (the `m` u16 words, SAVE-01-61), in file order.
+pub fn slot_queues(payload: &[u8]) -> Result<Vec<(u16, Vec<u16>)>, SaveGameError> {
+    let mut out = Vec::new();
+    for s in slot_layout(payload)? {
+        let words = payload.get(s.queue_span.0..s.queue_span.1).unwrap_or(&[]);
+        let mut list = Vec::new();
+        if let Some(count) = words.get(..2).map(|b| word16(b, 0)) {
+            for n in 0..usize::from(count) {
+                if let Some(word) = words.get(2 + 2 * n..4 + 2 * n) {
+                    list.push(word16(word, 0));
+                }
+            }
+        }
+        out.push((s.object, list));
+    }
+    Ok(out)
+}
+
+/// The figures that have an x-data packet in a `0x18` chunk payload, in pool order.
+pub fn xdata_packets(payload: &[u8]) -> Vec<u16> {
+    packet_offsets(payload).into_keys().collect()
+}
+
+/// The `u16` value of x-data `key` in packet `packet` of a `0x18` chunk payload (the id a
+/// figure record's job area names at `+521 + 26`).
+pub fn xdata_word(payload: &[u8], packet: u16, key: u8) -> Option<u16> {
+    let at = *packet_offsets(payload).get(&packet)?;
+    (0..6).find_map(|k| {
+        let held = *payload.get(at + 4 + k)?;
+        (held == key).then(|| word16(payload, at + 10 + 2 * k))
+    })
 }
 
 /// The fixed words of every slot record written over the source's (same length).
@@ -1091,6 +1287,18 @@ fn patch_slot_words(payload: &[u8], slots: &[SlotAt], world: &World) -> Vec<u8> 
     let mut out = payload.to_vec();
     for s in slots {
         if let Some(m) = world.rts.monuments.get(&s.object) {
+            // The occupant word of every slot cell (SAVE-01-61).
+            let mut at = s.cells_at.0;
+            while at + SLOT_CELL <= s.cells_at.1 {
+                if let Some(c) = out.get_mut(at..at + SLOT_CELL) {
+                    let cell = sf_game::Cell::new(word16(c, 0), word16(c, 2));
+                    let word = world.slot_occupant(s.object, cell, word16(c, 5));
+                    if let Some(d) = c.get_mut(5..7) {
+                        d.copy_from_slice(&word.to_le_bytes());
+                    }
+                }
+                at += SLOT_CELL;
+            }
             // The owner, the timer, the production's ticks and length, and the exit cell — the
             // slot's own rally point (0x007557A0): a set rally point survives the save (RTS-01-42).
             let (mut ex, mut ey) = m.exit.map_or((0, 0), |c| (c.x, c.y));
@@ -1694,6 +1902,7 @@ pub fn patch_xdata(
     world: &World,
     written: &BTreeMap<u16, u16>,
     added: &BTreeMap<u16, [u8; 32]>,
+    holders: &BTreeMap<u16, u16>,
 ) -> Vec<u8> {
     let mut out = payload.to_vec();
     let mut offsets = packet_offsets(payload);
@@ -1778,6 +1987,19 @@ pub fn patch_xdata(
         };
         put_progress(&mut out, at, xkey::MEAT, meat);
     }
+    // The slot a claiming figure holds: the claim 0x006DEB30 writes the cell's index (0x0070094A)
+    // and nothing clears it, so a figure that left keeps the source's value and a figure that
+    // holds one now gets the key written (added when its packet had none - a claim after the
+    // source save).
+    for (figure, key) in written {
+        let Some(index) = holders.get(figure) else {
+            continue;
+        };
+        let Some(&at) = offsets.get(key) else {
+            continue;
+        };
+        set_packet_key(&mut out, at, xkey::SLOT, *index);
+    }
     for (building, key) in building_packets(world) {
         let Some(&at) = offsets.get(&key) else {
             continue;
@@ -1835,6 +2057,12 @@ pub(crate) fn edits(
         }
         return Ok(out);
     }
+    // The figures that hold a special's slot, by the cell's index in the source `0x33` list.
+    let holders = dump
+        .chunk(CHUNK_SLOTS, 0)
+        .filter(|c| c.version == 2)
+        .map(|c| slot_holders(&c.payload, world))
+        .unwrap_or_default();
     // The workers' packets first, then the deposits' values in the same resource data.
     let xdata = dump
         .chunk(CHUNK_XDATA, 0)
@@ -1843,7 +2071,7 @@ pub(crate) fn edits(
         .filter(|c| {
             c.version == 3 && !(world.rts.workers.is_empty() && world.rts.records.is_empty())
         })
-        .map(|c| patch_xdata(&c.payload, world, written, added));
+        .map(|c| patch_xdata(&c.payload, world, written, added, &holders));
     out.extend(crate::depositsave::edits(
         dump, world, xdata, dropped, deposits,
     ));

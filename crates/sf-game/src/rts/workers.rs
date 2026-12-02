@@ -10,6 +10,7 @@
 use crate::buildings::engine_distance;
 use crate::figure::{figure_flags, Cell};
 use crate::job::{job_flags, JobId, JobTarget};
+use crate::map::cell_flags as cf;
 use crate::rts::goods::{good, side_of_race};
 use crate::rts::objects::Resource;
 use crate::rts::{is_civilian, task, RtsEvent};
@@ -820,6 +821,15 @@ impl World {
         let Some(f) = self.figure(index) else { return };
         let (from, sector) = (f.cell, self.grid.sector(f.cell));
         let area = self.rts.workers.get(&index).map_or(from, |d| d.area);
+        // A blocked work-area cell (a clicked tree, a building) moves the search's centre to a
+        // standing place beside it, rings 1..=15 (0x006EF320, 0x006EE5F0, 0x006F0120: 0x0074EAE0
+        // with 0xF0001). With none ours keeps the cell, and no route starts there.
+        let centre = if self.grid.flags(area) & cf::BLOCKED != 0 {
+            self.standing_place_from(index, area, 1, 15, false)
+                .unwrap_or(area)
+        } else {
+            area
+        };
         let mut best: Option<(u16, u16)> = None;
         for (&id, o) in &self.rts.objects.resources {
             if Resource::of_type(o.kind) != Some(chain.resource)
@@ -828,7 +838,7 @@ impl World {
             {
                 continue;
             }
-            let d = engine_distance(o.cell, area);
+            let d = engine_distance(o.cell, centre);
             if d > SEARCH_RADIUS || best.is_some_and(|(bd, _)| bd <= d) {
                 continue;
             }
@@ -837,13 +847,15 @@ impl World {
             }
             best = Some((d, id));
         }
-        match best {
-            Some((_, id)) => {
-                let cell = self.rts.objects.resources.get(&id).map_or(from, |o| o.cell);
-                let Some(spot) = self.stand_by(index, cell) else {
-                    self.civilian_idle(index);
-                    return;
-                };
+        // Only the chosen one is tested for a route from the centre (RTS-01-130); a
+        // failure is the same as finding nothing. The route ends where ours walks to.
+        let chosen = best.and_then(|(_, id)| {
+            let cell = self.rts.objects.resources.get(&id)?.cell;
+            let spot = self.stand_by(index, cell)?;
+            self.deposit_route(centre, spot).then_some((id, spot))
+        });
+        match chosen {
+            Some((id, spot)) => {
                 self.rts.reserved.insert(id);
                 let d = self.rts.workers.entry(index).or_default();
                 d.target = id;

@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net27_loopback_join: the join side of net27_loopback (the host run starts it hidden). It finds
+# the host in the LAN server browser (UI-01-292), joins through it, chats with the host, opens the
+# player list (`L`, NET-02) and ends: the process stopping is the leave the host sees.
+set covers ui
+set retired a child scenario: the run of net27_loopback starts it and it cannot play alone
+set window 1280 720
+set mp_controls on
+set mp_port 25437
+set timeout 420s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+# The browser page (`cntLANClient`): a search, the host's game in the grid, its row picked.
+click button Browse
+wait 2f
+expect mp.browsing == true
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+wait 2f
+expect mp.picked == 0
+capture net27_browse
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.me >= 2 within 60s
+click button Box(Team(1))
+click button Pick(Team(1),2)
+wait 2s
+click button Ready
+wait_until mp.waiting == "" within 60s
+wait_until mp.session.on == true within 240s
+expect mp.session.me == 2
+wait_until mp.session.tick >= 64 within 120s
+print mp.session.start
+expect mp.session.start != ""
+# The host's line arrives over the session; answer it.
+wait_until mp.session.chat contains "1: hello from the host" within 90s
+print mp.session.chat
+key enter
+wait 2f
+expect ui.chat_open == true
+expect ui.chat_channel == "all"
+text hello from the joiner
+key enter
+wait 2f
+expect ui.chat_open == false
+# The player list: both players, this one's row marked as its own.
+key l
+wait 2f
+expect ui.player_list == true
+print mp.session.hud_players
+expect mp.session.hud_players.len == 2
+print mp.session.hud_player_inks
+expect mp.session.hud_player_inks contains "0804AB"
+expect mp.session.hud_player_inks contains "FF0000"
+capture net27_loopback_join_players
+wait_until mp.session.tick >= 100 within 120s
+print mp.session.digest.100
+expect mp.session.desync == 0
+expect errors.total == 0
+# Linger so the host's window reads the chat and the last hash, then end the process: a leave.
+wait 2s

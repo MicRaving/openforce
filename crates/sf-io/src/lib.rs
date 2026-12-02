@@ -13,6 +13,7 @@ pub mod av1;
 pub mod bik;
 pub mod bik_transcode;
 pub mod bytes;
+pub mod casefs;
 pub mod chunkfile;
 pub mod h264;
 pub mod pak;

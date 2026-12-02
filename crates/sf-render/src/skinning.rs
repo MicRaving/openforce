@@ -568,6 +568,23 @@ impl GpuSkinner {
                 .any(|p| p.cloth.as_ref().is_some_and(|c| !c.particles.is_empty()))
     }
 
+    /// The simulated cloth figures' meshes (empty with the cloth off).
+    pub fn cloth_meshes(&self) -> impl Iterator<Item = usize> + '_ {
+        let on = crate::cloth::enabled();
+        self.last
+            .iter()
+            .filter(move |(_, p)| on && p.cloth.as_ref().is_some_and(|c| !c.particles.is_empty()))
+            .map(|(mesh, _)| *mesh)
+    }
+
+    /// How the cloth figures are seen from now on ([`crate::cloth::ClothView`]).
+    pub fn set_cloth_views(
+        &mut self,
+        views: std::collections::HashMap<usize, crate::cloth::ClothView>,
+    ) {
+        self.cloth.set_views(views);
+    }
+
     /// Upload the held poses and encode the pass that skins them into the meshes' vertex
     /// buffers (`vertex_buffer(mesh)`). Returns how many meshes were skinned.
     pub fn encode(

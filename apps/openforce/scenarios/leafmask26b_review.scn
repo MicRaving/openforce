@@ -1,0 +1,106 @@
+# leafmask26b_review: the owner's live look at the edges of leaves, grass and hair
+# (RENDER-05-4). Borderless, not paused, on Greyfell beside the start bindstone.
+# Every place is shown 10 s with the plain edge (before) and 20 s or more with the smooth one (after);
+# the firs a third time with the black sheets' HD copies smooth too (`cutoutedge sheets`, off in the
+# game: the owner's decision). Then the window is yours, with the game's own setting.
+#   $env:OPENFORCE_GAMEDATA="<game folder with textures_hd.ofpak and patches\hrt-x2.ofpak>"; $env:OPENFORCE_LIGHTING="new"; <build> run --scenario apps/openforce/scenarios/leafmask26b_review.scn --realtime
+set retired live review: needs an HD pack, which the fixtures do not carry
+set hdtextures on
+set covers render
+set map map/campaign/000_Greyfell.map
+set avatar_head female 17
+set windowmode borderless
+set window 3840 2160
+set wallclock on
+set autostart on
+set speed 1
+set timeout 1500s
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 8
+wait_until cutscene == false within 400s
+speed 1
+wait 3s
+setup peace
+setup facial off
+weather clear
+hour 12
+wait 3s
+# The developer menu's fog switch off: the plants are drawn wherever the camera looks.
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+setup select_hero
+setup hero_at 190 297
+wait 3s
+
+# 1. The owner's bush.
+view 266.0,25.3,417.6,263.4,23.4,414.4
+cutoutedge off
+wait 10s
+capture bush_before
+wait 1s
+cutoutedge on
+wait 20s
+capture bush_after
+wait 1s
+# 2. The same bush from half a metre.
+view 264.6,24.4,415.8,263.2,23.6,414.2
+cutoutedge off
+wait 10s
+capture bushclose_before
+wait 1s
+cutoutedge on
+wait 20s
+capture bushclose_after
+wait 1s
+# 3. A fir against the sky: before, the game's setting, and with the sheets smooth too.
+view 156.0,29.5,199.0,152.6,36.0,205.8
+cutoutedge off
+wait 10s
+capture fir_before
+wait 1s
+cutoutedge on
+wait 20s
+capture fir_after
+wait 1s
+cutoutedge sheets
+wait 20s
+capture fir_sheets
+wait 1s
+# 4. Grass, a shrub and a low branch.
+view 258.0,24.8,424.0,255.0,23.0,420.0
+cutoutedge off
+wait 10s
+capture grass_before
+wait 1s
+cutoutedge on
+wait 20s
+capture grass_after
+wait 1s
+# 5. A short-haired head from the side, then the front.
+setup face_view 0 0.6 60
+cutoutedge off
+wait 10s
+capture head_before
+wait 1s
+cutoutedge on
+wait 20s
+capture head_after
+wait 1s
+setup face_view 0 0.6
+wait 20s
+setup face_view off
+# 6. The standard view, the window is yours.
+cutoutedge auto
+view off
+pan_to hero
+wait 2s
+handover

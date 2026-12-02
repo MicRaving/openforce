@@ -1,6 +1,7 @@
 # face_headhold_dialog_r70: in a dialog the heads of its participants swap in once, at its beginning,
 # and back once, at its end - never between the lines (FACE-02-36, owner 2026-11-18).
 set covers render,ui
+set gamedata needed
 set window 1280 720
 set autostart on
 set speed 4

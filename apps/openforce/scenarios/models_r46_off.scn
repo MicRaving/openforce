@@ -1,5 +1,7 @@
 # models_r46_off: the same three views as models_r46_on.scn with the HD-model switch off (the
 # shipped `.msb` meshes): the pair the owner judges the subdivision by.
+#
+# requires gamedata:textures_hd :: the pair is captured with `set hdtextures on` and read against one curated folder; without the HD textures the picture is the game's fallback and SKIPped, not passed
 set covers render
 set hdtextures on
 set hdmodels off

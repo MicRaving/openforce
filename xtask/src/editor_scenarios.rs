@@ -81,6 +81,9 @@ struct Scenario {
     section: Option<String>,
     timeout: Duration,
     known_failure: Option<String>,
+    /// `set gamedata PATH`: the curated game folder of the run (`OPENFORCE_GAMEDATA`), relative
+    /// to the repository root - a committed fixture of ours.
+    gamedata: Option<String>,
     lines: Vec<Line>,
 }
 
@@ -101,6 +104,9 @@ fn runs_dir(root: &Path) -> PathBuf {
 
 /// The default wall-clock limit of a scenario (its `set timeout` overrides it).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
+/// The file in the run folder a scripted Play writes the game's own messages into
+/// (`OPENFORCE_EDITOR_PLAY_LOG`).
+const PLAY_LOG: &str = "play.log";
 /// The margin the limit adds to the scenario's own `set timeout`.
 const TIMEOUT_MARGIN: Duration = Duration::from_secs(120);
 
@@ -112,6 +118,7 @@ fn parse(name: &str, text: &str, _default_profile: Profile) -> Result<Scenario, 
         section: None,
         timeout: DEFAULT_TIMEOUT,
         known_failure: None,
+        gamedata: None,
         lines: Vec::new(),
     };
     for (index, raw) in text.lines().enumerate() {
@@ -150,10 +157,11 @@ fn parse(name: &str, text: &str, _default_profile: Profile) -> Result<Scenario, 
                             .map_err(|e| format!("{name}:{line_no}: set timeout: {e}"))?
                     }
                     "known_failure" => scenario.known_failure = Some(value.to_string()),
+                    "gamedata" => scenario.gamedata = Some(value.to_string()),
                     other => {
                         return Err(format!(
                             "{name}:{line_no}: unknown setting '{other}' (window, section, \
-                             timeout, known_failure)"
+                             timeout, known_failure, gamedata)"
                         ))
                     }
                 }
@@ -404,7 +412,11 @@ fn play(
         .env("SPELLFORCE_INSTALL", install)
         .arg("--script")
         .arg(&script)
+        .env("OPENFORCE_EDITOR_PLAY_LOG", run_dir.join(PLAY_LOG))
         .stdin(Stdio::null());
+    if let Some(folder) = &scenario.gamedata {
+        command.env("OPENFORCE_GAMEDATA", root.join(folder));
+    }
     if let Some((w, h)) = scenario.window {
         command.args(["--width", &w.to_string(), "--height", &h.to_string()]);
     }
@@ -581,12 +593,24 @@ fn editor_exe(root: &Path, profile: Profile) -> PathBuf {
     })
 }
 
-/// Build the editor and return its path.
-fn build(root: &Path, profile: Profile) -> Result<PathBuf, String> {
-    let args: &[&str] = match profile {
-        Profile::Release => &["build", "--release", "-p", "editor"],
-        Profile::Dev => &["build", "-p", "editor"],
+/// Whether a scenario presses Play: the editor then starts the game built beside it, so the run
+/// builds the game too.
+fn plays_the_game(scenario: &Scenario) -> bool {
+    scenario
+        .lines
+        .iter()
+        .any(|line| matches!(line, Line::Step(step) if step == "play"))
+}
+
+/// Build the editor (and the game, when a scenario presses Play) and return the editor's path.
+fn build(root: &Path, profile: Profile, game: bool) -> Result<PathBuf, String> {
+    let mut args: Vec<&str> = match profile {
+        Profile::Release => vec!["build", "--release", "-p", "editor"],
+        Profile::Dev => vec!["build", "-p", "editor"],
     };
+    if game {
+        args.extend(["-p", "openforce"]);
+    }
     let built = Command::new("cargo")
         .args(args)
         .current_dir(root)
@@ -772,7 +796,8 @@ pub fn run(root: &Path, options: Options<'_>) -> i32 {
     }
     let mut exe = None;
     if !options.no_run {
-        match build(root, options.profile) {
+        let game = scenarios.iter().any(plays_the_game);
+        match build(root, options.profile, game) {
             Ok(path) => exe = Some(path),
             Err(e) => {
                 println!("[editor-scenarios] FAIL {e}");

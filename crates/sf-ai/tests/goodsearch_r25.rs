@@ -67,7 +67,7 @@ fn job_table(install: &std::path::Path) -> JobTable {
 
 /// Winterlight Peak as a free game builds it: the dark elf seat (owner 2) with the computer
 /// player's hero template and its plan board, no other player.
-fn winterlight(difficulty: Difficulty) -> Option<(World, Skirmish)> {
+pub(crate) fn winterlight(difficulty: Difficulty) -> Option<(World, Skirmish)> {
     let install = install_root()?;
     let map = corpus_map("map/lan/Winterlight_Peak.map")?;
     let vfs = vfs_of(&install)?;

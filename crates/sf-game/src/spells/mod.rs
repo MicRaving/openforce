@@ -1157,12 +1157,19 @@ pub fn spell_damage_factor(
     ((q - q2) * blunt / 100 + q2 * slash / 100 + 5) / 10
 }
 
-/// Whether a figure can carry a spell (0x006FE704): its activity is not one of the excluded
-/// kinds (6, 7, 22..=24, 30) and it is not one of the four gate units of activity 15.
+/// Whether a figure can carry a spell (0x006FE704): its job record's kind is not one of
+/// 6, 7, 22..=24 and 30, and a figure of kind 15 is not in one of the jobs 68, 69, 134 and 135
+/// (SPELL-01-47).
 pub fn valid_spell_target(f: &Figure) -> bool {
-    let a = f.activity;
-    let allowed = !(matches!(a, 6 | 7 | 22..=24 | 30));
-    allowed && !(a == 15 && matches!(f.unit_id, 0x86 | 0x87 | 0x44 | 0x45))
+    let kind = f.job.task;
+    !matches!(kind, 6 | 7 | 22..=24 | 30)
+        && !(kind == 15 && matches!(f.job.id.0, 68 | 69 | 134 | 135))
+}
+
+/// The tail both provoke gates share (0x00729C90, and the hate block of 0x006F4A57): a target in
+/// job 38, or walking in mode 1, takes nobody into its hate table.
+pub(crate) fn ignores_provocation(target: &Figure) -> bool {
+    target.job.id.0 == 38 || target.job.walking_mode == 1
 }
 
 /// A spell aimed at a map position (`CastType2` 4 or 5: areas, rains, waves).
@@ -1863,13 +1870,20 @@ impl World {
     }
 
     /// A spell provokes its target (0x00729C90): unless they are friends, the target sets the
-    /// caster's aggro to 12,000 and adds 10,000 hate.
+    /// caster's aggro to 12,000 and adds 10,000 hate. An owned caster provokes only a valid spell
+    /// target that is not unkillable; a target in job 38 or walking in mode 1 ignores every
+    /// caster (SPELL-01-47).
     fn spell_aggro(&mut self, caster: u16, target: u16) {
         let rules = self.rules;
         let (Some(c), Some(t)) = (self.figure(caster), self.figure(target)) else {
             return;
         };
         if caster == 0 || !alive(c) || self.friends(c, t) {
+            return;
+        }
+        let owned_refusal =
+            c.owner != 0 && (t.has_flag(figure_flags::UNKILLABLE) || !valid_spell_target(t));
+        if owned_refusal || ignores_provocation(t) {
             return;
         }
         if let Some(t) = self.figure_mut(target) {
@@ -2030,7 +2044,7 @@ impl World {
                 killer: source,
             });
         } else if source != 0 {
-            self.provoke(source, target, amount);
+            self.provoke_by_damage(source, target, amount);
         }
     }
 
@@ -2059,9 +2073,8 @@ impl World {
     /// head, the line through `0x006FDD90`) and asks `0x0072ABC0` -> `0x0072AD90`, whose answer is
     /// a fixed set of 12 lines, [`SHARED_SLOT_LINES`] - the area shapes, the only lines whose slot
     /// several figures carry. A slot of such a line is **not** ended: the corpse leaves its list
-    /// (`0x006FAD57`), the slot runs on, and the hold lines let go of the corpse (0x0072A5A0 and
-    /// 0x0072A470 release its held bits 0x100 and 0x40; 0xD7 also re-points the slot at the corpse
-    /// through 0x006F3FC0 and releases bit 0x20 via 0x0072A530). Every other line is ended at once
+    /// (`0x006FAD57`), the slot runs on, and two hold lines let go of the corpse
+    /// ([`World::release_hold_on_corpse`], SPELL-01-48). Every other line is ended at once
     /// (`EndSpell`), a **summon's** included although the pet's own list carries the slot (the
     /// figure-wide end 0x006FF6F9). SPELL-01-43.
     pub(crate) fn release_spells_on(&mut self, dead: u16) {
@@ -2072,15 +2085,41 @@ impl World {
             };
             if SHARED_SLOT_LINES.contains(&line) {
                 self.handlers.spell_table.unlink(dead, slot);
-                if matches!(line, 0xCF | 0xD7) {
-                    if let Some(f) = self.figure_mut(dead) {
-                        f.flags &= !(figure_flags::FREEZED | SHIELDED);
-                    }
+                // (slot bit, figure flag): 0x0072A5A0, 0x0072A530 and 0x0072A470.
+                let hold = (slot_flags::UNFREEZE, figure_flags::FREEZED);
+                let spells = (slot_flags::CHECK_SPELLS_BEFORE_JOB2, HAS_SPELLS);
+                let battle = (slot_flags::CHECK_SPELLS_BEFORE_CHECK_BATTLE, SHIELDED);
+                let releases: &[(u8, u32)] = match line {
+                    0xCF => &[hold, battle],
+                    0xD7 => &[hold, spells, battle],
+                    _ => &[],
+                };
+                for &(bit, flag) in releases {
+                    self.release_hold_on_corpse(dead, slot, bit, flag);
                 }
                 continue;
             }
             self.end_spell_because(slot, end_reason::TARGET_DIED);
             self.spell_done(slot);
+        }
+    }
+
+    /// One release of a shared slot on a corpse: the **slot** gives up `bit` (for every figure
+    /// it still holds), and the corpse loses figure flag `flag` unless another slot on it carries
+    /// the bit.
+    fn release_hold_on_corpse(&mut self, dead: u16, slot: u16, bit: u8, flag: u32) {
+        if let Some(s) = self.handlers.spell_table.get_mut(slot) {
+            s.flags &= !bit;
+        }
+        let table = &self.handlers.spell_table;
+        let held = table
+            .on_figure(dead)
+            .iter()
+            .any(|i| table.get(*i).is_some_and(|s| s.flags & bit != 0));
+        if !held {
+            if let Some(f) = self.figure_mut(dead) {
+                f.flags &= !flag;
+            }
         }
     }
 

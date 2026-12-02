@@ -743,21 +743,36 @@ impl RtsView {
         let window = crate::hud::DETAIL_WINDOW;
         let rows = i32::try_from(self.lines.len()).unwrap_or(0);
         let bottom = window.1 + i32::try_from(window.3).unwrap_or(0);
-        // A finished building's name row is `lbCharName`'s (detail row 132) over the worker
-        // slots; otherwise the band holds the title and every state line at the window's foot.
-        let top = if self.worker_row.is_some() {
-            crate::hud::DETAIL_NAME_Y - line - 3
+        // A finished building's name row is `lbItemType`'s (its text ends at detail row 161,
+        // below the worker slots at 110..139; 0x00A48A70 writes the name there and
+        // 0x00A49520(0) hides `lbCharName`, whose row 132 lies in the slots: UI-01-304).
+        // With state lines (ours) the name starts right under the slots and the lines follow;
+        // otherwise the band holds the title and every state line at the window's foot. A
+        // building that shows **no** slot (a headquarters, a swarm hut) keeps its lines at the
+        // foot: under the empty row's place a third line (the running upgrade) left the canvas.
+        let slots_show = self.worker_row.is_some_and(|r| r.shown() > 0);
+        let top = if slots_show {
+            let slots = worker_slot(0);
+            let under = slots.1 + i32::try_from(slots.3).unwrap_or(0) + 1;
+            let name = if rows == 0 {
+                crate::hud::DETAIL_ITEM_TYPE_Y - line
+            } else {
+                under
+            };
+            name - 3
         } else {
             bottom - ((rows + 1) * line + 6)
         };
         let row = |y: i32, h: i32| (window.0, y, window.2, u32::try_from(h.max(0)).unwrap_or(0));
+        // A running bar stands above the band; with worker slots above the slots.
+        let bar_above = if slots_show { worker_slot(0).1 } else { top };
         Some(DetailBand {
             band: row(top, bottom - top),
             title: row(top + 3, line),
             lines: row(top + 3 + line, rows * line),
             bar: self
                 .progress
-                .map(|_| (window.0 + 8, top - 12, window.2 - 16, BAR.3)),
+                .map(|_| (window.0 + 8, bar_above - 12, window.2 - 16, BAR.3)),
         })
     }
 
@@ -2147,6 +2162,60 @@ mod tests {
         );
     }
 
+    /// UI-01-304: a building's name takes `lbItemType`'s row under the worker slots,
+    /// never the row the slots cover, with and without a state line under it.
+    #[test]
+    fn a_buildings_name_stays_clear_of_its_worker_slots() {
+        let slot = worker_slot(0);
+        let slots_bottom = slot.1 + slot.3 as i32;
+        let window_bottom = crate::hud::DETAIL_WINDOW.1 + crate::hud::DETAIL_WINDOW.3 as i32;
+        for lines in [vec![], vec!["Life 40/40".to_string()]] {
+            for line in 12..=14 {
+                let view = RtsView {
+                    title: "Woodcutter's Hut".into(),
+                    lines: lines.clone(),
+                    worker_row: Some(WorkerRow {
+                        race: 1,
+                        max: 5,
+                        assigned: 2,
+                    }),
+                    ..RtsView::default()
+                };
+                let band = view.detail_band(line).expect("a titled view");
+                assert!(band.title.1 >= slots_bottom, "{band:?}");
+                let end = band.title.1 + line * (1 + lines.len() as i32);
+                assert!(end <= window_bottom, "{band:?}");
+                if lines.is_empty() {
+                    assert_eq!(
+                        band.title.1 + line,
+                        crate::hud::DETAIL_ITEM_TYPE_Y,
+                        "the name's lower edge is lbItemType's"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A building showing no worker slot (a headquarters, a swarm hut) with its life and the
+    /// running upgrade's line keeps every line inside the canvas.
+    #[test]
+    fn a_building_with_no_slot_keeps_the_upgrade_line_on_the_canvas() {
+        let window_bottom = crate::hud::DETAIL_WINDOW.1 + crate::hud::DETAIL_WINDOW.3 as i32;
+        for line in 12..=16 {
+            let view = RtsView {
+                title: "Large Headquarters".into(),
+                lines: vec!["Life 500/500".into(), "Upgrading: Human Titan".into()],
+                worker_row: Some(WorkerRow {
+                    race: 1,
+                    max: 0,
+                    assigned: 0,
+                }),
+                ..RtsView::default()
+            };
+            let band = view.detail_band(line).expect("a titled view");
+            assert!(band.title.1 + line * 3 <= window_bottom, "{band:?}");
+        }
+    }
     #[test]
     fn a_click_on_the_queue_takes_the_last_production_back() {
         let view = RtsView {

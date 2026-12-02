@@ -62,12 +62,12 @@ impl Shell {
             .copied()
             .collect();
         let side = world.grid.size();
-        // Sum the ground's weight per **category**, not per landscape number: the engine's zone
-        // is a `SndEnvSounds.lua` category (several landscape numbers share one - numbers 2, 3, 4,
-        // 5, 6, 15, 22 are all `grass`), so the category carrying most of the map's land is what
-        // the tick's category says. OURS: one category for the whole map (the engine's zones are
-        // per region).
+        // Sum the ground's weight per **category** for the pick the wind loop and the probe use,
+        // and per **landscape number** for the one-shot nodes: the engine's terrain map holds one
+        // sound block per landscape, so several landscapes that attach to one category (numbers
+        // 2, 3, 4, 5, 6, 15, 22 are all `grass`) roll once each (SOUND-01-42).
         let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+        let mut landscapes: BTreeMap<u16, (String, u32)> = BTreeMap::new();
         for y in (0..side).step_by(4) {
             for x in (0..side).step_by(4) {
                 let cell = sf_game::Cell::new(x, y);
@@ -84,6 +84,10 @@ impl Shell {
                     if let sf_render::terrain_blend::Ground::Landscape(n) = ground {
                         if let Some(category) = categories.get(&u16::from(n)) {
                             *counts.entry(category.clone()).or_default() += (weight * 100.0) as u32;
+                            let entry = landscapes
+                                .entry(u16::from(n))
+                                .or_insert_with(|| (category.clone(), 0));
+                            entry.1 += (weight * 100.0) as u32;
                         }
                     }
                 }
@@ -107,6 +111,10 @@ impl Shell {
             category,
             rows: sounds.len() as u32,
             weights: sorted,
+            nodes: landscapes
+                .into_iter()
+                .map(|(n, (c, w))| (n, c, w))
+                .collect(),
             sounds,
         })
     }
@@ -731,6 +739,9 @@ pub(super) struct MapAmbience {
     pub rows: u32,
     /// The heaviest categories by ground weight, `(category, weight)`, for the probe.
     pub weights: Vec<(String, u32)>,
+    /// The per-landscape ground table, `(landscape number, category, weight)`: one ambience
+    /// node per landscape (the engine's terrain sound blocks).
+    pub nodes: Vec<(u16, String, u32)>,
     /// The category's `AttachSound` rows: the one-shot scheduler's sources (`SOUND-01-9`).
     pub sounds: Vec<sf_sound::ambience::EnvSound>,
 }

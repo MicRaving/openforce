@@ -1202,3 +1202,292 @@ fn a_building_that_is_sinking_at_the_save_keeps_sinking_after_the_load() {
     assert!(!back.rts.falling.contains_key(&building));
     assert!(back.buildings.get(building).is_none(), "and its script row");
 }
+
+/// SAVE-01-61: a figure walking to a slot of a special is written into that cell's
+/// occupant word of `0x33`; the word survives a load and the next save, and is zeroed when the
+/// figure's job on the special is gone.
+#[test]
+fn a_slot_reservation_is_written_into_the_cell_word() {
+    let (Some(env), Some(bytes)) = (env(), save("Grarg~000_Greyfell.sav")) else {
+        println!("skip: install, corpus or the T-001 save absent");
+        return;
+    };
+    let chunk = |file: &[u8], base: u16| -> Vec<u8> {
+        let file = sf_save::SaveFile::parse(file).unwrap();
+        let dump = file.dump("000_Greyfell.sav").unwrap();
+        dump.chunks
+            .iter()
+            .find(|c| c.base_id == base)
+            .map(|c| c.payload.clone())
+            .unwrap()
+    };
+    let words = |file: &[u8]| sf_gamesave::rtssave::slot_words(&chunk(file, 0x33)).unwrap();
+    let queues = |file: &[u8]| sf_gamesave::rtssave::slot_queues(&chunk(file, 0x33)).unwrap();
+    let (mut world, session) = env.load(&bytes);
+    let source = words(&bytes);
+    assert!(
+        source.iter().all(|c| c.3 == 0),
+        "the retail words are all 0"
+    );
+    let &(object, x, y, _) = source.iter().find(|c| c.0 == 1718).unwrap();
+    // The slot's index in the object's own cell list: the claim writes it into x-data `0x2E`.
+    let index = source
+        .iter()
+        .filter(|c| c.0 == object)
+        .position(|c| c.1 == x && c.2 == y)
+        .and_then(|p| u16::try_from(p).ok())
+        .unwrap();
+    // A figure the source gave **no** x-data packet: the claim allocates one and key `0x2E` is
+    // its first entry. (A worker's packet holds its six keys already; the save's packet has six
+    // slots, so such a figure cannot carry the index - the same limit the format has.) The
+    // record's job area names its packet at `image + 521 + 26`.
+    let stream = sf_game::savegame::FigureStream::parse(&chunk(&bytes, 0x10)).unwrap();
+    let packet_key = |figure: u16| -> u16 {
+        stream
+            .records
+            .get(&figure)
+            .map(|f| u16::from_le_bytes([f.image[547], f.image[548]]))
+            .unwrap_or(0)
+    };
+    let walker = world
+        .figures()
+        .find(|(i, f)| {
+            packet_key(*i) == 0 && !f.is_free() && !f.has_flag(sf_game::figure::figure_flags::DEAD)
+        })
+        .map(|(i, _)| i)
+        .unwrap();
+    let before = world.figure(walker).unwrap().job;
+    let job = &mut world.figure_mut(walker).unwrap().job;
+    job.target = sf_game::job::JobTarget {
+        kind: 3,
+        index: object,
+        x: 0,
+        y: 0,
+    };
+    job.walk_to = (x, y);
+
+    let written = session.save(&world).unwrap();
+    let held: Vec<_> = words(&written).into_iter().filter(|c| c.3 != 0).collect();
+    assert_eq!(held, vec![(object, x, y, walker)]);
+    // The object's figure queue (0x00754BE0) holds the figure while its job targets the
+    // special, and its packet carries the slot index (0x0070094A, key 0x2E).
+    let queue = queues(&written)
+        .into_iter()
+        .find(|(o, _)| *o == object)
+        .map(|(_, q)| q)
+        .unwrap();
+    assert_eq!(queue, vec![walker], "the figure is queued at the special");
+    // The saved figure record names the packet the save gave it; key `0x2E` carries the index.
+    let packet = |file: &[u8]| -> u16 {
+        let stream = sf_game::savegame::FigureStream::parse(&chunk(file, 0x10)).unwrap();
+        let image = stream.records.get(&walker).unwrap();
+        u16::from_le_bytes([image.image[547], image.image[548]])
+    };
+    assert_ne!(packet(&written), 0, "the claim's figure got a packet");
+    assert_eq!(
+        sf_gamesave::rtssave::xdata_word(&chunk(&written, 0x18), packet(&written), 0x2E),
+        Some(index),
+        "the claim's slot index is the key 0x2E"
+    );
+    let (mut back, again) = env.load(&written);
+    assert_eq!(
+        words(&again.save(&back).unwrap()),
+        words(&written),
+        "the word comes back with the figure's job"
+    );
+
+    back.figure_mut(walker).unwrap().job = before;
+    let left = again.save(&back).unwrap();
+    assert_eq!(words(&left), source, "a figure that left holds no slot");
+    assert_eq!(
+        queues(&left)
+            .into_iter()
+            .find(|(o, _)| *o == object)
+            .map(|(_, q)| q),
+        Some(Vec::new()),
+        "the teardown takes the figure off the queue"
+    );
+    assert_eq!(
+        sf_gamesave::rtssave::xdata_word(&chunk(&left, 0x18), packet(&left), 0x2E),
+        Some(index),
+        "nothing clears the x-data key 0x2E (the engine leaves it stale too)"
+    );
+}
+
+/// PATH-01-14: a save without our extras image takes its node graph from chunk `0x34` - the
+/// engine's own in-place table - instead of rebuilding it from the cells, so the numbers its
+/// stored routes name still mean the same nodes.
+#[test]
+fn a_retail_saves_chunk_34_node_graph_is_read() {
+    let (Some(env), Some(bytes)) = (env(), save("Grarg~000_Greyfell start.sav")) else {
+        println!("skip: install, corpus or the T-001 save absent");
+        return;
+    };
+    let (world, session) = env.load(&bytes);
+    let file = sf_save::SaveFile::parse(&bytes).unwrap();
+    let dump = file.dump(session.dump_name()).unwrap();
+    let chunk = dump.chunks.iter().find(|c| c.base_id == 0x34).unwrap();
+    let lane = sf_save::gdoffsets::GdOffsetsLane::decode(&chunk.payload).unwrap();
+    assert!(
+        lane.closes_exactly(),
+        "the retail table closes on its bytes"
+    );
+    assert_eq!(
+        world.quads.nodes().len(),
+        lane.records.len(),
+        "the world's graph is the save's table"
+    );
+    assert_eq!(world.quads.free_nodes().len(), lane.pairs.len());
+    for (node, record) in world.quads.nodes().iter().zip(&lane.records) {
+        assert_eq!(
+            (node.size, node.x, node.y, node.sector),
+            (
+                record.node_size,
+                record.tile_x,
+                record.tile_y,
+                record.sector
+            )
+        );
+    }
+    let built = sf_game::quad::QuadTree::build(&world.grid);
+    assert_ne!(
+        world.quads.nodes().len(),
+        built.nodes().len(),
+        "the game's tree is not a rebuild of the saved cells (it has {} nodes, a build {})",
+        world.quads.nodes().len(),
+        built.nodes().len()
+    );
+}
+
+/// RTS-01-129 against the original's own game: every building the player placed during
+/// T-001 stands on cells that had all eight path bits in the start save - the footprint test's
+/// last per-cell condition (0x006D7D30, byte `+0x1118E == 0xFF`).
+#[test]
+fn every_building_placed_in_t001_stood_on_cells_open_all_round() {
+    let (Some(env), Some(start), Some(main)) = (
+        env(),
+        save("Grarg~000_Greyfell start.sav"),
+        save("Grarg~000_Greyfell.sav"),
+    ) else {
+        println!("skip: install, corpus or the T-001 saves absent");
+        return;
+    };
+    let (start, _) = env.load(&start);
+    let (main, _) = env.load(&main);
+    let (mut sites, mut cells) = (0, 0);
+    for (i, r) in main.rts.records.iter().filter(|(_, r)| r.owner == 1) {
+        if start.rts.records.contains_key(i) {
+            continue;
+        }
+        sites += 1;
+        for (dx, dy, _) in main.building_cells(r.kind, r.angle) {
+            let at = Cell::new(
+                (i32::from(r.cell.x) + dx) as u16,
+                (i32::from(r.cell.y) + dy) as u16,
+            );
+            let state = start.grid.cell(at).unwrap();
+            assert!(
+                state.open_all_round(),
+                "building {i} (type {}) at {:?}: cell {at:?} had path bits {:#04x}",
+                r.kind,
+                r.cell,
+                state.path_bits
+            );
+            cells += 1;
+        }
+    }
+    assert_eq!((sites, cells), (11, 384));
+}
+
+/// RTS-01-121: the attack-anything byte (command `0xFB8`'s third) rides the kind-2 job record's
+/// flags word, so a save writes it with the running order and a load reads it back. The blow
+/// reads the same word (`World::building_swing`), so a forced order on the player's own building
+/// is still a forced one after a reload.
+#[test]
+fn a_forced_building_orders_byte_survives_a_save_and_a_load() {
+    use sf_game::job::job_flags;
+    let (Some(env), Some(bytes)) = (env(), save("Grarg~000_Greyfell.sav")) else {
+        println!("skip: install, corpus or the T-001 save absent");
+        return;
+    };
+    let (mut world, session) = env.load(&bytes);
+    // A standing building of the player's and an armed, live figure of the player's: the order
+    // needs the shared preamble's weapon band (0x006B3050), so the pair is tried until one
+    // accepts (a worker or a civilian could not order it at all, RTS-01-123).
+    let figures: Vec<u16> = world
+        .figures()
+        .filter(|(_, f)| {
+            f.owner == 1
+                && !f.is_free()
+                && !f.has_flag(sf_game::figure::figure_flags::DEAD)
+                && ((f.melee.min_range != 0 && f.melee.max_range != 0)
+                    || (f.ranged.min_range != 0 && f.ranged.max_range != 0))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let buildings: Vec<u16> = world
+        .rts
+        .records
+        .iter()
+        .filter(|(_, r)| r.owner == 1 && r.health > 0)
+        .map(|(i, _)| *i)
+        .collect();
+    let mut picked = None;
+    'pair: for &figure in &figures {
+        for &building in &buildings {
+            if world.issue(
+                figure,
+                sf_game::Order::AttackBuilding {
+                    building,
+                    all: true,
+                },
+                sf_game::OrderMode::Now,
+            ) {
+                picked = Some((figure, building));
+                break 'pair;
+            }
+        }
+    }
+    let (figure, _building) = picked.expect("a forced own-building order is accepted");
+    let written = session.save(&world).unwrap();
+    let (mut back, back_session) = env.load(&written);
+    let f = back.figure(figure).expect("the figure comes back");
+    assert_eq!(
+        f.next_job.id,
+        sf_game::JobId::WALK_TO_ATTACK_BUILDING,
+        "the figure has not stepped yet: the order waits in the pending record"
+    );
+    assert!(
+        f.next_job.flags & job_flags::ATTACK_ANYTHING != 0,
+        "the pending record keeps the order's byte through the save"
+    );
+    // The pending record takes over when the current job's step allows (FIG-JOB-04); the byte
+    // goes with it into the running job.
+    let mut steps = 0;
+    while back
+        .figure(figure)
+        .is_some_and(|f| f.job.id != sf_game::JobId::WALK_TO_ATTACK_BUILDING)
+        && steps < 200
+    {
+        back.step(&mut sf_game::GridPlanner);
+        steps += 1;
+    }
+    let f = back.figure(figure).expect("the figure stays");
+    assert_eq!(
+        f.job.id,
+        sf_game::JobId::WALK_TO_ATTACK_BUILDING,
+        "the order runs after {steps} steps"
+    );
+    assert!(
+        f.job.flags & job_flags::ATTACK_ANYTHING != 0,
+        "the running job keeps the byte"
+    );
+    // A save of that running order keeps it too.
+    let written = back_session.save(&back).unwrap();
+    let (again, _) = env.load(&written);
+    let f = again.figure(figure).expect("the figure remains");
+    assert!(
+        f.job.flags & job_flags::ATTACK_ANYTHING != 0,
+        "the running order's byte survives a second save and load"
+    );
+}

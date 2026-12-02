@@ -222,8 +222,8 @@ impl CampaignData {
                 let text = TextRow {
                     language: row.u8("Language").unwrap_or(DEFAULT_LANGUAGE),
                     dialog: row.u8("Dialog").unwrap_or(0),
-                    tag: row.string_display("Tag").unwrap_or_default(),
-                    content: row.string_display("String").unwrap_or_default(),
+                    tag: row.display_text("Tag").unwrap_or_default(),
+                    content: row.display_text("String").unwrap_or_default(),
                 };
                 if !text.tag.is_empty() {
                     data.tag_ids
@@ -340,32 +340,32 @@ impl CampaignData {
         // A map the mod ships (`map/<folder>/<stem>.map` in the mod folder) shadows the install's,
         // and is the only copy of a map the mod adds to the chain.
         if let Some(mod_dir) = &self.mod_dir {
-            let own = crate::platform::map_path_under(mod_dir, file);
-            if own.is_file() {
+            if let Some(own) = crate::platform::find_map_under(mod_dir, file) {
                 return Some(own);
             }
         }
-        let under = crate::platform::map_path_under(&self.install, file);
-        if under.is_file() {
+        if let Some(under) = crate::platform::find_map_under(&self.install, file) {
             return Some(under);
         }
         // The install may keep the map only in `map.ofpak` or in the corpus: read it by name.
+        let under = crate::platform::map_path_under(&self.install, file);
         Some(crate::platform::resolve_map_file(&under, &self.install).unwrap_or(under))
     }
 
     /// The platform's script folder, `<lua root>/script/p<platform>` (`CAMPAIGN-MAPS` §1). Some
-    /// installs spell it `P<platform>`; on Windows the lookup is case-insensitive.
+    /// installs spell it `P<platform>`; the folder is found by a case-insensitive match (Windows
+    /// answers that anyway, a case-sensitive file system does not).
     pub fn script_dir(&self, platform: u32) -> PathBuf {
-        self.lua_root.join("script").join(format!("p{platform}"))
+        let wanted = format!("script/p{platform}");
+        sf_io::casefs::resolve(&self.lua_root, &wanted)
+            .unwrap_or_else(|| self.lua_root.join("script").join(format!("p{platform}")))
     }
 
     /// The project's overlay copy of a script folder, when the project names a mod folder.
     pub fn mod_script_dir(&self, platform: u32) -> Option<PathBuf> {
-        let dir = self
-            .mod_dir
-            .as_ref()?
-            .join("script")
-            .join(format!("p{platform}"));
+        let mod_dir = self.mod_dir.as_ref()?;
+        let dir = sf_io::casefs::resolve(mod_dir, &format!("script/p{platform}"))
+            .unwrap_or_else(|| mod_dir.join("script").join(format!("p{platform}")));
         dir.is_dir().then_some(dir)
     }
 

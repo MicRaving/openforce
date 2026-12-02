@@ -341,6 +341,7 @@ fn written_keys(overlay: &TextOverlay) -> impl Iterator<Item = i64> + '_ {
     overlay
         .rows
         .iter()
+        .chain(overlay.append_rows.iter())
         .map(|r| r.key)
         .chain(
             overlay
@@ -364,6 +365,7 @@ fn rows_of(overlay: &TextOverlay) -> impl Iterator<Item = &OverlayRow> {
         .rows
         .iter()
         .chain(overlay.row_sets.iter().flat_map(|s| s.rows.iter()))
+        .chain(overlay.append_rows.iter())
 }
 
 fn int_field(row: &OverlayRow, name: &str) -> Option<i64> {

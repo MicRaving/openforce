@@ -24,6 +24,7 @@ pub mod journal;
 pub mod language;
 pub mod map_tab;
 pub mod palette;
+pub mod paths;
 pub mod problems;
 pub mod scene_life;
 pub mod settings;

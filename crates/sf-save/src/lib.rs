@@ -208,7 +208,7 @@ pub use charsave::{
 };
 pub use coverage::{CoverageRow, Span, SpanKind};
 pub use display_export::{DisplayExport, DISPLAY_EXPORT_LANES};
-pub use edits::{ChunkEdit, Dump, DumpEdit, SaveEdits, DUMP_NAME_BYTES};
+pub use edits::{ChunkEdit, Dump, DumpEdit, DumpMemoGuard, SaveEdits, DUMP_NAME_BYTES};
 pub use gd::{
     BlockedCells, CellAgreement, FigureAgreement, FigureCells, FigureResidual, GdMainLane,
     GdMainRecord, FIGURE_UNMARKED_LANE_MARKERS, GD_MAIN_RECORD_BYTES,

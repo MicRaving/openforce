@@ -21,6 +21,10 @@ use std::collections::HashSet;
 /// The environment switch that ignores the converted folder.
 pub const DISABLE_ENV: &str = "OPENFORCE_NO_CURATED_TEXTURES";
 
+/// Set: every read of an HD file is printed (`hd-read: textures_hd/<stem>.ktx2`), which pictures
+/// of the HD tier a run asks for.
+pub const HD_LOG_ENV: &str = "OPENFORCE_HD_LOG";
+
 /// How many textures were drawn from the HD folder so far (the scenario capture notes report it:
 /// the proof that the switch changed what a capture shows).
 static HD_LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -106,12 +110,36 @@ impl CuratedTextures {
                     .to_string_lossy()
                     .replace('\\', "/")
                     .to_ascii_lowercase();
+                if name.starts_with("textures_hd/") && std::env::var_os(HD_LOG_ENV).is_some() {
+                    eprintln!("hd-read: {name}");
+                }
                 if let Some(bytes) = self.sources.read(&name) {
                     return Ok(bytes);
                 }
             }
         }
         std::fs::read(path)
+    }
+
+    /// The bytes of the curated KTX2 file at `path` that hold its header and its key/value
+    /// block, which is all a shape question reads: its first [`HEAD_BYTES`] where a source can
+    /// give them (the packs store KTX2 files uncompressed), else the whole file
+    /// (PERF-01-109).
+    fn read_head(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        if let Some(dir) = &self.dir {
+            if let Ok(rel) = path.strip_prefix(dir.root()) {
+                let name = rel
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .to_ascii_lowercase();
+                if let Some(head) = self.sources.read_prefix(&name, HEAD_BYTES) {
+                    if holds_ktx2_keys(&head) {
+                        return Ok(head);
+                    }
+                }
+            }
+        }
+        self.read_file(path)
     }
 
     /// The `hd_textures` setting.
@@ -133,19 +161,31 @@ impl CuratedTextures {
     /// HD folder first when the setting is on, then the converted one. `None` is "read the
     /// original".
     pub fn load(&self, name: &str) -> Option<(BlockImage, Source)> {
+        self.load_with_verdicts(name)
+            .map(|(blocks, source, _)| (blocks, source))
+    }
+
+    /// [`CuratedTextures::load`] with the texel verdicts the file carries as a key
+    /// (`OFVerdicts`), read from the same bytes: the file is not read a second time for them.
+    pub fn load_with_verdicts(
+        &self,
+        name: &str,
+    ) -> Option<(BlockImage, Source, Option<sf_image::TexelVerdicts>)> {
         let (path, source) = self.path_of(name)?;
         let parsed = self
             .read_file(&path)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| blocks_of(&bytes));
+            .and_then(|bytes| {
+                blocks_of(&bytes).map(|blocks| (blocks, sf_image::ktx2::verdicts_of(&bytes)))
+            });
         match parsed {
-            Ok(blocks) => {
+            Ok((blocks, verdicts)) => {
                 if source == Source::Hd {
                     HD_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 } else {
                     CONVERTED_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
-                Some((blocks, source))
+                Some((blocks, source, verdicts))
             }
             Err(reason) => {
                 eprintln!(
@@ -188,6 +228,37 @@ impl CuratedTextures {
             .ok()?;
         HD_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(blocks)
+    }
+
+    /// The width of the converted (shipped-size) copy of `name`, off its header; `None` when the
+    /// folder has none.
+    pub fn converted_width(&self, name: &str) -> Option<u32> {
+        let dir = self.dir.as_ref()?;
+        let stem = texture_stem(name);
+        if !self.converted.contains(&stem) {
+            return None;
+        }
+        let bytes = self.read_head(&dir.converted_texture(&stem)).ok()?;
+        sf_image::probe_ktx2_shape_alpha(&bytes)
+            .ok()
+            .map(|(_, width, _, _)| width)
+    }
+
+    /// Whether the converted copy of `name` (the shipped tier's own picture) is a black sheet
+    /// (RENDER-01-07), off its header. `None` when there is no converted tier to ask (the caller
+    /// then judges the install's own file); a tier that lacks the stem answers `false` (the
+    /// converter leaves an opaque texture to the install).
+    pub fn converted_black_sheet(&self, name: &str) -> Option<bool> {
+        let dir = self.dir.as_ref()?;
+        if self.converted.is_empty() {
+            return None;
+        }
+        let stem = texture_stem(name);
+        if !self.converted.contains(&stem) {
+            return Some(false);
+        }
+        let bytes = self.read_head(&dir.converted_texture(&stem)).ok()?;
+        Some(sf_image::ktx2::verdicts_of(&bytes).is_some_and(|v| v.black_sheet))
     }
 
     /// Whether the HD folder holds the stem of `name` and the setting is on (no file is read).
@@ -282,7 +353,7 @@ impl CuratedTextures {
         name: &str,
     ) -> Option<(sf_image::PixelFormat, u32, u32, sf_image::ktx2::AlphaClass)> {
         let (path, _) = self.path_of(name)?;
-        let bytes = self.read_file(&path).ok()?;
+        let bytes = self.read_head(&path).ok()?;
         sf_image::probe_ktx2_shape_alpha(&bytes).ok()
     }
 
@@ -290,6 +361,29 @@ impl CuratedTextures {
     pub fn hd_shape(&self, name: &str) -> Option<(sf_image::PixelFormat, u32, u32)> {
         self.hd_shape_alpha(name)
             .map(|(format, width, height, _)| (format, width, height))
+    }
+
+    /// [`CuratedTextures::shape_alpha`] (`hd_only`: [`CuratedTextures::hd_shape_alpha`]) with
+    /// the file's `OFVerdicts` key, all from one read of the file.
+    pub fn shape_key(&self, name: &str, hd_only: bool) -> Option<ShapeKey> {
+        let path = if hd_only {
+            let stem = texture_stem(name);
+            if !self.hd_on || !self.hd.contains(&stem) {
+                return None;
+            }
+            self.dir.as_ref()?.hd_texture(&stem)
+        } else {
+            self.path_of(name)?.0
+        };
+        let bytes = self.read_head(&path).ok()?;
+        let (format, width, height, alpha) = sf_image::probe_ktx2_shape_alpha(&bytes).ok()?;
+        Some(ShapeKey {
+            format,
+            width,
+            height,
+            alpha,
+            verdicts: sf_image::ktx2::verdicts_of(&bytes),
+        })
     }
 
     /// [`CuratedTextures::hd_shape`] with the alpha class the file declares.
@@ -302,9 +396,35 @@ impl CuratedTextures {
         if !self.hd_on || !self.hd.contains(&stem) {
             return None;
         }
-        let bytes = self.read_file(&dir.hd_texture(&stem)).ok()?;
+        let bytes = self.read_head(&dir.hd_texture(&stem)).ok()?;
         sf_image::probe_ktx2_shape_alpha(&bytes).ok()
     }
+}
+
+/// How much of a curated KTX2 file [`CuratedTextures::read_head`] asks for: its header, level
+/// index and key/value block take a few hundred bytes.
+const HEAD_BYTES: usize = 4096;
+
+/// Whether `head` holds the whole of a KTX2 file's key/value block.
+fn holds_ktx2_keys(head: &[u8]) -> bool {
+    let word = |at: usize| {
+        head.get(at..at + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(|b| u32::from_le_bytes(b) as usize)
+    };
+    match (Ktx2Image::is_ktx2(head), word(56), word(60)) {
+        (true, Some(at), Some(len)) => at.checked_add(len).is_some_and(|end| end <= head.len()),
+        _ => false,
+    }
+}
+
+/// What a curated file's header and keys say ([`CuratedTextures::shape_key`]).
+pub struct ShapeKey {
+    pub format: sf_image::PixelFormat,
+    pub width: u32,
+    pub height: u32,
+    pub alpha: sf_image::ktx2::AlphaClass,
+    pub verdicts: Option<sf_image::TexelVerdicts>,
 }
 
 /// A curated KTX2 file's bytes as the GPU's blocks (the zstd levels inflated, the levels
@@ -335,6 +455,13 @@ pub fn blocks_of_mip0(bytes: &[u8]) -> Result<BlockImage, String> {
 mod tests {
     use super::*;
     use sf_image::ktx2::{full_level_count, level_side, AlphaClass, Ktx2Format};
+
+    fn write_ktx2_keyed(path: &std::path::Path, verdicts: Option<(bool, bool)>) {
+        write_ktx2(path, 1);
+        let mut image = Ktx2Image::parse(&std::fs::read(path).unwrap()).unwrap();
+        image.verdicts = verdicts;
+        std::fs::write(path, image.write(1).unwrap()).unwrap();
+    }
 
     fn write_ktx2(path: &std::path::Path, fill: u8) {
         let (w, h) = (8, 8);
@@ -383,6 +510,28 @@ mod tests {
         assert!(lookup.load("broken").is_none(), "a damaged file falls back");
         assert!(lookup.load("absent").is_none());
         assert!(CuratedTextures::at(None).load("grass").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// ASSETS-02-6: the verdict an HD copy takes from its shipped picture is the converted
+    /// copy's own key.
+    #[test]
+    fn the_converted_copy_says_whether_the_shipped_picture_is_a_black_sheet() {
+        let root = std::env::temp_dir().join(format!("of-curated-sheet-{}", std::process::id()));
+        let gd = GamedataDir::at(&root);
+        std::fs::create_dir_all(gd.textures_dir()).unwrap();
+        std::fs::create_dir_all(gd.textures_hd_dir()).unwrap();
+        assert_eq!(
+            CuratedTextures::at(Some(gd.clone())).converted_black_sheet("thorn"),
+            None,
+            "no converted tier: the caller judges the shipped file"
+        );
+        write_ktx2_keyed(&gd.converted_texture("thorn"), Some((true, false)));
+        write_ktx2_keyed(&gd.converted_texture("leaf"), Some((false, false)));
+        let lookup = CuratedTextures::at(Some(gd));
+        assert_eq!(lookup.converted_black_sheet("thorn.dds"), Some(true));
+        assert_eq!(lookup.converted_black_sheet("leaf"), Some(false));
+        assert_eq!(lookup.converted_black_sheet("opaque"), Some(false));
         let _ = std::fs::remove_dir_all(&root);
     }
 

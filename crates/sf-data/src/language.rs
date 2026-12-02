@@ -110,6 +110,13 @@ pub fn decode_text(bytes: &[u8], language: u8) -> String {
     text.into_owned()
 }
 
+/// Encode `text` into `language`'s code page: the bytes a text row stores. `None` when the code
+/// page lacks one of its characters.
+pub fn encode_text(text: &str, language: u8) -> Option<Vec<u8>> {
+    let (bytes, _, unmappable) = encoding(language).encode(text);
+    (!unmappable).then(|| bytes.into_owned())
+}
+
 static TEXT: AtomicU8 = AtomicU8::new(ENGLISH);
 static AUDIO: AtomicU8 = AtomicU8::new(ENGLISH);
 static INSTALL: AtomicU8 = AtomicU8::new(ENGLISH);
@@ -287,6 +294,21 @@ mod tests {
         assert_eq!(decode_text(b"Du\xbfy\0\0\0", 6), "Duży");
         assert_eq!(decode_text(b"\xcf\xf0\xe8\xe2\xe5\xf2\0", 5), "Привет");
         assert_eq!(decode_text(b"ung\xfcltig\0\0", 0), "ungültig");
+    }
+
+    #[test]
+    fn every_byte_of_every_code_page_round_trips() {
+        let all: Vec<u8> = (1..=255).collect();
+        for language in 0..7 {
+            let text = decode_text(&all, language);
+            assert_eq!(
+                encode_text(&text, language),
+                Some(all.clone()),
+                "{language}"
+            );
+        }
+        assert_eq!(encode_text("\u{41f}", 1), None);
+        assert_eq!(encode_text("\u{fc}", 5), None);
     }
 
     #[test]

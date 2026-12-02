@@ -1092,10 +1092,6 @@ fn find_site_where(
         .min_by_key(|c| (dist(*c, prefer), c.x, c.y))
 }
 
-/// The longest walk sent in one order when a long one found no way: inside the sim's
-/// direct-search radius (`sf_game::world::NEAR_RADIUS`, 18).
-pub(crate) const LEG: u16 = 16;
-
 /// A builder whose walk found no way stands idle, still bound to its site: it is free.
 fn stuck_builder(obs: &Observation, w: &Unit) -> bool {
     w.idle
@@ -1475,20 +1471,7 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
             .take(want)
             .collect();
         taken.extend(picked.iter().map(|w| w.index));
-        // A builder whose long walk found no way goes there in legs the direct search covers
-        // (the walk beyond the near radius takes the coarse route, PATH-01-12); the build
-        // order follows once it is near.
-        let (far, near): (Vec<&Unit>, Vec<&Unit>) = picked
-            .into_iter()
-            .partition(|w| stuck_builder(obs, w) && dist(w.cell, b.cell) > LEG);
-        for w in far {
-            out.push(Command::Walk {
-                figure: w.index,
-                to: toward(w.cell, b.cell, LEG - 2, obs.map_size),
-                run: true,
-            });
-        }
-        let workers: Vec<u16> = near.iter().map(|w| w.index).collect();
+        let workers: Vec<u16> = picked.iter().map(|w| w.index).collect();
         if !workers.is_empty() {
             out.push(Command::Build {
                 workers,
@@ -1668,8 +1651,9 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
     }
 
     // ---- stranded workers ----
-    // A worker sent to a far work place whose walk found no way stands idle, still bound to
-    // it: it walks there in legs and is employed again once near.
+    // A worker sent to a far work place whose walk found no way (a figure in the way, a way
+    // closed since) stands idle, still bound to it: it walks there, and is employed again
+    // once within the direct-search radius.
     for w in obs.workers().filter(|w| w.idle && w.building != 0) {
         if taken.contains(&w.index) {
             continue;
@@ -1685,10 +1669,10 @@ pub fn step(brain: &mut Brain, obs: &Observation, dice: &mut Dice, out: &mut Vec
             continue;
         }
         taken.push(w.index);
-        if dist(w.cell, b.cell) > LEG {
+        if u32::from(dist(w.cell, b.cell)) > sf_game::world::NEAR_RADIUS {
             out.push(Command::Walk {
                 figure: w.index,
-                to: toward(w.cell, b.cell, LEG - 2, obs.map_size),
+                to: obs.walkable_near(b.cell),
                 run: true,
             });
         } else if matches!(brain.last.get(&w.index), Some((Command::Walk { .. }, _))) {

@@ -800,15 +800,17 @@ pub fn handler_kind(job: u16) -> Option<Kind> {
             level_below: Some(1),
             quiet: false,
         }),
-        // The warrior abilities that only mark their figure for `Params[0]` ms (flag 0x20, slot
-        // flag 2, a record of 150 ticks): Berserk 0x0072C4A0, Shelter 0x0072D6B0, Durability
-        // 0x0072C9C0, True Shot 0x0072DDC0, Steel Skin 0x0072DBF0, Salvo 0x0072D4E0, Riposte
-        // 0x0072D330, Critical Hits 0x0072C810, Feedback 0x0074A3F0. Draft: what the mark does to
-        // a blow (COMBAT-01) is not applied.
+        // The warrior abilities that only mark their figure (flag 0x20, slot flag 2, a record of
+        // 150 ticks): Berserk 0x0072C4A0, Shelter 0x0072D6B0, Durability 0x0072C9C0, True Shot
+        // 0x0072DDC0, Steel Skin 0x0072DBF0, Salvo 0x0072D4E0, Riposte 0x0072D330, Critical Hits
+        // 0x0072C810, Feedback 0x0074A3F0. The mark lasts `Params[0]` ms, except Riposte and
+        // Feedback, whose handlers take the time from `Params[1]` (their `Params[0]` is the
+        // share the on-hit phase reads: {75, 10000} and {64, 10000}).
+        // Draft: what the mark does to a blow (COMBAT-01) is not applied here.
         109 | 111..=115 | 159 | 160 | 166 => Kind::Ability(Hold {
             figure_flags: 0x20,
             slot_flags: 2,
-            duration: D0,
+            duration: if matches!(job, 159 | 166) { D1 } else { D0 },
             resist: None,
             provoke: Provoke::Never,
             refresh: false,

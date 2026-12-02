@@ -540,8 +540,13 @@ fn the_save_keeps_a_figure_xdata_key_it_does_not_know() {
     payload.extend_from_slice(&packet);
 
     let world = World::new(sf_game::MapGrid::flat(16), JobTable::from_millis(&[]));
-    let out =
-        sf_gamesave::rtssave::patch_xdata(&payload, &world, &BTreeMap::new(), &BTreeMap::new());
+    let out = sf_gamesave::rtssave::patch_xdata(
+        &payload,
+        &world,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    );
 
     assert_eq!(
         out, payload,

@@ -141,19 +141,41 @@ fn a_hero_casts_its_spell_by_player_order() {
     );
 }
 
-#[test]
-fn a_hero_casts_on_its_own_in_a_fight() {
-    let Some(mut world) = greyfell() else {
-        println!("skip: install or corpus absent");
-        return;
-    };
+/// One fight beside the summoned hero, with `friends` more of the player's soldiers around it.
+/// Returns the first spell the hero chose on its own.
+fn own_cast_in_a_fight(friends: usize) -> Option<Option<(u16, u64)>> {
+    let mut world = greyfell()?;
     world.handlers.spell_table.notes_on = true;
     let hero = summoned_hero(&mut world);
-    // An enemy next to the hero starts a fight; the hero's own auto-cast may answer it.
-    let at = world
-        .spawn_cell(world.figure(hero).unwrap().cell, &[])
-        .unwrap();
+    // The map's own creatures would kill the soldiers first: only the fight's two sides stay.
+    let others: Vec<u16> = world
+        .figures()
+        .filter(|(_, f)| f.owner == 0 && !f.is_free())
+        .map(|(s, _)| s)
+        .collect();
+    for s in others {
+        world.figure_mut(s).unwrap().flags |= figure_flags::DEAD;
+    }
+    let centre = world.figure(hero).unwrap().cell;
+    // The soldiers are the hero's own record as plain units (kind 11): same side, a warrior
+    // kind, no spells.
+    for _ in 0..friends {
+        let at = world.spawn_cell(centre, &[]).unwrap();
+        let mut soldier = world.figure(hero).unwrap().clone();
+        soldier.cell = at;
+        soldier.destination = at;
+        soldier.job.task = sf_game::figure::KIND_UNIT;
+        soldier.board_place = 0;
+        soldier.stats.life.base = 5000;
+        let slot = world.free_slot().unwrap();
+        world.insert(slot, soldier);
+        world.start_idle(slot);
+    }
+    // An enemy next to the hero starts a fight; the hero's own auto-cast may answer it. It is
+    // tough enough to outlast the soldiers' first blows.
+    let at = world.spawn_cell(centre, &[]).unwrap();
     let enemy = world.spawn_figure(MELEE_UNIT, at, 0).unwrap();
+    world.figure_mut(enemy).unwrap().stats.life.base = 5000;
     let mut cast = None;
     for _ in 0..400 {
         world.step(&mut GridPlanner);
@@ -172,7 +194,22 @@ fn a_hero_casts_on_its_own_in_a_fight() {
             break;
         }
     }
-    let (spell, tick) = cast.expect("the hero casts on its own in the fight");
+    Some(cast)
+}
+
+/// War Cry (line 0x94) is a group ability: the engine's friend filter (0x007616AE) chooses it
+/// only with four friends listed - the caster and three warriors that do not carry it
+/// (SPELL-01-49). A hero alone in a fight does not cast it on its own; with three of
+/// the player's soldiers beside it, it does. (Until round 26 the unmodelled arm's default weight
+/// let the lone hero cast it, and this test asserted that.)
+#[test]
+fn a_hero_casts_its_war_cry_on_its_own_only_with_three_warriors_beside_it() {
+    let (Some(alone), Some(led)) = (own_cast_in_a_fight(0), own_cast_in_a_fight(3)) else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    assert_eq!(alone, None, "a lone hero keeps its War Cry");
+    let (spell, tick) = led.expect("the hero casts on its own among its soldiers");
     assert_eq!(spell, WAR_CRY, "the hero casts its own spell");
     println!("auto cast at tick {tick}");
 }

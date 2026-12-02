@@ -576,9 +576,11 @@ fn a_mine_at_the_iron_ore_delivers_iron() {
             start.y,
             sf_game::buildings::engine_distance(ore, start)
         );
+        // The nearest site to the ore that fits: it keeps open ground all round
+        // (RTS-01-129), and the ore itself is blocked ground.
         let mut best = None;
-        for dx in -6i32..=6 {
-            for dy in -6i32..=6 {
+        for dx in -20i32..=20 {
+            for dy in -20i32..=20 {
                 let (Ok(x), Ok(y)) = (
                     u16::try_from(i32::from(ore.x) + dx),
                     u16::try_from(i32::from(ore.y) + dy),
@@ -880,7 +882,16 @@ fn walk_human_build_tree(by_monument: bool) {
             };
             if far {
                 let game = shell.game.as_deref_mut().unwrap();
-                let crew = game.selected_workers();
+                // Every worker of the player walks, busy ones too. (This read the selection,
+                // which held them all while the race button only ever added to it; since
+                // UI-01-311 a click selects as the original does.)
+                let crew: Vec<u16> = {
+                    let w = game.world_ref();
+                    w.figures()
+                        .filter(|(i, f)| f.owner == 1 && w.is_worker(*i))
+                        .map(|(i, _)| i)
+                        .collect()
+                };
                 for w in &crew {
                     let spot = game.world_ref().stand_near(*w, site);
                     game.world_for_script().order_walk(*w, spot, true);
@@ -899,7 +910,15 @@ fn walk_human_build_tree(by_monument: bool) {
             }
             {
                 let game = shell.game.as_deref_mut().unwrap();
-                game.select_all_workers(1);
+                // The whole crew builds, the busy ones too, as a box selection takes them.
+                let crew: Vec<u16> = {
+                    let w = game.world_ref();
+                    w.figures()
+                        .filter(|(i, f)| f.owner == 1 && w.is_worker(*i))
+                        .map(|(i, _)| i)
+                        .collect()
+                };
+                game.select_many(crew);
                 game.rts_action(RtsAction::Place(kind));
             }
             let armed = shell.game.as_deref().unwrap().rts_placing();

@@ -29,6 +29,55 @@ const DOCS: [(&str, &str); 3] = [
     ("packaging/windows/README.txt", "README.txt"),
 ];
 
+/// The mod the release carries (owner 2026-12-01): the repository's own `assets/mods/<id>/`
+/// folders, laid out as `mods-included/<id>/` beside the programs (Windows), in
+/// `share/openforce/mods-included` (Flatpak) and `Contents/Resources/mods-included` (macOS).
+/// Never into `<location>/mods` itself: the updater and the setup must not overwrite a player's
+/// own folder there; the setup's Mods page copies one over when the player presses Add. The sample
+/// mod is not on the list.
+pub const INCLUDED_MODS: [&str; 1] = ["restored-content"];
+
+/// The folder name the included mods travel under (`apps/openforce-setup/src/included.rs`).
+pub const INCLUDED_DIR: &str = "mods-included";
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for entry in std::fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
+        let dest = to.join(entry.file_name());
+        let kind = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &dest)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &dest)
+                .map_err(|e| format!("copy {}: {e}", entry.path().display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Lay [`INCLUDED_MODS`] out under `<out>/mods-included/<id>/` (a clean copy: an older folder of
+/// the same name is replaced).
+fn pack_mods(root: &Path, out: &Path) -> Result<(), String> {
+    for id in INCLUDED_MODS {
+        let from = root.join("assets").join("mods").join(id);
+        if !from.join("sfmod.json").is_file() {
+            return Err(format!("{}: no sfmod.json", from.display()));
+        }
+        let to = out.join(INCLUDED_DIR).join(id);
+        let _ = std::fs::remove_dir_all(&to);
+        copy_tree(&from, &to)?;
+    }
+    println!(
+        "[package] included mods {} -> {}",
+        INCLUDED_MODS.join(", "),
+        out.join(INCLUDED_DIR).display()
+    );
+    Ok(())
+}
+
 /// The Real-ESRGAN release the texture upscale runs: the standalone `realesrgan-ncnn-vulkan`
 /// archive of release v0.2.5.0, pinned by its exact length and SHA-256. The setup copies the
 /// unpacked folder into `<gamedata>/tools/realesrgan`, where `assets.convert` finds it; without it
@@ -262,6 +311,8 @@ pub struct Options<'a> {
     pub esrgan: Option<PathBuf>,
     /// Only lay the texture upscaler out (the release workflow's step: no build, no programs).
     pub esrgan_only: bool,
+    /// Only lay the included mods out (the release workflow's step: no build, no programs).
+    pub mods_only: bool,
 }
 
 fn target_dir(root: &Path) -> PathBuf {
@@ -337,6 +388,16 @@ pub fn run_package(root: &Path, options: &Options) -> Result<(), String> {
         );
         return Ok(());
     }
+    if options.mods_only {
+        std::fs::create_dir_all(options.out)
+            .map_err(|e| format!("{}: {e}", options.out.display()))?;
+        pack_mods(root, options.out)?;
+        println!(
+            "[package] OK (the included mods only) {}",
+            options.out.display()
+        );
+        return Ok(());
+    }
     if !options.no_build {
         run(
             Command::new("cargo")
@@ -385,6 +446,7 @@ pub fn run_package(root: &Path, options: &Options) -> Result<(), String> {
         std::fs::copy(&src, options.out.join(to))
             .map_err(|e| format!("copy {}: {e}", src.display()))?;
     }
+    pack_mods(root, options.out)?;
     pack_esrgan(root, &target, options.out, options.esrgan.as_deref())?;
     println!("[package] OK {}", options.out.display());
     Ok(())
@@ -736,6 +798,108 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("no delta"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn repo() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+    }
+
+    /// The Windows layout carries both mods as `mods-included/<id>/` with every file of the
+    /// source folder, and nothing else (the sample mod stays out).
+    #[test]
+    fn the_package_lays_the_included_mods_out_beside_the_programs() {
+        let out = std::env::temp_dir().join(format!("of-incl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        pack_mods(&repo(), &out).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(out.join(INCLUDED_DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["restored-content"],
+            "one mod, by name; no sample mod"
+        );
+        assert!(
+            out.join(INCLUDED_DIR)
+                .join("restored-content/data/wares/2003.json")
+                .is_file(),
+            "the scrolls option's overlay folder travels with the mod"
+        );
+        for id in INCLUDED_MODS {
+            let source = repo().join("assets/mods").join(id);
+            let count = |dir: &Path| {
+                fn walk(dir: &Path) -> usize {
+                    std::fs::read_dir(dir)
+                        .unwrap()
+                        .map(|e| {
+                            let e = e.unwrap();
+                            if e.file_type().unwrap().is_dir() {
+                                walk(&e.path())
+                            } else {
+                                1
+                            }
+                        })
+                        .sum()
+                }
+                walk(dir)
+            };
+            let copied = out.join(INCLUDED_DIR).join(id);
+            assert!(copied.join("sfmod.json").is_file(), "{id}");
+            assert_eq!(
+                count(&copied),
+                count(&source),
+                "{id}: every file comes along"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&out);
+    }
+
+    /// The three packages name the same two mods and never the sample, and the Windows job lays
+    /// them out through this command: a package that forgets them is a test failure, not a
+    /// release surprise.
+    #[test]
+    fn every_package_shape_carries_the_included_mods() {
+        let read = |p: &str| std::fs::read_to_string(repo().join(p)).unwrap();
+        for (file, needs) in [
+            (
+                "packaging/flatpak/com.openforce.OpenForce.yaml",
+                "/app/share/openforce/mods-included",
+            ),
+            (
+                "packaging/macos/make-app.sh",
+                "Contents/Resources/mods-included",
+            ),
+            (".github/workflows/release.yml", "--mods-only"),
+        ] {
+            let text = read(file);
+            assert!(text.contains(needs), "{file} has no {needs}");
+            if !file.ends_with("release.yml") {
+                for id in INCLUDED_MODS {
+                    assert!(
+                        text.contains(&format!("assets/mods/{id}")),
+                        "{file} does not carry {id}"
+                    );
+                }
+            }
+            assert!(
+                !text.contains("sample-nightfall"),
+                "{file} ships the sample"
+            );
+            // By name, never a wildcard over the mods folder; and wares is an option of the one
+            // mod, not a second folder.
+            assert!(
+                !text.contains("assets/mods/*") && !text.contains("assets/mods/."),
+                "{file} copies a wildcard"
+            );
+            assert!(
+                !text.contains("restored-wares"),
+                "{file} names a second mod"
+            );
+        }
+        // The release's asset list stays the five files (SHA256SUMS included).
+        assert!(!read(".github/workflows/release.yml").contains("mods-included.zip"));
     }
 
     /// A byte that is not the pinned archive is refused before anything is unpacked: its length

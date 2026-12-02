@@ -376,10 +376,15 @@ pub struct PanelResponse {
 ///
 /// `check` is the hover sentence of the empty state's Check mod button (`None` disables it: there
 /// is no saved project to check).
-pub fn panel(ui: &mut egui::Ui, problems: &Problems, check: Option<&str>) -> PanelResponse {
+pub fn panel(
+    ui: &mut egui::Ui,
+    problems: &Problems,
+    check: Option<&str>,
+    coverage: Option<&str>,
+) -> PanelResponse {
     let mut response = PanelResponse::default();
     if problems.is_empty() {
-        empty_state(ui, problems, check, &mut response);
+        empty_state(ui, problems, check, coverage, &mut response);
         return response;
     }
     egui::ScrollArea::vertical()
@@ -396,11 +401,17 @@ pub fn panel(ui: &mut egui::Ui, problems: &Problems, check: Option<&str>) -> Pan
     response
 }
 
+/// What the Factions tab's empty list says it leaves out: the completeness column judges the shown
+/// faction whether or not the project changes it.
+pub const FACTION_COVERAGE: &str = "Faction checks list only factions your project changes; the \
+     Completeness column also judges the game's own.";
+
 /// The empty list: one line naming what was checked, and the check's own button.
 fn empty_state(
     ui: &mut egui::Ui,
     problems: &Problems,
     check: Option<&str>,
+    coverage: Option<&str>,
     response: &mut PanelResponse,
 ) {
     ui.horizontal(|ui| {
@@ -418,6 +429,9 @@ fn empty_state(
         };
         ui.label(egui::RichText::new(text).color(tone));
     });
+    if let Some(note) = coverage {
+        ui.label(egui::RichText::new(note).small().color(EMBER_FORGE.mute));
+    }
     if let Some(why) = check {
         ui.horizontal(|ui| {
             if widgets::button(
@@ -658,7 +672,9 @@ mod tests {
     fn the_panel_draws_the_list_and_the_empty_state_without_a_click() {
         let ctx = egui::Context::default();
         let mut problems = Problems::new();
-        let (output, answer) = frame(&ctx, |ui| panel(ui, &problems, Some("check the project")));
+        let (output, answer) = frame(&ctx, |ui| {
+            panel(ui, &problems, Some("check the project"), None)
+        });
         assert!(!output.shapes.is_empty(), "the empty state draws");
         assert_eq!(answer, Some(PanelResponse::default()));
 
@@ -670,7 +686,7 @@ mod tests {
                 row_of(Severity::Info, Source::Map, "c"),
             ],
         );
-        let (output, answer) = frame(&ctx, |ui| panel(ui, &problems, None));
+        let (output, answer) = frame(&ctx, |ui| panel(ui, &problems, None, None));
         assert!(!output.shapes.is_empty(), "the list draws");
         assert_eq!(answer, Some(PanelResponse::default()));
     }

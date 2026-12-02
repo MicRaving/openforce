@@ -176,16 +176,16 @@ pub fn save_changes(
     Ok(written)
 }
 
-/// One parsed field value as the JSON the edit set holds.
-fn field_json(value: &FieldValue) -> Option<Value> {
+/// One parsed field value as the JSON the edit set holds; text reads in `language`'s code page.
+fn field_json(value: &FieldValue, language: u8) -> Option<Value> {
     match value {
         FieldValue::Int(n) => Some(Value::from(*n)),
         FieldValue::Float(f) => float_value(*f),
         FieldValue::Text(bytes) => {
             // Padded with NULs to the field's width; the display form stops at the first one.
-            let cut = bytes.split(|b| *b == 0).next().unwrap_or(&[]);
-            let (text, _, _) = encoding_rs::WINDOWS_1252.decode(cut);
-            Some(Value::String(text.into_owned()))
+            Some(Value::String(sf_data::language::decode_text(
+                bytes, language,
+            )))
         }
         FieldValue::Bytes(bytes) => Some(Value::String(
             bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
@@ -199,8 +199,17 @@ fn row_fields(row: &sf_mod::textoverlay::OverlayRow, identity: Option<&'static s
     if let Some(identity) = identity {
         fields.insert(identity.to_string(), Value::from(row.key));
     }
+    // Only the text table has a `Language` column.
+    let language = row
+        .fields
+        .iter()
+        .find_map(|set| match set.value {
+            FieldValue::Int(n) if set.field == "Language" => u8::try_from(n).ok(),
+            _ => None,
+        })
+        .unwrap_or(sf_data::language::ENGLISH);
     for set in &row.fields {
-        if let Some(value) = field_json(&set.value) {
+        if let Some(value) = field_json(&set.value, language) {
             fields.insert(set.field.to_string(), value);
         }
     }
@@ -212,6 +221,11 @@ fn row_fields(row: &sf_mod::textoverlay::OverlayRow, identity: Option<&'static s
 /// every refusal it makes is returned here.
 pub fn import_overlay(chunk: u16, bytes: &[u8]) -> Result<DocEdits, String> {
     let overlay = TextOverlay::parse(chunk, bytes)?;
+    if !overlay.append_rows.is_empty() {
+        return Err(format!(
+            "chunk {chunk}: \"append_rows\" cannot be edited here yet; the file is left as it is"
+        ));
+    }
     let identity = sf_mod::identity_field(chunk);
     let mut rows: EditSet = EditSet::new();
     for row in &overlay.rows {
@@ -474,6 +488,100 @@ mod tests {
         assert!(overlay_files(doc.doc_edits()).is_empty());
     }
 
+    /// LANG-01: Russian and Polish rows read in their code pages, and a write to one language of
+    /// a shipped text id comes back through the overlay and the merge with every other
+    /// language's record byte for byte.
+    #[test]
+    fn corpus_text_rows_keep_their_code_pages_byte_for_byte() {
+        let Ok(install) = std::env::var("SPELLFORCE_INSTALL") else {
+            println!("skip: SPELLFORCE_INSTALL is not set");
+            return;
+        };
+        let Ok(mut doc) = TableDoc::load_install(Path::new(&install)) else {
+            println!("skip: no GameData.cff under the install");
+            return;
+        };
+        const TEXT: u16 = 2016;
+        const ID: u16 = 186;
+        let words = doc.text_languages(ID);
+        let of = |language: u8| {
+            words
+                .iter()
+                .find(|(l, _)| *l == language)
+                .map(|(_, w)| w.clone())
+                .unwrap_or_default()
+        };
+        assert!(
+            of(5).chars().any(|c| ('\u{410}'..='\u{44f}').contains(&c)),
+            "{}",
+            of(5)
+        );
+        assert!(of(6).contains('\u{142}'), "{}", of(6));
+        assert!(
+            doc.set_text_in(ID, 0, &of(5)).is_err(),
+            "1252 has no Cyrillic"
+        );
+
+        // Change the Russian and the Polish row.
+        doc.set_text_in(ID, 5, "\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442}")
+            .unwrap();
+        doc.set_text_in(ID, 6, "Du\u{17c}y").unwrap();
+        let text = overlay_json(doc.doc_edits(), TEXT).unwrap();
+        assert_eq!(
+            &import_overlay(TEXT, text.as_bytes()).unwrap(),
+            doc.doc_edits()
+        );
+        let overlay = TextOverlay::parse(TEXT, text.as_bytes()).unwrap();
+        let report = sf_mod::merge_text_overlays(
+            doc.baseline().clone(),
+            &[sf_mod::ModOverlay {
+                mod_id: "dbedit-test".to_string(),
+                overlays: vec![overlay],
+            }],
+        )
+        .map_err(|e| e.to_string())
+        .unwrap();
+        let rows = |db: &sf_data::Database| -> Vec<(u8, Vec<u8>)> {
+            db.text_by_id(ID)
+                .iter()
+                .map(|r| (r.u8("Language").unwrap(), r.bytes().to_vec()))
+                .collect()
+        };
+        let before = rows(doc.baseline());
+        let merged = sf_data::Database::parse(
+            &sf_data::cff_write::rewrite_database(
+                &std::fs::read(Path::new(&install).join("data").join("GameData.cff")).unwrap(),
+                &report.database,
+            )
+            .map_err(|e| e.to_string())
+            .unwrap()
+            .bytes,
+        )
+        .unwrap();
+        let after = rows(&merged);
+        assert_eq!(before.len(), after.len());
+        for ((language, old), (_, new)) in before.iter().zip(&after) {
+            if !matches!(language, 5 | 6) {
+                assert_eq!(old, new, "language {language}");
+            }
+        }
+        assert_eq!(merged.text_exact(ID, 6).as_deref(), Some("Du\u{17c}y"));
+        let russian = merged.text_by_id(ID);
+        let russian = russian
+            .iter()
+            .find(|r| r.u8("Language") == Some(5))
+            .unwrap();
+        assert!(russian
+            .raw_field("String")
+            .unwrap()
+            .starts_with(b"\xcf\xf0\xe8\xe2\xe5\xf2\0"));
+
+        // Writing the shipped words back is no edit at all.
+        doc.set_text_in(ID, 5, &of(5)).unwrap();
+        doc.set_text_in(ID, 6, &of(6)).unwrap();
+        assert!(doc.row_sets().is_empty());
+    }
+
     #[test]
     fn a_chunk_without_edits_has_no_file() {
         let mut doc = spells_doc();
@@ -524,14 +632,14 @@ mod tests {
     #[test]
     fn text_values_stop_at_the_first_nul() {
         let padded = FieldValue::Text(b"Hi\0\0\0\0".to_vec());
-        assert_eq!(field_json(&padded), Some(json!("Hi")));
+        assert_eq!(field_json(&padded, 1), Some(json!("Hi")));
         let latin = FieldValue::Text(vec![0xe4, 0, 0]);
-        assert_eq!(field_json(&latin), Some(json!("\u{00e4}")));
+        assert_eq!(field_json(&latin, 1), Some(json!("\u{00e4}")));
         assert_eq!(
-            field_json(&FieldValue::Bytes(vec![0x0a, 0xff])),
+            field_json(&FieldValue::Bytes(vec![0x0a, 0xff]), 1),
             Some(json!("0aff"))
         );
-        assert_eq!(field_json(&FieldValue::Float(0.3)), Some(json!(0.3)));
+        assert_eq!(field_json(&FieldValue::Float(0.3), 1), Some(json!(0.3)));
     }
 
     /// The real database: change one unit field, export, parse, merge with the text-overlay

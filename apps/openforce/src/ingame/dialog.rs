@@ -418,13 +418,10 @@ impl GameUi {
                 .is_none_or(|(s, _)| *s != size)
             {
                 let view = bust.framing(size.0 as f32 / size.1.max(1) as f32, DETAIL_VIEW);
-                let square = bust
-                    .clone()
-                    .with_view(
-                        sf_ui::hud::DIALOG_PORTRAIT_RIGHT.2,
-                        sf_ui::hud::DIALOG_PORTRAIT_RIGHT.3,
-                    )
-                    .at_the_screens_angle();
+                let square = bust.clone().with_view(
+                    sf_ui::hud::DIALOG_PORTRAIT_RIGHT.2,
+                    sf_ui::hud::DIALOG_PORTRAIT_RIGHT.3,
+                );
                 self.dialog_hero_pic = square
                     .render(size.0, size.1, view, false)
                     .ok()
@@ -466,15 +463,12 @@ impl GameUi {
             return;
         }
         let view = bust.framing(size.0 as f32 / size.1.max(1) as f32, DETAIL_VIEW);
-        // The engine's 167 x 167 view takes the screen's camera angle (UI-01-195): the whole
-        // creature, not the view's share of the screen (which was the head crop ours showed).
-        let square = bust
-            .clone()
-            .with_view(
-                sf_ui::hud::DIALOG_PORTRAIT_LEFT.2,
-                sf_ui::hud::DIALOG_PORTRAIT_LEFT.3,
-            )
-            .at_the_screens_angle();
+        // The engine's 167 x 167 view: the speaker's camera row through the square's cut-out of
+        // the screen, without the eye pull (UI-01-319).
+        let square = bust.clone().with_view(
+            sf_ui::hud::DIALOG_PORTRAIT_LEFT.2,
+            sf_ui::hud::DIALOG_PORTRAIT_LEFT.3,
+        );
         if let Ok(pic) = square.render(size.0, size.1, view, false) {
             self.npc_pic = Some((size, pic));
         } else {

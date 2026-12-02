@@ -113,8 +113,32 @@ pub fn fill(template: &str, params: &[u32]) -> String {
         rest = &after[end + 1..];
     }
     out.push_str(rest);
-    // `%%` is the string's own escape of a percent sign.
-    out.replace("%%", "%")
+    plain(&out)
+}
+
+/// A game string as plain text: the text renderer's `%` markup (UI-01-223, 0x00B00110 and
+/// 0x005A2310). `%c` and six hex digits sets a colour and `%d` restores it (both dropped here,
+/// a plain tip has one colour); `%` before any other character draws that character, so the
+/// data's `50%%% damage` reads `50% damage`; a `%` that ends the text draws nothing.
+pub fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('c' | 'C') => {
+                for _ in 0..6 {
+                    chars.next();
+                }
+            }
+            Some('d' | 'D') | None => {}
+            Some(other) => out.push(other),
+        }
+    }
+    out
 }
 
 /// One mark's inside (`[0]*[1]:3,1`): the expression and the optional `divisor-digits,decimals`.
@@ -249,6 +273,11 @@ mod tests {
         );
         assert_eq!(fill("no marks", &p), "no marks");
         assert_eq!(fill("loses {[0]}%% agility", &p), "loses 10% agility");
+        // The shipped spell descriptions' own spelling: one percent sign is drawn, not two.
+        assert_eq!(fill("loses {[0]}%%% agility.", &p), "loses 10% agility.");
+        assert_eq!(fill("heals {[0]}%%%.", &p), "heals 10%.");
+        // Any other character behind a `%` is drawn alone, a colour run is dropped.
+        assert_eq!(plain("a %cffa0ffb%d c% d %"), "a b c d ");
     }
 
     #[test]

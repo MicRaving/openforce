@@ -106,6 +106,8 @@ pub struct DockModel<'a> {
     pub problems: &'a Problems,
     /// The empty state's Check mod hover sentence; `None` disables the button (no saved project).
     pub check: Option<&'a str>,
+    /// What the empty Problems list does not cover on this tab, when something is.
+    pub coverage: Option<&'a str>,
     /// The "Works in the original?" switch of Check mod.
     pub original: bool,
     pub undo: Option<&'a str>,
@@ -140,7 +142,9 @@ pub fn dock(ui: &mut egui::Ui, state: &mut DockState, model: &DockModel<'_>) -> 
     };
     ui.add_space(2.0);
     match state.tab {
-        DockTab::Problems => response.problems = problems::panel(ui, model.problems, model.check),
+        DockTab::Problems => {
+            response.problems = problems::panel(ui, model.problems, model.check, model.coverage)
+        }
         DockTab::History => history(ui, model, &mut response),
         DockTab::Output => output(ui, model),
     }
@@ -416,6 +420,7 @@ mod tests {
         DockModel {
             problems,
             check: Some("check the project"),
+            coverage: None,
             original: false,
             undo: None,
             redo: None,
@@ -534,6 +539,7 @@ mod tests {
         let model = DockModel {
             problems: &problems,
             check: None,
+            coverage: None,
             original: false,
             undo: Some("Undo “cost 120 -> 100” (Game data, Ctrl+Z)"),
             redo: None,

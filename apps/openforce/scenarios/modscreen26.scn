@@ -1,0 +1,29 @@
+# modscreen26 (mods26): a mod's own loading screen (DOC-05, SFSF's `sfsf/screens.json`, MOD-02 /
+# SFSF-COMPAT 3). `set mods` points the run's mods root (`OPENFORCE_MODS_ROOT`) at the fixture
+# `fixtures/mods_screen26`, whose one mod names the add-on loading picture for Greyfell; SFSF's
+# `createSplashScreen` rule puts that mesh where the campaign picture would be, so the loading
+# screen between the click and the map draws the mod's mesh, not the base one.
+# The capture is PENDING (no golden reference yet, brief item 4).
+set covers ui,mods
+set window 1280 720
+set intro off
+set timeout 420
+set mods apps/openforce/scenarios/fixtures/mods_screen26
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 30s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button ToggleSkipPrologue
+click button Accept
+
+# The loading screen shows at once: the mod's mesh is the backdrop the probe names.
+wait_until phase == Loading within 20s
+expect loading.backdrop == "ui_mainmenu_bg_loading_sf1addon02.msb"
+capture loading
+wait_until phase == InGame within 240s
+expect map.stem == "000_Greyfell"
+expect hero.exists == true

@@ -36,7 +36,8 @@ expect hero.job == 141
 expect hero.job_target.kind == 2
 expect rts.hero_attack_target.kind == 75
 expect rts.hero_attack_target.owner == 2
-# The fixture's snap put the forge's anchor at (186,284) (the nearest free site to 190,288), and
-# `at 190 288` resolves the standing kind-75 building nearest that cell - the same record.
-expect rts.hero_attack_target.cell.0 == 186
-expect rts.hero_attack_target.cell.1 == 284
+# The fixture's snap puts the forge's anchor at (185,283) (the nearest free site to 190,288: since
+# RTS-01-129 every footprint cell also needs all eight neighbours open, which refuses (186,284)),
+# and `at 190 288` resolves the standing kind-75 building nearest that cell - the same record.
+expect rts.hero_attack_target.cell.0 == 185
+expect rts.hero_attack_target.cell.1 == 283

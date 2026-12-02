@@ -1,0 +1,36 @@
+# apps/editor/scenarios/hub25_play.scn - Play on the sample map a Quest template seeds.
+#
+# hub25's seeded sample map is not only counted and checked (hub25_hub): this presses Play (F5) on
+# it. The editor saves, starts the game built beside it on that map with the project mounted as its
+# mod, and the game's own log line says the map loaded with its one placed figure and a hero. The
+# game is ended with `playstop`. The one capture is the Map tab before Play: the floating minimap and
+# its overlay toggle row stay inside the view, left of the inspector.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only hub25_play --profile dev
+#      (the runner builds the game as well as the editor for a scenario that presses play)
+# Reference: golden/hub25_play/ (PENDING until somebody looks at the capture).
+
+set window 1280 800
+set timeout 600s
+
+newproject:Hub Play,@work/project,quest
+wait 2s
+saveproject
+map:@work/project/maps/hub-play_sample.map
+wait 8s
+tab:Maps
+wait 5s
+capture map_view
+expect tab == Maps
+expect play.target == map
+expect play.map contains _sample.map
+expect play.running == no
+
+play
+wait 90s
+expect play.running == yes
+expect play.report contains 1 figures placed from the map
+probe play.report
+probe status
+playstop
+expect play.running == no

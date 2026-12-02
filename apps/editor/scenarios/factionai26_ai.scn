@@ -1,0 +1,101 @@
+# apps/editor/scenarios/factionai26_ai.scn - the Faction AI tab's typed controls (EDITOR-FACTION-14).
+#
+# What a modder does with a race's AI profile (AI-02-40): the elf race starts Automatic, then gets
+# the defence preset (D8's control), the three bounded numbers, a build order and a weighted army,
+# one History step each; undo and redo walk them; the one Save writes the mod's ai/profiles.json;
+# the reopened project shows the same profile; "Reset to Automatic" empties it again. The steps go
+# through the same `Edit` the buttons send (the unit test the_real_controls_commit_one_edit_per_click
+# clicks the buttons themselves).
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only factionai26_ai --profile dev
+# Reference: golden/factionai26_ai/ (PENDING until somebody looks at the captures).
+
+set window 1440 1000
+set timeout 300s
+
+newproject:Faction AI,@work/project,blank
+faction:load=@install
+wait 2s
+faction:race=3
+faction:tab=ai
+wait 2s
+capture ai_automatic
+expect tab == Factions
+expect faction.tab == AI & start
+expect faction.ai == Automatic
+expect faction.ai.error == none
+expect faction.ai.unsaved == no
+
+# D8's control and the three numbers: one History step each.
+faction:ai=defence,fortified
+faction:ai=margin,0.1
+faction:ai=delay,-3000
+faction:ai=crew,2
+wait 2s
+capture ai_numbers
+expect faction.ai contains defence fortified
+expect faction.ai contains attack margin +0.10
+expect faction.ai contains first raid -3000 ticks
+expect faction.ai contains home crew +2
+expect history.lastowner == faction-ai
+expect history.last contains AI home crew +2
+expect faction.ai.unsaved == yes
+expect project.dirty == yes
+
+# The lists, from the race's own kit.
+faction:ai=add-building
+faction:ai=add-building
+faction:ai=up,1
+faction:ai=add-unit
+faction:ai=add-unit
+wait 2s
+capture ai_lists
+expect faction.ai contains 6 override(s)
+expect history.last contains AI army adds
+
+# Undo takes the last unit back, redo brings it again.
+undo
+wait 500ms
+undo
+wait 500ms
+capture ai_undone
+expect faction.ai contains 5 override(s)
+redo
+redo
+wait 500ms
+expect faction.ai contains 6 override(s)
+
+# The one Save writes the mod's section beside the tables.
+saveproject
+wait 3s
+capture ai_saved
+expect project.dirty == no
+expect faction.ai.unsaved == no
+expect faction.ai.file == yes
+
+# A reopened project reads the file back.
+start
+open:@work/project/faction-ai.sfedit
+confirm
+wait 5s
+faction:load=@install
+wait 2s
+faction:race=3
+faction:tab=ai
+wait 2s
+capture ai_reopened
+expect project.name == Faction AI
+expect faction.ai contains defence fortified
+expect faction.ai contains 6 override(s)
+expect faction.ai.unsaved == no
+
+# Back to Automatic: the next Save removes the file.
+faction:ai=reset
+wait 1s
+expect faction.ai == Automatic
+saveproject
+wait 3s
+capture ai_reset
+expect project.dirty == no
+expect faction.ai.file == no
+file work/project/ai/profiles.json absent

@@ -96,6 +96,8 @@ impl WarmRequest {
 /// repaints in it before it hands the screen back.
 pub(super) struct PregameLend {
     pub(super) slot: Option<u8>,
+    /// The save list's header the screen was built with (`MOD-02-43`).
+    pub(super) title: sf_ui::PreTitle,
     pub(super) screen: sf_ui::Pregame,
     pub(super) list: SaveLoadUi,
     pub(super) view: Viewport,
@@ -159,6 +161,7 @@ impl Warmer {
 fn draw_pregame_picture(lend: PregameLend, fonts: &FontSet) -> Warmed {
     let PregameLend {
         slot,
+        title,
         mut screen,
         list,
         view,
@@ -176,6 +179,7 @@ fn draw_pregame_picture(lend: PregameLend, fonts: &FontSet) -> Warmed {
     Warmed::PregamePicture(Box::new((
         PregameLend {
             slot,
+            title,
             screen,
             list,
             view,
@@ -243,6 +247,26 @@ fn spawn_click_worker(
 }
 
 impl Shell {
+    /// Let go of the screens before the game (PERF-01-96): the campaign and creation
+    /// screens and the lists built ahead hold their window-sized pictures and the sheets they
+    /// draw. A new warm worker builds them again when the menu is next opened, off the window
+    /// thread. The main menu stays (its picture is repainted on the window thread, about
+    /// 230 ms at 3840x2160), and so does the warm worker while the game runs: the game's own
+    /// save windows ask it for their rows.
+    pub(super) fn release_menu_art(&mut self) {
+        // A click still waiting for one of them keeps them (it is about to be shown).
+        if self.pending_pregame.is_some() || self.pending_creator.is_some() || self.pending_custom {
+            return;
+        }
+        self.pregame = None;
+        self.options_ui = None;
+        self.warm_screens = WarmScreens::new();
+        self.warm_creators = WarmCreators::new();
+        self.warm_pregame_list = None;
+        self.warm_custom = None;
+        self.menu_art_released = true;
+    }
+
     /// Start the warmer for `viewport`, once, and ask it for the screens the menu can open. The
     /// windowed run only: the headless smoke builds its screens in line so its steps stay
     /// exactly as they were.
@@ -601,10 +625,12 @@ impl Shell {
     /// worker is still parsing for these folders is dropped when it arrives
     /// ([`Warmed::SaveRows`]'s generation).
     pub(super) fn invalidate_save_rows(&mut self) {
-        let dirs = self.save_list_dirs();
-        *self.rows_stamp.entry(dirs.clone()).or_insert(0) += 1;
-        self.warm_rows.remove(&dirs);
-        self.rows_requested.remove(&dirs);
+        // The import panel's list reads the same files (SAVE-01-78).
+        for dirs in [self.save_list_dirs(), self.import_panel_dirs()] {
+            *self.rows_stamp.entry(dirs.clone()).or_insert(0) += 1;
+            self.warm_rows.remove(&dirs);
+            self.rows_requested.remove(&dirs);
+        }
     }
 
     /// Whether a pre-game picture the warm worker drew may be installed now (perf-r48): only
@@ -655,6 +681,20 @@ impl Shell {
             self.pregame_picture_lost();
         }
         for item in done {
+            // A screen the worker finishes after a game took over is let go too: the next
+            // visit to the menu warms them afresh ([`Shell::release_menu_art`]).
+            let for_the_menu = matches!(
+                item,
+                Warmed::Pregame(..)
+                    | Warmed::PregameHero(..)
+                    | Warmed::Creator(..)
+                    | Warmed::Options(_)
+                    | Warmed::PregameList(_)
+                    | Warmed::Custom(Some(_))
+            );
+            if self.menu_art_released && for_the_menu {
+                continue;
+            }
             match item {
                 Warmed::Pregame(slot, s) => {
                     self.warm_screens.insert(slot, *s);
@@ -685,6 +725,7 @@ impl Shell {
                         self.pregame = Some(PregameUi {
                             screen: lend.screen,
                             slot: lend.slot,
+                            title: lend.title,
                         });
                         self.saveload = Some(lend.list);
                         self.pregame_up = true;
@@ -899,7 +940,13 @@ impl Shell {
         {
             screen.adopt(fonts, warm.view);
         }
-        self.pregame = Some(PregameUi { screen, slot });
+        self.pregame = Some(PregameUi {
+            screen,
+            slot,
+            // The warmed screen is the slot's own (a custom campaign's is built on the click,
+            // `MOD-02-43`).
+            title: sf_ui::PreTitle::Slot(slot),
+        });
         true
     }
 

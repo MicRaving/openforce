@@ -43,6 +43,25 @@ pub const CHECK_ROW_BYTES: usize = 15;
 /// The human player's database number (SAVE-01-04: `DB 0x7D0` is written for player 100).
 pub const HUMAN_PLAYER: u32 = 100;
 
+/// The page that indexes players by their hero block's last word (writer `0x00651B30`, loader
+/// `0x0064B170`): chunk and version.
+pub const INDEX_CHUNK: u16 = 0x0817;
+pub const INDEX_VERSION: u16 = 1;
+/// The word of the 212-byte hero block the page is keyed by: its last two bytes (the two the
+/// version 5 record lacks).
+pub const INDEX_WORD: usize = 0xD2;
+
+/// The `0x817` payload of a database whose one player is the human with this hero block:
+/// `u32 1, {u16 the block's last word, u32 100}` (SAVE-01-63). `None` for a block
+/// too short to hold the word.
+pub fn hero_index_page(hero_block: &[u8]) -> Option<Vec<u8>> {
+    let word = hero_block.get(INDEX_WORD..INDEX_WORD + 2)?;
+    let mut out = 1u32.to_le_bytes().to_vec();
+    out.extend_from_slice(word);
+    out.extend_from_slice(&HUMAN_PLAYER.to_le_bytes());
+    Some(out)
+}
+
 /// The goods page: `{u32, u16} -> u32`, in key order.
 pub type GoodsPage = BTreeMap<(u32, u16), u32>;
 

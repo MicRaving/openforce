@@ -133,3 +133,118 @@ fn the_debris_of_a_placed_building_holds_no_decal() {
         "no placed building carries its decal in the node mesh: the test checks nothing"
     );
 }
+
+/// The slab left on the ground (rend27; `collapse_decal_r64` capture 06): the debris sank a
+/// fixed 3.15 units, so a piece taller than that was still standing out of the ground when the
+/// debris was taken away. At the last pose before the removal nothing may be above ground.
+#[test]
+fn no_piece_of_a_collapse_stands_out_of_the_ground_when_the_debris_goes() {
+    let install = env_path(
+        "SPELLFORCE_INSTALL",
+        r"D:\spellforce_reconstruction\game_data\gamefiles_shard",
+    );
+    let corpus = env_path(
+        "SPELLFORCE_CORPUS",
+        r"D:\spellforce_reconstruction\game_data\unpacked",
+    );
+    let map = corpus.join("map/campaign/000_Greyfell.map");
+    if !install.join("pak").is_dir() || !map.is_file() {
+        println!("skip: install or corpus absent");
+        return;
+    }
+    let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+    let art = Art::open(&install, &db).unwrap();
+    let footprints = Arc::new(FootprintCatalog::from_database(&db));
+    let doc = sf_map::MapDocument::load(&map).unwrap();
+    let grid = MapGrid::from_map_with(&doc, Some(&footprints)).unwrap();
+    let mut world = World::new(grid, JobTable::from_millis(&[]));
+    world.init_rts(
+        &doc,
+        Some(Arc::new(RtsCatalog::from_database(&db))),
+        Some(footprints.clone()),
+    );
+    let placements = map_placements(&doc);
+    let library = ObjectLibrary::load(&art);
+    let mut scene = Scene::empty();
+    let mut base = Vec::new();
+    add_objects(&world, &art, &library, &placements, &mut scene, &mut base);
+    let heights = sf_render::live::height_grid(&world);
+
+    // One node of each kind: its label is `building <kind> at <x>,<y>`.
+    let mut seen = std::collections::BTreeSet::new();
+    let falls: Vec<(u16, u8, sf_game::Cell, u16)> = scene
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let rest = n.label.strip_prefix("building ")?;
+            let (kind, at) = rest.split_once(" at ")?;
+            let (x, y) = at.split_once(',')?;
+            Some((
+                kind.parse::<u8>().ok()?,
+                sf_game::Cell::new(x.parse().ok()?, y.parse().ok()?),
+            ))
+        })
+        .filter(|(kind, _)| seen.insert(*kind))
+        .enumerate()
+        .map(|(i, (kind, cell))| {
+            let angle = world
+                .rts
+                .records
+                .values()
+                .find(|r| r.kind == kind && r.cell == cell)
+                .map_or(0, |r| r.angle);
+            (u16::try_from(i + 1).unwrap(), kind, cell, angle)
+        })
+        .collect();
+    let (mut fell, mut worst) = (0usize, (0.0f32, 0u8));
+    for (id, kind, cell, angle) in falls {
+        let tick = world.tick;
+        world
+            .rts
+            .falling
+            .insert(id, tick + sf_game::rts::assault::TEARDOWN_DELAY);
+        let mut fx = sf_render::collapse::CollapseFx::default();
+        let spawn = sf_render::collapse::CollapseSpawn {
+            id,
+            kind,
+            cell,
+            angle,
+        };
+        fx.sync(&mut scene, &mut base, &world, &[spawn], &[]);
+        let mut posed = None;
+        let mut node = None;
+        // One call a tick up to 12.4 s, a tenth before the debris goes at 12.5 s.
+        for t in 0..=124 {
+            for u in fx.updates(&mut scene, &heights, &mut base, tick + t, 0.0) {
+                node = scene.nodes.iter().position(|n| n.mesh == u.mesh);
+                posed = Some(u.vertices);
+            }
+        }
+        world.rts.falling.remove(&id);
+        let (Some(posed), Some(node)) = (posed, node) else {
+            continue;
+        };
+        fell += 1;
+        let transform = scene.nodes[node].transform;
+        // The last eight vertices are the bounds guards, never drawn.
+        let top = posed[..posed.len() - 8]
+            .iter()
+            .map(|v| transform.transform_point(sf_render::math::Vec3::from_array(v.position)))
+            .map(|p| p.y - heights.world_height(p.x, p.z))
+            .fold(f32::MIN, f32::max);
+        eprintln!("kind {kind}: highest point over the ground at 12.4 s: {top:.2}");
+        if top > worst.0 {
+            worst = (top, kind);
+        }
+    }
+    assert!(
+        fell >= 3,
+        "only {fell} buildings fell: the test checks little"
+    );
+    assert!(
+        worst.0 <= 0.05,
+        "kind {} still stands {:.2} out of the ground",
+        worst.1,
+        worst.0
+    );
+}

@@ -68,6 +68,12 @@ impl WorkCue {
         WorkCue::Fisherman,
     ];
 
+    /// The cue a `DrwSound` name stands for (`object_figure_init.lua`'s `sound = {name = ...}`
+    /// rows), or `None` for a stem no work cue carries.
+    pub fn from_cue(cue: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.cue() == cue)
+    }
+
     /// The `length` a figure library gives this cue's sound range, in seconds
     /// (`object_figure_init.lua:404-410`): the row's `sound = {name = ..., offset = ...,
     /// length = ...}` plays its sample on `[offset, offset + length]` of the clip, and a looped
@@ -75,14 +81,17 @@ impl WorkCue {
     /// `length` seconds while the job lasts (`SOUND-01-25`).
     ///
     /// The shipped lengths are the smith's two variants (5.8 s hold, 7 s hammer), the cattle
-    /// breeder's 8.2 s and the food store's 1.4 s. `None` for a cue no library gives a range
-    /// (the builder's `work_build` is a bare name, the gather strokes are their job's own edge).
+    /// breeder's 8.2 s, the food store's 1.4 s and the fisher's 1 s (`object_figure_init.lua:397`,
+    /// `sound = {name = "work_johnthefisherman", offset = 1.0, length = 1}` on a looped clip).
+    /// `None` for a cue no library gives a range (the builder's `work_build` is a bare name, the
+    /// gather strokes are their job's own edge).
     pub fn sound_range(self) -> Option<f32> {
         match self {
             WorkCue::Smith => Some(7.0),
             WorkCue::SmithHold => Some(5.8),
             WorkCue::Cattle => Some(8.2),
             WorkCue::GetFood => Some(1.4),
+            WorkCue::Fisherman => Some(1.0),
             _ => None,
         }
     }
@@ -101,9 +110,15 @@ mod tests {
         assert_eq!(WorkCue::SmithHold.sound_range(), Some(5.8));
         assert_eq!(WorkCue::Cattle.sound_range(), Some(8.2));
         assert_eq!(WorkCue::GetFood.sound_range(), Some(1.4));
+        // The fisher's looped row: a one-second range (`offset = 1.0, length = 1`).
+        assert_eq!(WorkCue::Fisherman.sound_range(), Some(1.0));
         // A job whose row carries a bare name (the builder) or no row at all has no range.
         assert_eq!(WorkCue::Build.sound_range(), None);
         assert_eq!(WorkCue::CutTree.sound_range(), None);
+        // A library row's `name` resolves back to its cue (the per-template sound pass).
+        assert_eq!(WorkCue::from_cue("work_smithhammer"), Some(WorkCue::Smith));
+        assert_eq!(WorkCue::from_cue("work_get_food"), Some(WorkCue::GetFood));
+        assert_eq!(WorkCue::from_cue("no_such_cue"), None);
         // The hammer's stroke is the longer one.
         assert!(WorkCue::Smith.sound_range() > WorkCue::SmithHold.sound_range());
     }

@@ -59,7 +59,7 @@ pub struct ChunkOut {
 }
 
 impl ChunkOut {
-    fn new(id: u16, version: u16, payload: Vec<u8>) -> Self {
+    pub(crate) fn new(id: u16, version: u16, payload: Vec<u8>) -> Self {
         Self {
             id,
             slot: 0,
@@ -115,7 +115,7 @@ fn zlib(data: &[u8]) -> Result<Vec<u8>, SaveGameError> {
 
 /// A ChunkFile: header `X = 1`, `Y = 0xA1`, one 16-byte descriptor per chunk, then the payloads.
 /// `compressed` chunks are zlib streams; `decompressedSize` is the payload size either way.
-fn container(chunks: &[ChunkOut], compressed: bool) -> Result<Vec<u8>, SaveGameError> {
+pub(crate) fn container(chunks: &[ChunkOut], compressed: bool) -> Result<Vec<u8>, SaveGameError> {
     let mut out = Vec::new();
     for word in [MAGIC, CONTAINER_VERSION, 1, BUILD_WORD, 0] {
         out.extend_from_slice(&word.to_le_bytes());
@@ -1219,8 +1219,9 @@ fn chunk_figures(
 fn chunk_clock(world: &World) -> Result<ChunkOut, SaveGameError> {
     let step = u32::try_from(world.tick)
         .map_err(|_| SaveGameError::Chunk(format!("tick {} does not fit u32", world.tick)))?;
-    let payload = savegame::write_clock(&[0; 15], &world.rng, step)
+    let mut payload = savegame::write_clock(&[0; 15], &world.rng, step)
         .map_err(|e| SaveGameError::Chunk(format!("clock: {e}")))?;
+    savegame::write_clock_option(&mut payload, world.monument_bullets());
     Ok(ChunkOut::new(0x09, 3, payload))
 }
 
@@ -1439,16 +1440,47 @@ fn chunk_fog(world: &World, start_object: u16) -> ChunkOut {
     ChunkOut::new(0xFA2, 6, payload)
 }
 
+/// The two words of the game-start data the pre-load screen writes (`0x00576760`, SAVE-01-16):
+/// the premade-hero flag (`GameInfo+0x21C`) and the kit index (`+0x220`, UI-01-305).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GameKit {
+    pub premade: bool,
+    pub kit: u8,
+}
+
 /// `0x1B58`: the game-start data: the starter kit's file name and the hero block (SAVE-01-16).
 fn chunk_game_info(i: &FreshInputs<'_>) -> ChunkOut {
+    game_info_chunk(&i.spec.player, GameKit::default())
+}
+
+/// [`chunk_game_info`] with the session's kit words: a caller passes it among
+/// [`Overrides::dump`].
+pub fn game_info_chunk(player: &str, kit: GameKit) -> ChunkOut {
     let mut w = Wr::default();
     w.u32(0);
     w.wstr("figure_template\\starterkit\\SK_0701.des");
-    w.bytes(&hex("00000000 00 0000 01000000 00000000 00"));
-    w.bytes(&starter_hero_block(&i.spec.player, None));
+    w.u32(u32::from(kit.premade));
+    w.bytes(&[kit.kit]);
+    w.bytes(&hex("0000 01000000 00000000 00"));
+    w.bytes(&starter_hero_block(player, None));
     // The carried item list: none.
     w.u32(0);
     ChunkOut::new(0x1B58, 8, w.0)
+}
+
+/// The kit words of a `0x1B58` payload: after `u32` and the template path's `wstr` (a `u32`
+/// count of UTF-16 units, then the units). `None` for a payload cut short.
+pub fn read_game_kit(payload: &[u8]) -> Option<GameKit> {
+    let word = |at: usize| {
+        let bytes = payload.get(at..at.checked_add(4)?)?;
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    };
+    let units = usize::try_from(word(4)?).ok()?;
+    let at = units.checked_mul(2)?.checked_add(8)?;
+    Some(GameKit {
+        premade: word(at)? != 0,
+        kit: *payload.get(at.checked_add(4)?)?,
+    })
 }
 
 /// The dump's chunks in the order the engine writes them (SAVE-01-08).
@@ -1856,9 +1888,15 @@ pub fn db_chunks(i: &FreshInputs<'_>) -> Vec<ChunkOut> {
             .unwrap_or_default();
         lootsave::encode_rows(&rows)
     };
+    // The player index by the block's last word (SAVE-01-63).
+    let index = crate::dbpages::hero_index_page(&hero).unwrap_or_default();
     let mut t = vec![
         ChunkOut::new(0x7D0, 6, hero),
-        ChunkOut::new(0x817, 1, hex("01000000 0300 64000000")),
+        ChunkOut::new(
+            crate::dbpages::INDEX_CHUNK,
+            crate::dbpages::INDEX_VERSION,
+            index,
+        ),
         {
             // `DB 0x815` v4: the player's bind points in acquisition order (CAMPAIGN-01-13); a
             // campaign world that has not bound anything starts with the map's first start point
@@ -2120,6 +2158,7 @@ pub fn build_save_with_dumps(
                 overrides.prologue.as_deref().unwrap_or(&[]),
                 overrides.seats.as_deref().unwrap_or(&[]),
                 overrides.groups.as_deref().unwrap_or(&[]),
+                false,
             ),
         )?,
     ));
@@ -2269,6 +2308,27 @@ mod tests {
     use super::*;
     use sf_game::{JobTable, MapGrid};
     use std::path::Path;
+
+    /// SAVE-01-16 / UI-01-305: the kit words go into the game-start data and come back;
+    /// a cut payload reads as nothing.
+    #[test]
+    fn the_game_info_chunk_keeps_the_kit_words() {
+        for kit in [
+            GameKit::default(),
+            GameKit {
+                premade: true,
+                kit: 2,
+            },
+        ] {
+            let chunk = game_info_chunk("Gareth", kit);
+            assert_eq!(read_game_kit(&chunk.payload), Some(kit));
+        }
+        let chunk = game_info_chunk("Gareth", GameKit::default());
+        assert_eq!(
+            read_game_kit(chunk.payload.get(..12).unwrap_or_default()),
+            None
+        );
+    }
 
     fn spec() -> FreshSpec {
         FreshSpec {

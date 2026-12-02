@@ -50,6 +50,7 @@ fn entries(install: &std::path::Path, db: &Database) -> Vec<MapEntry> {
                         .map(|k| SeatInfo {
                             label: db.text(k.label_id, 1).unwrap_or_default(),
                             race: race_of_label(k.label_id).unwrap_or(1),
+                            one_race: race_of_label(k.label_id).is_some(),
                             cell: (k.x, k.y),
                         })
                         .collect()

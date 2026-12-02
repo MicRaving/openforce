@@ -90,8 +90,8 @@ impl Reason {
     pub fn label(self) -> &'static str {
         match self {
             Reason::Open => "open",
-            Reason::MapClosed => "closed by the map (chunk 0x2A)",
-            Reason::Patch => "closed by a cell patch (chunk 0x3C)",
+            Reason::MapClosed => "closed by the map",
+            Reason::Patch => "closed by a cell patch",
             Reason::WaterOrFootprint => "deep water or an object/building footprint",
             Reason::Void => "void tile (tile 0)",
             Reason::ImpassableTile => "impassable terrain (tile table flag)",
@@ -129,7 +129,7 @@ impl std::fmt::Display for PassabilityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PassabilityError::NoTileLayer => write!(f, "the map carries no tile layer"),
-            PassabilityError::NoTileTable => write!(f, "the map carries no tile table (chunk 3)"),
+            PassabilityError::NoTileTable => write!(f, "the map carries no tile table"),
             PassabilityError::WrongTileCount { have, need } => {
                 write!(f, "the tile grid has {have} cells, the map needs {need}")
             }

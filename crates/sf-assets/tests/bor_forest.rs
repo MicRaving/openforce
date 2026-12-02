@@ -186,6 +186,16 @@ fn equal_counts_bind_every_track_ordinally() {
 }
 
 #[test]
+fn a_clip_with_fewer_tracks_than_bones_binds_ordinally() {
+    let bob = BobDocument::parse(&authored_bob(1)).unwrap();
+    let bor =
+        BorDocument::parse(authored_bor(&[("a", Some(-1)), ("b", Some(0))]).as_bytes()).unwrap();
+    let pairing = sf_assets::bob::BorPairing::new("authored", bob, bor);
+    assert!(!pairing.counts_agree);
+    assert_eq!(pairing.binding(), BobBinding::Ordinal { tracks: 1 });
+}
+
+#[test]
 fn a_track_surplus_is_refused_with_both_counts() {
     let bob = BobDocument::parse(&authored_bob(3)).unwrap();
     let bor =

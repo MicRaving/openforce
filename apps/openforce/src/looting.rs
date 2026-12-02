@@ -250,17 +250,22 @@ pub enum Target {
 
 /// What a right click means for the player of `hero`. `picked` is the figure under the cursor
 /// by screen proximity (a figure is drawn above its cell, so the ground cell alone misses it);
-/// `cell` is the picked ground cell. `attack_all` is the player's attack-anything modifier
-/// (Alt + right click; command `0xFB8`'s third byte, the engine's `CUiMouseBehaviourFigureAttackAll`
-/// and `...BuildingAttackAll` cursors, `0x00A38BD0` / `0x00A37E30`): every live figure and every
-/// standing building becomes an attack target instead of a talk, merchant, loot or walk order,
-/// because the engine tries those two behaviours before the talk, merchant and loot ones and their
-/// validator skips the relation test (`0x006F85B2`'s third argument).
+/// `cell` is the picked ground cell. `attackers` is the ordered group whose attack validators the
+/// building branch ORs (0x00A3A880 asks slot 6 for each selected figure, INPUT-01-41): a building
+/// the avatar alone may not attack is still an attack target while another selected figure may.
+///
+/// `attack_all` is the owner's attack-anything shortcut (**ours**, a PARITY deviation): the
+/// engine's select tool registers the plain figure attack, the Ctrl forced cursor and the plain
+/// building attack but **not** `CUiMouseBehaviourFigureAttackAll` or `...BuildingAttackAll`
+/// (0x00A3C350's pushes, INPUT-01-39), so the original's player cannot set command `0xFB8`'s
+/// third byte; ours keeps Alt for it (owner 2026-11-30), which is why every live figure and every
+/// standing building becomes an attack target here.
 pub fn classify(
     world: &World,
     hero: u16,
     cell: Cell,
     picked: Option<u16>,
+    attackers: &[u16],
     attack_all: bool,
 ) -> Target {
     let figure = picked.filter(|slot| *slot != hero).and_then(|slot| {
@@ -293,13 +298,16 @@ pub fn classify(
         }
     }
     if let Some(building) = world.building_at(cell) {
-        let player = world.figure(hero).map_or(0, |f| f.owner);
         let stands = world
             .rts
             .records
             .get(&building)
             .is_some_and(|r| r.health > 0);
-        if world.building_attackable(player, building) || (attack_all && stands) {
+        if attackers
+            .iter()
+            .any(|slot| world.building_attackable(*slot, building))
+            || (attack_all && stands)
+        {
             return Target::Building(building);
         }
     }
@@ -443,38 +451,42 @@ mod tests {
         npc.job.id = sf_game::JobId(42);
         w.insert(3, npc.clone());
         assert_eq!(
-            classify(&w, 1, Cell::new(12, 10), Some(3), false),
+            classify(&w, 1, Cell::new(12, 10), Some(3), &[1], false),
             Target::Npc(3),
             "a standing figure with a dialog is talked to"
         );
         npc.job.id = sf_game::JobId(40);
         w.insert(3, npc);
         assert_ne!(
-            classify(&w, 1, Cell::new(12, 10), Some(3), false),
+            classify(&w, 1, Cell::new(12, 10), Some(3), &[1], false),
             Target::Npc(3),
             "a fighting one is not"
         );
     }
 
-    /// INPUT-01-04 (command `0xFB8`'s attack-anything byte, the engine's AttackAll cursor
-    /// `0x00A38BD0`): with the modifier held a non-hostile figure is an attack target instead of
-    /// the walk a plain click gives, and a standing building of the player's own side is one
-    /// instead of no target at all. Without it both stay non-targets.
+    /// **Ours** (owner 2026-11-30, a PARITY deviation): Alt + right click sets command `0xFB8`'s
+    /// attack-anything byte, so a non-hostile figure and the player's own building are attack
+    /// targets. The engine's select tool constructs `CUiMouseBehaviourFigureAttackAll` and
+    /// `...BuildingAttackAll` but never registers them (0x00A3C350's pushes, INPUT-01-39), so the
+    /// original's player cannot set that byte; the click path is ours.
+    ///
+    /// The building branch asks the **selection** (0x00A3A880 ORs slot 6 per selected figure), so
+    /// a building the hero alone may not attack is a target while another selected figure may.
     #[test]
-    fn the_attack_anything_modifier_makes_a_non_hostile_figure_and_a_building_targets() {
+    fn the_attack_anything_shortcut_makes_a_non_hostile_figure_and_a_building_targets() {
         use sf_game::rts::construction::{building_flags, BuildingRecord};
         let cell = Cell::new(12, 10);
         let mut w = world_with(Cell::new(10, 10), Cell::new(40, 40), &[(1, cell)]);
         // Figure 10 is a friend (owner 1, the hero's own).
         assert_eq!(
-            classify(&w, 1, cell, Some(10), false),
+            classify(&w, 1, cell, Some(10), &[1], false),
             Target::Ground,
             "a friend is no attack target without the modifier"
         );
         assert_eq!(
-            classify(&w, 1, cell, Some(10), true),
+            classify(&w, 1, cell, Some(10), &[1], true),
             Target::Enemy(10),
-            "the modifier makes it one"
+            "the shortcut makes it one"
         );
         // A building of the hero's own side stands on the clicked cell.
         w.rts.records.insert(
@@ -491,14 +503,22 @@ mod tests {
             },
         );
         assert_eq!(
-            classify(&w, 1, cell, None, false),
+            classify(&w, 1, cell, None, &[1], false),
             Target::Ground,
-            "the player's own building is no target without the modifier"
+            "the player's own building is no target without the shortcut"
+        );
+        // The branch asks every attacker of the list: figure 11 of another owner may attack the
+        // hero's own building, so the click becomes a building order even without the shortcut.
+        w.insert(11, figure(2, Cell::new(30, 30), 0));
+        assert_eq!(
+            classify(&w, 1, cell, None, &[1, 11], false),
+            Target::Building(7),
+            "one attacker of the list that may attack the building is enough"
         );
         assert_eq!(
-            classify(&w, 1, cell, None, true),
+            classify(&w, 1, cell, None, &[1], true),
             Target::Building(7),
-            "the modifier makes it one"
+            "the shortcut makes it one"
         );
     }
 }

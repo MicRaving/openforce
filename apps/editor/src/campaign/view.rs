@@ -25,7 +25,7 @@ use crate::campaign::edit::{
 use crate::campaign::link;
 use crate::campaign::scripts::{scan_platform, DialogHandler, HandlerKind, LineKind, MapScripts};
 use crate::ui::icons::Icon;
-use crate::ui::widgets::{self, BadgeTone, ListRow, PaneSide};
+use crate::ui::widgets::{self, BadgeTone, ComboWidth, ListRow, PaneSide};
 use crate::ui::{history, style};
 
 /// The one campaign editor's four views (UX-18). The old tab's three page names are aliases
@@ -98,8 +98,50 @@ impl View {
     }
 }
 
+/// The Maps view's inspector has four short sections, one shown at a time, so each form and its
+/// buttons fit the pane at 1280 x 800 instead of running below the fold.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChainSection {
+    #[default]
+    Doors,
+    AddMap,
+    LinkUnit,
+    NewScript,
+}
+
+impl ChainSection {
+    pub const ALL: [ChainSection; 4] = [
+        ChainSection::Doors,
+        ChainSection::AddMap,
+        ChainSection::LinkUnit,
+        ChainSection::NewScript,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ChainSection::Doors => "Doors",
+            ChainSection::AddMap => "Add map",
+            ChainSection::LinkUnit => "Link unit",
+            ChainSection::NewScript => "NPC script",
+        }
+    }
+
+    /// The `quests:chain=` word.
+    pub fn from_word(word: &str) -> Option<ChainSection> {
+        match word.trim() {
+            "doors" => Some(ChainSection::Doors),
+            "add" => Some(ChainSection::AddMap),
+            "link" => Some(ChainSection::LinkUnit),
+            "script" => Some(ChainSection::NewScript),
+            _ => None,
+        }
+    }
+}
+
 /// The campaign section's state.
 pub struct CampaignEditState {
+    /// The Maps view inspector's section.
+    chain_section: ChainSection,
     /// The install folder typed into the load form.
     install: String,
     /// The project's mod folder the edits are written into.
@@ -485,6 +527,7 @@ impl CampaignEditState {
     /// No data yet; the load form starts with `SPELLFORCE_INSTALL` when it is set.
     pub fn new() -> Self {
         CampaignEditState {
+            chain_section: ChainSection::default(),
             install: std::env::var("SPELLFORCE_INSTALL").unwrap_or_default(),
             mod_dir: String::new(),
             data: None,
@@ -591,7 +634,7 @@ impl CampaignEditState {
                 self.notice = Some(
                     self.map
                         .map(|platform| format!("loaded; showing platform {platform}"))
-                        .unwrap_or_else(|| "loaded; table 2052 names no campaign".to_string()),
+                        .unwrap_or_else(|| "loaded; the map table names no campaign".to_string()),
                 );
                 if let Some(platform) = self.map {
                     self.select_map(platform);
@@ -615,6 +658,15 @@ impl CampaignEditState {
                 return Err(format!("no campaign page or view '{value}'"));
             };
             self.view = view;
+            return Ok(());
+        }
+        if key.trim() == "chain" {
+            let Some(section) = ChainSection::from_word(value) else {
+                return Err(format!(
+                    "no chain section '{value}' (doors, add, link, script)"
+                ));
+            };
+            self.chain_section = section;
             return Ok(());
         }
         let Some(data) = self.data.as_ref() else {
@@ -1453,21 +1505,22 @@ fn toolbar(ui: &mut egui::Ui, state: &mut CampaignEditState) {
         let names: Vec<String> = state.chains.iter().map(|c| c.campaign.clone()).collect();
         if !names.is_empty() {
             let mut picked = state.campaign;
-            egui::ComboBox::from_id_salt("campaign_folder")
-                .selected_text(
-                    names
-                        .get(picked)
-                        .cloned()
-                        .unwrap_or_else(|| "no campaign".to_string()),
-                )
-                .width(180.0)
-                .show_ui(ui, |ui| {
+            widgets::combo(
+                ui,
+                "campaign_folder",
+                &names
+                    .get(picked)
+                    .cloned()
+                    .unwrap_or_else(|| "no campaign".to_string()),
+                ComboWidth::Fixed(180.0),
+                |ui| {
                     for (index, name) in names.iter().enumerate() {
                         if ui.selectable_label(index == picked, name).clicked() {
                             picked = index;
                         }
                     }
-                });
+                },
+            );
             if picked != state.campaign {
                 let name = names.get(picked).cloned().unwrap_or_default();
                 state.pick_campaign(&name);
@@ -1479,10 +1532,12 @@ fn toolbar(ui: &mut egui::Ui, state: &mut CampaignEditState) {
             .map(CampaignData::languages)
             .unwrap_or_default();
         let current = state.language;
-        egui::ComboBox::from_id_salt("campaign_language")
-            .selected_text(crate::ui::language_name(usize::from(current)))
-            .width(120.0)
-            .show_ui(ui, |ui| {
+        widgets::combo(
+            ui,
+            "campaign_language",
+            &crate::ui::language_name(usize::from(current)),
+            ComboWidth::Fixed(120.0),
+            |ui| {
                 for language in languages {
                     if ui
                         .selectable_label(
@@ -1495,7 +1550,8 @@ fn toolbar(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                         state.choose_language(language);
                     }
                 }
-            });
+            },
+        );
         if state.has_unsaved() {
             widgets::badge(ui, BadgeTone::Warn, "waits for Save (Ctrl+S)")
                 .on_hover_text("The one Save writes the quests, their texts, dialogs and the gate");
@@ -1532,7 +1588,7 @@ fn load_empty(ui: &mut egui::Ui, state: &mut CampaignEditState) {
         ui.colored_label(theme.error, error);
     }
     let hint = if state.install.trim().is_empty() {
-        "The campaign editor reads the game's campaign data (table 2052 maps, their portals, the \
+        "The campaign editor reads the game's campaign data (its maps, their portals, the \
          quest books in the platform scripts and the text table). Set the game folder in \
          Settings first."
     } else {
@@ -1817,7 +1873,12 @@ fn text_list(ui: &mut egui::Ui, state: &mut CampaignEditState) {
             .hint_text("Find a text id or a word")
             .desired_width(f32::INFINITY),
     );
-    ui.checkbox(&mut state.missing_only, "Only the texts not yet translated");
+    widgets::checkbox(
+        ui,
+        true,
+        &mut state.missing_only,
+        "Only the texts not yet translated",
+    );
     let missing = data.missing_translations();
     let mut ids: Vec<u16> = if state.missing_only {
         missing.clone()
@@ -1979,12 +2040,12 @@ fn centre_pane(ui: &mut egui::Ui, state: &mut CampaignEditState) {
 fn inspector_pane(ui: &mut egui::Ui, state: &mut CampaignEditState) {
     let (title, caption) = match state.view {
         View::Maps => ("Map", Some("doors and chain".to_string())),
-        View::Quests => ("This quest's entry", Some("table 2061".to_string())),
+        View::Quests => ("This quest's entry", Some("quest table".to_string())),
         View::Dialogs => (
             "Dialog structure",
             state.npc.map(|npc| format!("NPC {npc}")),
         ),
-        View::Texts => ("New text", Some("table 2016".to_string())),
+        View::Texts => ("New text", Some("text table".to_string())),
     };
     widgets::pane(
         ui,
@@ -2004,7 +2065,7 @@ fn inspector_pane(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                             ui.label(
                                 egui::RichText::new(
                                     "This quest lives in the map's book; the one Save writes its \
-                                     table-2061 row, and the row's numbers can be edited here \
+                                     quest-table row, and the row's numbers can be edited here \
                                      afterwards.",
                                 )
                                 .small()
@@ -2216,9 +2277,27 @@ fn status_line(ui: &mut egui::Ui, state: &CampaignEditState) {
     });
 }
 
-/// The chain: the selected map's doors, what carries over, and the add forms.
+/// The chain inspector: a section picker over the selected map's doors and what carries over, the
+/// add-a-map form, the unit link form and the new NPC script form.
 fn chain_panel(ui: &mut egui::Ui, state: &mut CampaignEditState) {
-    ui.label(egui::RichText::new("Doors").small().weak());
+    let mut section = state.chain_section;
+    ui.horizontal_wrapped(|ui| {
+        widgets::segmented(ui, &mut section, &ChainSection::ALL, |s| {
+            s.label().to_string()
+        });
+    });
+    state.chain_section = section;
+    ui.add_space(style::SPACE_1);
+    match section {
+        ChainSection::Doors => doors_panel(ui, state),
+        ChainSection::AddMap => add_map_form(ui, state),
+        ChainSection::LinkUnit => link_unit_form(ui, state),
+        ChainSection::NewScript => new_script_form(ui, state),
+    }
+}
+
+/// The selected map's doors and what carries over a map change.
+fn doors_panel(ui: &mut egui::Ui, state: &mut CampaignEditState) {
     let mut notes = Vec::new();
     if let Some(node) = state.map_node() {
         let platform = node.platform;
@@ -2228,7 +2307,7 @@ fn chain_panel(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                 ui.label(egui::RichText::new("the map is not read yet").weak());
             }
             Some(portals) if portals.is_empty() => {
-                ui.label(egui::RichText::new("no chunk-0x23 record").weak());
+                ui.label(egui::RichText::new("no portal record").weak());
             }
             Some(portals) => {
                 for portal in portals {
@@ -2275,15 +2354,11 @@ fn chain_panel(ui: &mut egui::Ui, state: &mut CampaignEditState) {
                 ui.label(egui::RichText::new(rule).small().weak());
             }
             ui.label(
-                egui::RichText::new(
-                    "CAMPAIGN-01-12; the campaign editor shows these, it does not edit them.",
-                )
-                .small()
-                .weak(),
+                egui::RichText::new("The campaign editor shows these; it does not edit them.")
+                    .small()
+                    .weak(),
             );
         });
-    ui.separator();
-    add_map_form(ui, state);
 }
 
 /// "Add a map to the chain": the platform row and the portal row.
@@ -2306,10 +2381,35 @@ fn add_map_form(ui: &mut egui::Ui, state: &mut CampaignEditState) {
             row(ui, "Map stem", &mut state.add.stem);
             row(ui, "From map", &mut state.add.from_platform);
             row(ui, "Portal id", &mut state.add.portal_id);
-            row(ui, "Arrival x", &mut state.add.arrival_x);
-            row(ui, "Arrival y", &mut state.add.arrival_y);
-            row(ui, "Portal cell x", &mut state.add.portal_x);
-            row(ui, "Portal cell y", &mut state.add.portal_y);
+            let pair = |ui: &mut egui::Ui, label: &str, x: &mut String, y: &mut String| {
+                ui.label(label);
+                ui.horizontal(|ui| {
+                    let half = (field - ui.spacing().item_spacing.x) / 2.0;
+                    ui.add(
+                        crate::ui::widgets::line_edit(x)
+                            .desired_width(half)
+                            .hint_text("x"),
+                    );
+                    ui.add(
+                        crate::ui::widgets::line_edit(y)
+                            .desired_width(half)
+                            .hint_text("y"),
+                    );
+                });
+                ui.end_row();
+            };
+            pair(
+                ui,
+                "Arrival x, y",
+                &mut state.add.arrival_x,
+                &mut state.add.arrival_y,
+            );
+            pair(
+                ui,
+                "Portal cell x, y",
+                &mut state.add.portal_x,
+                &mut state.add.portal_y,
+            );
         });
     ui.horizontal_wrapped(|ui| {
         if ui.button("Add the map to the chain").clicked() {
@@ -2325,12 +2425,10 @@ fn add_map_form(ui: &mut egui::Ui, state: &mut CampaignEditState) {
             start_campaign(state);
         }
     });
-    ui.add_space(6.0);
-    link_forms(ui, state);
 }
 
-/// "Link a placed unit" and "New NPC script": what the Map tab's placement cannot set.
-fn link_forms(ui: &mut egui::Ui, state: &mut CampaignEditState) {
+/// "Link a placed unit": what the Map tab's placement cannot set.
+fn link_unit_form(ui: &mut egui::Ui, state: &mut CampaignEditState) {
     ui.label(
         egui::RichText::new("Link a placed unit to a script or a clan")
             .small()
@@ -2368,12 +2466,17 @@ fn link_forms(ui: &mut egui::Ui, state: &mut CampaignEditState) {
             link_unit(state, true);
         }
     });
-    ui.add_space(6.0);
+}
+
+/// "New NPC script" for the selected map.
+fn new_script_form(ui: &mut egui::Ui, state: &mut CampaignEditState) {
     ui.label(
         egui::RichText::new("New NPC script (for the selected map)")
             .small()
             .weak(),
     );
+    let wide = (ui.available_width() - 140.0).clamp(60.0, 250.0);
+    let narrow = (ui.available_width() - 140.0).clamp(60.0, 130.0);
     egui::Grid::new("campaign-new-npc")
         .num_columns(2)
         .spacing([6.0, 4.0])
@@ -2725,8 +2828,8 @@ fn text_row_editor(ui: &mut egui::Ui, state: &mut CampaignEditState) {
         .show(ui, |ui| {
             ui.label(
                 egui::RichText::new(
-                    "One row per language the table carries, each with this text. A dialog line \
-                     finds its text by the tag, a quest text by its id (DIALOG-01-15).",
+                    "One row per language the table carries, each with this text. A dialog \
+                     line finds its text by the tag, a quest text by its id.",
                 )
                 .small()
                 .weak(),
@@ -2845,8 +2948,8 @@ fn dialog_structure_editor(
     ui.label(egui::RichText::new("Dialog structure").small().weak());
     ui.label(
         egui::RichText::new(
-            "Handlers: OnBeginDialog, OnAnswer{N;}, OnEndDialog. Lines: Say, OfferAnswer, Answer \
-             (DIALOG-01-01). A write copies the install's script into the mod's script/p<N>/ and \
+            "Handlers: OnBeginDialog, OnAnswer{N;}, OnEndDialog. Lines: Say, OfferAnswer, \
+             Answer. A write copies the install's script into the mod's script/p<N>/ and \
              re-parses it; every other action and handler stays as it is.",
         )
         .small()
@@ -2861,9 +2964,12 @@ fn dialog_structure_editor(
         .get(slot)
         .map(|handler| handler.head.clone())
         .unwrap_or_default();
-    egui::ComboBox::from_id_salt("campaign_dialog_handler")
-        .selected_text(current)
-        .show_ui(ui, |ui| {
+    widgets::combo(
+        ui,
+        "campaign_dialog_handler",
+        &current,
+        ComboWidth::Auto,
+        |ui| {
             for handler in handlers {
                 if ui
                     .selectable_label(handler.slot == picked, handler.head.clone())
@@ -2872,7 +2978,8 @@ fn dialog_structure_editor(
                     picked = handler.slot;
                 }
             }
-        });
+        },
+    );
     state.dialog_handler = picked;
     let Some(handler) = handlers.get(picked) else {
         return;
@@ -2921,9 +3028,12 @@ fn dialog_structure_editor(
         .show(ui, |ui| {
             ui.label("Kind");
             let mut kind = usize::from(form.kind);
-            egui::ComboBox::from_id_salt("campaign_line_kind")
-                .selected_text(line_kind_at(form.kind).label())
-                .show_ui(ui, |ui| {
+            widgets::combo(
+                ui,
+                "campaign_line_kind",
+                line_kind_at(form.kind).label(),
+                ComboWidth::Auto,
+                |ui| {
                     for (index, kind_label) in LINE_KINDS.iter().enumerate() {
                         if ui
                             .selectable_label(kind == index, kind_label.label())
@@ -2932,7 +3042,8 @@ fn dialog_structure_editor(
                             kind = index;
                         }
                     }
-                });
+                },
+            );
             form.kind = u8::try_from(kind).unwrap_or(0);
             ui.end_row();
             ui.label("Tag");
@@ -2964,9 +3075,11 @@ fn dialog_structure_editor(
             );
             ui.end_row();
         });
-    ui.checkbox(
+    widgets::checkbox(
+        ui,
+        true,
         &mut form.write_text,
-        "write the text as a new 2016 row when the tag has none",
+        "write the text as a new text row when the tag has none",
     );
     if ui.button("Add the line").clicked() {
         action = Some(DialogStructureAction::AddLine);
@@ -3005,9 +3118,12 @@ fn dialog_structure_editor(
         .show(ui, |ui| {
             ui.label("Kind");
             let mut kind = usize::from(handler_form.kind);
-            egui::ComboBox::from_id_salt("campaign_handler_kind")
-                .selected_text(handler_kind_at(handler_form.kind).label())
-                .show_ui(ui, |ui| {
+            widgets::combo(
+                ui,
+                "campaign_handler_kind",
+                handler_kind_at(handler_form.kind).label(),
+                ComboWidth::Auto,
+                |ui| {
                     for (index, handler_kind) in HANDLER_KINDS.iter().enumerate() {
                         if ui
                             .selectable_label(kind == index, handler_kind.label())
@@ -3016,7 +3132,8 @@ fn dialog_structure_editor(
                             kind = index;
                         }
                     }
-                });
+                },
+            );
             handler_form.kind = u8::try_from(kind).unwrap_or(0);
             ui.end_row();
             ui.label("Answer id");
@@ -3305,7 +3422,7 @@ fn quest_form_editor(ui: &mut egui::Ui, state: &mut CampaignEditState) {
             row(ui, "Detail id", &mut form.detail);
             row(ui, "Sort", &mut form.sort);
             ui.label("Main quest");
-            ui.checkbox(&mut form.main, "");
+            widgets::checkbox(ui, true, &mut form.main, "");
             ui.end_row();
         });
     let mut action = None;
@@ -4055,6 +4172,40 @@ mod tests {
             "the map flow runs off the pane: {:?}",
             text_positions(&output, "M7")
         );
+    }
+
+    /// Every section of the Maps inspector draws its buttons inside the pane of a 1280 x 800
+    /// window (about 520 points of campaign panel are left under the title bar and the dock), so
+    /// none of them waits below the fold (edsmall25 leftover).
+    #[test]
+    fn every_chain_section_shows_its_buttons_without_scrolling_at_1280() {
+        let mut state = CampaignEditState::new();
+        state.data = Some(CampaignData::default());
+        state.view = View::Maps;
+        let height = 520.0;
+        for (section, buttons) in [
+            (
+                ChainSection::AddMap,
+                vec!["Add the map to the chain", "First map of a new campaign"],
+            ),
+            (
+                ChainSection::LinkUnit,
+                vec!["Set the NPC id", "Set the clan"],
+            ),
+            (ChainSection::NewScript, vec!["Create the NPC's script"]),
+        ] {
+            state.chain_section = section;
+            // Two frames: egui sizes a grid on its first.
+            let _ = frame_at(&mut state, egui::vec2(1200.0, height));
+            let output = frame_at(&mut state, egui::vec2(1200.0, height));
+            for button in buttons {
+                let at = text_positions(&output, button);
+                assert!(
+                    at.iter().any(|p| p.y + 8.0 < height && p.x > 800.0),
+                    "{section:?}: {button} is not shown inside the pane: {at:?}"
+                );
+            }
+        }
     }
 
     /// Whether a text is drawn between `left` and `right`: the flow, not the list pane at the

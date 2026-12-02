@@ -8,7 +8,7 @@ set retired a child scenario: the run of net25_checks starts it and it cannot pl
 set window 1280 720
 set mp_controls on
 set mp_alter gamedata
-set mp_port 25431
+set mp_port 25438
 set timeout 300s
 
 wait_until phase == FreeGame within 240s

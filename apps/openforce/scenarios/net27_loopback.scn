@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net27_loopback (NET-02, MP-01-21, MP-01-30, UI-01-292): one loopback pair over real UDP walks
+# the whole multiplayer path in one run: the joiner finds the host in the LAN server browser,
+# joins, both windows chat and open the player list, the joiner's process ends (a player whose
+# game closed) and the host holds the world; a second process rejoins through the same screen,
+# resumes from the host's checkpoint at a new epoch and plays on with equal hashes.
+set covers ui
+set window 1280 720
+set mp_controls on
+set mp_name host
+set mp_joiner on
+set mp_joiner_scenario net27_loopback_join
+set mp_rejoiner_scenario net27_loopback_rejoin
+set mp_rejoiner_delay 12
+set mp_port 25437
+set mp_map The_Pit
+set timeout 900s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Focus(Password)
+text owl
+click button Host
+wait_until mp.role == "host" within 30s
+# A 1v1: seats 3 and 4 computer, teams 1, 1, 2, 2 (the host in team 1).
+click button Box(Seat(2))
+click button Pick(Seat(2),1)
+click button Box(Seat(3))
+click button Pick(Seat(3),1)
+click button Box(Team(0))
+click button Pick(Team(0),1)
+click button Box(Team(2))
+click button Pick(Team(2),2)
+click button Box(Team(3))
+click button Pick(Team(3),2)
+wait_until mp.joined >= 2 within 180s
+wait_until mp.waiting == "" within 90s
+print mp.table
+key enter
+wait_until mp.session.on == true within 240s
+expect mp.session.me == 1
+expect mp.session.epoch == 0
+wait_until mp.session.tick >= 64 within 120s
+print mp.session.start
+expect mp.session.start != ""
+# The chat both ways (Enter opens "All").
+key enter
+wait 2f
+expect ui.chat_open == true
+expect ui.chat_channel == "all"
+text hello from the host
+key enter
+wait 2f
+expect ui.chat_open == false
+wait_until mp.session.chat contains "2: hello from the joiner" within 90s
+print mp.session.chat
+expect mp.session.chat.len == 2
+# The player list (`L`): both players, one row each, the local row marked.
+key l
+wait 2f
+expect ui.player_list == true
+print mp.session.hud_players
+expect mp.session.hud_players.len == 2
+print mp.session.hud_player_inks
+expect mp.session.hud_player_inks contains "0804AB"
+expect mp.session.hud_player_inks contains "FF0000"
+capture net27_loopback_players
+# The joiner's process ends now: the session names the silence (told 1, then 2) and holds the
+# world (NET-01-29); the rejoiner starts mp_rejoiner_delay seconds after the exit.
+wait_until mp.session.told == 2 within 6000s
+capture net27_loopback_lost
+wait_until mp.session.rejoins >= 1 within 6000s
+print mp.session.rejoins
+wait_until phase == Loading within 60s
+wait_until phase == InGame within 240s
+wait_until mp.session.on == true within 60s
+expect mp.session.epoch == 1
+expect mp.session.me == 1
+expect mp.session.hero_owner == 1
+print mp.session.tick
+print mp.session.figures
+print mp.session.resync
+wait 3s
+rclick cell 70 350
+wait_until mp.session.tick >= 320 within 600000s unless mp.session.joiner_exit != -99
+print mp.session.tick
+print mp.session.hashed
+print mp.session.digest.320
+print mp.session.figures
+print mp.session.waited
+print mp.session.stale
+print mp.session.stats
+expect mp.session.desync == 0
+expect errors.total == 0
+capture net27_loopback_host
+wait_until mp.session.joiner_exit != -99 within 600000s
+expect mp.session.joiner_exit == 0

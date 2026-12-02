@@ -137,8 +137,8 @@ impl Tool {
             Tool::Paint => "Paint a ground type (grass, rock, sand ...) with a round brush",
             Tool::Water => "Click dry ground to add water, click water to select and change it",
             Tool::Measure => {
-                "Click one cell and then another: the viewport shows how many 8-way steps apart \
-                 they are (one cell is the grid's unit, MAP-01-04)"
+                "Click one cell and then another: the viewport shows how many 8-way steps \
+                 apart they are (one cell is the grid's unit)"
             }
         }
     }
@@ -675,7 +675,7 @@ impl TerrainEditor {
         self.saved_path = Some(report.path.clone());
         self.notice = Some(format!(
             "Saved {} ({} height cell(s), {} tile cell(s){}{}{}; {} byte(s) differ from the \
-             source, {} chunk(s) re-encoded)",
+             source, {} block(s) re-encoded)",
             report.path.display(),
             report.height_cells,
             report.tile_cells,
@@ -1215,7 +1215,7 @@ impl TerrainEditor {
     pub fn select_water_near(&mut self, x: u16, y: u16) {
         self.refresh_water_if_stale();
         if self.water_bodies.is_empty() {
-            self.notice = Some("The map has no water body (chunk 0x28)".to_string());
+            self.notice = Some("The map has no water body".to_string());
             return;
         }
         let hit = self.water_body_at(x, y);
@@ -1602,8 +1602,7 @@ impl TerrainEditor {
                 if storable {
                     "the save writes the byte"
                 } else {
-                    "this map's settings chunk carries no weather byte, so the pick is a preview \
-                     only"
+                    "this map carries no weather byte, so the pick is a preview only"
                 }
             ),
         });
@@ -1647,8 +1646,7 @@ impl TerrainEditor {
         }
         let source = colours.source;
         if !map.regenerate_minimap(&colours) {
-            self.notice =
-                Some("The map could not take a minimap overview (chunk 0x35)".to_string());
+            self.notice = Some("The map could not take a minimap overview".to_string());
             return;
         }
         self.edited_frame = true;
@@ -1710,7 +1708,7 @@ impl TerrainEditor {
     /// One tile-paint step at a cell.
     pub fn paint_step(&mut self, x: u16, y: u16) {
         let Some(table) = self.tile_table.clone() else {
-            self.notice = Some("the map carries no tile table (chunk 3)".to_string());
+            self.notice = Some("the map carries no tile table".to_string());
             return;
         };
         if self.stroke_anchors.is_none() {
@@ -2459,12 +2457,18 @@ mod tests {
             options.iter().any(|line| line.contains("Size (cells)")),
             "the height brush's settings draw: {options:?}"
         );
-        // Select (a released tool) shows the one line about clicking elements instead.
+        // Select (a released tool) points at the strip. What a click does is the inspector's
+        // tool text, drawn once above these options (it stood three times, edfix27), so it
+        // is not repeated here.
         editor.tool_released = true;
         let options = text(&mut editor, false);
         assert!(
-            options.iter().any(|line| line.contains("Select:")),
+            options.iter().any(|line| line.contains("Pick a tool")),
             "the select hint draws: {options:?}"
+        );
+        assert!(
+            !options.iter().any(|line| line.contains("Shift+click")),
+            "the click help is not repeated: {options:?}"
         );
         // The view switch moved to the map settings, where it belongs.
         let settings = text(&mut editor, true);
@@ -2904,7 +2908,7 @@ mod tests {
         let error = editor
             .try_place_water_body(0, 0, 10, 0)
             .expect_err("the border band is refused");
-        assert!(error.contains("0x00752650"), "{error}");
+        assert!(error.contains("so it drops this body"), "{error}");
         assert!(editor.apply_step("water=add:70").is_err());
         assert!(editor.apply_step("water=add:9999,0,10").is_err());
     }

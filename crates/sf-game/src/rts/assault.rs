@@ -228,15 +228,22 @@ impl crate::world::World {
         lawful
     }
 
-    /// Whether a building is a lawful target for a figure of `player`: it stands (health above
-    /// 0) and another owner holds it (owner 0 counts as the other side; the engine's diplomacy
-    /// nuance for neutral buildings is not decoded). The validator of INPUT-01-04 also wants an
-    /// "attack slot" on the building — a cap on concurrent attackers we have no count for.
-    pub fn building_attackable(&self, player: u16, building: u16) -> bool {
-        self.rts
-            .records
-            .get(&building)
-            .is_some_and(|r| r.health > 0 && r.owner != player)
+    /// Whether building `building` is a lawful attack target for the figure `figure`: it stands
+    /// (health above 0), a **free attack entry** stands in the figure's sector (0x006D9EC0 over
+    /// the 7-byte entry vector, RTS-01-123) and another owner holds it (owner 0 counts as the
+    /// other side; the engine's diplomacy nuance for neutral buildings is not decoded). The
+    /// validator 0x006F85B2's kind-2 arm reads the same life and free-entry tests and then its own
+    /// relation test - the clan test `all || !own_building` - so a team-mate's building is no
+    /// plain target ([`World::building_attack_order_valid`]). An entry list the world does not know
+    /// (a record with no vector and no footprint table) puts no cap on the building.
+    pub fn building_attackable(&self, figure: u16, building: u16) -> bool {
+        let Some(me) = self.figure(figure) else {
+            return false;
+        };
+        let Some(record) = self.rts.records.get(&building) else {
+            return false;
+        };
+        record.health > 0 && record.owner != me.owner && self.entry_free_for(figure, building)
     }
 }
 
@@ -312,6 +319,8 @@ mod tests {
         f.stats.walk_speed.base = 100;
         f.melee.min_damage = 3;
         f.melee.max_damage = 3;
+        f.melee.min_range = 1;
+        f.melee.max_range = 1;
         f.job.id = JobId::WARRIOR_NOTHING;
         f.job.flags = job_flags::CHECK_BATTLE;
         world.insert(index, f);
@@ -372,14 +381,9 @@ mod tests {
             .events
             .iter()
             .any(|e| matches!(e, crate::rts::RtsEvent::Fallen { building, .. } if *building == b)));
-        assert!(
-            !w.building_attackable(PLAYER, b),
-            "a fallen hut is no target"
-        );
-        assert!(
-            !w.building_attackable(PLAYER + 1, b),
-            "a ruin takes no blow"
-        );
+        // A figure of another owner asks: a fallen hut is no target for it either.
+        fighter(&mut w, 30, Cell::new(28, 30), PLAYER + 1);
+        assert!(!w.building_attackable(30, b), "a fallen hut takes no blow");
         // More damage does nothing.
         w.damage_building(b, 10);
         assert_eq!(w.rts.records.get(&b).unwrap().health, 0);
@@ -411,8 +415,9 @@ mod tests {
             rec.health = 100;
         }
         let before = w.rts.stocks.get(PLAYER).amount(0, good::WOOD);
+        fighter(&mut w, 30, Cell::new(26, 30), PLAYER + 1);
         assert!(!w.destroy_own_building(PLAYER + 1, b), "not the caller's");
-        assert!(w.building_attackable(PLAYER + 1, b), "still standing");
+        assert!(w.building_attackable(30, b), "still standing");
         assert!(w.destroy_own_building(PLAYER, b));
         assert_eq!(w.rts.records.get(&b).unwrap().health, 0);
         assert!(w.rts.falling.contains_key(&b));
@@ -531,7 +536,7 @@ mod tests {
         let b = hut(&mut w, Cell::new(34, 30));
         // Another clan's fighter takes the player's hut down.
         fighter(&mut w, 9, Cell::new(30, 30), 2);
-        assert!(w.building_attackable(2, b));
+        assert!(w.building_attackable(9, b));
         assert_eq!(w.building_at(Cell::new(34, 30)), Some(b));
         assert!(w.order_attack_building(9, b));
         let next = w.figure(9).unwrap().next_job;
@@ -617,10 +622,73 @@ mod tests {
         // owner-agnostic, as the engine's command is (a script may order any attack).
         let mut w = world();
         let b = hut(&mut w, Cell::new(30, 30));
+        fighter(&mut w, 9, Cell::new(26, 30), 2);
+        fighter(&mut w, 10, Cell::new(34, 30), PLAYER);
         assert!(
-            w.building_attackable(2, b),
+            w.building_attackable(9, b),
             "another player's hut is a target"
         );
-        assert!(!w.building_attackable(PLAYER, b), "one's own hut is not");
+        assert!(!w.building_attackable(10, b), "one's own hut is not");
+    }
+
+    /// RTS-01-123: a building's attack slots are its entry cells (0x006D9EC0). A hut whose every
+    /// entry another figure has claimed refuses the order; an entry outside the attacker's sector
+    /// does not count. (Entries the world does not know - no vector, no footprint table - put no
+    /// cap on the attack, which is why the other fixtures here still order their huts.)
+    #[test]
+    fn a_hut_with_every_entry_claimed_refuses_a_third_attacker() {
+        let mut w = world();
+        let b = hut(&mut w, Cell::new(30, 30));
+        // The record's own 7-byte entry vector: a 4-byte head, `u16` count, `{x, y, side, 0, 0}`.
+        let mut carried = vec![0u8; 4];
+        carried.extend_from_slice(&2u16.to_le_bytes());
+        for (x, y) in [(28u16, 30u16), (32, 30)] {
+            carried.extend_from_slice(&x.to_le_bytes());
+            carried.extend_from_slice(&y.to_le_bytes());
+            carried.extend_from_slice(&[4, 0, 0]);
+        }
+        if let Some(rec) = w.rts.records.get_mut(&b) {
+            rec.carried = carried;
+        }
+        // Two figures of the hut's owner claim both entries (0x006C84C0 writes the word); a claim
+        // is live while its figure's job still names the building (0x006DA9C0's clearing).
+        fighter(&mut w, 1, Cell::new(28, 28), PLAYER);
+        fighter(&mut w, 2, Cell::new(32, 28), PLAYER);
+        for slot in [1u16, 2] {
+            if let Some(f) = w.figure_mut(slot) {
+                f.job.target = crate::job::JobTarget {
+                    kind: 2,
+                    index: b,
+                    x: 0,
+                    y: 0,
+                };
+            }
+        }
+        assert_eq!(w.claim_entry(b, 1), Some(Cell::new(28, 30)));
+        assert_eq!(w.claim_entry(b, 2), Some(Cell::new(32, 30)));
+        // The third attacker of the other side is refused by the click test and the order.
+        fighter(&mut w, 9, Cell::new(30, 26), 2);
+        assert!(!w.building_attackable(9, b), "both entries are claimed");
+        assert!(
+            !w.order_attack_building(9, b),
+            "the kind-2 arm's free-entry test refuses the order"
+        );
+        // One claimant leaves (0x006DA9C0 clears the word): the entry is free again.
+        w.figure_mut(1).unwrap().job.target = crate::job::JobTarget::default();
+        assert!(w.building_attackable(9, b));
+        assert!(w.order_attack_building(9, b));
+        // Entries in another sector than the attacker's do not count: an entry whose cell is in
+        // sector 2 is no entry for a figure standing in sector 1.
+        for c in [Cell::new(28, 30), Cell::new(32, 30)] {
+            let (flags, path_bits) = w
+                .grid
+                .cell(c)
+                .map_or((0, 0), |state| (state.flags, state.path_bits));
+            w.grid.set_dynamic(c, flags, 2, path_bits);
+        }
+        assert!(
+            !w.building_attackable(9, b),
+            "no entry in the attacker's sector: 0x006D9EC0 finds none"
+        );
     }
 }

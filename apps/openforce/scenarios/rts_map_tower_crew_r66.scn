@@ -10,7 +10,10 @@ set speed 6
 set timeout 400
 
 wait_until figure.43.exists == true within 300s
-wait 2s
+# One frame (6 ticks at speed 6), not `wait 2s`: that wait is game time and measured 6 or 12 ticks
+# on different runs, and the guard beside the tower takes its first step (job 38, one cell) between tick 6
+# and 12 - on the 0.2.0 base as well, with or without a converted game folder.
+wait 1f
 expect figure.165.job == 142
 expect figure.166.job == 142
 # The map's own guards beside the towers keep idling where they were placed.

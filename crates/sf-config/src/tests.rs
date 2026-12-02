@@ -110,18 +110,18 @@ fn the_sections_hold_the_documented_counts() {
             (Section::Audio, 5),
             (Section::Weather, 19),
             (Section::Effects, 2),
-            (Section::Render, 3),
+            (Section::Render, 4),
             (Section::Combat, 12),
             (Section::Loot, 3),
             (Section::Campaign, 2),
             (Section::Fog, 1),
             (Section::Rts, 4),
             (Section::Sim, 6),
-            (Section::Light, 10),
+            (Section::Light, 11),
             (Section::Net, 6),
         ]
     );
-    assert_eq!(keys::count(), 108);
+    assert_eq!(keys::count(), 110);
 }
 
 #[test]

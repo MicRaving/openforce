@@ -1,0 +1,198 @@
+# leafmask26b_edges: the magnified edges of cut-outs at 4K, each view with the plain alpha test
+# (`cutoutedge off`) and with the smooth outline (RENDER-05-4): the owner's bush
+# beside the start bindstone of Greyfell (owner 2026-11-30, "blocky leafs"), the r45 fir against the
+# sky (also with the HD black sheets in, `cutoutedge sheets`), grass and ferns, a short-haired
+# avatar's head, and the claimed monument's banners.
+# A capture draws after the steps of its update: each is followed by a wait before the edge changes.
+# Retired from the suite because the fixtures carry no HD pack: set OPENFORCE_GAMEDATA to a folder
+# with textures_hd.ofpak and the patch packs, and OPENFORCE_LIGHTING=new (the players' light).
+# With OPENFORCE_PROFILE=1, OPENFORCE_GPU_PROFILE=1 and OPENFORCE_FRAME_LOG=<file> the last 1200
+# frames are the cost: 600 without the outline, 600 with it, over the same foliage.
+set retired evidence only: needs an HD pack, which the fixtures do not carry
+set covers render
+set hdtextures on
+set map map/campaign/000_Greyfell.map
+set avatar_head female 17
+set window 3840 2160
+set autostart on
+set speed 12
+set timeout 1500
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+wait 3s
+speed 1
+setup peace
+setup facial off
+weather clear
+hour 12
+wait 4s
+
+# The developer menu's fog switch off: the plants are drawn wherever the camera looks.
+keydown ctrl
+key insert
+keyup ctrl
+wait 2s
+devmenu row Fog
+expect devmenu.row contains Fog
+key left
+key escape
+wait 2s
+
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 187 293
+wheel 3
+wait 4s
+wheel 4
+wait 4s
+clock 30
+cutoutedge off
+wait 12f
+capture near_before
+wait 12f
+cutoutedge on
+wait 12f
+capture near_after
+wait 12f
+
+# Low beside the bush, the owner's magnification and nearer.
+view 266.0,25.3,417.6,263.4,23.4,414.4
+wait 2s
+clock 30
+cutoutedge off
+wait 12f
+capture bush_before
+wait 12f
+cutoutedge on
+wait 12f
+capture bush_after
+wait 12f
+
+view 264.6,24.4,415.8,263.2,23.6,414.2
+wait 2s
+clock 30
+cutoutedge off
+wait 12f
+capture bushclose_before
+wait 12f
+cutoutedge on
+wait 12f
+capture bushclose_after
+wait 12f
+
+# The r45 fir branch against the sky, and the fir over the monument from the standard camera.
+view 156.0,29.5,199.0,152.6,36.0,205.8
+wait 3s
+clock 30
+cutoutedge off
+wait 12f
+capture fir_before
+wait 12f
+cutoutedge on
+wait 12f
+capture fir_after
+wait 12f
+cutoutedge sheets
+wait 12f
+capture fir_sheets
+wait 12f
+
+view off
+wheel 6
+wait 4s
+clock 30
+cutoutedge off
+wait 12f
+capture firclose_before
+wait 12f
+cutoutedge on
+wait 12f
+capture firclose_after
+wait 12f
+cutoutedge sheets
+wait 12f
+capture firclose_sheets
+wait 12f
+
+wheel -13
+wait 2s
+
+# Grass, a shrub and a low branch on the meadow south-west of the bindstone.
+view 258.0,24.8,424.0,255.0,23.0,420.0
+wait 2s
+clock 30
+cutoutedge off
+wait 12f
+capture grass_before
+wait 12f
+cutoutedge on
+wait 12f
+capture grass_after
+wait 12f
+
+view off
+
+# The avatar's head, front and from the side.
+setup select_hero
+key space
+wait 2s
+setup face_view 0 0.6
+wait 2s
+clock 30
+cutoutedge off
+wait 12f
+capture head_before
+wait 12f
+cutoutedge on
+wait 12f
+capture head_after
+wait 12f
+
+setup face_view 0 0.6 60
+wait 2s
+clock 30
+cutoutedge off
+wait 12f
+capture side_before
+wait 12f
+cutoutedge on
+wait 12f
+capture side_after
+wait 12f
+
+setup face_view off
+
+# The monument's banners, claimed the player's way.
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+wait 2s
+pan_to monument
+wheel -12
+wait 1s
+wheel 3
+wait 3s
+clock 30
+cutoutedge off
+wait 12f
+capture banner_before
+wait 12f
+cutoutedge on
+wait 12f
+capture banner_after
+wait 12f
+
+# The cost, low in the foliage.
+view 266.0,25.3,417.6,263.4,23.4,414.4
+wait 2s
+cutoutedge off
+wait 600f
+cutoutedge on
+wait 600f

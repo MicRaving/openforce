@@ -17,6 +17,10 @@ pub(super) struct PregameUi {
     pub(super) screen: sf_ui::Pregame,
     /// The slot the screen was built for (its background, title and first choice).
     pub(super) slot: Option<u8>,
+    /// The save list's header (`MOD-02-43`): the slot's own string, or a custom
+    /// campaign's. Part of the screen's identity, so a vanilla slot-0 screen is not reused for a
+    /// custom campaign (which shares the slot but names its own header).
+    pub(super) title: sf_ui::PreTitle,
 }
 
 impl Shell {
@@ -31,9 +35,17 @@ impl Shell {
             return Ok(());
         }
         let slot = self.game_type.campaign_slot();
+        // The save list's header (`MOD-02-43`): a custom campaign names its own, so a
+        // screen built for the vanilla slot is not the same screen.
+        let title = self.pregame_title();
+        let custom_start = matches!(title, sf_ui::PreTitle::Campaign { .. });
         // The screen is static per slot: reuse the built one (`J6`; rebuilding it cost ~200 ms
         // of art loading on the window thread for every Campaign click).
-        if self.pregame.as_ref().is_some_and(|ui| ui.slot == slot) {
+        if self
+            .pregame
+            .as_ref()
+            .is_some_and(|ui| ui.slot == slot && ui.title == title)
+        {
             // The screen comes back as it was left: the pointer is off its buttons, so its
             // kept picture (which shows none hovered) still holds, apart from what the tree's
             // damage reports (menuperf-r59).
@@ -44,9 +56,11 @@ impl Shell {
             return Ok(());
         }
         // The warmer may have built and rendered it already (J6): then the click costs nothing.
+        // A custom campaign's screen carries its own header, which the warmed slot screen (built
+        // before the campaign was chosen) does not, so that one is built here.
         let view = Viewport::new(self.last_viewport.0.max(1), self.last_viewport.1.max(1));
         let warm_began = std::time::Instant::now();
-        if self.take_warm_pregame(slot, view) {
+        if !custom_start && self.take_warm_pregame(slot, view) {
             if crate::perf_probe::profiling() {
                 eprintln!(
                     "profile: pre-game click: warm screen taken in {:.1} ms",
@@ -58,7 +72,7 @@ impl Shell {
         }
         // Not ready: ask the worker and stay on this screen until it is (`next_frame` switches).
         // The click never blocks the window thread.
-        if self.warmer.is_some() {
+        if self.warmer.is_some() && !custom_start {
             // The screen is out for its hero (`prepare_warm_hero`): it comes back by itself.
             let coming = self.hero_prep.get(&slot) == Some(&false);
             if crate::perf_probe::profiling() {
@@ -83,11 +97,41 @@ impl Shell {
                 ));
             };
             let mut loader = self.asset_loader();
-            sf_ui::Pregame::new(&mut loader, &boot.strings, boot.addons, slot)?
+            sf_ui::Pregame::new_with_title(
+                &mut loader,
+                &boot.strings,
+                boot.addons,
+                slot,
+                title.clone(),
+            )?
         };
-        self.pregame = Some(PregameUi { screen, slot });
+        self.pregame = Some(PregameUi {
+            screen,
+            slot,
+            title,
+        });
         self.finish_pregame_open();
         Ok(())
+    }
+
+    /// [`Self::open_pregame`]'s header: a custom campaign's manifest names it, the vanilla slot
+    /// its own string (`MOD-02-43`).
+    fn pregame_title(&self) -> sf_ui::PreTitle {
+        match &self.custom {
+            Some(custom) => sf_ui::PreTitle::Campaign {
+                id: custom.title_id,
+                name: custom.name.clone(),
+            },
+            None => sf_ui::PreTitle::Slot(self.game_type.campaign_slot()),
+        }
+    }
+
+    /// The save list's header text the pre-game screen currently names (the probe's
+    /// `custom.title`), `None` before the screen is built.
+    pub(crate) fn pregame_title_text(&self) -> Option<String> {
+        let ui = self.pregame.as_ref()?;
+        let strings = &self.boot.as_ref()?.strings;
+        Some(ui.title.resolve(strings))
     }
 
     /// The screen is installed: ask for its saved-games rows and switch to the screen. The
@@ -171,6 +215,7 @@ impl Shell {
         }
         let lend = super::warm::PregameLend {
             slot: ui.slot,
+            title: ui.title,
             screen: ui.screen,
             list,
             view,
@@ -184,6 +229,7 @@ impl Shell {
                     self.pregame = Some(PregameUi {
                         screen: lend.screen,
                         slot: lend.slot,
+                        title: lend.title,
                     });
                     self.saveload = Some(lend.list);
                 }
@@ -460,39 +506,68 @@ impl Shell {
             .is_some_and(|ui| ui.screen.import_open())
     }
 
-    /// The avatars the SotP import panel can offer (the engine's import list    /// `<>m_pSGImportChar`, `CUiMenuPreLoad` Init `0x009FAE50`): the base campaign's saved
+    /// The avatars the SotP import panel can offer (the engine's import list
+    /// `<>m_pSGImportChar`, `CUiMenuPreLoad` Init `0x009FAE50`): the base campaign's saved
     /// characters. Ours: the players named by the Order of Dawn save folders (the install's own
     /// `save\` root and the original's `Documents\SpellForce\SAVE`), one row per name at the
     /// highest level a save gives (the engine's detail labels read the record's name, class and
     /// school; our saves carry the name and level).
     fn import_entries(&mut self) -> Vec<sf_ui::ImportEntry> {
-        let dirs = self.import_dirs();
+        let dirs = self.import_panel_dirs();
         // The rows the warm worker parsed when the screen opened (`request_import_rows`); only
-        // without a worker, or when the click beats it, are they parsed here on the window thread.
+        // without a worker, or when the click beats it, are they parsed here (the per-file cache
+        // is shared with the load list, so a second pass over the same folders is cheap).
         let rows = match self.warm_rows.get(&dirs) {
-            Some(rows) => rows.clone(),
+            Some(rows) => crate::saves::from_rows(rows.clone()),
             None => {
                 self.note("pre-game: import rows parsed in line (the worker had not finished)");
-                crate::saves::rows_from_dirs(&dirs)
+                crate::saves::import_rows(&dirs)
             }
         };
-        let mut by_name: std::collections::BTreeMap<String, u8> = std::collections::BTreeMap::new();
-        for row in rows {
-            if row.player.is_empty() || !row.is_char {
-                continue;
-            }
-            let slot = by_name.entry(row.player).or_insert(row.level);
-            *slot = (*slot).max(row.level);
+        importable(rows)
+    }
+
+    /// Ask the warm worker to parse the import list's saves (the same job as the save list's
+    /// rows, `WarmRequest::SaveRows`, kept by folder set; the per-file cache is shared), once.
+    fn request_import_rows(&mut self) {
+        if self.warmer.is_none() {
+            return;
         }
-        by_name
+        let dirs = self.import_panel_dirs();
+        if self.warm_rows.contains_key(&dirs) || !self.rows_requested.insert(dirs.clone()) {
+            return;
+        }
+        let stamp = self.rows_stamp.get(&dirs).copied().unwrap_or(0);
+        self.request_screen(super::warm::WarmRequest::SaveRows(dirs, stamp));
+    }
+
+    /// The folders the import panel's two passes list (`0x00A09870`: the save folder, then its
+    /// `campaign2\`; SAVE-01-78): OpenForce's own save root first - where this
+    /// game writes the heroes a player raised - then [`Shell::import_dirs`], each with its
+    /// `campaign2` folder. A folder's walk leaves the add-on folders below it out, so the
+    /// second pass's folder is named by itself. A game variant lists its own saves alone
+    /// (MOD-02-34).
+    pub(super) fn import_panel_dirs(&self) -> Vec<std::path::PathBuf> {
+        let mut roots: Vec<std::path::PathBuf> = self
+            .save_dir_of(GameType::OrderOfDawn, false)
             .into_iter()
-            .map(|(name, level)| sf_ui::ImportEntry {
-                name,
-                level: u32::from(level),
-                school: String::new(),
-                note: String::new(),
-            })
-            .collect()
+            .collect();
+        if self.variant.is_none() {
+            roots.extend(self.import_dirs());
+        }
+        let mut dirs = Vec::new();
+        for root in roots {
+            let second = root.join("campaign2");
+            for dir in [Some(root), second.is_dir().then_some(second)]
+                .into_iter()
+                .flatten()
+            {
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        dirs
     }
 
     /// The base campaign's save folders the import list reads: the install's own `save\` root
@@ -520,28 +595,15 @@ impl Shell {
         dirs
     }
 
-    /// Ask the warm worker to parse the import list's saves (the same job as the save list's
-    /// rows, `WarmRequest::SaveRows`, kept by folder set), once.
-    fn request_import_rows(&mut self) {
-        if self.warmer.is_none() {
-            return;
-        }
-        let dirs = self.import_dirs();
-        if self.warm_rows.contains_key(&dirs) || !self.rows_requested.insert(dirs.clone()) {
-            return;
-        }
-        let stamp = self.rows_stamp.get(&dirs).copied().unwrap_or(0);
-        self.request_screen(super::warm::WarmRequest::SaveRows(dirs, stamp));
-    }
-
     /// Start the add-on campaign with `entry`'s avatar, imported: no template, no tutorial, the
     /// add-on's own first map (PLAY-01-10, start mode 3) — the same state the creation screen's
     /// saved-character pick sets (`creation_outcome`'s `CharOutcome::Start` branch).
     fn import_avatar(&mut self, entry: sf_ui::ImportEntry) {
-        // The original's avatar: read from its character save (else the player database of its
-        // map saves) - sheet, school, worn items, bag, purse, experience, spells (SAVE-01-I1).
-        // Only when nothing of that name can be read does the name and level stand alone.
-        let found = crate::saves::find_importable(&self.import_dirs(), &entry.name);
+        // The original's avatar: read from the picked row's own savegame (its player database;
+        // a character file's block if the row ever names one) - sheet, school, worn items, bag,
+        // purse, experience, spells (SAVE-01-I1, SAVE-01-75). Only when that file
+        // cannot be read does the name and level stand alone.
+        let found = crate::saves::import_from_savegame(std::path::Path::new(&entry.path));
         let choice = match &found {
             Some(avatar) => {
                 self.note(format!("pre-game: imported {}", avatar.summary()));
@@ -572,5 +634,162 @@ impl Shell {
         ));
         self.profile_campaign_start("imported character");
         self.play_intro_then_load();
+    }
+}
+
+/// The lowest avatar level the add-on's import panel offers: both folder passes of its list
+/// (0x00A09870 -> 0x00A09B70) read each save with the minimum 0x19 (0x005802B0 keeps a save
+/// only when the avatar's level reaches it, SAVE-01-64).
+const IMPORT_MIN_LEVEL: u8 = 25;
+
+/// The import panel's entries out of the folders' savegame rows: one row per save (the engine
+/// lists the saves, not one row per hero), in the folders' order - the base folder's pass
+/// first, then the add-on folder's - and only saves whose avatar reaches
+/// [`IMPORT_MIN_LEVEL`] (`0x005802B0` keeps a save when `minimum <= level`).
+fn importable(rows: Vec<(sf_ui::SaveRow, bool)>) -> Vec<sf_ui::ImportEntry> {
+    rows.into_iter()
+        .filter(|(row, _)| !row.is_char && !row.player.is_empty() && row.level >= IMPORT_MIN_LEVEL)
+        .map(|(row, second)| sf_ui::ImportEntry {
+            name: row.player,
+            level: u32::from(row.level),
+            school: String::new(),
+            note: String::new(),
+            second,
+            path: row.path,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod import_tests {
+    use super::*;
+
+    fn row(player: &str, level: u8, path: &str, is_char: bool) -> sf_ui::SaveRow {
+        sf_ui::SaveRow {
+            label: "AUTOSAVE".to_string(),
+            map: "(new character)".to_string(),
+            level,
+            timestamp: 0,
+            is_char,
+            player: player.to_string(),
+            frame: None,
+            equipment: Vec::new(),
+            damaged: None,
+            tuning: None,
+            path: path.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_import_panel_lists_savegames_of_level_25_and_up_in_two_passes() {
+        // The engine lists the saves (a hero can appear twice) and never a character save
+        // (`save\char\` is a subfolder its `save\*.sav` sweep does not reach).
+        let entries = importable(vec![
+            (row("Below", 24, r"D:\s\Below.sav", false), false),
+            (row("Exact", 25, r"D:\s\Exact25.sav", false), false),
+            (row("Exact", 31, r"D:\s\campaign2\Exact31.sav", false), true),
+            (row("CharacterSave", 40, r"D:\s\CHAR\C.sav", true), false),
+        ]);
+        let offered: Vec<(String, u32, bool, String)> = entries
+            .into_iter()
+            .map(|e| (e.name, e.level, e.second, e.path))
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                (
+                    "Exact".to_string(),
+                    25,
+                    false,
+                    r"D:\s\Exact25.sav".to_string()
+                ),
+                (
+                    "Exact".to_string(),
+                    31,
+                    true,
+                    r"D:\s\campaign2\Exact31.sav".to_string()
+                )
+            ],
+            "one row per save, the base folder's pass first, the add-on folder's flagged, each \
+             row carrying its own save"
+        );
+    }
+
+    /// The engine's Accept starts the game from the **picked row** (`0x00A097B0` copies that
+    /// row's save and its data into the start record), so a pick imports its own file, not the
+    /// best save of the same hero name. Two retail saves of one hero at different levels give
+    /// their own level each.
+    #[test]
+    fn each_import_row_imports_its_own_save() {
+        let rig = std::env::var_os("OPENFORCE_T001_SAVES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(
+                    r"D:\spellforce_reconstruction\Rust\target\rig\saves\T-001",
+                )
+            });
+        let start = rig.join("Grarg~000_Greyfell start.sav");
+        let levelup = rig.join("Grarg~000_Greyfell levelup.sav");
+        if !start.is_file() || !levelup.is_file() {
+            println!("skip: the T-001 rig saves are absent");
+            return;
+        }
+        let (Some(a), Some(b)) = (
+            crate::saves::import_from_savegame(&start),
+            crate::saves::import_from_savegame(&levelup),
+        ) else {
+            println!("skip: a T-001 save's avatar did not read");
+            return;
+        };
+        assert_eq!((a.choice.name.as_str(), a.choice.level), ("Grarg", 1));
+        assert_eq!((b.choice.name.as_str(), b.choice.level), ("Grarg", 2));
+        assert_ne!(
+            a.choice.level, b.choice.level,
+            "each pick gives its own save's level"
+        );
+        // The savegame's player database carries the hero as he stood: its worn items
+        // (0x7DA slot 0) and its bag. A level-30 hero must not arrive naked.
+        for avatar in [&a, &b] {
+            assert!(
+                !avatar.worn.is_empty(),
+                "{}: the picked save's worn items",
+                avatar.source.display()
+            );
+            assert!(
+                avatar
+                    .worn
+                    .iter()
+                    .all(|(slot, item)| *item != 0 && *slot < 16),
+                "{}: every worn slot is 0..15 with an item",
+                avatar.source.display()
+            );
+            assert!(
+                !avatar.bag.entries.is_empty(),
+                "{}: the picked save's bag",
+                avatar.source.display()
+            );
+        }
+        // The character file path (a shipped character save) carries its own worn items too.
+        if let Some(install) = std::env::var_os("SPELLFORCE_INSTALL") {
+            let folder = std::path::PathBuf::from(install).join("save").join("CHAR");
+            let char_save = std::fs::read_dir(&folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("sav")))
+                .max()
+                .unwrap_or(folder);
+            if let Some(avatar) = crate::saves::import_from_savegame(&char_save) {
+                assert!(
+                    !avatar.worn.is_empty(),
+                    "a character save's worn items ({})",
+                    char_save.display()
+                );
+                assert!(!avatar.bag.entries.is_empty(), "and its bag");
+            } else {
+                println!("skip: the shipped character save is absent");
+            }
+        }
     }
 }

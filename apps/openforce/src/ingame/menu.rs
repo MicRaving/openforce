@@ -260,20 +260,11 @@ impl GameUi {
         }
     }
 
-    /// Leave the dialog's prewarm at `viewport` to [`GameUi::prewarm_menu_now`]: the HUD paints
-    /// without it (the load's HUD job, perf3-r68). The caller must call that before the first
-    /// in-game frame, or the first open of the menu samples its skins.
+    /// Count the dialog as sampled for `viewport`: the HUD paints without sampling it, because
+    /// the load's options thread samples it itself while the HUD is built
+    /// (PERF-01-85).
     pub fn defer_menu_prewarm(&mut self, viewport: (u32, u32)) {
         self.menu_prewarmed = Some(viewport);
-    }
-
-    /// The prewarm [`GameUi::defer_menu_prewarm`] left out: the load runs it beside the scripts
-    /// phase (one thread; the scripts are one thread too), not beside the scene build whose
-    /// cores it would take (perf3-r68).
-    pub fn prewarm_menu_now(&mut self, viewport: (u32, u32)) {
-        if self.menu.window.is_some() && !self.menu.open {
-            self.prewarm_menu(viewport);
-        }
     }
 
     /// Sample the dialog's big skins for this window size ahead of the first open (menuperf-r59):

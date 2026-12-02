@@ -10,24 +10,26 @@
 //! `shell_smoke` test use the same files, so a lane's scenario, the lead's gate and a test never
 //! exceed the card together.
 //!
-//! The number of slots is [`slot_count`]: [`DEFAULT_SLOTS`] (3 windows of about 5 GB on a 16 GB
-//! card, leaving the desktop and the other applications their share), or `OPENFORCE_GPU_SLOTS`.
+//! The number of slots is [`slot_count`]: [`DEFAULT_SLOTS`] (4, measured on a 16 GB card:
+//! `docs/TESTING.md`, "How many slots"), or `OPENFORCE_GPU_SLOTS`.
 //! A window at 3840 pixels wide or more takes [`slots_for_width`] slots, a fullscreen demo all of
 //! them.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Slots when `OPENFORCE_GPU_SLOTS` is not set: three windows of about 5 GB each on a 16 GB card.
-pub const DEFAULT_SLOTS: usize = 3;
+/// Slots when `OPENFORCE_GPU_SLOTS` is not set (suite26: 14 % faster than three on the 40-scenario
+/// sample, with no failure and no lost device in two runs).
+pub const DEFAULT_SLOTS: usize = 4;
 /// Overrides the number of slots (1 to 16): a bigger card, or a quieter machine.
 pub const SLOTS_ENV: &str = "OPENFORCE_GPU_SLOTS";
 /// Overrides where the slot files live (the same variable the suite lock uses: its folder).
 pub const HOME_ENV: &str = "OPENFORCE_SCENARIO_LOCK";
 /// A record without a usable pid is taken over after this long.
 const STALE: Duration = Duration::from_secs(3 * 60 * 60);
-const POLL: Duration = Duration::from_secs(2);
+const POLL: Duration = Duration::from_millis(200);
 const ANNOUNCE: Duration = Duration::from_secs(15);
 
 /// The exit code a game process ends with when the GPU ran out of memory
@@ -229,22 +231,124 @@ fn try_take(path: &Path) -> Option<SlotGuard> {
     write_slot(path).ok().map(|()| guard())
 }
 
-/// Take `count` of the machine's slots in `home`, waiting until they are free. Slots are taken in
-/// index order when several are wanted, so two invocations that each want several cannot deadlock;
-/// a one-slot taker takes any free one. `force` plays without waiting past the first announcement.
+/// The folder of the waiters' tickets in `home`.
+fn queue_dir(home: &Path) -> PathBuf {
+    home.join("scenario-queue")
+}
+
+/// A waiter's place in the line (SLOT-QUEUE): a file whose name sorts by the time the wait began,
+/// holding the number of slots it wants. The waiter rewrites it on every poll; a ticket of a dead
+/// process, or one nobody has rewritten for [`TICKET_STALE`], is removed by whoever sees it.
+#[derive(Debug)]
+struct Ticket {
+    path: PathBuf,
+    name: String,
+    count: usize,
+}
+
+/// A ticket not rewritten for this long has no waiter (its pid was reused, or it hangs).
+const TICKET_STALE: Duration = Duration::from_secs(60);
+
+impl Ticket {
+    fn new(home: &Path, count: usize) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let name = format!(
+            "{stamp:024}-{}-{:06}.ticket",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        );
+        let ticket = Self {
+            path: queue_dir(home).join(&name),
+            name,
+            count,
+        };
+        ticket.refresh();
+        ticket
+    }
+
+    fn refresh(&self) {
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&self.path, self.count.to_string());
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The slot counts of the live waiters that came before `mine`.
+fn waiters_before(mine: &Ticket, total: usize) -> Vec<usize> {
+    let Some(entries) = mine.path.parent().and_then(|d| std::fs::read_dir(d).ok()) else {
+        return Vec::new();
+    };
+    let mut before = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".ticket") || name.as_str() >= mine.name.as_str() {
+            continue;
+        }
+        let pid = name.split('-').nth(1).and_then(|p| p.parse::<u64>().ok());
+        let silent = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age >= TICKET_STALE);
+        if silent || pid.is_none_or(|p| !pid_alive(p)) {
+            let _ = std::fs::remove_file(entry.path());
+            continue;
+        }
+        // A ticket being rewritten reads empty for a moment: count it as wanting everything.
+        let count = std::fs::read_to_string(entry.path())
+            .ok()
+            .and_then(|t| t.trim().parse::<usize>().ok())
+            .unwrap_or(total);
+        before.push(count.clamp(1, total));
+    }
+    before
+}
+
+/// Take `count` of the machine's slots in `home`, waiting until they are free. Waiters are served
+/// in the order they came, across processes (SLOT-QUEUE): a later one-slot taker never takes a
+/// slot an earlier waiter still needs. Slots are taken in index order when several are wanted (a
+/// window of two needs slots 0 and 1), and only the first in line holds a part of what it wants,
+/// so two takers that each want several cannot deadlock. While the first in line wants several, a
+/// later one-slot taker may play on a slot above the ones it needs. `force` plays without waiting
+/// past the first announcement.
 pub fn take(home: &Path, count: usize, force: bool) -> Vec<SlotGuard> {
-    let total = slot_count();
+    take_of(home, count, slot_count(), force)
+}
+
+/// [`take`] on a machine of `total` slots.
+fn take_of(home: &Path, count: usize, total: usize, force: bool) -> Vec<SlotGuard> {
     let count = count.clamp(1, total);
+    let ticket = Ticket::new(home, count);
     let mut held: Vec<SlotGuard> = Vec::new();
     let mut announced: Option<Instant> = None;
     loop {
+        let before = waiters_before(&ticket, total);
         if count == 1 {
-            for k in 0..total {
+            // The lowest slot no earlier waiter needs: all of them for the first in line, the
+            // ones above the largest multi-slot want behind multi-slot waiters, none behind a
+            // one-slot waiter.
+            let floor = if before.contains(&1) {
+                total
+            } else {
+                before.iter().copied().max().unwrap_or(0)
+            };
+            for k in floor..total {
                 if let Some(g) = try_take(&slot_file(home, k)) {
                     return vec![g];
                 }
             }
-        } else {
+        } else if before.is_empty() {
             while held.len() < count {
                 match try_take(&slot_file(home, held.len())) {
                     Some(g) => held.push(g),
@@ -254,6 +358,9 @@ pub fn take(home: &Path, count: usize, force: bool) -> Vec<SlotGuard> {
             if held.len() == count {
                 return held;
             }
+        } else {
+            // An earlier waiter showed up after we began to collect: it goes first.
+            held.clear();
         }
         if force {
             println!("[lock] --force: playing without a free machine slot");
@@ -261,15 +368,16 @@ pub fn take(home: &Path, count: usize, force: bool) -> Vec<SlotGuard> {
         }
         if announced.is_none_or(|t| t.elapsed() >= ANNOUNCE) {
             println!(
-                "[lock] waiting for {count} of {total} GPU slot(s) in {}",
-                home.display()
+                "[lock] waiting for {count} of {total} GPU slot(s) in {} ({} ahead in line)",
+                home.display(),
+                before.len()
             );
             announced = Some(Instant::now());
         }
         std::thread::sleep(POLL);
+        ticket.refresh();
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +457,92 @@ mod tests {
         .unwrap_or_default();
         assert_eq!(slot_home(&lane), root.join("target"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// SLOT-QUEUE: a two-slot waiter is served before a one-slot taker that came after it, even
+    /// when that taker asks the moment slot 0 comes free (the starvation of 2026-11-30: three
+    /// suite workers stood still while a fourth kept re-taking slot 0).
+    #[test]
+    fn a_waiter_for_two_slots_goes_before_a_later_one_slot_taker() {
+        let home = temp("fair");
+        let first = take_of(&home, 1, 2, false);
+        assert_eq!(first.len(), 1);
+        let (got, wide) = std::sync::mpsc::channel();
+        let h = home.clone();
+        let waiter = std::thread::spawn(move || {
+            let slots = take_of(&h, 2, 2, false);
+            let _ = got.send(slots.len());
+            std::thread::sleep(Duration::from_millis(500));
+        });
+        std::thread::sleep(Duration::from_millis(700));
+        drop(first);
+        // Asked at once: the one-slot taker came later, so it waits until the wide one is done.
+        let again = take_of(&home, 1, 2, false);
+        assert_eq!(again.len(), 1);
+        assert_eq!(
+            wide.try_recv(),
+            Ok(2),
+            "the later taker was served before the waiter"
+        );
+        let _ = waiter.join();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// While the first in line wants slots 0 and 1, slot 2 does not stand idle.
+    #[test]
+    fn a_later_taker_may_use_a_slot_the_waiter_does_not_need() {
+        let home = temp("beside");
+        let first = take_of(&home, 1, 3, false);
+        let h = home.clone();
+        let waiter = std::thread::spawn(move || take_of(&h, 2, 3, false).len());
+        std::thread::sleep(Duration::from_millis(700));
+        let beside = take_of(&home, 1, 3, false);
+        assert_eq!(beside.len(), 1);
+        assert!(owner(&slot_file(&home, 2)).0.is_some());
+        drop(first);
+        assert_eq!(waiter.join().ok(), Some(2));
+        drop(beside);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Many takers of one, two and all slots finish: nobody deadlocks, nobody starves, and no
+    /// ticket or slot file is left.
+    #[test]
+    fn mixed_takers_all_finish() {
+        let home = temp("mixed");
+        let (done, finished) = std::sync::mpsc::channel();
+        for n in 0..9usize {
+            let (h, done) = (home.clone(), done.clone());
+            std::thread::spawn(move || {
+                for _ in 0..3 {
+                    let want = n % 3 + 1;
+                    let slots = take_of(&h, want, 3, false);
+                    assert_eq!(slots.len(), want);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let _ = done.send(());
+            });
+        }
+        for _ in 0..9 {
+            assert!(finished.recv_timeout(Duration::from_secs(60)).is_ok());
+        }
+        assert!((0..3).all(|k| !slot_file(&home, k).exists()));
+        assert_eq!(
+            std::fs::read_dir(queue_dir(&home)).map_or(0, Iterator::count),
+            0
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_dead_waiters_ticket_does_not_hold_the_line() {
+        let home = temp("deadticket");
+        let _ = std::fs::create_dir_all(queue_dir(&home));
+        // Pid 0 is never alive; the stamp sorts before every real one.
+        let dead = queue_dir(&home).join(format!("{:024}-0-000000.ticket", 1));
+        let _ = std::fs::write(&dead, "2");
+        assert_eq!(take_of(&home, 1, 2, false).len(), 1);
+        assert!(!dead.exists());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

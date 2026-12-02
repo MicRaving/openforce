@@ -33,6 +33,17 @@ use crate::walk::{step_timing, StepInput};
 /// PATH-01-07); farther targets route through the coarse node graph.
 pub const NEAR_RADIUS: u32 = 18;
 
+/// The radius inside which a walk searches straight at its target (0x00722180, PATH-01-07):
+/// one and a half times 12 cells, rounded; an approach (pathing modes 2 and 3) whose maximum
+/// range is above 12 takes that range instead. [`NEAR_RADIUS`] is the value for 12.
+fn near_radius(figure: &Figure) -> u32 {
+    let range = match figure.job.pathing_mode {
+        2 | 3 => u32::from(figure.range_max).max(12),
+        _ => 12,
+    };
+    (range * 150 + 50) / 100
+}
+
 /// How far a follower lets its master get before it walks after it (0x006DF040: a route of more
 /// than 6 steps).
 pub const FOLLOW_SLACK: u32 = 6;
@@ -484,8 +495,8 @@ pub struct World {
     /// the bullets fire (WORLD-01-6). The engine's only writer is `CAppSession::StartPlatform`
     /// (0x005BB650 -> 0x006AD540), which writes 0 for the single-player loopback net mode and 1
     /// for a LAN or THQNO game; a single-player world therefore keeps it 0. The session hands it
-    /// in with [`World::set_monument_bullets`]; not saved (a save's state block carries it in the
-    /// engine, ours has no field for it yet - multiplayer is deferred).
+    /// in with [`World::set_monument_bullets`]; a save carries it in chunk 9, as the engine's
+    /// does (CORE-01-14).
     pub(crate) monument_bullets_on: bool,
     /// The bindstone shots in flight (0x006DC880's records of kind `0x21`), landed by
     /// [`crate::monument_bullet`] at `start + FLIGHT < tick`. Empty unless the option word is on.
@@ -1520,6 +1531,7 @@ impl World {
             .map(|t| t.cell);
         let goal = live_target.unwrap_or(stored);
         let from = f.cell;
+        let radius = near_radius(f);
         if from == goal {
             return WalkPlan::Arrived;
         }
@@ -1541,7 +1553,7 @@ impl World {
         }
         // Within the direct-search radius the coarse route is dropped; beyond it the route
         // names the waypoint to search for (PATH-01-12, -T3).
-        let target = if heuristic(from, goal) <= NEAR_RADIUS {
+        let target = if heuristic(from, goal) <= radius {
             self.leave_route(index);
             Some(goal)
         } else {
@@ -1713,28 +1725,32 @@ impl World {
 
     /// Cells from `lo` to `hi` were blocked or freed after the load (a building placed, an object
     /// grown or taken away): the path bits and sectors around them are brought up to date
-    /// ([`MapGrid::refresh_region`]); when the way changed, the coarse node graph is rebuilt from
-    /// the grid and every stored route, which names nodes of the old graph, is dropped. Walkers
-    /// whose stored plan now runs into a closed cell drop it at that step (PATH-01-08). The engine
-    /// updates its tree in place (0x00720340); a rebuild gives the tree a load of the same grid
-    /// builds (draft).
+    /// ([`MapGrid::refresh_region_changed`]); when the way changed, the coarse node graph is
+    /// updated **in place** over the cells that differ (0x00720340, PATH-01-13) and every stored
+    /// route, which names nodes of the old graph, is dropped. Walkers whose stored plan now runs
+    /// into a closed cell drop it at that step (PATH-01-08).
     pub fn blocking_changed(&mut self, lo: Cell, hi: Cell) {
-        let refreshed = self.grid.refresh_region(lo, hi);
         let last = self.grid.size().saturating_sub(1);
-        // The cells [`MapGrid::refresh_region`] may have touched, for the tree's cache.
-        let changed = (
+        // The ring [`MapGrid::refresh_region_changed`] recomputes the path bits of.
+        let ring = (
             Cell::new(lo.x.saturating_sub(1), lo.y.saturating_sub(1)),
             Cell::new(
                 hi.x.saturating_add(1).min(last),
                 hi.y.saturating_add(1).min(last),
             ),
         );
-        if !refreshed {
+        let Some(relabelled) = self.grid.refresh_region_changed(lo, hi) else {
             // The grid changed without a rebuild before this call (a save's cells, an object):
             // the cache's answers for that rectangle are stale even when the paths did not change.
-            self.quad_cache.invalidate_region(self.grid.size(), changed);
+            self.quad_cache.invalidate_region(self.grid.size(), ring);
             return;
-        }
+        };
+        // A sector split or merge relabels a whole connected region, far outside the footprint:
+        // those cells' blocks have new answers too, and their leaves must be re-tested.
+        let changed = (
+            Cell::new(ring.0.x.min(relabelled.0.x), ring.0.y.min(relabelled.0.y)),
+            Cell::new(ring.1.x.max(relabelled.1.x), ring.1.y.max(relabelled.1.y)),
+        );
         // A cell that is blocked now has no sector: the split routine of the block
         // (0x0074D480 -> 0x0074E250) writes 0 into the blocked cell's own id before it
         // relabels the neighbours, the state a blocked cell has from the load on (RTS-01-65).
@@ -1754,11 +1770,14 @@ impl World {
         }
         // determinism: allow diagnostics only (the rebuild counters feed the slow-frame log line and are never read by the sim)
         let started = std::time::Instant::now();
-        // The tree is built in the engine's order from the same block answers, so it is the one
-        // a whole build makes; only the changed rectangle is read from the grid (placestutter20).
-        let reserve = self.quads.nodes().len();
-        self.quads =
-            QuadTree::build_incremental(&self.grid, &mut self.quad_cache, changed, reserve);
+        // Only the leaves the changed rectangle covers are tested and split or merged; the rest
+        // of the tree, and the block answers kept from the load, are untouched (path26).
+        self.quads.update(
+            &self.grid,
+            changed,
+            &mut self.quad_cache,
+            u32::try_from(self.tick).unwrap_or(u32::MAX),
+        );
         QUAD_REBUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         QUAD_REBUILD_NS.fetch_add(
             started.elapsed().as_nanos() as u64,
@@ -2039,9 +2058,10 @@ impl World {
         Some(target)
     }
 
-    /// The nearest standing place to an unusable waypoint (0x0074EAE0): the first cell, searched
-    /// outward in square rings up to `radius`, that is walkable, has no work mark, lies in the
-    /// walker's sector and is not held by a figure that stays put. `(0, 0)` when none.
+    /// The nearest standing place to an unusable waypoint (0x0074EAE0): the first cell in the
+    /// order of the engine's offset table ([`crate::spells::spiral`], 0x006C1BA0), up to the
+    /// table's index `4 r (r + 1)`, that is walkable, has no work mark, lies in the walker's
+    /// sector and is not held by a figure that stays put. `(0, 0)` when none.
     pub(crate) fn nudge(&self, index: u16, centre: Cell, radius: u16) -> Cell {
         let Some(own) = self.figures.get(&index).map(|f| f.cell) else {
             return Cell::new(0, 0);
@@ -2054,30 +2074,27 @@ impl World {
     pub(crate) fn nudge_in_sector(&self, sector: u16, centre: Cell, radius: u16) -> Cell {
         let occupants = self.occupants(0);
         let size = i32::from(self.grid.size());
-        let r = i32::from(radius);
-        for ring in 0..=r {
-            for dy in -ring..=ring {
-                for dx in -ring..=ring {
-                    if dx.abs().max(dy.abs()) != ring {
-                        continue;
-                    }
-                    let (x, y) = (i32::from(centre.x) + dx, i32::from(centre.y) + dy);
-                    if x < 0 || y < 0 || x >= size || y >= size {
-                        continue;
-                    }
-                    let cell = Cell::new(x as u16, y as u16);
-                    let Some(c) = self.grid.cell(cell) else {
-                        continue;
-                    };
-                    if c.path_bits == 0 || c.flags & 0x0100 != 0 || c.sector != sector {
-                        continue;
-                    }
-                    if occupants.get(&cell) == Some(&Occupant::Stationary) {
-                        continue;
-                    }
-                    return cell;
-                }
+        let r = usize::from(radius);
+        let last = 4usize.saturating_mul(r).saturating_mul(r + 1);
+        for &(dx, dy) in crate::spells::spiral().iter().take(last.saturating_add(1)) {
+            let (x, y) = (
+                i32::from(centre.x) + i32::from(dx),
+                i32::from(centre.y) + i32::from(dy),
+            );
+            if x < 0 || y < 0 || x >= size || y >= size {
+                continue;
             }
+            let cell = Cell::new(x as u16, y as u16);
+            let Some(c) = self.grid.cell(cell) else {
+                continue;
+            };
+            if c.path_bits == 0 || c.flags & 0x0100 != 0 || c.sector != sector {
+                continue;
+            }
+            if occupants.get(&cell) == Some(&Occupant::Stationary) {
+                continue;
+            }
+            return cell;
         }
         Cell::new(0, 0)
     }
@@ -2337,6 +2354,70 @@ mod tests {
             assert_eq!(w.rng, expect);
             assert_eq!(w.rng.words(), traced);
             assert_eq!(u16::from(w.weather_roll), roll);
+        }
+    }
+}
+
+#[cfg(test)]
+mod near_radius_tests {
+    use super::*;
+
+    /// PATH-01-12 (0x00722180): 18 cells, wider only for an approach whose range is above 12.
+    #[test]
+    fn an_approach_with_a_long_range_searches_straight_from_farther_off() {
+        let mut figure = Figure {
+            range_max: 20,
+            ..Figure::default()
+        };
+        for (mode, radius) in [(1, NEAR_RADIUS), (2, 30), (3, 30)] {
+            figure.job.pathing_mode = mode;
+            assert_eq!(near_radius(&figure), radius, "mode {mode}");
+        }
+        figure.range_max = 5;
+        figure.job.pathing_mode = 2;
+        assert_eq!(near_radius(&figure), NEAR_RADIUS);
+        figure.range_max = 15;
+        assert_eq!(near_radius(&figure), 23, "22.5, rounded");
+    }
+}
+
+#[cfg(test)]
+mod nudge_tests {
+    use super::*;
+
+    /// PATH-01-12 (0x0074EAE0): the standing place is taken in the order of the engine's offset
+    /// table - the centre, the four straight neighbours (+x, +y, -x, -y), the four diagonals,
+    /// then the turns of (2, 0) - and not ring row by ring row, which would take (-1, -1) first.
+    #[test]
+    fn the_standing_place_is_taken_in_the_offset_tables_order() {
+        let mut world = World::new(MapGrid::flat(32), JobTable::from_millis(&[]));
+        let centre = Cell::new(16, 16);
+        let sector = world.grid.sector(centre);
+        let order = [
+            (0, 0),
+            (1, 0),
+            (0, 1),
+            (-1, 0),
+            (0, -1),
+            (1, 1),
+            (-1, 1),
+            (-1, -1),
+            (1, -1),
+            (2, 0),
+            (0, 2),
+            (-2, 0),
+            (0, -2),
+        ];
+        for (n, (dx, dy)) in order.into_iter().enumerate() {
+            let at = Cell::new((16 + dx) as u16, (16 + dy) as u16);
+            assert_eq!(world.nudge_in_sector(sector, centre, 2), at, "step {n}");
+            if n == 9 {
+                // Radius 1 ends at index 8: with the 3 x 3 square taken it finds nothing.
+                assert_eq!(world.nudge_in_sector(sector, centre, 1), Cell::new(0, 0));
+            }
+            // Take the cell away: no path bits.
+            let state = world.grid.cell(at).copied().unwrap_or_default();
+            world.grid.set_dynamic(at, state.flags, state.sector, 0);
         }
     }
 }

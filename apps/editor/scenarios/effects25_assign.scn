@@ -6,7 +6,8 @@
 # Save, and the project History holds the edit and the assignment as `effect` steps.
 #
 # Run: cargo xtask slot -- cargo xtask editor-scenarios --only effects25_assign --profile dev
-# Reference: golden/effects25_assign/ (PENDING until somebody looks at the captures).
+# Reference: golden/effects25_assign/ (approved; a capture a later change moves keeps a pending sidecar
+# until somebody has looked at it).
 
 set window 1280 800
 set timeout 240s

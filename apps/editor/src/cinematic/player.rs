@@ -2199,7 +2199,7 @@ pub fn unit_name(database: &sf_data::Database, unit: u16, language: u8) -> Optio
         database
             .text_by_id(text_id)
             .into_iter()
-            .find_map(|record| record.string_display("Content"))
+            .find_map(|record| record.display_text("Content"))
     })
 }
 
@@ -2235,7 +2235,7 @@ fn append_figure(scene: &mut Scene, model: &sf_render::FigureModel, posed: Vec<V
     for submesh in &mut mesh.submeshes {
         submesh.material = submesh.material.saturating_add(base_material);
     }
-    scene.meshes.push(mesh);
+    scene.meshes.push(mesh.into());
     scene.meshes.len() - 1
 }
 

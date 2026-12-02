@@ -26,9 +26,8 @@ rclick figure 44
 wait_until ui.dialog == true within 20s
 wait 15f
 print dialog_camera
-# Round 25 (UIG-19): each end of the shot stands at its own figure's head bone - the eye over
-# the hero's, the aim at the captain's (the same bone the engine's builder reads,
-# 0x007E9BA0 -> 0x0086E120 node 3 / the mode getter 0x007E6630).
+# The shot aims at the talker's head bone (the mode getter 0x007E6630, UIG-19); the eye comes
+# from the two grounds alone (0x007E6790, DIALOG-01-30).
 expect dialog_camera.head_hero > 1.6
 expect dialog_camera.head_hero < 1.9
 expect dialog_camera.head_talker > 1.6

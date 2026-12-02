@@ -473,8 +473,15 @@ tabs in the middle, and watch the **Completeness** column on the right.
   project's presentation (the engine has no per-race colour or crest column): they live in
   `layout/factions.json` inside the project, and **Save** writes it with the rest
   (`docs/spec/EDITOR-FACTION-8`).
-- **AI & start** shows the race's start buildings and monument type. **Faction AI is not edited
-  yet**: the card there names the planned controls; the game uses its default AI.
+- **AI & start** edits how a computer player of this race plays a free game, then shows the race's
+  start buildings and monument type. Every field starts **Automatic** (the difficulty and the
+  race's data decide). You can override the **defence** (Light, Choke points, Fortified), shift the
+  **attack margin**, the **first raid** and the **home crew** within fixed limits, list buildings
+  the seat should build first (a **build order**; they never skip a tier or a requirement) and weigh
+  the units of its **preferred army** (1 to 5). None of it changes reaction time or costs.
+  **Reset to Automatic** drops the race's overrides. Each change is one History step, and **Save**
+  writes them to the mod's `ai/profiles.json`, which the game reads when a free game starts. A file
+  the editor cannot read is shown as such and left untouched.
 - **Try on a skirmish map** in the header writes a copy of a free-game map with this faction in the
   human seat (its name text as the seat's label) into the project's `map/lanfreegame/`, saves the
   project and starts the game on it (`openforce --freegame <stem>`, the project mounted as the mod)
@@ -485,7 +492,8 @@ tabs in the middle, and watch the **Completeness** column on the right.
   headquarters, worker, monument, building costs, reachability, army costs, start buildings, names,
   icons, relations and the AI default. **Fix** jumps to the tab that owns a failure and selects the
   object; the names and icons checks open **Look & names**, where their rows are edited. The same
-  findings feed the Problems dock.
+  findings feed the Problems dock for the factions your project changes (for a faction that only has an
+  AI profile, the AI check alone); the Completeness column says when its checks are not listed there.
 
 Every change here is a normal table change: **Save** (Ctrl+S) writes it with the rest of the
 project, and **Undo** / **Redo** work as everywhere else. Each edit is also one named step in the
@@ -625,7 +633,7 @@ editor. The four views sit in one segment row at the top of the list:
   opens it (the quest and hero level, or the map's own script). Click a map's portal line (or
   its row in the list) to set what opens that portal: **when a quest is solved** (search it) and/or
   **at hero level** (0 = any). The inspector shows the selected map's doors, what carries over to the
-  next map, the add-a-map form and the link-a-unit form. The **Check** names maps no portal reaches,
+  next map under **Doors**; **Add map**, **Link unit** and **NPC script** beside it hold the forms. The **Check** names maps no portal reaches,
   portals that lead nowhere, gates that wait for an unknown quest and gates that do not close the way
   (the line names the leaking cells; close them in the Map tab).
 - **Quests**: the selected map's quest book. Pick a quest to edit it in the centre; the game's own
@@ -664,7 +672,7 @@ Things that apply to all four views:
 #### The quest editor (the Quests view)
 
 1. Pick the **map** in the Maps view first. Its characters (units that have an NPC id; give a placed
-   unit one with **Link a placed unit** in the Maps inspector), its portals and its start points
+   unit one with **Link unit** in the Maps inspector), its portals and its start points
    become the choices of the objectives.
 2. Press **New quest**. Type its **Name** and **Description** (what the quest book shows). Tick **Story
    quest** for a main quest. It starts with **no objective**: add the first one under Objectives.

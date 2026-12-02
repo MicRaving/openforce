@@ -1,0 +1,65 @@
+# bslots26: the building effect pass's two remaining slots (lane render26,
+# RENDER-01-77/78, 0x0089D5D0 and 0x0089DA20).
+#   - Slot 2 `Build`: a site raises the dust cloud while builders strike it (power: builders
+#     on the stroke times 0.3, at most 1).
+#   - Slot 1 `BuildingFireSound`: a building more than a quarter damaged loops
+#     `object_house_burn`.
+# The captures are looked at, not compared with goldens (the dust is particles).
+set covers rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup reveal all
+setup select_hero
+speed 6
+setup peace
+setup hero_at 190 297
+key space
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+setup stock wood 5000
+setup stock stone 5000
+setup stock food 5000
+setup stock iron 5000
+
+click monument
+click rts QueueWorker
+wait_until rts.workers >= 1 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 2 within 300s
+click rts QueueWorker
+wait_until rts.workers >= 3 within 300s
+setup select_own
+pan_to cell 208 297
+rclick cell 208 297
+wait 10s
+setup select_hero
+click hud BuildMenu
+wait 1s
+click buildmenu 13
+wait 10f
+click site 13
+wait 1s
+expect rts.placed.13 >= 1
+# The builders walk in and strike: the dust rises.
+wait_until render.effects.named contains Build within 120s
+speed 1
+wait 2s
+capture site_dust
+
+# A finished hut damaged past a quarter: it burns, and the burning house is heard.
+setup building 4 194 300 complete
+wait 2s
+setup building_damage 4 40
+wait 3s
+# `BuildingFireSound` draws nothing (`NoEffect`), so it is proven by its loop's cue.
+print sound.effect_cues
+expect sound.effect_cues contains object_house_burn
+capture house_burning

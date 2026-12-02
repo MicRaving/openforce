@@ -2506,6 +2506,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         params: "{\"type\":\"object\",\"properties\":{\"pack\":{\"type\":\"string\"},\"remove\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"replace\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"file\":{\"type\":\"string\"}},\"required\":[\"name\",\"file\"],\"additionalProperties\":false}},\"out\":{\"type\":\"string\"},\"allow_missing\":{\"type\":\"boolean\"}},\"required\":[\"pack\"],\"additionalProperties\":false}",
         run: crate::pack::cmd_pack_patch,
     },
+    CommandSpec {
+        id: "pack.hrt",
+        summary: "One textures_hd.ofpak from a ready-made texture set (HRT) and an existing HD pack for what the set lacks: set (folder, .zip, .7z or Workshop .pak) and/or overlays (packs already made from the set, copied as they are; their outdated outputs are made again from set), base (the HD pack that fills the gaps, may be out), out. Own pictures no reader asks the HD tier for and UI sheets the HUD refuses are left out. Resumable through work (default <out>.work), every entry verified before the temporary file is renamed over out. plan decides and measures, writes <work>/plan.json and no pack. assets.convert's alpha rules apply.",
+        params: "{\"type\":\"object\",\"properties\":{\"set\":{\"type\":\"string\"},\"overlays\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"base\":{\"type\":\"string\"},\"out\":{\"type\":\"string\"},\"work\":{\"type\":\"string\"},\"install\":{\"type\":\"string\"},\"threads\":{\"type\":\"integer\",\"minimum\":1},\"plan\":{\"type\":\"boolean\"}},\"required\":[\"out\"],\"additionalProperties\":false}",
+        run: crate::hdcombine::cmd_pack_hrt,
+    },
     // ASSETS-02-CURATED: the one-time texture conversion into the curated game folder.
     CommandSpec {
         id: "assets.convert",

@@ -197,6 +197,8 @@ effects.veil_fade_seconds = 0.35
 ## render — the picture's tone and the cast shadow's strength
 
 ```conf
+# Cloth physics: a figure lower on screen than this share of the screen's height moves its cloth with the body (plain skinning); the cloth runs again above it. The switch has a margin of a tenth either way (0.028: below 54 and above 66 pixels at 2160) and blends over a quarter second. 0: every cloth figure on screen runs full cloth.
+render.cloth_simplify_screen_share = 0.028
 # How far the final surface colour is pulled towards its own luminance (a luminance-preserving desaturation); 1 leaves it untouched.
 render.tone_saturation = 0.96
 # The multiplier on the ground's shadow cover and the objects' sun visibility; larger is a deeper cast shadow.
@@ -310,6 +312,8 @@ light.exponent = 1.35
 light.object_cap = 2.7
 # The brightest the ground's light map may read in the Modern light.
 light.map_cap = 2
+# A correction of the Modern light's ground: 0 off, 1 (the default) bright ground rolls off below white instead of clipping, 2 also holds flat sunlit ground to the original's brightness at that hour.
+light.ground_tone = 1
 # How much of the light the Modern light's shadowed ground loses (the light map's shadow term).
 light.shadow_strength = 0.96
 # The Modern light's night emission: how much of an object's own colour a dark scene keeps.

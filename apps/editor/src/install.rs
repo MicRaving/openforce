@@ -312,12 +312,10 @@ impl InstallArt {
     }
 
     fn read_mod(&self, path: &str) -> Option<Vec<u8>> {
-        let parts = safe_parts(path)?;
-        let mut full = self.mod_dir.clone()?;
-        for part in &parts {
-            full.push(part);
-        }
-        std::fs::read(full).ok()
+        safe_parts(path)?;
+        // A mod copied over from Windows may spell a sheet in mixed case; the artist's own new
+        // files are exact. `casefs` tries the exact path first.
+        sf_io::casefs::read(self.mod_dir.as_deref()?, path)
     }
 
     fn read_mods(&self, path: &str) -> Option<Vec<u8>> {
@@ -326,14 +324,10 @@ impl InstallArt {
     }
 
     fn read_dirs(&self, path: &str) -> Option<Vec<u8>> {
-        let parts = safe_parts(path)?;
-        self.dirs.iter().find_map(|root| {
-            let mut full = root.clone();
-            for part in &parts {
-                full.push(part);
-            }
-            std::fs::read(full).ok()
-        })
+        safe_parts(path)?;
+        self.dirs
+            .iter()
+            .find_map(|root| sf_io::casefs::read(root, path))
     }
 }
 
@@ -349,7 +343,8 @@ impl sf_ui::assets::AssetSource for InstallArt {
 pub fn read_base(install: &Path, name: &str) -> Option<Vec<u8>> {
     let parts = safe_parts(name)?;
     let relative: PathBuf = parts.iter().collect();
-    if let Ok(bytes) = std::fs::read(install.join(&relative)) {
+    // A loose install file wins; the install may spell it in mixed case (`script/P63/...`).
+    if let Some(bytes) = sf_io::casefs::read(install, &relative.to_string_lossy()) {
         return Some(bytes);
     }
     let mut vfs = Vfs::new();

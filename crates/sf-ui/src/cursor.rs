@@ -193,13 +193,57 @@ impl CursorArt {
 
 /// The picture of cursor `name`: `cursor/<name>.tga`, else the name without the `pointer_`
 /// part (the table's `ui_cursor_pointer_grab_*` against the shipped `ui_cursor_grab_*` files).
+/// An override at a whole multiple of the size under it (the HD packs' cursors are four times
+/// the shipped ones, `docs/HRT.md` section 6) is scaled down to that size, so the pointer keeps
+/// its size and the table's click point, which is in shipped pixels, stays right (ours).
 fn load_cursor(loader: &mut AssetLoader, name: &str) -> Option<(u32, u32, Vec<u8>)> {
     let probe = |stem: &str| -> Option<(u32, u32, Vec<u8>)> {
-        let bytes = loader.read(&format!("cursor/{stem}.tga"))?;
-        let image = sf_image::decode(&bytes).ok()?;
-        Some((image.width, image.height, image.pixels))
+        let mut copies = loader
+            .copies(&format!("cursor/{stem}.tga"))
+            .into_iter()
+            .filter_map(|bytes| sf_image::decode(&bytes).ok());
+        let top = copies.next()?;
+        let under = copies.map(|c| (c.width, c.height)).min();
+        let picture = (top.width, top.height, top.pixels);
+        Some(match under {
+            Some(size) => at_shipped_size(picture, size),
+            None => picture,
+        })
     };
     probe(name).or_else(|| shipped_stem(name).and_then(|stem| probe(&stem)))
+}
+
+/// `picture` (straight-alpha RGBA) box-filtered down to `size` when it is exactly a whole
+/// multiple (2 or more) of it on both axes, else as it is. The colour is weighted by alpha, so
+/// the clear texels' colour does not bleed into the edge.
+fn at_shipped_size(picture: (u32, u32, Vec<u8>), size: (u32, u32)) -> (u32, u32, Vec<u8>) {
+    let (width, height, rgba) = picture;
+    let (w, h) = size;
+    let k = width.checked_div(w).unwrap_or(0);
+    if k < 2 || w.checked_mul(k) != Some(width) || h.checked_mul(k) != Some(height) {
+        return (width, height, rgba);
+    }
+    let mut out = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let (mut colour, mut alpha) = ([0u64; 3], 0u64);
+            for dy in 0..k {
+                for dx in 0..k {
+                    let at = ((y * k + dy) as usize * width as usize + (x * k + dx) as usize) * 4;
+                    if let Some(&[r, g, b, a]) = rgba.get(at..at + 4) {
+                        for (sum, c) in colour.iter_mut().zip([r, g, b]) {
+                            *sum += u64::from(c) * u64::from(a);
+                        }
+                        alpha += u64::from(a);
+                    }
+                }
+            }
+            let texels = u64::from(k) * u64::from(k);
+            out.extend(colour.map(|c| c.checked_div(alpha).unwrap_or(0) as u8));
+            out.push((alpha / texels) as u8);
+        }
+    }
+    (w, h, out)
 }
 
 /// The shipped file stem of a table name that carries `pointer_` the files lack:
@@ -263,6 +307,29 @@ mod tests {
             Some("ui_cursor_grab_enabled")
         );
         assert_eq!(shipped_stem("ui_cursor_scroll_enabled"), None);
+    }
+
+    /// A cursor override four times the size under it comes down to that size (the HD packs'
+    /// cursors, `docs/HRT.md` section 6); any other size is shown as it is.
+    #[test]
+    fn a_four_fold_cursor_comes_down_to_the_shipped_size() {
+        // 4 x 4 over 1 x 1: half the texels opaque red, half clear green.
+        let big: Vec<u8> = (0..16)
+            .flat_map(|i| {
+                if i < 8 {
+                    [200, 0, 0, 255]
+                } else {
+                    [0, 255, 0, 0]
+                }
+            })
+            .collect();
+        assert_eq!(
+            at_shipped_size((4, 4, big.clone()), (1, 1)),
+            (1, 1, vec![200, 0, 0, 127])
+        );
+        assert_eq!(at_shipped_size((4, 4, big.clone()), (3, 3)).0, 4);
+        assert_eq!(at_shipped_size((4, 4, big.clone()), (4, 4)).0, 4);
+        assert_eq!(at_shipped_size((4, 4, big), (2, 1)).0, 4);
     }
 
     #[test]

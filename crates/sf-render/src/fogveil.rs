@@ -260,6 +260,25 @@ struct VeilUniform {
     /// the map's lowest ground height (pixels with no depth are fogged where the view ray meets
     /// it), the sea's level (the open ocean's pass-through test).
     misc: [f32; 4],
+    /// The scene's distance fog, as the frame's shaders read it: the curve's a, b, c and d
+    /// (FOG-01-VEIL-2).
+    fog_a: [f32; 4],
+    /// `x` is the curve's e, `y` is 1 while the frame has fog.
+    fog_b: [f32; 4],
+    /// The fog's colour, gamma-encoded as the scene shaders mix it (`apply_fog`).
+    fog_colour: [f32; 4],
+}
+
+/// The scene's distance fog, which the veil lies under (FOG-01-VEIL-2). The veil takes
+/// `None` in a frame without fog.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DistanceFog {
+    /// The shifted curve's a, b, c and d.
+    pub curve: [f32; 4],
+    /// The curve's e.
+    pub end: f32,
+    /// The colour the scene shaders fade towards, gamma-encoded.
+    pub colour: [f32; 3],
 }
 
 struct SceneTarget {
@@ -269,6 +288,8 @@ struct SceneTarget {
 }
 
 struct Inner {
+    /// The next frame shows the veil as settled ([`FogVeilGpu::settle`]).
+    settle: bool,
     map_gen: u64,
     light_gen: u64,
     side: u32,
@@ -280,6 +301,10 @@ struct Inner {
     blend: f32,
     strength: f32,
     scene: Option<SceneTarget>,
+    /// The veiled copy of the sea's mirror (FOG-01-VEIL-1), made on first use.
+    mirror: Option<SceneTarget>,
+    /// What the last [FogVeilGpu::prepare] wrote, for the mirror's own pass.
+    last: Option<VeilUniform>,
     /// The simulated second the veil last ran for (r47: the mist phase, and the fade's step).
     time: f32,
 }
@@ -312,6 +337,11 @@ impl VeilFrame {
 pub struct FogVeilGpu {
     composite: wgpu::RenderPipeline,
     composite_bgl: wgpu::BindGroupLayout,
+    /// The same composite over the mirror's single-sample colour and depth, with its own
+    /// uniform (the mirrored view).
+    mirror_composite: wgpu::RenderPipeline,
+    mirror_bgl: wgpu::BindGroupLayout,
+    mirror_uniform: wgpu::Buffer,
     bake: wgpu::RenderPipeline,
     bake_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -398,28 +428,32 @@ impl FogVeilGpu {
     /// multisampled depth; without, the scene draws into the veil's own single-sample colour and
     /// depth targets (the frame's depth is not sampleable) and the veil reads those.
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat, samples: u32) -> R<Self> {
-        let composite_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("sf-render fog veil layout"),
-            entries: &[
-                uniform_entry(0, std::mem::size_of::<VeilUniform>()),
-                layout_entry(1, float_texture(true)),
-                layout_entry(2, float_texture(true)),
-                layout_entry(3, float_texture(false)),
-                layout_entry(4, float_texture(false)),
-                layout_entry(
-                    5,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: samples > 1,
-                    },
-                ),
-                layout_entry(
-                    6,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                ),
-            ],
-        });
+        let composite_layout = |multisampled: bool| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("sf-render fog veil layout"),
+                entries: &[
+                    uniform_entry(0, std::mem::size_of::<VeilUniform>()),
+                    layout_entry(1, float_texture(true)),
+                    layout_entry(2, float_texture(true)),
+                    layout_entry(3, float_texture(false)),
+                    layout_entry(4, float_texture(false)),
+                    layout_entry(
+                        5,
+                        wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled,
+                        },
+                    ),
+                    layout_entry(
+                        6,
+                        wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    ),
+                ],
+            })
+        };
+        let composite_bgl = composite_layout(samples > 1);
+        let mirror_bgl = composite_layout(false);
         let bake_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sf-render fog veil bake layout"),
             entries: &[
@@ -436,6 +470,19 @@ impl FogVeilGpu {
             &composite_bgl,
             target_format,
         );
+        let mirror_composite = fullscreen_pipeline(
+            device,
+            "sf-render fog veil mirror",
+            &veil_source(false),
+            &mirror_bgl,
+            target_format,
+        );
+        let mirror_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sf-render fog veil mirror uniform"),
+            size: std::mem::size_of::<VeilUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let bake = fullscreen_pipeline(
             device,
             "sf-render fog veil bake",
@@ -467,6 +514,9 @@ impl FogVeilGpu {
         Ok(Self {
             composite,
             composite_bgl,
+            mirror_composite,
+            mirror_bgl,
+            mirror_uniform,
             bake,
             bake_bgl,
             sampler,
@@ -486,7 +536,10 @@ impl FogVeilGpu {
                 blend: 1.0,
                 strength: 0.0,
                 scene: None,
+                mirror: None,
+                last: None,
                 time: 0.0,
+                settle: false,
             }),
         })
     }
@@ -518,6 +571,16 @@ impl FogVeilGpu {
         })
     }
 
+    /// Show the next frame's veil as settled: the latest fog light with no crossfade under way
+    /// and the strength at its target (PERF-01-104). A captured frame asks for it: the
+    /// crossfade rounds into 8-bit planes each time the light changes, so what a frame showed
+    /// depended on which changes it had drawn.
+    pub fn settle(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.settle = true;
+        }
+    }
+
     /// Bring the veil up to date for this frame; `None` when nothing is to be drawn (no fog, the
     /// camera hides it and the fade is over, or the look is off). `view_proj` is the
     /// frame's view-projection, `size` the frame's pixels.
@@ -531,6 +594,7 @@ impl FogVeilGpu {
         eye: Vec3,
         size: (u32, u32),
         sim: f32,
+        fog: Option<DistanceFog>,
     ) -> Option<VeilFrame> {
         let started = Instant::now();
         let mut uploaded = 0usize;
@@ -542,6 +606,7 @@ impl FogVeilGpu {
             eye,
             size,
             sim,
+            fog,
             &mut uploaded,
         );
         let resident = self.inner.lock().map_or(0, |i| {
@@ -574,6 +639,7 @@ impl FogVeilGpu {
         eye: Vec3,
         size: (u32, u32),
         sim: f32,
+        fog: Option<DistanceFog>,
         uploaded: &mut usize,
     ) -> Option<VeilFrame> {
         let (map_gen, map, light_gen, light, look, shown) = {
@@ -588,6 +654,12 @@ impl FogVeilGpu {
             )
         };
         let mut inner = self.inner.lock().ok()?;
+        if std::mem::take(&mut inner.settle) {
+            // As on a first sight: the latest light with no crossfade, the strength at its target.
+            inner.heights = None;
+            inner.light_gen = 0;
+            inner.map_gen = map_gen.wrapping_sub(1);
+        }
         // The veil runs on the same simulated clock as the weather and the water (r47): the wall
         // clock made two runs of one scenario draw the mist at different phases and the fade at
         // different points, so `--twice` saw a level of difference over the whole frame. `sim`
@@ -606,7 +678,15 @@ impl FogVeilGpu {
             return None;
         }
         let target = if shown { 1.0 } else { 0.0 };
-        inner.strength = approach(inner.strength, target, dt, 1.0 / fade_seconds());
+        // A renderer's first sight of the map (a load, or a rebuilt renderer after one) shows the
+        // veil as it stands, as it does the fog below (PERF-01-104): faded in from
+        // nothing, how far it had got by a given tick depended on how many frames the new
+        // renderer had drawn since the hand-over. Later changes fade.
+        inner.strength = if inner.heights.is_none() {
+            target
+        } else {
+            approach(inner.strength, target, dt, 1.0 / fade_seconds())
+        };
         if inner.strength <= 0.0 && target <= 0.0 {
             return None;
         }
@@ -757,31 +837,135 @@ impl FogVeilGpu {
             });
         }
         let inv = invert(&view_proj.0)?;
-        queue.write_buffer(
-            &self.uniform,
-            0,
-            bytemuck::bytes_of(&VeilUniform {
-                inv_view_proj: inv,
-                eye: [eye.x, eye.y, eye.z, inner.time],
-                grid: [side as f32, map.cell_size, inner.blend, inner.strength],
-                misc: [
-                    if look == Look::Original { 1.0 } else { 0.0 },
-                    if self.target_format.is_srgb() {
-                        1.0
-                    } else {
-                        0.0
-                    },
-                    map.floor,
-                    crate::fluid::sea_level(),
-                ],
-            }),
-        );
+        let uniform = VeilUniform {
+            inv_view_proj: inv,
+            eye: [eye.x, eye.y, eye.z, inner.time],
+            grid: [side as f32, map.cell_size, inner.blend, inner.strength],
+            misc: [
+                if look == Look::Original { 1.0 } else { 0.0 },
+                if self.target_format.is_srgb() {
+                    1.0
+                } else {
+                    0.0
+                },
+                map.floor,
+                crate::fluid::sea_level(),
+            ],
+            fog_a: fog.map_or([0.0; 4], |f| f.curve),
+            fog_b: fog.map_or([0.0; 4], |f| [f.end, 1.0, 0.0, 0.0]),
+            fog_colour: fog.map_or([0.0; 4], |f| [f.colour[0], f.colour[1], f.colour[2], 0.0]),
+        };
+        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
+        inner.last = Some(uniform);
         Some(VeilFrame {
             scene: inner.scene.as_ref()?.view.clone(),
             depth: inner.scene.as_ref()?.depth.clone(),
             prev: inner.levels.get(inner.prev)?.clone(),
             next: inner.levels.get(inner.next)?.clone(),
             heights: inner.heights.clone()?,
+        })
+    }
+
+    /// Veil the sea's mirror (FOG-01-VEIL-1): the same pass over the mirror's `colour`
+    /// and `depth` (single-sample, `size` pixels), read through the mirrored view-projection.
+    /// Unprojecting a mirror pixel with it gives the point of the real ground the pixel shows,
+    /// so that point gets the veil the eye sees on it. Returns the veiled copy the water samples
+    /// instead, drawn inside `scissor` (x, y, width, height) where one is given; `None` leaves
+    /// the mirror as it is (the matrix is singular, or nothing was prepared).
+    #[allow(clippy::too_many_arguments)]
+    pub fn veil_mirror(
+        &self,
+        frame: &VeilFrame,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        mirror_view_proj: Mat4,
+        mirror_eye: Vec3,
+        colour: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        size: (u32, u32),
+        scissor: Option<(u32, u32, u32, u32)>,
+    ) -> Option<wgpu::TextureView> {
+        let mut inner = self.inner.lock().ok()?;
+        let mut uniform = inner.last?;
+        uniform.inv_view_proj = invert(&mirror_view_proj.0)?;
+        uniform.eye = [mirror_eye.x, mirror_eye.y, mirror_eye.z, uniform.eye[3]];
+        queue.write_buffer(&self.mirror_uniform, 0, bytemuck::bytes_of(&uniform));
+        if inner.mirror.as_ref().is_none_or(|m| m.size != size) {
+            let texture = self.colour_target(device, size, "sf-render fog veil mirror");
+            inner.mirror = Some(SceneTarget {
+                size,
+                view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                depth: None,
+            });
+        }
+        let out = inner.mirror.as_ref()?.view.clone();
+        let group = self.composite_group(
+            device,
+            &self.mirror_bgl,
+            &self.mirror_uniform,
+            frame,
+            colour,
+            depth,
+        );
+        let mut pass = veil_pass(encoder, "sf-render fog veil mirror", &out);
+        if let Some((x, y, w, h)) = scissor {
+            pass.set_scissor_rect(x, y, w, h);
+        }
+        pass.set_pipeline(&self.mirror_composite);
+        pass.set_bind_group(0, &group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        Some(out)
+    }
+
+    /// A single-sample colour target in the frame's format that a later pass samples.
+    fn colour_target(&self, device: &wgpu::Device, size: (u32, u32), label: &str) -> wgpu::Texture {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+    }
+
+    /// The composite's bindings: `frame`'s level planes and heights, over `colour` and `depth`.
+    fn composite_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniform: &wgpu::Buffer,
+        frame: &VeilFrame,
+        colour: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            },
+            texture(1, &frame.prev),
+            texture(2, &frame.next),
+            texture(3, &frame.heights),
+            texture(4, colour),
+            texture(5, depth),
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+        ];
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sf-render fog veil group"),
+            layout,
+            entries: &entries,
         })
     }
 
@@ -796,58 +980,46 @@ impl FogVeilGpu {
         depth: &wgpu::TextureView,
         target: &wgpu::TextureView,
     ) {
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sf-render fog veil group"),
-            layout: &self.composite_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&frame.prev),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&frame.next),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&frame.heights),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&frame.scene),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(
-                        frame.depth.as_ref().unwrap_or(depth),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-            ],
-        });
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("sf-render fog veil"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            ..Default::default()
-        });
+        let group = self.composite_group(
+            device,
+            &self.composite_bgl,
+            &self.uniform,
+            frame,
+            &frame.scene,
+            frame.depth.as_ref().unwrap_or(depth),
+        );
+        let mut pass = veil_pass(encoder, "sf-render fog veil", target);
         pass.set_pipeline(&self.composite);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+/// One full-screen pass of the veil into `target`.
+fn veil_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        ..Default::default()
+    })
+}
+
+fn texture(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: wgpu::BindingResource::TextureView(view),
     }
 }
 
@@ -912,6 +1084,9 @@ struct Veil {
     eye: vec4<f32>,  // xyz eye, w time
     grid: vec4<f32>, // side, cell size, level blend, strength
     misc: vec4<f32>, // x: 1 = the original look, y: 1 = an sRGB frame, z: the lowest ground, w: the sea's level
+    fog_a: vec4<f32>, // the scene's distance fog: the curve's a, b, c, d
+    fog_b: vec4<f32>, // x: the curve's e, y: 1 while the frame has fog
+    fog_colour: vec4<f32>, // gamma-encoded, as the scene shaders mix it
 };
 @group(0) @binding(0) var<uniform> veil: Veil;
 @group(0) @binding(1) var prev_level: texture_2d<f32>;
@@ -1002,6 +1177,42 @@ fn fbm(p: vec2<f32>) -> f32 {
     return 0.55 * vnoise(p) + 0.30 * vnoise(p * 2.07 + 7.3) + 0.15 * vnoise(p * 4.31 + 3.1);
 }
 
+// What the scene's distance fog leaves of a point at `dist` from the eye (the scene shaders'
+// `fog_visibility`).
+fn distance_seen(dist: f32) -> f32 {
+    if (veil.fog_b.y < 0.5) {
+        return 1.0;
+    }
+    let a = veil.fog_a.x;
+    let b = veil.fog_a.y;
+    let c = veil.fog_a.z;
+    let d = veil.fog_a.w;
+    var v: f32;
+    if (dist < b) {
+        v = 1.0 + (c - 1.0) * (dist - a) / max(b - a, 0.001);
+    } else {
+        v = c + (veil.fog_b.x - c) * (dist - b) / max(d - b, 0.001);
+    }
+    return clamp(v, 0.0, 1.0);
+}
+
+// The gamma the scene shaders mix the distance fog in (their `GAMMA`, `apply_fog`).
+const FOG_GAMMA: f32 = 2.2;
+fn fog_encode(colour: vec3<f32>) -> vec3<f32> {
+    return pow(max(colour, vec3<f32>(0.0)), vec3<f32>(1.0 / FOG_GAMMA));
+}
+fn fog_decode(colour: vec3<f32>) -> vec3<f32> {
+    return pow(max(colour, vec3<f32>(0.0)), vec3<f32>(FOG_GAMMA));
+}
+
+// The veiled picture with the distance fog's part put back on it.
+fn through_haze(veiled: vec3<f32>, haze: vec3<f32>, v: f32) -> vec3<f32> {
+    if (v >= 1.0) {
+        return veiled;
+    }
+    return fog_decode(fog_encode(veiled) + haze);
+}
+
 @fragment
 fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(pos.xy);
@@ -1052,6 +1263,25 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // sea plane, and the fog of war never darkens sea water — the fog on a coast ends at the
     // shore, fading over the beach's own height band, with no cell-row edge.
     let dry = 1.0 - ocean_share(cell);
+    // The distance fog lies over the veil (FOG-01-VEIL-2): the engine lights the ground
+    // by the level in a texture stage and fogs the result, so a pixel shows
+    // veil(lit) * v + fog * (1 - v). The scene's pixel is lit * v + fog * (1 - v): the fog's
+    // part comes off first, the veil acts on what is left (it scales with its input, and the
+    // mist's own colour is scaled to the same share), and the fog's part goes back on. What the
+    // veil hides stays hidden at every distance. Water and sky pixels (no depth) are not split.
+    var v = 1.0;
+    if (d < 1.0) {
+        v = distance_seen(length(p - veil.eye.xyz));
+    }
+    var haze = vec3<f32>(0.0);
+    var under = c;
+    if (v < 1.0) {
+        let encoded = fog_encode(c);
+        haze = min(veil.fog_colour.rgb * (1.0 - v), encoded);
+        under = fog_decode(encoded - haze);
+    }
+    // The share of a colour of the veil's own that is `v` of it in the fog's gamma space.
+    let own = pow(v, FOG_GAMMA);
     if (veil.misc.x > 0.5) {
         // The original: the picture lit by the level texture (`0x0089A79C`), black where
         // unexplored, a quarter of the light where explored.
@@ -1059,7 +1289,7 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         // explored ground keeps a quarter of its displayed brightness.
         let l = level_uv((cell + vec2<f32>(0.5)) / side);
         let k = select(l, pow(l, 2.2), veil.misc.y > 0.5);
-        return vec4<f32>(mix(c, c * k, strength * dry), colour.a);
+        return vec4<f32>(mix(c, through_haze(under * k, haze, v), strength * dry), colour.a);
     }
     // Ground seen all around (the warp and the filter reach about three cells): the picture
     // as it is, without the mist's work (most of a strategic view).
@@ -1116,19 +1346,19 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let void_tone = vec3<f32>(0.0035, 0.0045, 0.0085);
     let mist_tone = vec3<f32>(0.058, 0.066, 0.086);
     let base = mix(mist_tone * 0.32, void_tone, deep_in);
-    let mist = base + mist_tone * density * (0.95 - 0.55 * deep_in);
-    let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let mist = (base + mist_tone * density * (0.95 - 0.55 * deep_in)) * own;
+    let luma = dot(under, vec3<f32>(0.2126, 0.7152, 0.0722));
     // Unexplored: the mist, the ground's shape barely showing through near the known ground.
     let unexplored = mist + vec3<f32>(luma) * 0.035 * (1.0 - deep_in);
     // Explored: desaturated, darkened, cooled, a thin mist drifting over it.
-    let grey = mix(vec3<f32>(luma), c, 0.25) * vec3<f32>(0.88, 0.95, 1.07) * 0.42;
+    let grey = mix(vec3<f32>(luma), under, 0.25) * vec3<f32>(0.88, 0.95, 1.07) * 0.42;
     let remembered = mix(grey, mist * 1.6, 0.22 * density);
     var out = mix(unexplored, remembered, explored);
-    out = mix(out, c, seen);
+    out = mix(out, under, seen);
     // The mist's fringe reaches a little into the seen ground, thin and moving.
     let edge = 4.0 * seen * (1.0 - seen) * explored;
     out = mix(out, mist * 1.4, edge * density * 0.25);
-    return vec4<f32>(mix(c, out, strength * dry), colour.a);
+    return vec4<f32>(mix(c, through_haze(out, haze, v), strength * dry), colour.a);
 }
 "#;
 
@@ -1174,6 +1404,85 @@ mod tests {
             uses.is_empty(),
             "the veil's shading reads the eye: {uses:?}"
         );
+    }
+
+    /// The shader's split of FOG-01-VEIL-2, on the CPU: `scene` is a linear pixel,
+    /// `veil` the veil on a linear picture, given the share its own colours are scaled by.
+    fn under_the_haze(
+        scene: [f32; 3],
+        fog: [f32; 3],
+        v: f32,
+        veil: impl Fn([f32; 3], f32) -> [f32; 3],
+    ) -> [f32; 3] {
+        let mut haze = [0.0f32; 3];
+        let mut under = scene;
+        for i in 0..3 {
+            if v < 1.0 {
+                let encoded = scene[i].powf(1.0 / 2.2);
+                haze[i] = (fog[i] * (1.0 - v)).min(encoded);
+                under[i] = (encoded - haze[i]).max(0.0).powf(2.2);
+            }
+        }
+        let veiled = veil(under, v.powf(2.2));
+        [0, 1, 2].map(|i| (veiled[i].max(0.0).powf(1.0 / 2.2) + haze[i]).powf(2.2))
+    }
+
+    /// The veil lies under the distance fog: a pixel shows `veil(lit) * v + fog * (1 - v)` in
+    /// the fog's gamma space, at full, half and no visibility. Unexplored ground shows nothing
+    /// of its texture at any of them.
+    #[test]
+    fn the_veil_lies_under_the_distance_fog() {
+        let fog = [0.7f32, 0.75, 0.9];
+        let mist = [0.004f32, 0.0055, 0.01];
+        let enc = |x: f32| x.powf(1.0 / 2.2);
+        // The scene shaders' `apply_fog` on a linear lit colour.
+        let fogged = |lit: [f32; 3], v: f32| {
+            [0, 1, 2].map(|i| (fog[i] + (enc(lit[i]) - fog[i]) * v).powf(2.2))
+        };
+        // Modern unexplored deep in: the mist alone. Original unexplored: black. Explored.
+        let unexplored = |_: [f32; 3], own: f32| mist.map(|m| m * own);
+        let black = |_: [f32; 3], _: f32| [0.0; 3];
+        let explored = |c: [f32; 3], own: f32| {
+            let luma = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            let tone = [0.88f32, 0.95, 1.07];
+            [0, 1, 2].map(|i| {
+                let grey = (luma + (c[i] - luma) * 0.25) * tone[i] * 0.42;
+                grey + (mist[i] * own * 1.6 - grey) * 0.1
+            })
+        };
+        type Veil<'a> = &'a dyn Fn([f32; 3], f32) -> [f32; 3];
+        let veils: [Veil<'_>; 3] = [&unexplored, &black, &explored];
+        for v in [1.0f32, 0.5, 0.0] {
+            for (n, veil) in veils.iter().enumerate() {
+                let mut shown_of = Vec::new();
+                for lit in [[0.30f32, 0.25, 0.10], [0.02, 0.40, 0.05]] {
+                    let shown = under_the_haze(fogged(lit, v), fog, v, veil);
+                    let want = veil(lit, 1.0);
+                    for i in 0..3 {
+                        let want = enc(want[i]) * v + fog[i] * (1.0 - v);
+                        assert!(
+                            (enc(shown[i]) - want).abs() < 2e-3,
+                            "veil {n} v {v} channel {i}: {} want {want}",
+                            enc(shown[i])
+                        );
+                    }
+                    shown_of.push(shown);
+                }
+                if n < 2 {
+                    for (a, b) in shown_of[0].iter().zip(&shown_of[1]) {
+                        assert!(
+                            (enc(*a) - enc(*b)).abs() < 2e-3,
+                            "veil {n} v {v}: the ground's texture shows"
+                        );
+                    }
+                }
+            }
+        }
+        // The shader does the same, in the scene shaders' gamma.
+        assert!(VEIL_WGSL.contains("haze = min(veil.fog_colour.rgb * (1.0 - v), encoded);"));
+        assert!(VEIL_WGSL.contains("(0.95 - 0.55 * deep_in)) * own;"));
+        assert!(VEIL_WGSL.contains("const FOG_GAMMA: f32 = 2.2;"));
+        assert!(crate::shaders::COMMON_WGSL.contains("const GAMMA: f32 = 2.2;"));
     }
 
     #[test]

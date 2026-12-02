@@ -143,6 +143,25 @@ pub const SETUP_RECORD: &str = "openforce-setup.json";
 /// editor's `resources/` - stays in the install.
 pub const SHARED_DIRS: [&str; 2] = ["data", "script"];
 
+/// The file name a program has on this platform. The Windows build appends `.exe`; the Unix
+/// builds do not (`/app/bin/openforce`, `target/release/openforce-setup` in the Flatpak and the
+/// development tree). `stem` is the name without a suffix (`openforce`, `openforce-setup`).
+pub fn program_file(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_string()
+    }
+}
+
+/// Whether the file `name` is the program `stem`: the platform's own spelling, or the Windows
+/// one (an install folder copied over from Windows keeps its `.exe` names; the setup accepts it
+/// and the copy renames what it ships).
+pub fn is_program_file(name: &str, stem: &str) -> bool {
+    name.eq_ignore_ascii_case(&program_file(stem))
+        || name.eq_ignore_ascii_case(&format!("{stem}.exe"))
+}
+
 /// Whether `dir` is an installation of the game: the original tree (`pak/`) or a packed install
 /// (`base.ofpak` - the setup's layout, which holds no `pak/` folder at all).
 pub fn is_install(dir: &Path) -> bool {

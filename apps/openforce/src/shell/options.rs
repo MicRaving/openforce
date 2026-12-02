@@ -220,6 +220,12 @@ pub fn run(args: &Args) -> R<()> {
     if scenario.is_none() {
         pin_default_wind();
     }
+    // A scenario run's captures hold nothing of this machine or this commit (`screenpin`);
+    // set before the boot builds the main menu. A `--serve` session is a player's view and shows
+    // its own.
+    if scenario.is_some() && session.is_none() {
+        std::env::set_var(crate::scenario::screenpin::ENV, "1");
+    }
     let mut shell = Shell::new(shell_options);
     shell.async_load = true;
     // The updater's background check (owner 2026-11-28): a real player's start only. A
@@ -429,6 +435,8 @@ mod tests {
         assert_eq!(list, expected);
         // The pre-game import list is the read folders alone.
         assert_eq!(shell.import_dirs(), sources);
+        // The panel lists the run's own root before them (SAVE-01-78).
+        assert_eq!(shell.import_panel_dirs(), list);
         for dir in list.iter().chain(shell.import_dirs().iter()) {
             for machine in &others {
                 assert!(
@@ -452,6 +460,11 @@ mod tests {
         crate::scenario::apply(&scenario, &mut options);
         let shell = shell_for(options);
         assert_eq!(shell.import_dirs(), vec![fixture.join("readonly")]);
+        // The panel's second pass folder is listed by name, after its root.
+        let second = fixture.join("readonly").join("campaign2");
+        std::fs::create_dir_all(&second).unwrap();
+        let panel = shell.import_panel_dirs();
+        assert!(panel.ends_with(&[fixture.join("readonly"), second]));
         let _ = std::fs::remove_dir_all(&base);
     }
 }

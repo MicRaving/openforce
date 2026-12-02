@@ -20,8 +20,8 @@ use std::collections::BTreeMap;
 
 use crate::hero::Assembly;
 use crate::link::PeerId;
-use crate::proto::PROTOCOL_VERSION;
 use crate::proto::{DecodeError, Message, Refusal, SeatByte, MAX_SEATS, MAX_TEXT};
+use crate::proto::{CHAT_ALL, PROTOCOL_VERSION};
 
 /// The most bytes of the map stem, the hero template's name or a player's name.
 pub const MAX_NAME: usize = 64;
@@ -609,6 +609,7 @@ impl Host {
         let mut out = Vec::new();
         let line = Message::Chat {
             player: self.me,
+            to: CHAT_ALL,
             text,
         };
         if let Ok(frame) = crate::proto::encode_message(&line) {
@@ -787,7 +788,7 @@ impl Host {
                     (None, None) => {}
                 }
             }
-            Message::Chat { player: _, text } => {
+            Message::Chat { text, .. } => {
                 // The host relays chat to everyone (the sender sees it again: the lobby's
                 // log is the same on every peer); the sender is the link's, not the payload's.
                 let sender = u8::try_from(from.0).unwrap_or(0);
@@ -796,8 +797,10 @@ impl Host {
                 }
                 let text: String = text.chars().take(MAX_TEXT).collect();
                 self.chat.push((sender, text.clone()));
+                // The lobby has no team channel: its lines are for everyone.
                 let relay = Message::Chat {
                     player: sender,
+                    to: CHAT_ALL,
                     text,
                 };
                 if let Ok(frame) = crate::proto::encode_message(&relay) {
@@ -1065,7 +1068,7 @@ impl Client {
                     }
                 }
             }
-            Message::Chat { player, text } => {
+            Message::Chat { player, text, .. } => {
                 self.chat.push((*player, text.clone()));
             }
             Message::Refused { reason, text } => {

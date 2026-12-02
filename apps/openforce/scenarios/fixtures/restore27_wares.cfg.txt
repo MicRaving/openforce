@@ -1,0 +1,4 @@
+# modship27: the restored-content option "restored-wares" (scrolls, unique items and hero runes at the
+# merchants) on, set in the settings file before the game starts; every other row at its default.
+# Copied per run.
+Mods.restored-content.restored-wares = 1

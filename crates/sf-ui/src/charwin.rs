@@ -337,6 +337,11 @@ pub struct CharView {
     /// Which of the seven attributes a point can be taken back from (the down arrows;
     /// the base is above the creation floor 25, `World::BASE_ATTRIBUTE`).
     pub lowerable_stats: [bool; 7],
+    /// The points of this hero are spent by the auto-set alone (UI-01-312: a predefined
+    /// hero outside Shadow of the Phoenix and the tutorial): no `+`/`-` arrows and no
+    /// new-ability button, and `btAutoSet` shows while a point is left. Everyone else has the
+    /// arrows and the picker and no auto-set.
+    pub autoset_only: bool,
     /// A free ability point and a free slot: the unbought lines are listed (the picker);
     /// without one the page shows the owned lines only, as the original does.
     pub learn_open: bool,
@@ -365,6 +370,10 @@ pub struct RuneBoardView {
     pub workers: [u16; 6],
     pub open: usize,
     pub summoned: [bool; 5],
+    /// Per worker place: whether a special of the player holds its place code
+    /// (`World::places_holding`, 0x006BDE30). The board's drop refuses such a place with message
+    /// 0x1B9C (0x009C3E70, HERO-01-19), so its rune does not come off.
+    pub held: [bool; 6],
 }
 
 /// The rune board's hero slots, 70 x 90, from the board's corner (0x009B9410, exact).
@@ -399,7 +408,51 @@ pub fn rune_slot_area(slot: sf_game::heroes::BoardSlot) -> Area {
     }
 }
 
-/// The board place at a window point.
+/// The drop of a board rune, the engine's 0x009C3E70 with its guards (HERO-01-19). Dropped on the
+/// container it is the pick-up (`TakeRune`); dropped back on its own place, nothing. Dropped out
+/// of the window, a worker place whose code a special of the player holds is refused (0x1B9C), and
+/// a hero place whose hero lives is refused (0x1BAA): the rune stays on the board. Otherwise the
+/// board posts the slot's place code (`0xFBF`, 0x0069FE60 `push 0xfbf`) and the rune returns to
+/// the page; the sim's own test then refuses a place no special holds (0x006B9570).
+fn board_drop(
+    view: &CharView,
+    slot: sf_game::heroes::BoardSlot,
+    x: i32,
+    y: i32,
+) -> Option<CharEvent> {
+    if inside(win(LEFT), x, y) {
+        return Some(CharEvent::TakeRune { slot });
+    }
+    if rune_slot_at(x, y) == Some(slot) || CharWindow::contains(x, y) {
+        return None;
+    }
+    let place = match slot {
+        sf_game::heroes::BoardSlot::Hero(i) => {
+            // 0x1BAA: the place's hero still lives. The window posts the message and the rune
+            // stays on the board (HERO-01-19).
+            if view.runeboard.summoned[usize::from(i).min(4)] {
+                return Some(CharEvent::BoardMessage(0x1BAA));
+            }
+            sf_game::rts::monument::hero_place(i)
+        }
+        sf_game::heroes::BoardSlot::Worker(i) => {
+            // 0x1B9C: the player's specials hold the place.
+            if view
+                .runeboard
+                .held
+                .get(usize::from(i))
+                .copied()
+                .unwrap_or(true)
+            {
+                return Some(CharEvent::BoardMessage(0x1B9C));
+            }
+            sf_game::heroes::worker_place_code(i)
+        }
+    };
+    Some(CharEvent::UnbindPlace { place })
+}
+
+/// The rune board's place at a window point (its slot, for the double click).
 fn rune_slot_at(x: i32, y: i32) -> Option<sf_game::heroes::BoardSlot> {
     use sf_game::heroes::BoardSlot;
     (0..5u8)
@@ -1013,6 +1066,14 @@ pub enum CharEvent {
     },
     /// Take the board item of `slot` back into the rune page.
     TakeRune { slot: sf_game::heroes::BoardSlot },
+    /// A rune dragged off the board and out of the window posts its place (`0xFBF`, the board's
+    /// drop 0x009C3E70 -> 0x0069FE60, HERO-01-19 / RTS-01-137): the shell sends
+    /// `Command::UnbindMonumentPlace` with that place.
+    UnbindPlace { place: u8 },
+    /// The board's drop refused the rune and posts a UI string (chunk 2058): `0x1BAA` for a hero
+    /// place whose hero lives, `0x1B9C` for a worker place a special of the player holds. The
+    /// window shows the string and the rune stays on the board (0x009C3E70, HERO-01-19).
+    BoardMessage(u16),
     /// Move the spell scroll at `index` of the entries into the spell book (ITEM-01-9).
     LearnSpell { index: usize },
     /// Memorise the known spell item `item`: on memory slot `slot`, or (a click) the first free
@@ -1246,14 +1307,16 @@ pub fn hero_view_area() -> Area {
     win((596, 92, 200, 200))
 }
 
-/// The character info page's hero frame (629, 54, 267 x 329), window-local (`CUiCCharInfo`
-/// 0x009A4610's frame `ui_cnt_charinfo_xpbar_border` at (629, 54, 267 x 329), UI-01-37), in
-/// canvas pixels. Round 62: the page's hero model is drawn into it (it showed an empty frame).
+/// The character info page's detail view `<>dvDetailViewCharInfo` (629, 90, 267 x 245),
+/// window-local (exact, `CUiCCharInfo` 0x009A4610: the frame's x and width, 36 below its top,
+/// 245 high), in canvas pixels. It ends at 335, above the experience bar (343..373), so the
+/// figure never covers the bar or its level label. Round 62 drew the hero into the whole frame
+/// `ui_cnt_charinfo_xpbar_border` (629, 54, 267 x 329), and the boots hid the level (uifix27).
 pub fn hero_frame_area() -> Area {
-    win((629, 54, 267, 329))
+    win((629, 90, 267, 245))
 }
 
-/// The hero view of `page`: the equipment page's detail view, the character info page's frame.
+/// The hero view of `page`: the equipment page's detail view, the character info page's view.
 /// The other pages have no hero view.
 pub fn hero_area_of(page: Page) -> Option<Area> {
     match page {
@@ -1383,6 +1446,12 @@ pub fn new_ability_area() -> Area {
 pub fn train_area() -> Area {
     win(TRAIN_BTN)
 }
+/// Whether `btAutoSet` is on the page (`0x009A8960`): the hero's points are the auto-set's
+/// (UI-01-312) and a point is left.
+fn auto_set_shown(view: &CharView) -> bool {
+    view.autoset_only && (view.stat_points > 0 || view.ability_points > 0)
+}
+
 /// The auto-set button's rectangle (`btAutoSet`, 0x009A4610; for the harness's clicks).
 pub fn auto_set_area() -> Area {
     win(AUTO_SET_BTN)
@@ -1479,6 +1548,9 @@ fn picker_specs(view: &CharView, school: Option<u8>) -> Vec<&AbilityLine> {
 /// unbought one learns (the picker: the page lists the table's lines, the engine's 17
 /// `btAbility%u` arrows, 0x009A4610).
 fn plus_at(view: &CharView, x: i32, y: i32) -> Option<Held> {
+    if view.autoset_only {
+        return None;
+    }
     if view.stat_points > 0 {
         for stat in 0..7 {
             if inside(stat_plus(stat), x, y) {
@@ -1582,6 +1654,11 @@ pub fn book_area(i: usize) -> Area {
 
 /// Memory slots in the row (the HUD's command row has as many).
 const MEMORY_COUNT: usize = 10;
+/// The spell book's slots on one page (2 x 12; the engine's record for tab 9, `0x009C5FE0`).
+const BOOK_COUNT: usize = 24;
+/// The plan slots of one row of the plans page (the engine's records for the tabs
+/// `race base + 0x1A` and `+ 0x20` each ask for eight, `0x009C61A0`).
+const PLAN_COUNT: usize = 8;
 
 /// The HUD command slot under a canvas position (the spell bar, outside the window), for a
 /// spell dropped on it.
@@ -1974,9 +2051,9 @@ impl CharWindow {
     /// it stands for on the board page (the page of eight, `plan_page`).
     fn plan_cell_at(&self, x: i32, y: i32) -> Option<(usize, u16)> {
         (0..2usize).find_map(|row| {
-            (0..8usize).find_map(|i| {
+            (0..PLAN_COUNT).find_map(|i| {
                 inside(plan_area(i, row), x, y)
-                    .then(|| u16::try_from(self.plan_page * 8 + i).ok())
+                    .then(|| u16::try_from(self.plan_page * PLAN_COUNT + i).ok())
                     .flatten()
                     .map(|slot| (row, slot))
             })
@@ -2082,18 +2159,20 @@ impl CharWindow {
                         })
                 })
                 .or_else(|| {
-                    (0..24).find(|i| inside(book_area(*i), x, y)).and_then(|i| {
-                        let slot = u16::try_from(self.book_page * 24 + i).ok()?;
-                        view.pages
-                            .get(&SPELL_PAGE)?
-                            .iter()
-                            .find(|r| r.slot == slot)
-                            .map(|r| {
-                                r.tip
-                                    .clone()
-                                    .unwrap_or_else(|| crate::tooltip::Tip::new(r.name.clone(), ""))
-                            })
-                    })
+                    (0..BOOK_COUNT)
+                        .find(|i| inside(book_area(*i), x, y))
+                        .and_then(|i| {
+                            let slot = u16::try_from(self.book_page * BOOK_COUNT + i).ok()?;
+                            view.pages
+                                .get(&SPELL_PAGE)?
+                                .iter()
+                                .find(|r| r.slot == slot)
+                                .map(|r| {
+                                    r.tip.clone().unwrap_or_else(|| {
+                                        crate::tooltip::Tip::new(r.name.clone(), "")
+                                    })
+                                })
+                        })
                 })
                 .or_else(|| self.entry_at(view, x, y).and_then(row_tip)),
             Page::Runeboard | Page::CharInfo | Page::Plans | Page::Questbook => {
@@ -2122,11 +2201,11 @@ impl CharWindow {
             ),
             (1usize, UNIT_PAGE, w::UNIT_PLAN, w::UNIT_BOARD_EMPTY),
         ] {
-            for i in 0..8 {
+            for i in 0..PLAN_COUNT {
                 if !inside(plan_area(i, row), x, y) {
                     continue;
                 }
-                let slot = u16::try_from(self.plan_page * 8 + i).ok()?;
+                let slot = u16::try_from(self.plan_page * PLAN_COUNT + i).ok()?;
                 let found = view
                     .pages
                     .get(&(base + race_idx))
@@ -2227,7 +2306,7 @@ impl CharWindow {
                         w::MEMORY_FREE
                     });
                 }
-                (0..24)
+                (0..BOOK_COUNT)
                     .any(|i| inside(book_area(i), x, y))
                     .then(|| ext(w::BOOK_EMPTY))
                     .flatten()
@@ -2271,14 +2350,14 @@ impl CharWindow {
     fn sheet_tip(&self, view: &CharView, x: i32, y: i32) -> Option<crate::tooltip::Tip> {
         use tipdata::window as w;
         let ext = |id: u16| self.ext(id);
-        if view.stat_points > 0 {
+        if view.stat_points > 0 && !view.autoset_only {
             for stat in 0..7 {
                 if inside(stat_plus(stat), x, y) {
                     return ext(w::STAT_ARROWS);
                 }
             }
         }
-        if view.ability_points > 0 {
+        if view.ability_points > 0 && !view.autoset_only {
             for n in 0..view.abilities.len() {
                 if !view.abilities.get(n).is_some_and(|a| a.blocked)
                     && inside(ability_plus(n), x, y)
@@ -2526,8 +2605,8 @@ impl CharWindow {
                         self.held = Some((Held::Memory(i), (x, y)));
                     }
                 }
-                if let Some(row) = (0..24).find_map(|i| {
-                    let slot = u16::try_from(self.book_page * 24 + i).ok()?;
+                if let Some(row) = (0..BOOK_COUNT).find_map(|i| {
+                    let slot = u16::try_from(self.book_page * BOOK_COUNT + i).ok()?;
                     inside(book_area(i), x, y)
                         .then(|| {
                             self.rows_on(view, SPELL_PAGE)
@@ -2543,7 +2622,7 @@ impl CharWindow {
                 if let Some(d) = self.pager(NAV_MIDDLE, x, y) {
                     let max = view.pages.get(&SPELL_PAGE).map_or(1, |r| {
                         r.iter()
-                            .map(|r| usize::from(r.slot) / 24 + 1)
+                            .map(|r| usize::from(r.slot) / BOOK_COUNT + 1)
                             .max()
                             .unwrap_or(1)
                     });
@@ -2562,9 +2641,8 @@ impl CharWindow {
                     plus_at(view, x, y).or_else(|| minus_at(view, x, y))
                 };
                 let held = held.or_else(|| self.picker_at(view, x, y)).or_else(|| {
-                    // The auto-set button (0x009AA210): a click while points are left.
-                    (inside(win(AUTO_SET_BTN), x, y)
-                        && (view.stat_points > 0 || view.ability_points > 0))
+                    // The auto-set button (0x009AA210): a click while it is shown.
+                    (inside(win(AUTO_SET_BTN), x, y) && auto_set_shown(view))
                         .then_some(Held::AutoSet)
                 });
                 if let Some(held) = held {
@@ -2751,7 +2829,7 @@ impl CharWindow {
                 }
                 if self.page() == Page::Plans {
                     // A scroll of the left grid onto the board learns it; a click attaches it.
-                    let on_board = (0..8)
+                    let on_board = (0..PLAN_COUNT)
                         .any(|i| inside(plan_area(i, 0), x, y) || inside(plan_area(i, 1), x, y));
                     if on_board {
                         return Some(CharEvent::LearnPlan { item: row.item });
@@ -2764,7 +2842,7 @@ impl CharWindow {
                 if self.page() == Page::Spellbook {
                     // A scroll of the left grid onto the book is learned (the equip command
                     // moves it without a check, ITEM-01-9); a click attaches it.
-                    let on_book = (0..24).any(|i| inside(book_area(i), x, y))
+                    let on_book = (0..BOOK_COUNT).any(|i| inside(book_area(i), x, y))
                         || (0..MEMORY_COUNT).any(|i| inside(memory_area(i), x, y));
                     if on_book {
                         return Some(CharEvent::LearnSpell { index });
@@ -2821,8 +2899,7 @@ impl CharWindow {
                 }
                 None
             }
-            Held::AutoSet => (inside(win(AUTO_SET_BTN), x, y)
-                && (view.stat_points > 0 || view.ability_points > 0))
+            Held::AutoSet => (inside(win(AUTO_SET_BTN), x, y) && auto_set_shown(view))
                 .then_some(CharEvent::AutoSetPoints),
             Held::PickSchool(school) => {
                 if self.picker_at(view, x, y) == Some(held) {
@@ -2888,13 +2965,13 @@ impl CharWindow {
                 }
             }
             Held::Board(slot) => {
-                // A click attaches the board item; dragging it onto the container takes it
-                // back.
+                // A click attaches the board item; a drag onto the container takes it back, one out
+                // of the window is the board's drop (`board_drop`, 0x009C3E70, HERO-01-19).
                 if !moved {
                     self.attach(held);
                     return None;
                 }
-                inside(win(LEFT), x, y).then_some(CharEvent::TakeRune { slot })
+                board_drop(view, slot, x, y)
             }
             Held::Worn(slot) => {
                 // A click attaches the worn item; a drag onto the container takes it off.
@@ -2928,13 +3005,12 @@ impl CharWindow {
         match self.page() {
             Page::Spellbook => {
                 (0..MEMORY_COUNT).any(|i| inside(memory_area(i), x, y))
-                    || (0..24).any(|i| inside(book_area(i), x, y))
+                    || (0..BOOK_COUNT).any(|i| inside(book_area(i), x, y))
                     || command_slot_at(x, y).is_some()
             }
             Page::Runeboard => rune_slot_at(x, y).is_some(),
-            Page::Plans => {
-                (0..8).any(|i| inside(plan_area(i, 0), x, y) || inside(plan_area(i, 1), x, y))
-            }
+            Page::Plans => (0..PLAN_COUNT)
+                .any(|i| inside(plan_area(i, 0), x, y) || inside(plan_area(i, 1), x, y)),
             _ => false,
         }
     }
@@ -2976,13 +3052,13 @@ impl CharWindow {
                     self.attach(carried);
                     return None;
                 } else if self.page() == Page::Plans {
-                    if (0..8)
+                    if (0..PLAN_COUNT)
                         .any(|i| inside(plan_area(i, 0), x, y) || inside(plan_area(i, 1), x, y))
                     {
                         return Some(CharEvent::LearnPlan { item: row.item });
                     }
                 } else if self.page() == Page::Spellbook {
-                    if (0..24).any(|i| inside(book_area(i), x, y))
+                    if (0..BOOK_COUNT).any(|i| inside(book_area(i), x, y))
                         || (0..MEMORY_COUNT).any(|i| inside(memory_area(i), x, y))
                     {
                         return Some(CharEvent::LearnSpell { index });
@@ -3027,7 +3103,7 @@ impl CharWindow {
                         slot: Some(slot),
                     });
                 }
-                if (0..24).any(|i| inside(book_area(i), x, y)) {
+                if (0..BOOK_COUNT).any(|i| inside(book_area(i), x, y)) {
                     // Back on the book.
                     return None;
                 }
@@ -3051,16 +3127,7 @@ impl CharWindow {
                 self.attach(carried);
                 None
             }
-            Held::Board(slot) => {
-                if inside(win(LEFT), x, y) {
-                    return Some(CharEvent::TakeRune { slot });
-                }
-                if rune_slot_at(x, y) == Some(slot) {
-                    return None;
-                }
-                self.attach(carried);
-                None
-            }
+            Held::Board(slot) => board_drop(view, slot, x, y),
             // The buttons are not items; they never attach.
             Held::Sort | Held::Character(_) | Held::Stat(_) | Held::Ability(_) | Held::AutoSet => {
                 None
@@ -4000,14 +4067,14 @@ impl CharWindow {
         }
         for row in spells {
             let slot = usize::from(row.slot);
-            if slot / 24 != self.book_page {
+            if slot / BOOK_COUNT != self.book_page {
                 continue;
             }
             // The spell attached to the mouse has left its book cell.
             if self.carried == Some(Held::Book(row.item)) {
                 continue;
             }
-            let area = book_area(slot % 24);
+            let area = book_area(slot % BOOK_COUNT);
             self.items.draw(p, row.item, area);
             if !row.usable {
                 // The hero lacks the school levels (the equip check, ITEM-01-5): a red veil over
@@ -4063,7 +4130,7 @@ impl CharWindow {
         let (race_art, race_no) = (&self.art.races, RACES[self.race].1);
         let _ = race_art;
         let slot_of = |page: u8, i: usize, p: &mut Paint, row: usize| {
-            let first = self.plan_page * 8;
+            let first = self.plan_page * PLAN_COUNT;
             let slot = u16::try_from(first + i).unwrap_or(0);
             if let Some(r) = view
                 .pages
@@ -4079,7 +4146,7 @@ impl CharWindow {
             }
         };
         let race_idx = usize::from(race_no) - 1;
-        for i in 0..8 {
+        for i in 0..PLAN_COUNT {
             slot_of(BUILDING_PAGE + u8::try_from(race_idx).unwrap_or(0), i, p, 0);
             slot_of(UNIT_PAGE + u8::try_from(race_idx).unwrap_or(0), i, p, 1);
         }
@@ -4102,7 +4169,7 @@ impl CharWindow {
         // The right arrow turns when either grid of this race holds a slot beyond the eight the
         // page shows: the board's rows are the model's, so the state comes from them (r63, item
         // 17).
-        let next_first = (self.plan_page + 1) * 8;
+        let next_first = (self.plan_page + 1) * PLAN_COUNT;
         let more = |page: u8| {
             view.pages
                 .get(&page)
@@ -4271,7 +4338,7 @@ impl CharWindow {
                 );
             }
         }
-        if view.stat_points > 0 {
+        if view.stat_points > 0 && !view.autoset_only {
             for stat in 0..7 {
                 let (ax, ay, _, _) = stat_plus(stat);
                 p.skin(&self.art.plus, ax, ay);
@@ -4288,19 +4355,18 @@ impl CharWindow {
         if view.learn_open || picking {
             self.draw_picker_button(p, &t.new_ability, win(NEW_ABILITY_BTN), picking, true);
         }
-        // The auto-set button (`btAutoSet`, 0x009A4610) spends the points; it stays disabled while
-        // there are none (the engine's `ui_btn_standardgold_disabled` face).
-        {
-            let on = view.stat_points > 0 || view.ability_points > 0;
+        // The auto-set button (`btAutoSet`, 0x009A4610) spends the points; the engine shows it
+        // only to the heroes it spends for, while a point is left (0x009A8960).
+        if auto_set_shown(view) {
             let down = matches!(self.held, Some((Held::AutoSet, _)));
-            self.draw_picker_button(p, &t.auto_set, win(AUTO_SET_BTN), down, on);
+            self.draw_picker_button(p, &t.auto_set, win(AUTO_SET_BTN), down, true);
         }
         if picking {
             self.draw_picker(p, view);
         }
         let y = 124;
         for (i, a) in view.abilities.iter().enumerate().filter(|_| !picking) {
-            if view.ability_points > 0 && !a.blocked {
+            if view.ability_points > 0 && !a.blocked && !view.autoset_only {
                 let (ax, ay, _, _) = ability_plus(i);
                 p.skin(&self.art.plus, ax, ay);
             }
@@ -4546,6 +4612,118 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_board_rune_out_of_the_window_posts_its_place() {
+        // HERO-01-19: the board's drop 0x009C3E70 runs its guards first (0x1B9C for a worker place
+        // the player's specials hold, 0x1BAA for a hero place whose hero lives) and posts the place
+        // code (0xFBF) only past them. A drop on the container takes the rune back, a drop back on
+        // its own place does nothing.
+        let (Ok(install), Ok(corpus)) = (
+            std::env::var("SPELLFORCE_INSTALL"),
+            std::env::var("SPELLFORCE_CORPUS"),
+        ) else {
+            eprintln!("skip: no install/corpus");
+            return;
+        };
+        let Ok(db) = sf_data::Database::load(
+            &std::path::Path::new(&install)
+                .join("data")
+                .join("GameData.cff"),
+        ) else {
+            eprintln!("skip: no GameData.cff");
+            return;
+        };
+        let strings = crate::text::UiStrings::from_database(&db, crate::text::LANGUAGE_ENGLISH);
+        let mut loader = AssetLoader::new(crate::DirSource::new(corpus));
+        let mut win = CharWindow::build(&mut loader, Some(&db), &strings, &[6, 7]).unwrap();
+        win.set_page(super::Page::Runeboard);
+        let view = super::CharView {
+            runeboard: super::RuneBoardView {
+                heroes: [701, 0, 0, 0, 0],
+                workers: [702, 702, 703, 0, 0, 0],
+                open: 5,
+                summoned: [false; 5],
+                held: [true, false, false, false, false, false],
+            },
+            ..super::CharView::default()
+        };
+        let fonts = FontSet::default();
+        let data = crate::QuestbookData::default();
+        let centre = |slot: sf_game::heroes::BoardSlot| {
+            let (x, y, w, h) = super::rune_slot_area(slot);
+            (x + w as i32 / 2, y + h as i32 / 2)
+        };
+        // The pick-up: a click on the place attaches it to the mouse (the engine's
+        // `<>DragMouseSlot`). The drop is the next release.
+        let (wx, wy) = centre(sf_game::heroes::BoardSlot::Worker(1));
+        let (lx, ly, lw, lh) = super::win(super::LEFT);
+        let (cx, cy) = (lx + lw as i32 / 2, ly + lh as i32 / 2);
+        let pick = |win: &mut CharWindow, slot: sf_game::heroes::BoardSlot| {
+            let (x, y) = centre(slot);
+            win.press(x, y, &view, &data, &fonts);
+            assert_eq!(win.release(x, y, &view), None, "a click only attaches");
+        };
+        // A hero place with no hero on it: the drop posts its place code.
+        pick(&mut win, sf_game::heroes::BoardSlot::Hero(0));
+        assert_eq!(
+            win.release(4, 660, &view),
+            Some(super::CharEvent::UnbindPlace {
+                place: sf_game::rts::monument::hero_place(0)
+            }),
+            "an empty hero place dragged out posts the hero's place code"
+        );
+        // A worker place no special of the player holds: the race's place code.
+        pick(&mut win, sf_game::heroes::BoardSlot::Worker(1));
+        assert_eq!(
+            win.release(4, 660, &view),
+            Some(super::CharEvent::UnbindPlace {
+                place: sf_game::heroes::worker_place_code(1)
+            }),
+            "an unheld worker place posts category * 16 + index + 1"
+        );
+        // 0x1B9C: a worker place the player's specials hold does not come off.
+        pick(&mut win, sf_game::heroes::BoardSlot::Worker(0));
+        assert_eq!(
+            win.release(4, 660, &view),
+            Some(super::CharEvent::BoardMessage(0x1B9C)),
+            "0x1B9C: a held worker place stays on the board and the window posts the message"
+        );
+        // 0x1BAA: a hero place whose hero lives does not come off either.
+        let living = super::CharView {
+            runeboard: super::RuneBoardView {
+                heroes: [701, 0, 0, 0, 0],
+                workers: [702, 702, 703, 0, 0, 0],
+                open: 5,
+                summoned: [true, false, false, false, false],
+                held: [true, false, false, false, false, false],
+            },
+            ..super::CharView::default()
+        };
+        win.press(
+            centre(sf_game::heroes::BoardSlot::Hero(0)).0,
+            centre(sf_game::heroes::BoardSlot::Hero(0)).1,
+            &living,
+            &data,
+            &fonts,
+        );
+        assert_eq!(
+            win.release(4, 660, &living),
+            Some(super::CharEvent::BoardMessage(0x1BAA)),
+            "0x1BAA: a living hero's place stays on the board and the window posts the message"
+        );
+        // Dropped back on its own place: nothing happens.
+        pick(&mut win, sf_game::heroes::BoardSlot::Worker(1));
+        assert_eq!(win.release(wx, wy, &view), None);
+        // Dropped on the container: the rune goes back to the bag (TakeRune, not the unbind).
+        pick(&mut win, sf_game::heroes::BoardSlot::Worker(1));
+        assert_eq!(
+            win.release(cx, cy, &view),
+            Some(super::CharEvent::TakeRune {
+                slot: sf_game::heroes::BoardSlot::Worker(1)
+            })
+        );
+    }
+
+    #[test]
     fn a_click_on_the_auto_set_button_asks_the_world_to_spend_the_points() {
         // 0x009AA210: btAutoSet is a click, not a drag; the release on it asks for the auto-set.
         let (Ok(install), Ok(corpus)) = (
@@ -4569,6 +4747,7 @@ mod tests {
         win.set_page(super::Page::CharInfo);
         let mut view = super::CharView {
             stat_points: 5,
+            autoset_only: true,
             ..super::CharView::default()
         };
         let fonts = FontSet::default();
@@ -4582,6 +4761,14 @@ mod tests {
             Some(super::CharEvent::AutoSetPoints),
             "the release on btAutoSet asks the world"
         );
+        // A created hero has no auto-set button (0x009A8960).
+        view.autoset_only = false;
+        let _ = win.press(cx, cy, &view, &data, &fonts);
+        assert_eq!(win.release(cx, cy, &view), None);
+        // The auto-set hero has no `+` arrows; the created one has (0x009A8960, 0x009A8C10).
+        assert!(super::plus_at(&view, super::stat_plus(0).0, super::stat_plus(0).1).is_some());
+        view.autoset_only = true;
+        assert!(super::plus_at(&view, super::stat_plus(0).0, super::stat_plus(0).1).is_none());
         // Without a point left the button does nothing.
         view.stat_points = 0;
         view.ability_points = 0;
@@ -4902,6 +5089,20 @@ mod tests {
         assert_eq!(left_page(Page::Equipment), Some(1));
         assert_eq!(left_page(Page::Questbook), Some(0x26));
         assert_eq!(left_page(Page::CharInfo), None);
+    }
+
+    /// UI-01-206: the slots each tab's record asks for (`0x009C5FE0`, `0x009C61A0`,
+    /// `0x009C6650`) are the slots our pages hold: equipment 7, spell book 24, memory 10, rune
+    /// board 5 hero and 6 race slots, plans 8 a row, quest book and merchant goods 20.
+    #[test]
+    fn the_pages_hold_the_engines_record_counts() {
+        assert_eq!(DOLL.len(), 7);
+        assert_eq!(BOOK_COUNT, 24);
+        assert_eq!(MEMORY_COUNT, 10);
+        assert_eq!((RUNE_HERO_SLOTS.len(), RUNE_RACE_SLOTS.len()), (5, 6));
+        assert_eq!(PLAN_COUNT, 8);
+        assert_eq!(PER_PAGE, 20);
+        assert_eq!(crate::trade::PER_PAGE, 20);
     }
 
     #[test]

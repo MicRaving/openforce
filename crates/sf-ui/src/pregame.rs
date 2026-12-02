@@ -150,6 +150,13 @@ pub struct ImportEntry {
     /// The mod-check note; empty for a compatible avatar (the engine's
     /// `<>m_pLblImportCharModCheck`).
     pub note: String,
+    /// A row of the list's second folder pass (the add-on's `save\campaign2\`, 0x00A09870).
+    /// The engine colours pass 0 with style 0x141 and pass 1 with 0x142.
+    pub second: bool,
+    /// The savegame the row lists. The engine's Accept starts the game from the picked row
+    /// (`0x00A097B0` copies that row's save into the start record), so the import reads this
+    /// file alone.
+    pub path: String,
 }
 
 impl ImportEntry {
@@ -259,6 +266,38 @@ pub fn title_id(slot: Option<u8>) -> u16 {
     }
 }
 
+/// What the save list's header (`<>lbHeaderMain`, the window title over the saved-games list)
+/// names (`MOD-02-43`).
+///
+/// The engine's own step picks the campaign's string id from the running campaign type
+/// (`[decomp] 0x009FB827`, inside `CUiMenuPreLoad` Init `0x009FAE50`: type 0 -> `0x1979`,
+/// 1 -> `0x1BBF`, 2 -> `0x1CB8`); SFSF's `getHdrStringID` hook returns the custom campaign's
+/// `campaign_name_id` there and `0x1979` when it names none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreTitle {
+    /// A vanilla slot (or the free game for `None`): the slot's own string, [`title_id`].
+    Slot(Option<u8>),
+    /// A custom campaign: its `campaign_name_id` (a UI string id, the value SFSF's
+    /// `getHdrStringID` returns) with the manifest's `name` as the fallback - when the id is
+    /// unset, or when the string table holds no text at it (SFSF's own campaign list reads the
+    /// name that way: `display_name = text or name`).
+    Campaign { id: Option<u16>, name: String },
+}
+
+impl PreTitle {
+    /// The header's text, as the string table resolves it (the caller upper-cases it, as the
+    /// screen shows every heading).
+    pub fn resolve(&self, strings: &UiStrings) -> String {
+        match self {
+            PreTitle::Slot(slot) => strings.get(title_id(*slot)),
+            PreTitle::Campaign { id, name } => id
+                .and_then(|id| strings.resolve(id))
+                .map(str::to_string)
+                .unwrap_or_else(|| name.clone()),
+        }
+    }
+}
+
 /// The background mesh by slot / installed expansions (UI-01-20).
 fn background_mesh(addons: AddOns) -> &'static str {
     if addons.addon2 {
@@ -324,10 +363,11 @@ fn nav_skins(loader: &mut AssetLoader, mesh: &str) -> R<Arc<ButtonSkins>> {
 /// The screen's name, the first segment of every path (UI-TREE-09).
 pub const SCREEN_NAME: &str = "UiPreLoad";
 
-/// The canvas area the saved-games list paints in (the list's frame (549, 145, 362 x 397), the
-/// rows, the info lines and the map shot down to y = 591): a change of the list reports it.
+/// The canvas area the saved-games list paints in (the mod-mismatch warning from y = 112, the
+/// list's frame (549, 145, 362 x 397), the rows, the info lines and the map shot down to
+/// y = 591): a change of the list reports it.
 pub fn list_area() -> Rect {
-    Rect::new(540, 140, 380, 460)
+    Rect::new(540, 104, 380, 496)
 }
 /// The import panel's area (its container).
 fn import_area() -> Rect {
@@ -363,8 +403,14 @@ struct Overlays {
     /// The import container's own background (`ui_bgr_pregame_border_right`, the Init's
     /// background slot with no alpha call: the art's own alpha; UI-01-84).
     import_backing: Option<Skin>,
-    /// The import panel's header (the engine's `<>m_pLblImportCharHeader`).
+    /// The left heading's two texts: "Character Selection" (`0x197C`) and, while the import
+    /// panel is open, "Import Character" (`0x1CB9`). One label (`<>lbHeaderChar`, `+0x4FC`) of
+    /// the screen's main container takes the panel's text (0x00A08A50 cases 1 and 4); the
+    /// import container has no heading of its own (UI-01-314).
+    selection_header: String,
     import_header: String,
+    /// The text an empty import list shows (UI string `0x1CC2`, 0x00A09870's `FUN_00a0acb0`).
+    import_empty: String,
     /// The open import panel (the engine's `<>m_pCntImportChar`), if any.
     import: Option<ImportView>,
     /// The install's word for "Level" (UI string `0x1149`, UIG-13): the import detail reads
@@ -387,7 +433,9 @@ impl Overlays {
             ),
             import_border: Skin::load(loader, "ui_bgr_characterimport_border").ok(),
             level_word: strings.get(crate::text::words::LEVEL),
-            import_header: strings.get(0x1cb9).to_string(),
+            selection_header: strings.get(0x197c).to_uppercase(),
+            import_header: strings.get(0x1cb9).to_uppercase(),
+            import_empty: strings.get(0x1cc2).to_string(),
             import: None,
         }
     }
@@ -488,16 +536,6 @@ impl Overlays {
         if let Some(skin) = &self.import_border {
             paint.skin(skin, border.x, border.y);
         }
-        if !self.import_header.is_empty() {
-            paint.text(
-                FONT,
-                box_rect.x + box_rect.w as i32 / 2,
-                box_rect.y + 8,
-                &self.import_header,
-                GOLD,
-                crate::paint::TextAlign::Centre,
-            );
-        }
         let list = import_list_rect();
         let lh = paint.line_height(FONT);
         let rows =
@@ -507,10 +545,13 @@ impl Overlays {
             if i == view.selected {
                 paint.fill((list.x, y, list.w, IMPORT_ROW_H as u32), [60, 70, 96, 255]);
             }
-            let colour = if entry.compatible() {
-                [230, 230, 230]
+            // The two folder passes are coloured apart (0x00A09870 sets style 0x141 on the
+            // first pass's rows and 0x142 on the second's; the palette entries are the inline
+            // values 0x00FFF6 and 0x00FF24).
+            let colour = if entry.second {
+                [0, 255, 36]
             } else {
-                [170, 120, 120]
+                [0, 255, 246]
             };
             paint.text(
                 FONT,
@@ -561,6 +602,7 @@ impl Overlays {
 /// The nodes the screen's setters reach.
 #[derive(Clone, Copy)]
 struct Ids {
+    character_header: NodeId,
     arrow_left: NodeId,
     arrow_right: NodeId,
     hero_name: NodeId,
@@ -788,6 +830,18 @@ impl Pregame {
         addons: AddOns,
         slot: Option<u8>,
     ) -> R<Pregame> {
+        Self::new_with_title(loader, strings, addons, slot, PreTitle::Slot(slot))
+    }
+
+    /// [`Pregame::new`] with the header's own title: a custom campaign names the header through
+    /// its manifest (`MOD-02-43`), so the shell passes it rather than the slot.
+    pub fn new_with_title(
+        loader: &mut AssetLoader,
+        strings: &UiStrings,
+        addons: AddOns,
+        slot: Option<u8>,
+        title: PreTitle,
+    ) -> R<Pregame> {
         let refuse =
             |e: crate::tree::TreeError| sf_render::err(sf_render::ErrorKind::Schema, e.to_string());
         let arrow_skins_of = [arrow_skins(loader, "left")?, arrow_skins(loader, "right")?];
@@ -823,7 +877,7 @@ impl Pregame {
             root,
             "lbHeaderMain",
             Kind::text(
-                strings.get(title_id(slot)).to_uppercase(),
+                title.resolve(strings).to_uppercase(),
                 FONT,
                 Align::Centre,
                 GOLD,
@@ -833,6 +887,7 @@ impl Pregame {
 
         // The two panels and their headings.
         let mut load_panel = Vec::new();
+        let mut character_header = None;
         for (name, mesh) in [
             ("lbPanelLeft", "ui_bgr_pregame_border_left"),
             ("lbPanelRight", "ui_savegame_menu_outer_border"),
@@ -854,6 +909,8 @@ impl Pregame {
                 .map_err(refuse)?;
             if name == "lbHeaderLoad" {
                 load_panel.push(node);
+            } else {
+                character_header = Some(node);
             }
         }
 
@@ -963,6 +1020,7 @@ impl Pregame {
             arrow_left: arrows.first().copied().unwrap_or(root),
             arrow_right: arrows.get(1).copied().unwrap_or(root),
             hero_name,
+            character_header: character_header.unwrap_or(root),
             delete_character: of_tag(TAG_DELETE_CHARACTER),
             delete_save: of_tag(TAG_DELETE_SAVE),
             load: of_tag(TAG_LOAD),
@@ -987,18 +1045,38 @@ impl Pregame {
     /// engine fills the list from the character records at `+0x7C4` and the details from the
     /// selected one; the app owns the data. A second call replaces the list.
     pub fn open_import(&mut self, entries: Vec<ImportEntry>) {
+        if entries.is_empty() {
+            // An empty list never opens the panel: 0x00A09870 answers 0 and `FUN_00a0acb0`
+            // puts UI string 0x1CC2 in a confirm box (a `CUiConfirmAlt`), and the panel switch
+            // 0x00A08A50 leaves the import panel for the load list (or the first-start window
+            // when that is empty too). Ours shows the engine's text as the notice and keeps the
+            // load panel up, the nearest built counterpart.
+            let text = self.overlays.import_empty.clone();
+            self.open_notice(&text);
+            return;
+        }
         self.overlays.import = Some(ImportView {
             entries,
             selected: 0,
         });
         self.kept.damage_rect(import_area());
         self.show_load_panel(false);
+        let (id, text) = (
+            self.ids.character_header,
+            self.overlays.import_header.clone(),
+        );
+        self.kept.tree_mut().set_text(id, &text);
     }
 
     /// Close the import panel (Back, or leaving the screen).
     pub fn close_import(&mut self) {
         if self.overlays.import.take().is_some() {
             self.kept.damage_rect(import_area());
+            let (id, text) = (
+                self.ids.character_header,
+                self.overlays.selection_header.clone(),
+            );
+            self.kept.tree_mut().set_text(id, &text);
         }
         self.show_load_panel(true);
     }
@@ -1363,6 +1441,48 @@ mod tests {
         assert_eq!(title_id(None), 0x1bc0);
     }
 
+    /// `MOD-02-43`: a custom campaign names the save list's header through its
+    /// manifest's `campaign_name_id` (a UI string id), and a manifest without one - or an id
+    /// the table does not hold - shows the campaign's own name.
+    #[test]
+    fn a_custom_campaign_names_the_header_through_its_manifest() {
+        let strings = UiStrings::from_parts(
+            [(0x1979, 10), (0x1234, 11)],
+            [
+                (10, "Campaign".to_string()),
+                (11, "Greyfell Demo".to_string()),
+            ],
+        );
+        // The `campaign_name_id` the manifest sets is the header.
+        assert_eq!(
+            PreTitle::Campaign {
+                id: Some(0x1234),
+                name: "Manifest Name".to_string(),
+            }
+            .resolve(&strings),
+            "Greyfell Demo"
+        );
+        // No id, or an id the table holds no text at: the campaign's name stands.
+        assert_eq!(
+            PreTitle::Campaign {
+                id: None,
+                name: "Greyfell Demo".to_string(),
+            }
+            .resolve(&strings),
+            "Greyfell Demo"
+        );
+        assert_eq!(
+            PreTitle::Campaign {
+                id: Some(0x9999),
+                name: "Greyfell Demo".to_string(),
+            }
+            .resolve(&strings),
+            "Greyfell Demo"
+        );
+        // The vanilla slots keep the engine's ids.
+        assert_eq!(PreTitle::Slot(Some(0)).resolve(&strings), "Campaign");
+    }
+
     #[test]
     fn the_import_panel_rectangles_are_the_engines() {
         // `CUiMenuPreLoad` Init 0x009FAE50 at 0x00A022E0..0x00A02349 [disasm]: the container at
@@ -1413,6 +1533,8 @@ mod tests {
             level: 28,
             school: "Fire".to_string(),
             note: String::new(),
+            second: false,
+            path: String::new(),
         };
         assert!(ok.compatible());
         let bad = ImportEntry {
@@ -1450,6 +1572,7 @@ mod tree_proof {
                 equipment: Vec::new(),
                 damaged: None,
                 tuning: None,
+                path: String::new(),
             })
             .collect()
     }
@@ -1467,6 +1590,8 @@ mod tree_proof {
                 level: 10 + i,
                 school: "Fire".to_string(),
                 note: String::new(),
+                second: i == 3,
+                path: String::new(),
             })
             .collect();
         v[2].note = "This avatar was created using a mod configuration".to_string();
@@ -1498,7 +1623,15 @@ mod tree_proof {
                 count > 0,
             );
         }
-        fn load_panel(&mut self, shown: bool) {
+        /// The load panel, hidden under the import panel, which also retitles the left
+        /// heading (`overlays` holds the two texts).
+        fn load_panel(&mut self, shown: bool, overlays: &Overlays) {
+            let title = if shown {
+                &overlays.selection_header
+            } else {
+                &overlays.import_header
+            };
+            self.screen.set_label_text("lbHeaderCharacter", title);
             self.screen.set_hidden_where(
                 |n| {
                     matches!(
@@ -1582,10 +1715,10 @@ mod tree_proof {
                 p.set_hero_nav(2, 3);
                 r.hero("Tahira", 2, 3);
                 p.open_import(imports());
-                r.load_panel(false);
+                r.load_panel(false, &p.overlays);
                 check("import open", &mut p, &r, true);
                 p.close_import();
-                r.load_panel(true);
+                r.load_panel(true, &p.overlays);
                 p.open_confirm();
                 check("question", &mut p, &r, true);
                 p.close_confirm();
@@ -1612,7 +1745,7 @@ mod tree_proof {
             r.hero("Tahira", 1, count);
             if import {
                 p.open_import(imports());
-                r.load_panel(false);
+                r.load_panel(false, &p.overlays);
             }
             let old = |x: i32, y: i32| {
                 r.screen
@@ -1731,7 +1864,7 @@ mod tree_proof {
         look("hero name", &mut p, &r, &window);
         // The import panel: open, pick a row, a left button live under it, Back closes it.
         p.open_import(imports());
-        r.load_panel(false);
+        r.load_panel(false, &p.overlays);
         look("import open", &mut p, &r, &window);
         pointer(&mut p, &mut r, import_row, 2);
         look("import row", &mut p, &r, &window);
@@ -1740,7 +1873,7 @@ mod tree_proof {
         look("left button under the import panel", &mut p, &r, &window);
         pointer(&mut p, &mut r, new_char, 2);
         pointer(&mut p, &mut r, back, 2);
-        r.load_panel(true);
+        r.load_panel(true, &p.overlays);
         look("import closed", &mut p, &r, &window);
         // The question, answered.
         p.open_confirm();

@@ -28,6 +28,8 @@ use sf_game::{Cell, JobId, JobRecord, JobTarget, PathCode, World};
 
 use crate::SaveGameError;
 
+mod regiontree;
+
 /// The chunk id of the image in a platform dump (slot 0): outside every id the engine writes.
 pub const DUMP_CHUNK: u16 = 0xF042;
 /// The image version (2 adds the tuning record: the mods and the rules hash; 3 the workers'
@@ -54,8 +56,11 @@ pub const DUMP_CHUNK: u16 = 0xF042;
 /// (RTS-01-103); 21 the production-worker counters of the races above the engine's seven rows
 /// (a faction of the race table, docs/spec/FACTION-01.md), which the engine's per-player record
 /// has no room for); 22 the spell slot tag on an effect record (SPELL-01-46), so a lasting
-/// spell's records are stopped at its end after a save and a load.
-pub const VERSION: u16 = 22;
+/// spell's records are stopped at its end after a save and a load; 23 a map object as an effect
+/// record's anchor (SPELL-01-51); 24 the coarse node graph when it was updated in place
+/// (PATH-01-14: the figures' stored routes name its nodes); 25 the hunters' prey map (RTS-01-19),
+/// so a hunter that had chosen its prey walks back to it after a load.
+pub const VERSION: u16 = 25;
 
 /// A bound on every count in the image (a corrupt count must not allocate).
 const MAX_ITEMS: usize = 1 << 20;
@@ -466,6 +471,11 @@ fn put_effect_at(w: &mut Writer, at: EffectAt) {
             w.u16(c.x);
             w.u16(c.y);
         }
+        // Version 23: a map object by its id (SPELL-01-51).
+        EffectAt::Object(id) => {
+            w.u8(3);
+            w.u16(id);
+        }
     }
 }
 
@@ -474,6 +484,7 @@ fn get_effect_at(r: &mut Reader<'_>) -> Result<EffectAt, SaveGameError> {
         0 => EffectAt::Nothing,
         1 => EffectAt::Figure(r.u16()?),
         2 => EffectAt::Cell(Cell::new(r.u16()?, r.u16()?)),
+        3 => EffectAt::Object(r.u16()?),
         _ => return Err(bad("an effect record's anchor kind")),
     })
 }
@@ -702,7 +713,7 @@ pub fn capture(world: &World) -> Vec<u8> {
 /// bytes are the application's own record of its `AvatarChoice` (versioned there); the image only
 /// carries them, and a load hands them back ([`prologue_of_image`]). An empty record writes none.
 pub fn capture_with(world: &World, prologue: &[u8]) -> Vec<u8> {
-    image(world, false, &[], prologue, &[], &[])
+    image(world, false, &[], prologue, &[], &[], false)
 }
 
 /// [`capture_with`] for a save that also carries a running match's computer seats (SAVE-01-T19):
@@ -710,20 +721,29 @@ pub fn capture_with(world: &World, prologue: &[u8]) -> Vec<u8> {
 /// carries; a load hands them back ([`seats_of_image`]). An empty record writes none, so a
 /// campaign save and a save of a game with no computer seat stay byte-identical to their source.
 pub fn capture_with_seats(world: &World, prologue: &[u8], seats: &[u8]) -> Vec<u8> {
-    image(world, false, &[], prologue, seats, &[])
+    image(world, false, &[], prologue, seats, &[], false)
 }
 
 /// [`capture_with_seats`] for a save that also carries the player's control groups
 /// (SAVE-01-T50): the application's own record, which this image only carries; a load hands it
 /// back ([`groups_of_image`]). An empty record writes none.
-pub fn capture_full(world: &World, prologue: &[u8], seats: &[u8], groups: &[u8]) -> Vec<u8> {
-    image(world, false, &[], prologue, seats, groups)
+/// `skip_tree`: the world's graph is the one its source save's chunk `0x34` carried (a retail
+/// save read by PATH-01-14), so the image leaves it out and the next load reads the very table
+/// the source wrote - an unchanged world then writes the source file byte for byte.
+pub fn capture_full(
+    world: &World,
+    prologue: &[u8],
+    seats: &[u8],
+    groups: &[u8],
+    skip_tree: bool,
+) -> Vec<u8> {
+    image(world, false, &[], prologue, seats, groups, skip_tree)
 }
 
 /// [`capture`] with the workers' x-data (`WorkerData`): the platform dump's image, because a map's
 /// dump is built from the map and carries no per-figure x-data packet for the workers' chain.
 pub fn capture_dump(world: &World) -> Vec<u8> {
-    image(world, true, &[], &[], &[], &[])
+    image(world, true, &[], &[], &[], &[], false)
 }
 
 /// [capture_dump] for a dump that leaves the figures in left out (the avatar, which goes to
@@ -732,7 +752,7 @@ pub fn capture_dump(world: &World) -> Vec<u8> {
 /// data, a rally flag, a spell on it, its cooldowns and effect records (SAVE-01-R9). The
 /// formations' members are filtered by the dump's own writer (`platform::capture_leaving`).
 pub fn capture_dump_without(world: &World, left: &[u16]) -> Vec<u8> {
-    image(world, true, left, &[], &[], &[])
+    image(world, true, left, &[], &[], &[], false)
 }
 
 fn image(
@@ -742,6 +762,7 @@ fn image(
     prologue: &[u8],
     seats: &[u8],
     groups: &[u8],
+    skip_tree: bool,
 ) -> Vec<u8> {
     let with_workers = dump;
     let gone = |h: u16| {
@@ -843,7 +864,34 @@ fn image(
         .filter(|((_, race, _), n)| *race >= crate::rtssave::COUNTER_RACES as u8 && **n != 0)
         .map(|((player, race, category), n)| (*player, *race, *category, *n))
         .collect();
+    // The coarse node graph (version 24, PATH-01-14): the world keeps it up to date in place,
+    // so after a change of blocking its node numbers are not a load's fresh build's, and the
+    // stored routes name them. A table a build would make again is not written.
+    let built = sf_game::quad::QuadTree::build(&world.grid);
+    let region_tree = (!skip_tree && world.quads != built).then_some((&world.quads, &built));
+    // The hunters' prey map (version 25, RTS-01-19): a hunter that chose its prey before the save
+    // walks back to it after the load, which its job target alone does not give (a hunter waiting
+    // in its search has no job target). A dump leaves out an entry naming a figure it does not
+    // carry, as the queues and the workers' x-data go. An entry the load re-derives from the
+    // hunter's job target (`adopt_loaded_hunters`) is left out too, so a save whose prey the job
+    // target already names stays byte-identical to its source.
+    let hunts: Vec<(u16, u16)> = world
+        .rts
+        .hunts
+        .iter()
+        .filter(|(hunter, prey)| !gone(**hunter) && !gone(**prey))
+        .filter(|(hunter, prey)| {
+            !world.figure(**hunter).is_some_and(|f| {
+                !f.is_free()
+                    && sf_game::rts::hunters::jobs::ALL.contains(&f.job.id)
+                    && f.job.target.kind == 1
+                    && f.job.target.index == **prey
+            })
+        })
+        .map(|(hunter, prey)| (*hunter, *prey))
+        .collect();
     if dev_empty
+        && region_tree.is_none()
         && respawns.is_empty()
         && queues.is_empty()
         && workers.is_empty()
@@ -886,6 +934,8 @@ fn image(
         && selection_sites.is_empty()
         // A faction's production counters (version 21, FACTION-01).
         && faction_counters.is_empty()
+        // The hunters' prey map (version 25, RTS-01-19).
+        && hunts.is_empty()
         // A load seeds the controller's stream from the map's step (SAVE-01-T4); a world that has
         // not drawn from it since then writes nothing, so an unchanged save stays byte-identical.
         && world.loot.rng == sf_game::loot::loot_stream(world.tick as u16)
@@ -1135,7 +1185,67 @@ fn image(
         w.u8(*category);
         w.u8(*n);
     }
+    // The coarse node graph (version 24, PATH-01-14).
+    regiontree::put(&mut w, region_tree);
+    // The hunters' prey map (version 25, RTS-01-19), by hunter, in hunter order.
+    w.count(hunts.len());
+    for (hunter, prey) in &hunts {
+        w.u16(*hunter);
+        w.u16(*prey);
+    }
     w.0
+}
+
+/// Put a save's node graph over the one the load built from the cells. An image without one (an
+/// older save, or a graph a build makes again) leaves the built one, whose node numbers are the
+/// ones such a save's routes name.
+fn restore_region_tree(
+    world: &mut World,
+    stored: Option<&regiontree::StoredTree>,
+) -> Result<(), SaveGameError> {
+    let Some(stored) = stored else {
+        return Ok(());
+    };
+    // Built from the cells here: the graph the world holds may be a stored one already.
+    let built = sf_game::quad::QuadTree::build(&world.grid);
+    world.quads = stored
+        .resolve(&built)
+        .ok_or_else(|| bad("the node graph does not fit the map"))?;
+    Ok(())
+}
+
+/// Whether the image carries a node graph (the version-24 trailer, PATH-01-14).
+pub fn has_region_tree(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    parse_image(bytes)
+        .ok()
+        .is_some_and(|image| image.region_tree.is_some())
+}
+
+/// The node graph a save's chunk `0x34` carries (the engine's in-place table), for a map of
+/// `side` cells; `None` when the table does not fit.
+pub fn engine_tree(payload: &[u8], side: u16) -> Option<sf_game::quad::QuadTree> {
+    let mut r = Reader {
+        bytes: payload,
+        at: 0,
+    };
+    let (nodes, free) = regiontree::get_table(&mut r).ok()?;
+    sf_game::quad::QuadTree::from_nodes(nodes, free, side)
+}
+
+/// Put a save's own chunk `0x34` graph into the world (PATH-01-14): the engine writes its
+/// in-place node table there, so a save without our image (a retail save, or one from before
+/// version 24) still carries the numbers its figures' routes name. A table that does not fit the
+/// loaded cells leaves the built graph and answers false.
+pub fn restore_engine_tree(world: &mut World, payload: &[u8]) -> bool {
+    let side = world.quads.node(0).map_or(0, |n| n.size);
+    let Some(tree) = engine_tree(payload, side) else {
+        return false;
+    };
+    world.quads = tree;
+    true
 }
 
 /// A map of `u16 -> [u32; 2]` (the healing-food fractions).
@@ -1428,6 +1538,10 @@ struct Image {
     /// The production-worker counters of the races above the engine's block (version 21,
     /// FACTION-01): `(player, race, category, count)`.
     faction_counters: Vec<(u16, u8, u8, u8)>,
+    /// The coarse node graph, when the save carries one (version 24, PATH-01-14).
+    region_tree: Option<regiontree::StoredTree>,
+    /// The hunters' prey map (version 25, RTS-01-19): `(hunter, prey)` in hunter order.
+    hunts: Vec<(u16, u16)>,
 }
 
 /// Put an image back into a world whose figures are loaded. An empty image changes nothing. The
@@ -1437,6 +1551,7 @@ pub fn apply(world: &mut World, bytes: &[u8]) -> Result<Option<TuningRecord>, Sa
         return Ok(None);
     }
     let image = parse_image(bytes)?;
+    restore_region_tree(world, image.region_tree.as_ref())?;
     world.set_pending_respawns(image.respawns);
     world.rts.dev_fast_build = image.dev_fast_build.into_iter().collect();
     world.rts.dev_ignore_requirements = image.dev_ignore_requirements.into_iter().collect();
@@ -1564,6 +1679,11 @@ pub fn apply(world: &mut World, bytes: &[u8]) -> Result<Option<TuningRecord>, Sa
             .production_workers
             .insert((player, race, category), n);
     }
+    // The hunters' prey map (version 25, RTS-01-19): the save's entries win over what
+    // `adopt_loaded_hunters` read from the job targets, and an older image has none.
+    for (hunter, prey) in image.hunts {
+        world.rts.hunts.insert(hunter, prey);
+    }
     Ok(image.tuning)
 }
 /// Put a save's healing-food fractions, foreign bind points and the RTS state the image carries
@@ -1576,6 +1696,8 @@ pub fn apply_rts_parts(world: &mut World, bytes: &[u8]) -> Result<(), SaveGameEr
         return Ok(());
     }
     let image = parse_image(bytes)?;
+    // Again: applying the save's RTS chunks may have rebuilt the graph from the cells.
+    restore_region_tree(world, image.region_tree.as_ref())?;
     if !image.has_late {
         return Ok(());
     }
@@ -1603,6 +1725,10 @@ pub fn apply_rts_parts(world: &mut World, bytes: &[u8]) -> Result<(), SaveGameEr
             .rts
             .production_workers
             .insert((player, race, category), n);
+    }
+    // The hunters' prey map (version 25, RTS-01-19), as in [`apply`].
+    for (hunter, prey) in image.hunts {
+        world.rts.hunts.insert(hunter, prey);
     }
     Ok(())
 }
@@ -1970,6 +2096,19 @@ fn parse_image(bytes: &[u8]) -> Result<Image, SaveGameError> {
             faction_counters.push((r.u16()?, r.u8()?, r.u8()?, r.u8()?));
         }
     }
+    // The coarse node graph (version 24, PATH-01-14). An older image has none.
+    let region_tree = if version >= 24 {
+        regiontree::get(&mut r)?
+    } else {
+        None
+    };
+    // The hunters' prey map (version 25, RTS-01-19).
+    let mut hunts = Vec::new();
+    if version >= 25 {
+        for _ in 0..r.count()? {
+            hunts.push((r.u16()?, r.u16()?));
+        }
+    }
     if r.at != bytes.len() {
         return Err(bad("bytes follow the image"));
     }
@@ -1997,6 +2136,8 @@ fn parse_image(bytes: &[u8]) -> Result<Image, SaveGameError> {
         order_stagger,
         selection_sites,
         faction_counters,
+        region_tree,
+        hunts,
         ..late
     })
 }
@@ -2156,15 +2297,15 @@ mod tests {
     fn the_control_groups_survive_the_image_and_older_images_have_none() {
         let world = world_with(2);
         let groups = vec![1u8, 2, 0, 5, 0, 6, 0];
-        let image = capture_full(&world, &[], &[], &groups);
+        let image = capture_full(&world, &[], &[], &groups, false);
         assert!(!image.is_empty(), "groups alone make an image");
         assert_eq!(groups_of_image(&image).unwrap(), groups);
-        assert!(capture_full(&world, &[], &[], &[]).is_empty());
+        assert!(capture_full(&world, &[], &[], &[], false).is_empty());
         // The same image as version 15 wrote it: no groups record at the end, and none of the
         // records the later versions put after it (the hunt posts' and the plan queue's counts,
         // then the order-stagger switch, the worker-row sites' count and the faction counters').
         let mut old = image.clone();
-        old.truncate(old.len() - 4 - groups.len() - 4 - 4 - 1 - 4 - 4);
+        old.truncate(old.len() - 4 - groups.len() - 4 - 4 - 1 - 4 - 4 - 1 - 4);
         old[..2].copy_from_slice(&15u16.to_le_bytes());
         assert!(groups_of_image(&old).unwrap().is_empty());
         let mut cut = image;
@@ -2178,7 +2319,7 @@ mod tests {
     fn the_hunt_posts_survive_the_image_and_older_images_have_none() {
         let mut world = world_with(2);
         world.hunt_origin.insert(2, sf_game::Cell::new(20, 21));
-        let image = capture_full(&world, &[], &[], &[]);
+        let image = capture_full(&world, &[], &[], &[], false);
         assert!(!image.is_empty(), "a post alone makes an image");
         let mut loaded = world_with(2);
         apply(&mut loaded, &image).unwrap();
@@ -2186,7 +2327,7 @@ mod tests {
         // A version-16 image: the same bytes without the trailing record (the hunt post) and
         // without the versions after it (the plan queue's count, the order-stagger switch, the\n        // worker-row sites and the faction counters).
         let mut old = image.clone();
-        old.truncate(old.len() - 4 - 6 - 4 - 1 - 4 - 4);
+        old.truncate(old.len() - 4 - 6 - 4 - 1 - 4 - 4 - 1 - 4);
         old[..2].copy_from_slice(&16u16.to_le_bytes());
         let mut other = world_with(2);
         other.hunt_origin.insert(1, sf_game::Cell::new(1, 1));
@@ -2195,6 +2336,45 @@ mod tests {
         let mut cut = image;
         cut.truncate(cut.len() - 1);
         assert!(apply(&mut loaded, &cut).is_err(), "a cut record is refused");
+    }
+
+    /// RTS-01-19: the hunters' prey map rides in the image (version 25), comes back, an image
+    /// with only a prey entry is no empty image, a version-24 image has none, and a dump drops
+    /// an entry that names a figure it does not carry.
+    #[test]
+    fn the_hunters_prey_map_survives_the_image_and_older_images_have_none() {
+        let mut world = world_with(3);
+        assert!(capture(&world).is_empty(), "nothing to write yet");
+        world.rts.hunts.insert(2, 3);
+        let image = capture(&world);
+        assert!(!image.is_empty(), "a prey entry alone makes an image");
+        let mut loaded = world_with(3);
+        apply(&mut loaded, &image).unwrap();
+        assert_eq!(loaded.rts.hunts, world.rts.hunts);
+        // Version 24 stopped after the coarse node graph: the same bytes without the prey count
+        // and its one entry.
+        let mut old = image.clone();
+        old.truncate(old.len() - 4 - 4);
+        old[..2].copy_from_slice(&24u16.to_le_bytes());
+        let mut other = world_with(3);
+        other.rts.hunts.insert(1, 2);
+        apply(&mut other, &old).unwrap();
+        assert_eq!(
+            other.rts.hunts.get(&1),
+            Some(&2),
+            "an older image has no prey entries and leaves what the load derived"
+        );
+        // A cut record is refused.
+        let mut cut = image.clone();
+        cut.truncate(cut.len() - 1);
+        assert!(apply(&mut loaded, &cut).is_err());
+        // A dump does not carry an entry naming a figure it leaves behind.
+        let dump = capture_dump_without(&world, &[3]);
+        assert!(dump.is_empty(), "the entry named a dropped prey");
+        let kept = capture_dump(&world);
+        let mut restored = world_with(3);
+        apply(&mut restored, &kept).unwrap();
+        assert_eq!(restored.rts.hunts, world.rts.hunts);
     }
 
     fn world_with(figures: u16) -> sf_game::World {
@@ -2373,7 +2553,7 @@ mod tests {
         assert!(loaded.order_stagger());
         // An image from before version 19 has no switch and reads off.
         let mut old = image;
-        old.truncate(old.len() - 1 - 4 - 4);
+        old.truncate(old.len() - 1 - 4 - 4 - 1 - 4);
         old[..2].copy_from_slice(&18u16.to_le_bytes());
         let mut earlier = world_with(1);
         apply(&mut earlier, &old).unwrap();
@@ -2401,7 +2581,7 @@ mod tests {
         }
         // The version-19 image of the same world: without the count and the one index, and\n        // without the faction counters' count after it.
         let mut old = image;
-        old.truncate(old.len() - 4 - 2 - 4);
+        old.truncate(old.len() - 4 - 2 - 4 - 1 - 4);
         old[..2].copy_from_slice(&19u16.to_le_bytes());
         let mut earlier = world_with(1);
         apply(&mut earlier, &old).unwrap();
@@ -2430,11 +2610,83 @@ mod tests {
         );
         // Version 20 wrote no faction block: drop it (a 4-byte count and two 5-byte entries)
         // and set the version back.
-        let mut old = image[..image.len() - 4 - 2 * 5].to_vec();
+        let mut old = image[..image.len() - 4 - 2 * 5 - 1 - 4].to_vec();
         old[0..2].copy_from_slice(&20u16.to_le_bytes());
         let mut earlier = world_with(2);
         apply(&mut earlier, &old).unwrap();
         assert!(!earlier.rts.production_workers.contains_key(&(1, 7, 0)));
+    }
+
+    /// PATH-01-14: a graph updated in place has its own node numbers, and the stored routes
+    /// name them, so the image carries the table; an older image leaves the load's built one.
+    #[test]
+    fn the_node_graph_updated_in_place_survives_the_image() {
+        use sf_game::map::cell_flags as cf;
+        // A map side is a power of two (`world_with`'s 48 is not).
+        let flat = || {
+            sf_game::World::new(
+                sf_game::MapGrid::flat(64),
+                sf_game::JobTable::from_millis(&[]),
+            )
+        };
+        let mut world = flat();
+        assert!(capture(&world).is_empty(), "a built graph costs no byte");
+        // Two placements of 36 cells (a 32-cell block stays one leaf round fewer blocked cells
+        // than its side), the lower-left one first: a build splits the upper-right quadrant
+        // first, so the table updated in place numbers its nodes another way.
+        for (lo, hi) in [
+            (Cell::new(5, 5), Cell::new(10, 10)),
+            (Cell::new(50, 50), Cell::new(55, 55)),
+        ] {
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    let at = Cell::new(x, y);
+                    let state = world.grid.cell(at).copied().unwrap();
+                    world
+                        .grid
+                        .set_dynamic(at, state.flags | cf::BLOCKED, 0, state.path_bits);
+                }
+            }
+            world.blocking_changed(lo, hi);
+        }
+        let built = sf_game::quad::QuadTree::build(&world.grid);
+        assert_ne!(world.quads, built, "the update keeps its own numbering");
+        let image = capture(&world);
+        // The load: the cells, a built graph, then the image.
+        let mut loaded = flat();
+        loaded.grid = world.grid.clone();
+        loaded.rebuild_quads();
+        apply(&mut loaded, &image).unwrap();
+        assert_eq!(loaded.quads, world.quads);
+        assert_eq!(capture(&loaded), image, "the image is stable");
+        // A cut graph is refused, not half read.
+        for cut in 1..40 {
+            let mut other = flat();
+            other.grid = world.grid.clone();
+            other.rebuild_quads();
+            assert!(
+                apply(&mut other, &image[..image.len() - cut]).is_err(),
+                "cut {cut}"
+            );
+        }
+        // Over other cells the stored graph does not fit.
+        let mut other = flat();
+        assert!(apply(&mut other, &image).is_err());
+        // A version-23 image ends before the flag: the built graph stays.
+        loaded.rebuild_quads();
+        let plain = capture(&loaded);
+        assert!(plain.is_empty(), "a rebuilt graph is a build's");
+        let mut world23 = flat();
+        world23.rts.rally_follow.insert(7, 2);
+        let mut old = capture(&world23);
+        // The flag, and the prey map's count of version 25.
+        old.truncate(old.len() - 1 - 4);
+        old[..2].copy_from_slice(&23u16.to_le_bytes());
+        let mut earlier = flat();
+        let before = earlier.quads.clone();
+        apply(&mut earlier, &old).unwrap();
+        assert_eq!(earlier.quads, before);
+        assert_eq!(earlier.rts.rally_follow.get(&7), Some(&2));
     }
 
     #[test]
@@ -2652,6 +2904,22 @@ mod tests {
         assert_eq!(old.effects[0].1.slot, 0, "an older image has no tag");
         assert_eq!(old.effects[0].1.spell, 7);
         assert_eq!(old.effects[0].1.length, 400);
+    }
+
+    /// Version 23: a record anchored on a map object comes back with the object's id.
+    #[test]
+    fn a_map_object_anchor_round_trips() {
+        for at in [
+            EffectAt::Nothing,
+            EffectAt::Figure(7),
+            EffectAt::Cell(Cell::new(3, 4)),
+            EffectAt::Object(512),
+        ] {
+            let mut w = Writer::default();
+            put_effect_at(&mut w, at);
+            let mut r = Reader { bytes: &w.0, at: 0 };
+            assert_eq!(get_effect_at(&mut r).expect("an anchor"), at);
+        }
     }
 
     /// SAVE-01-T56 / SAV-09: the three RTS parts of the version-10 image - the entry claims, the

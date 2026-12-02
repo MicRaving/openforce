@@ -3625,3 +3625,34 @@ fn fuzz_mutations_of_real_saves_never_panic() {
         "every mutant parsed; the reader is not failing where it should"
     );
 }
+
+/// SAVE-01-65: the encoder writes the engine's `0x1B59` v8 payload - re-encoding the
+/// parsed fields of every shipped character save gives its payload byte for byte.
+#[test]
+fn the_encoder_reproduces_every_retail_character_save_payload() {
+    let root = needs_corpus!();
+    let mut seen = 0;
+    for path in walk_sav(&root, 0) {
+        let Ok(save) = SaveFile::load(&path) else {
+            continue;
+        };
+        let Some(cs) = save.char_save() else {
+            continue;
+        };
+        if cs.offsets.chunk_version != 8 {
+            continue;
+        }
+        let records: Vec<[u8; 10]> = cs.items.iter().map(|r| r.bytes).collect();
+        let written = sf_save::charsave::encode_payload(
+            &cs.name,
+            &cs.path,
+            cs.timestamp,
+            &cs.hero.raw,
+            &records,
+        );
+        assert!(written == cs.payload, "{}", path.display());
+        seen += 1;
+    }
+    println!("{seen} character saves re-encoded");
+    assert!(seen > 0, "the corpus holds character saves");
+}

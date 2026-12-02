@@ -146,8 +146,8 @@ pub fn mirror_guard() -> f32 {
 }
 
 /// The debug view `OPENFORCE_WATER_DEBUG` asks for (1 the foam's sources, 2 the field, 3 the
-/// planar mirror's own content, 4 its mix weight, 5 its lookup and plane), 0
-/// none.
+/// planar mirror's own content, 4 its mix weight, 5 its lookup and plane, 23 the lake's second
+/// pass off, 24 the second pass painted flat red), 0 none.
 fn debug_view() -> f32 {
     static VIEW: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *VIEW.get_or_init(|| {
@@ -241,11 +241,19 @@ struct FluidState {
 /// What the water's cached bind group was built from: the frame copy's size, the mirror
 /// target's own size (`None` without a mirror this frame). The mirror target is rebuilt when its
 /// size changes at an unchanged frame size (the `Graphic.Reflections` level in the options), so
-/// a key of the frame size alone kept the water sampling the old, frozen picture.
-type RenderGroupKey = ((u32, u32), Option<(u32, u32)>);
+/// a key of the frame size alone kept the water sampling the old, frozen picture. The mirror's
+/// own identity (`mirror_id`: which texture the frame reads, 0 without one) is part of it: a
+/// mirror target rebuilt at the same size, or the veiled copy of the sea's mirror taking the
+/// raw one's place, is another texture, and the group built over the old one samples a picture
+/// nothing draws any more (looks27b: the lakes lost their reflection).
+type RenderGroupKey = ((u32, u32), Option<(u32, u32)>, u64);
 
-fn render_group_key(frame: Option<(u32, u32)>, mirror: Option<(u32, u32)>) -> RenderGroupKey {
-    (frame.unwrap_or((0, 0)), mirror)
+fn render_group_key(
+    frame: Option<(u32, u32)>,
+    mirror: Option<(u32, u32)>,
+    mirror_id: u64,
+) -> RenderGroupKey {
+    (frame.unwrap_or((0, 0)), mirror, mirror_id)
 }
 
 /// The depth-resolve pass: the multisampled opaque depth read back as one linear eye distance per
@@ -263,6 +271,9 @@ struct DepthResolve {
 pub struct FluidGpu {
     sea_pipeline: wgpu::RenderPipeline,
     lake_pipeline: wgpu::RenderPipeline,
+    /// The lake's second draw pass (RENDER-01-67): the same lake pipeline, drawing
+    /// over its own depth without writing it.
+    lake_second_pipeline: wgpu::RenderPipeline,
     render_layout: wgpu::BindGroupLayout,
     render_group: Mutex<Option<(RenderGroupKey, wgpu::BindGroup)>>,
     uniform: wgpu::Buffer,
@@ -932,7 +943,7 @@ impl FluidGpu {
             ],
             immediate_size: 0,
         });
-        let pipeline = |vs: &str| {
+        let pipeline = |vs: &str, second_pass: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(vs),
                 layout: Some(&pipeline_layout),
@@ -956,8 +967,14 @@ impl FluidGpu {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
                     // With the refraction the water is drawn whole and hides what lies under it.
-                    depth_write_enabled: Some(parts.refraction),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    // The lake's second pass draws the same surface again over its own depth, so
+                    // it neither writes nor rejects an equal depth (RENDER-01-67).
+                    depth_write_enabled: Some(parts.refraction && !second_pass),
+                    depth_compare: Some(if second_pass {
+                        wgpu::CompareFunction::LessEqual
+                    } else {
+                        wgpu::CompareFunction::Less
+                    }),
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
@@ -988,8 +1005,9 @@ impl FluidGpu {
         queue.write_buffer(&sea_indices, 0, bytemuck::cast_slice(&grid_indices));
 
         FluidGpu {
-            sea_pipeline: pipeline("vs_sea"),
-            lake_pipeline: pipeline("vs_lake"),
+            sea_pipeline: pipeline("vs_sea", false),
+            lake_pipeline: pipeline("vs_lake", false),
+            lake_second_pipeline: pipeline("vs_lake", true),
             render_layout,
             render_group: Mutex::new(None),
             uniform,
@@ -1507,9 +1525,14 @@ impl FluidGpu {
         scene_colour: Option<(&wgpu::TextureView, (u32, u32))>,
         reflection: Option<&wgpu::TextureView>,
         reflection_size: Option<(u32, u32)>,
+        reflection_id: u64,
         scene_depth: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
-        let key = render_group_key(scene_colour.map(|s| s.1), reflection.and(reflection_size));
+        let key = render_group_key(
+            scene_colour.map(|s| s.1),
+            reflection.and(reflection_size),
+            reflection_id,
+        );
         let mut cached = self
             .render_group
             .lock()
@@ -1598,6 +1621,11 @@ impl FluidGpu {
         &self.lake_pipeline
     }
 
+    /// The lakes' second draw pass (RENDER-01-67): over the first pass's own depth.
+    pub fn lake_second_pipeline(&self) -> &wgpu::RenderPipeline {
+        &self.lake_second_pipeline
+    }
+
     /// Draw the sea's grid with instance `instance` (the water node's slot; its material group
     /// must be bound).
     pub fn draw_sea(
@@ -1645,10 +1673,12 @@ mod tests {
     #[test]
     fn the_water_rebinds_when_the_mirror_target_changes() {
         let frame = Some((3840, 2160));
-        let full = render_group_key(frame, Some((4416, 2484)));
-        assert_ne!(full, render_group_key(frame, Some((2208, 1242))));
-        assert_ne!(full, render_group_key(frame, None));
-        assert_eq!(full, render_group_key(frame, Some((4416, 2484))));
+        let full = render_group_key(frame, Some((4416, 2484)), 1);
+        assert_ne!(full, render_group_key(frame, Some((2208, 1242)), 1));
+        assert_ne!(full, render_group_key(frame, None, 1));
+        assert_eq!(full, render_group_key(frame, Some((4416, 2484)), 1));
+        // The same size, another texture: a rebuilt target, or the veiled copy of the sea's.
+        assert_ne!(full, render_group_key(frame, Some((4416, 2484)), 2));
     }
 
     /// PERF-01-WATER-16: the lookup's carry is at most `2 sin(atan(|s|))` for every eye direction

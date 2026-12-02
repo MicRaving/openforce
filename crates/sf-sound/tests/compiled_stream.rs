@@ -121,6 +121,30 @@ fn the_compiled_install_scripts_match_the_declarative_text() {
     }
 }
 
+/// The music and cutscene-speech threads decode through a fork of the game's loader: what a fork
+/// serves is in the original loader's record, which is what the `sound.sources` / `opus_loads`
+/// probes read (`audio_opus_r48`).
+#[test]
+fn a_forked_loaders_loads_are_in_the_record() {
+    use sf_audio::CueKind;
+    use sf_sound::CueLoader;
+    let Some(install) = env_dir("SPELLFORCE_INSTALL") else {
+        eprintln!("skip: SPELLFORCE_INSTALL absent");
+        return;
+    };
+    let vfs = install_vfs(&install).expect("the install mounts");
+    let library = load_stream_library(&vfs, ScriptFlags::platinum()).expect("the scripts load");
+    let first = library.track_ids().into_iter().next().expect("a track");
+    let file = library.track(first).expect("the track").file.clone();
+    let stem = file.rsplit(['/', '\\']).next().unwrap();
+    let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+    let loader = VfsLoader::new(vfs);
+    let mut fork = (loader.forker().expect("the loader forks"))();
+    fork.load(CueKind::Stream, stem).expect("the track decodes");
+    assert_eq!(loader.sources().len(), 1, "{:?}", loader.sources());
+    assert!(loader.sources()[0].starts_with("stream:"));
+}
+
 /// Bug A's regression: with **no corpus**, a sound system is created from an install whose sound
 /// scripts live only in the paks.
 #[test]

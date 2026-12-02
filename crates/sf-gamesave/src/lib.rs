@@ -16,6 +16,7 @@
 
 pub mod aisave;
 pub mod camera;
+pub mod charbook;
 pub mod dbpages;
 pub mod depositsave;
 pub mod extras;
@@ -176,15 +177,15 @@ pub struct SaveSession {
     loot: lootsave::LootCarry,
     ai: aisave::AiCarry,
     heroes: herosave::HeroCarry,
-    /// The platform dumps of the maps visited before the save's current one (`0x1B5A`'s
-    /// OpenForce trailer, SAVE-01-T8).
-    trailer_dumps: Vec<platform::PlatformDump>,
-    /// The maps the engine's own files carry (`<stem>.sav` beside the current map's dump), read
-    /// as dumps for the maps the trailer does not hold (O5-4, [`platform::retail_dumps`]). They
-    /// stay in the source's engine slots, so a save never copies them into the trailer.
-    retail: Vec<platform::PlatformDump>,
-    /// Every visited map's dump: the trailer's, then the engine files' (`dumps` + `retail`).
+    /// Every visited map's dump, held once: the platform dumps of the maps visited before the
+    /// save's current one (`0x1B5A`'s OpenForce trailer, SAVE-01-T8; the first
+    /// `trailer_len`), then the maps the engine's own files carry (`<stem>.sav` beside the
+    /// current map's dump), read for the maps the trailer does not hold (O5-4,
+    /// [`platform::retail_dumps`]). The engine files stay in the source's engine slots, so a
+    /// save never copies them into the trailer.
     all_dumps: Vec<platform::PlatformDump>,
+    /// How many of `all_dumps` came from the trailer.
+    trailer_len: usize,
     /// The world extras image the save was loaded with (`0x1B5A` trailer version 2, [`extras`]).
     extras: Vec<u8>,
     /// The prologue game's created hero the save carries (extras image version 11, PLAY-01-17):
@@ -323,6 +324,24 @@ impl SaveSession {
         // already in and setting them again changes nothing.
         if result.is_ok() {
             extras::apply_rts_parts(world, &self.extras)?;
+            // PATH-01-14: a **retail** save has its node graph in chunk `0x34` - the engine's
+            // own in-place table (`0x00723AB0` loads the freed-node pairs and then the records)
+            // - because its image carries none. Reading it keeps the node numbers its stored
+            // routes name instead of a rebuilt tree's. Both kinds of save have chunk `0x1B5A`,
+            // but a save of ours always names at least one platform dump in its trailer, so
+            // its chunk `0x34` - the source's bytes in a resave - is not read here.
+            if self.trailer_dumps().is_empty() && self.extras.is_empty() {
+                if let Some(c) = dump.chunk(0x34, 0).filter(|c| c.version == 1) {
+                    if !extras::restore_engine_tree(world, &c.payload) {
+                        // A table that does not fit the cells: the built graph stands, as for
+                        // any save without one.
+                        eprintln!(
+                            "spellforce: save: chunk 0x34's node table does not fit the map; \
+                             the built graph stands"
+                        );
+                    }
+                }
+            }
         }
         result
     }
@@ -340,6 +359,16 @@ impl SaveSession {
     /// What the load read of the rune board and the hero records (HERO-01-10).
     pub fn heroes(&self) -> &herosave::HeroCarry {
         &self.heroes
+    }
+
+    /// The trailer's dumps ([`SaveSession::dumps`] begins with them).
+    fn trailer_dumps(&self) -> &[platform::PlatformDump] {
+        self.all_dumps.get(..self.trailer_len).unwrap_or_default()
+    }
+
+    /// The dumps read from the engine's own files ([`SaveSession::dumps`] ends with them).
+    fn retail(&self) -> &[platform::PlatformDump] {
+        self.all_dumps.get(self.trailer_len..).unwrap_or_default()
     }
 
     /// The platform dumps the save carries for the maps visited before its current one
@@ -711,13 +740,10 @@ impl SaveSession {
         let added_meat = rtssave::assign_corpse_keys(&mut stream, source_xdata, 0, world);
         let mut added_packets = rtssave::worker_packets(&added_xdata, world);
         added_packets.extend(rtssave::corpse_packets(&added_meat, world));
-        let written_packets = rtssave::stream_packets(&stream);
-        let figures_payload = stream.to_bytes().map_err(|e| chunk("figures", e))?;
-        // The deposits the world made after the map (a grown tree, a sown field): the object add
-        // 0x006C0260 gives each a resource-data packet, whose id follows the source's packets and
-        // the workers' and corpses' added above. The object writer stamps the reference into the
-        // row, the deposits' writer adds the packet (its amount, max and size).
-        let first_deposit_packet = {
+        // A figure that holds a special's slot needs a packet for the claim's slot index
+        // (0x0070094A, key `0x2E`, SAVE-01-71); its key follows the source's and
+        // the workers' and corpses' added above.
+        let next_packet = {
             let source_top = source_xdata
                 .and_then(|p| p.get(..2))
                 .and_then(|b| <[u8; 2]>::try_from(b).ok())
@@ -729,6 +755,36 @@ impl SaveSession {
                 .unwrap_or(0)
                 .max(source_top.saturating_add(1))
                 .max(1)
+        };
+        let mut known_packets: BTreeSet<u16> = source_xdata
+            .map(rtssave::xdata_packets)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        known_packets.extend(added_packets.keys().copied());
+        // The figures holding a special's slot, by the cell's index in the source `0x33` list.
+        let holders = dump
+            .chunk(rtssave::CHUNK_SLOTS, 0)
+            .filter(|c| c.version == 2)
+            .map(|c| rtssave::slot_holders(&c.payload, world))
+            .unwrap_or_default();
+        let added_slots =
+            rtssave::assign_slot_keys(&mut stream, &known_packets, next_packet, &holders);
+        added_packets.extend(rtssave::slot_packets(&added_slots, &holders));
+        let written_packets = rtssave::stream_packets(&stream);
+        let figures_payload = stream.to_bytes().map_err(|e| chunk("figures", e))?;
+        // The deposits the world made after the map (a grown tree, a sown field): the object add
+        // 0x006C0260 gives each a resource-data packet, whose id follows the source's packets and
+        // the workers', corpses' and slot holders' added above. The object writer stamps the
+        // reference into the row, the deposits' writer adds the packet (its amount, max and
+        // size).
+        let first_deposit_packet = {
+            added_packets
+                .keys()
+                .map(|key| key.saturating_add(1))
+                .max()
+                .unwrap_or(0)
+                .max(next_packet)
         };
         let deposit_packets = depositsave::added_packets(&dump, world, first_deposit_packet);
         // The object table from the world's rows (SAVE-01-T3); the ids that left it also leave
@@ -771,13 +827,21 @@ impl SaveSession {
         } else {
             None
         };
+        let mut clock_payload = savegame::write_clock(&clock.payload, &world.rng, step)
+            .map_err(|e| chunk("clock", e))?;
+        savegame::write_clock_option(&mut clock_payload, world.monument_bullets());
+        let cells_payload = savegame::write_cells(&world.grid);
+        // Whether every chunk of the dump is the source's own (an untouched resave writes its
+        // source byte for byte; used for the graph below and nothing else).
+        let dump_unchanged = clock_payload == clock.payload
+            && figures_payload == figures.payload
+            && cells_payload == cells.payload;
         let mut dumps = vec![DumpEdit {
             file_name: self.dump.clone(),
             chunks: vec![
                 ChunkEdit {
                     id: clock.id,
-                    payload: savegame::write_clock(&clock.payload, &world.rng, step)
-                        .map_err(|e| chunk("clock", e))?,
+                    payload: clock_payload,
                 },
                 ChunkEdit {
                     id: figures.id,
@@ -785,7 +849,7 @@ impl SaveSession {
                 },
                 ChunkEdit {
                     id: cells.id,
-                    payload: savegame::write_cells(&world.grid),
+                    payload: cells_payload,
                 },
             ],
         }];
@@ -878,11 +942,47 @@ impl SaveSession {
         let prologue = prologue.unwrap_or(&self.prologue);
         let seats = seats.unwrap_or(&self.seats);
         let groups = groups.unwrap_or(&self.groups);
-        let extras = extras::capture_full(world, prologue, seats, groups);
+        // A graph the world took from a retail save's chunk `0x34` is not written into the
+        // image: the save keeps that chunk's bytes, so the next load reads the very table, and an
+        // unchanged world writes the source file byte for byte. A graph the world changed since
+        // is written as before.
+        let source_tree = if self.trailer_dumps().is_empty() {
+            let side = world.quads.node(0).map_or(0, |n| n.size);
+            dump.chunk(0x34, 0)
+                .filter(|c| c.version == 1)
+                .and_then(|c| extras::engine_tree(&c.payload, side))
+        } else {
+            None
+        };
+        let skip_tree = source_tree.as_ref().is_some_and(|t| t == &world.quads);
+        let frame_edit = self.frame_edit(frame, stamp);
+        let extras = if skip_tree {
+            // Only a save that writes every one of the source's own chunks leaves the graph out
+            // (the source's image, empty for a retail save, stays then, so the file is the
+            // source's byte for byte). A save that differs in anything carries the graph, so a
+            // reload keeps the table our paths were computed on: the engine's graph is not a
+            // build, so leaving it out would lose it.
+            let plain = extras::capture_full(world, prologue, seats, groups, true);
+            if dump_unchanged
+                // The engine's own per-map files stay in the source (`trailer_edit`).
+                && platforms
+                    .iter()
+                    .filter(|p| !self.retail().contains(p))
+                    .eq(self.trailer_dumps())
+                && plain == self.extras
+                && frame_edit.is_none()
+            {
+                plain
+            } else {
+                extras::capture_full(world, prologue, seats, groups, false)
+            }
+        } else {
+            extras::capture_full(world, prologue, seats, groups, false)
+        };
         if let Some(edit) = self.trailer_edit(platforms, &extras)? {
             outer.push(edit);
         }
-        outer.extend(self.frame_edit(frame, stamp));
+        outer.extend(frame_edit);
         let edits = SaveEdits { outer, dumps };
         let written = self.source.write_with_edits(&edits).map_err(container)?;
         // Chunks a save may gain (the chunk-edit writer only replaces chunks it finds): the
@@ -921,7 +1021,7 @@ impl SaveSession {
         // load (or came from elsewhere) goes into the trailer.
         let own: Vec<platform::PlatformDump> = platforms
             .iter()
-            .filter(|p| !self.retail.contains(p))
+            .filter(|p| !self.retail().contains(p))
             .cloned()
             .collect();
         let platforms = own.as_slice();
@@ -937,7 +1037,7 @@ impl SaveSession {
                 payload,
             }));
         };
-        if platforms == self.trailer_dumps && extras == self.extras.as_slice() {
+        if platforms == self.trailer_dumps() && extras == self.extras.as_slice() {
             // The trailer the save was loaded with is written back untouched.
             return Ok(None);
         }
@@ -968,6 +1068,8 @@ pub fn load_file(
 /// Build the world a save holds: the retail map first, then the dump's dynamic state.
 pub fn load(bytes: &[u8], ctx: &LoadContext<'_>) -> Result<(World, SaveSession), SaveGameError> {
     let source = SaveFile::parse(bytes).map_err(container)?;
+    // The readers below each open the player database's dump for themselves.
+    let _memo = source.memo_dumps();
     let dump_name = current_dump_name(&source)?;
     let dump = source.dump(&dump_name).map_err(container)?;
 
@@ -1021,10 +1123,11 @@ pub fn load(bytes: &[u8], ctx: &LoadContext<'_>) -> Result<(World, SaveSession),
     // The work marks are the cell array's `0x100` flags (RTS-01-23): a farmer's sow cell, a
     // chosen tree or a fish keeps its mark across the load.
     world.adopt_loaded_marks();
-    let (rng, step) = savegame::read_clock(&need(CHUNK_CLOCK, CLOCK_CHUNK_VERSION)?.payload)
-        .map_err(|e| chunk("clock", e))?;
+    let clock = &need(CHUNK_CLOCK, CLOCK_CHUNK_VERSION)?.payload;
+    let (rng, step) = savegame::read_clock(clock).map_err(|e| chunk("clock", e))?;
     world.rng = rng;
     world.tick = u64::from(step);
+    world.set_monument_bullets(savegame::read_clock_option(clock) != 0);
     // The other maps' dumps, after the engine's list in `0x1B5A` (SAVE-01-T8). A save without
     // the trailer is a retail save (or one that never left its first map): no dumps, and the
     // source's payload is kept as it is. What does not read is kept out and reported
@@ -1037,8 +1140,6 @@ pub fn load(bytes: &[u8], ctx: &LoadContext<'_>) -> Result<(World, SaveSession),
     // The maps the engine's own files carry (a retail save holds every map the player left as
     // `<stem>.sav` beside the current map's dump; O5-4, SAVE-01-T53).
     let retail = platform::retail_dumps(&source, &dump_name, &dumps, &mut issues);
-    let all_dumps: Vec<platform::PlatformDump> =
-        dumps.iter().chain(retail.iter()).cloned().collect();
     for issue in &issues {
         eprintln!("spellforce: save: {issue}");
     }
@@ -1167,9 +1268,8 @@ pub fn load(bytes: &[u8], ctx: &LoadContext<'_>) -> Result<(World, SaveSession),
         loot,
         ai,
         heroes,
-        trailer_dumps: dumps,
-        retail,
-        all_dumps,
+        trailer_len: dumps.len(),
+        all_dumps: dumps.into_iter().chain(retail).collect(),
         extras: extras_image,
         prologue,
         seats,

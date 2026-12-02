@@ -225,7 +225,7 @@ impl Game {
     }
 
     /// Put the camera over a cell (the minimap's centre request, the queue row's click).
-    pub(super) fn centre_camera_on(&mut self, cell: Cell) {
+    pub(crate) fn centre_camera_on(&mut self, cell: Cell) {
         if self.camera.third_person {
             // The follow camera lets go of the hero (draft, as the minimap's centre request).
             self.camera.leave_third_person(None);

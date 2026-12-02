@@ -42,7 +42,7 @@ fn solid(name: &str, rgb: [u8; 3]) -> TextureData {
         name: name.to_string(),
         width: 16,
         height: 16,
-        pixels: TexturePixels::Rgba8(pixels),
+        pixels: TexturePixels::rgba(pixels),
         verdicts: None,
     }
 }
@@ -77,7 +77,7 @@ fn scene(depth_write: bool, half_cells: f32) -> (Scene, Vec3) {
     for sm in &mut ground.submeshes {
         sm.material = 0;
     }
-    scene.meshes.push(ground);
+    scene.meshes.push(ground.into());
     scene.nodes.push(Node {
         mesh: 0,
         transform: Mat4::IDENTITY,
@@ -119,7 +119,7 @@ fn scene(depth_write: bool, half_cells: f32) -> (Scene, Vec3) {
     };
     let mut draped = sf_render::objects::drape_decal(&flat, &at, &height);
     draped.name = "building_test_decal draped".into();
-    scene.meshes.push(draped);
+    scene.meshes.push(draped.into());
     scene.nodes.push(Node {
         mesh: 1,
         transform: at,
@@ -155,8 +155,9 @@ fn scene(depth_write: bool, half_cells: f32) -> (Scene, Vec3) {
 fn sunk_scene(half_cells: f32, sink: f32) -> (Scene, Vec3) {
     let (mut scene, target) = scene(true, half_cells);
     scene.materials[1] = Material::flat(Some("base plate".to_string()), [0.1, 0.1, 0.9, 1.0]);
-    scene.meshes[1].name = "base plate".into();
-    for v in &mut scene.meshes[1].vertices {
+    let plate = std::sync::Arc::make_mut(&mut scene.meshes[1]);
+    plate.name = "base plate".into();
+    for v in &mut plate.vertices {
         // The drape put each vertex the decal lift (1 cm) up; the plate lies `sink` down.
         v.position[1] -= 0.01 + sink;
     }

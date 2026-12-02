@@ -1,0 +1,45 @@
+# restore_quest740: the restored-content layer `mage-war` in the window on Stormcleaver Rocks
+# (RESTORE-02-31): quest 740 "Try to defend the mage" begins when the platform's
+# quest 643 (the fetish) is solved, shows its text in the quest log, and is solved when the
+# chosen mage wins (the platform's own flag). The two platform triggers are set by setup steps.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore26c
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set map map/campaign2/P102_Stormcleaver_Rocks.map
+set config apps/openforce/scenarios/fixtures/restore26c_quests.cfg.txt
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 300s
+expect map.platform == 102
+wait 5s
+speed 12
+wait_until cutscene == false within 300s
+speed 4
+setup peace
+wait 3s
+# The parent quests stand open by then in play.
+setup script_action QuestBegin{QuestId=633}
+wait 2s
+setup script_action QuestBegin{QuestId=643}
+wait 2s
+setup script_action QuestSolve{QuestId=643}
+wait_until script.quest.740 == 3 within 60s
+wait 3s
+click hud Inventory
+wait 1s
+click charwin page questbook
+wait 1s
+# "The three Magicians" (633), row 4 (the two section headings count as rows): its steps are listed on the right.
+click charwin quest 4
+wait 1s
+expect ui.quest_chosen != null
+capture quest740_begun
+setup flag P102_Mage1WonWar on
+wait_until script.quest.740 == 4 within 60s
+wait 2s
+# A solved step stays under its open parent, on the Active tab.
+click charwin quest 4
+wait 1s
+capture quest740_solved

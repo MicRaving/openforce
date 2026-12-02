@@ -311,11 +311,8 @@ fn a_food_store_takes_the_harvest_and_its_worker_makes_food_of_it() {
     assert!(!works.is_empty(), "the store's worker works the loads");
     let worked = works.len() as u32;
     let waiting = u32::from(world.building_data(store).loads);
-    assert_eq!(
-        drops as u32,
-        worked + waiting + u32::from(world.figure(ws[2]).unwrap().job.id.0 == 57),
-        "each drop is one load"
-    );
+    // The load being worked stays in the store's count until its stroke ends.
+    assert_eq!(drops as u32, worked + waiting, "each drop is one load");
     assert_eq!(
         food(&world),
         10 * drops as u32 + 10 * worked,

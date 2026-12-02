@@ -7,7 +7,8 @@
 //! function 0x00A321C0 fills from `data/camera.des` (log strings "Camera description file not
 //! found!" / "not loaded!", channel "DetailView"). A row is `name`, `from` (the eye), `to` (the
 //! target), `light` (reserved) and `distance` (debugging only), in the model's own z-up space;
-//! the camera looks from the eye at the target.
+//! the camera looks at the target from the file's eye moved out to 2.41 times its distance
+//! ([`EYE_STRETCH`]).
 //!
 //! **The projection is a cut-out of a screen-wide one** (UI-01-117). The view creates its camera
 //! with the world camera's kind of frustum for the whole screen (0x00A31F30: near 0.5, the
@@ -63,22 +64,11 @@ pub fn view_tan_half(canvas_h: f32, screen_w: u32, screen_h: u32) -> f32 {
     (canvas_h.max(1.0) / CANVAS_HEIGHT) * screen_vertical_tan(screen_w, screen_h)
 }
 
-/// The tangent of half the **vertical** angle a view of `canvas_w` x `canvas_h` canvas pixels sees:
-/// `0x00A31F30`'s angle formula, but fed with the **view's own rectangle** (its callers pass the
-/// view's rect — `0x00A43510` hands it `DAT_00d8d138`, 0, `DAT_00d8d140`, `DAT_00d8d144`, the
-/// 166 x 166 detail view) instead of the screen's size. A square view therefore sees
-/// `(atan(0.5 / 0.647464) - 0.8) * 1.6 + 0.8` = 0.573 rad, tan half = 0.2947, on every screen. The
-/// frustum built from it is square in NDC (`0x00AFD370` gets `0.5 * tan(fov/2)` at near 0.5 and
-/// divides the other axis by the view's aspect, 1), and the view's rectangle maps that onto its
-/// pixels, so the picture is stretched like the rest of the 1024 x 768 canvas.
-pub fn view_fov_tan(canvas_w: f32, canvas_h: f32) -> f32 {
-    let w = canvas_w.max(1.0) as u32;
-    let h = canvas_h.max(1.0) as u32;
-    // The engine halves the width as an integer (`local_1c / 2`).
-    let half = f64::from(w / 2);
-    let a = (half / f64::from(h.max(1)) / FOV_ASPECT_DIVISOR).atan() as f32;
-    (((a - BASE_FOV) * FOV_WIDENING + BASE_FOV) * 0.5).tan()
-}
+/// How far the loader moves every row's eye on along the line from the target through the file's
+/// eye, as a multiple of that line (`0x00A321C0`, per component: `eye = from + 1.41 x (from -
+/// to)`), so the eye stands 2.41 times as far as the file says. Until uifix27 ours took the file's
+/// eye and widened the view's angle (0.2947, 0.3171) to make up for it.
+pub const EYE_STRETCH: f32 = 1.41;
 
 /// How far 0x00A32A10 pulls the eye back from the target, along the target-to-eye line, in a
 /// view narrower than [`PULL_BELOW_WIDTH`] (model units).
@@ -169,6 +159,12 @@ fn triple(text: &str) -> Option<[f32; 3]> {
     Some([x, y, z])
 }
 
+/// A file row's eye moved out from its target as the loader stores it ([`EYE_STRETCH`]).
+fn stretched_eye([x, y, z]: [f32; 3], [tx, ty, tz]: [f32; 3]) -> [f32; 3] {
+    let out = |from: f32, to: f32| from + EYE_STRETCH * (from - to);
+    [out(x, tx), out(y, ty), out(z, tz)]
+}
+
 /// The model's z-up point as the busts' y-up point (front toward +z).
 fn to_bust_space(p: [f32; 3]) -> [f32; 3] {
     [p[0], p[2], -p[1]]
@@ -191,7 +187,7 @@ impl ModelCameras {
                         rows.insert(
                             n,
                             ModelCamera {
-                                eye: to_bust_space(f),
+                                eye: to_bust_space(stretched_eye(f, t)),
                                 target: to_bust_space(t),
                             },
                         );
@@ -259,7 +255,16 @@ mod tests {
         assert_eq!(table.len(), 1);
         let cam = table.get("figure_animal_bear_black").unwrap();
         // z-up (x, y, z) -> y-up (x, z, -y): the bear's front (-y) looks toward +z.
-        assert_eq!(cam.eye, [-1.241_362, 1.243_744, 4.578_969]);
+        // The eye is moved out by 1.41 times the file's eye-to-target line (0x00A321C0).
+        let out = |from: f32, to: f32| from + EYE_STRETCH * (from - to);
+        assert_eq!(
+            cam.eye,
+            [
+                out(-1.241_362, 0.066_944),
+                out(1.243_744, 0.570_001),
+                -out(-4.578_969, -0.104_766),
+            ]
+        );
         assert_eq!(cam.target, [0.066_944, 0.570_001, 0.104_766]);
         assert!(table.get("figure_unknown").is_none());
     }
@@ -320,35 +325,36 @@ mod tests {
         assert_eq!(cam.scaled(f32::NAN), cam);
     }
 
-    /// 0x00A31F30 fed with the view's own rectangle: a square view sees 0.2947 at any screen, and a
-    /// wide view widens by its own aspect (the formula's widening term).
+    /// 0x00A321C0 with the retail rows of the Coldmark dwarf and the Wulfgar soldier: the eye
+    /// stands 2.41 times the file's distance out, and the dialog's 167 square (no pull) then
+    /// shows about 1 and 1.2 model units round the target - head and chest.
     #[test]
-    fn a_views_angle_follows_the_views_own_rectangle() {
-        let square = view_fov_tan(166.0, 166.0);
-        assert!((square - 0.2947).abs() < 1e-3, "{square}");
-        assert!((view_fov_tan(174.0, 174.0) - square).abs() < 1e-6);
-        // The detail view is much wider than the old cut-out of the screen (0.0685) and narrower
-        // than the screen's own vertical angle (0.317): the engine's formula at the view's size.
-        assert!(square > 4.0 * 0.0685);
-        assert!(square < screen_vertical_tan(1920, 1080));
-        // A wide view (a 4:1 strip) widens by its own aspect: atan(200/166/0.647464) = 1.078 rad,
-        // fov = 1.244, tan half = 0.716.
-        let wide = view_fov_tan(400.0, 166.0);
-        assert!((wide - 0.716).abs() < 5e-3, "{wide}");
-    }
-
-    /// The troll titan's row (eye 10.66 from the target) frames the whole figure under the view's
-    /// angle, and only a sliver under the old cut-out — the data says which angle the rows were
-    /// authored for.
-    #[test]
-    fn the_rows_distance_frames_a_whole_creature() {
-        let d = 10.66f32;
-        let titan = 5.17f32; // authored height, unit 1098/2286
-        let shown = 2.0 * view_fov_tan(166.0, 166.0) * d;
-        assert!(shown > titan, "{shown}");
-        assert!(shown < 1.4 * titan, "{shown}");
-        let old = 2.0 * view_tan_half(166.0, 1920, 1080) * d;
-        assert!(old < titan / 3.0, "{old}");
+    fn a_human_row_frames_head_and_chest() {
+        let table = ModelCameras::parse(
+            "[1]\n{\n name = \"dwarf\"\n from = 0.814584 , -2.779578 , 1.509289\n to = -0.000480 , 0.028795 , 0.990002\n}\n[2]\n{\n name = \"soldier\"\n from = 1.036982 , -3.343402 , 1.798406\n to = 0.008949 , 0.005553 , 1.580000\n}\n[3]\n",
+        );
+        let shown = |name: &str| {
+            let cam = table.get(name).unwrap();
+            let d: f32 = (0..3)
+                .map(|i| (cam.eye[i] - cam.target[i]).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            let half = d * view_tan_half(167.0, 1280, 720);
+            (d, cam.target[1] - half, cam.target[1] + half)
+        };
+        let (d, low, high) = shown("dwarf");
+        assert!((d - 2.41 * 2.970_007).abs() < 1e-2, "{d}");
+        // The dwarf stands 1.47: waist to just over the helmet.
+        assert!(
+            (low - 0.50).abs() < 0.03 && (high - 1.48).abs() < 0.03,
+            "{low} {high}"
+        );
+        let (d, low, high) = shown("soldier");
+        assert!((d - 2.41 * 3.509_993).abs() < 1e-2, "{d}");
+        assert!(
+            (low - 1.00).abs() < 0.03 && (high - 2.16).abs() < 0.03,
+            "{low} {high}"
+        );
     }
 
     #[test]

@@ -112,7 +112,12 @@ impl Game {
                 return;
             }
         }
-        let mut clicked = looting::classify(&self.world, self.hero, cell, picked, attack_all);
+        let mut attackers = self.order_group();
+        if !attackers.contains(&self.hero) {
+            attackers.push(self.hero);
+        }
+        let mut clicked =
+            looting::classify(&self.world, self.hero, cell, picked, &attackers, attack_all);
         // The attack cursor is taken only while some selected figure may attack the target
         // (0x00A3B030 -> 0x00A3A880 over each figure's validator 0x006F85B2). With none, the
         // plain click is the move order for the whole selection (0x00A3F780,
@@ -322,11 +327,13 @@ impl Game {
         }
     }
 
-    /// Whether the player holds the attack-anything modifier (INPUT-01-04): the engine's
-    /// `CUiMouseBehaviourFigureAttackAll` / `...BuildingAttackAll` cursors require the modifier
-    /// mask `0x10` (0x00A381D0 / 0x00A37E30's field `+0x30`, matched by 0x00909CD0), the left
-    /// **Alt** key of INPUT-01-11's bit table (0x30 = Alt, 0xC = Ctrl). Their click sends command
-    /// `0xFB8` with the third byte set, and the validator skips the relation test.
+    /// Whether the player holds the attack-anything shortcut. **Ours** (owner 2026-11-30, a
+    /// PARITY deviation): the engine constructs `CUiMouseBehaviourFigureAttackAll` and
+    /// `...BuildingAttackAll` (`0x00A381D0` / `0x00A37E30`, modifier mask `0x10` = left Alt) but
+    /// the select tool's handler list never registers them (0x00A3C350 pushes 19 behaviours;
+    /// INPUT-01-39), so the original's player cannot set command `0xFB8`'s third byte. Ours keeps
+    /// Alt for it, as the owner's decision below relies on; Ctrl stays the engine's forced cursor
+    /// (`0x00A38250`, mask `0xC`, 50000 hate).
     pub(super) fn attack_all(&self) -> bool {
         self.held.is(LiveKey::Alt)
     }
@@ -338,12 +345,17 @@ impl Game {
         self.held.is(LiveKey::Ctrl)
     }
 
-    /// Whether a right click on `building` means an attack order: the engine gives a foreign
-    /// building the attack cursor when its relation test 0x006DA2C0 holds
-    /// ([`sf_game::World::building_attackable`]) and any standing building the attack-anything
-    /// cursor while Alt is held.
+    /// Whether a right click on `building` means an attack order: the engine's accept asks the
+    /// attack validator (0x006F85B2) for **each selected figure** and ORs the answers
+    /// (0x00A3A880, INPUT-01-41), so the relation test 0x006DA2C0 and the free entry 0x006D9EC0
+    /// are asked of the figure that would fight, not of the avatar; the avatar is asked too, as
+    /// the clicker when nothing is selected. Any standing building answers while the
+    /// attack-anything cursor is held (Alt).
     pub(super) fn building_attack_click(&self, building: u16) -> bool {
-        self.world.building_attackable(self.player(), building)
+        self.order_group()
+            .into_iter()
+            .chain(std::iter::once(self.hero))
+            .any(|f| self.world.building_attackable(f, building))
             || (self.attack_all()
                 && self
                     .world

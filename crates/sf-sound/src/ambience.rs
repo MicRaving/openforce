@@ -452,43 +452,193 @@ impl OneShotSchedule {
 
     /// One `EnvSoundMgr` tick: the row pick, the probability roll and the row's playback.
     fn step(&mut self, night: bool) -> Option<EnvOneShot> {
-        if self.rows.is_empty() || self.share <= 0.0 {
-            return None;
+        step_rows(
+            &self.rows,
+            self.share,
+            &mut self.pick,
+            &mut self.roll,
+            &mut self.codec,
+            night,
+        )
+    }
+}
+
+/// One node's tick (`0x00574E90`): pick one of `rows` with the manager's `pick` stream
+/// (`0x00573CB0`), roll its probability against `share` with the `roll` stream (`0x00574DD0`),
+/// then play it at the gain and pan `0x00574E90` computes. The streams belong to the caller, so
+/// every node of a map advances one pair in the terrain's order (the engine's manager fields
+/// `+0x10` and `+0x28`), not one pair per node.
+fn step_rows(
+    rows: &[EnvSound],
+    share: f32,
+    pick: &mut EnvLcg,
+    roll: &mut EnvLcg,
+    codec_stream: &mut EnvLcg,
+    night: bool,
+) -> Option<EnvOneShot> {
+    if rows.is_empty() || share <= 0.0 {
+        return None;
+    }
+    // `0x00573CB0`: `index = step() % count` over the category's rows.
+    let index = usize::from(pick.step()) % rows.len();
+    let row = rows.get(index)?;
+    // `0x00574DD0`: `roll01 * 100 < probability * share`.
+    if !one_shot_plays(row.probability, share, roll.roll01()) {
+        return None;
+    }
+    let codec = row.codec_info();
+    // `0x00574E90`'s angle test: the night-only rows (codec bit 2) are heard only at night;
+    // the day rows play either side of it.
+    if codec.night_only() && !night {
+        return None;
+    }
+    let random = if codec.random_volume() {
+        codec_stream.unit()
+    } else {
+        1.0
+    };
+    let pan = if codec.random_pan() {
+        codec_stream.unit().mul_add(2.0, -1.0)
+    } else {
+        0.0
+    };
+    Some(EnvOneShot {
+        cue: row.stem.clone(),
+        gain: one_shot_gain(
+            MASTER_VOLUME,
+            row.volume,
+            share,
+            random,
+            codec.random_volume(),
+        ),
+        pan,
+    })
+}
+
+/// The map's ambience nodes: one per **landscape** sound block (`0x00575160` walks the terrain's
+/// map of blocks and ticks each), not one per `SndEnvSounds.lua` category. Several landscapes
+/// share a category (numbers 2, 3, 4, 5, 6, 15 and 22 are all `grass`), so a category that covers
+/// several landscapes rolls once per block; each block's share is its own ground count over the
+/// map's land samples (`0x00574DD0`: `count * 100 / container`), not the category's whole-map
+/// share, and every block advances the manager's one pick/roll pair in landscape order.
+///
+/// The engine's block key is a four-byte word and its category a string at the block's `+4`
+/// (`0x00573CB0` reads the string); which word keys the map is not decoded, so ours keys by the
+/// landscape texture number the block's category was resolved from. A node with no one-shot row
+/// is silent but still counts in the denominator.
+#[derive(Clone, Debug)]
+pub struct AmbienceNodes {
+    nodes: Vec<Node>,
+    pick: EnvLcg,
+    roll: EnvLcg,
+    codec: EnvLcg,
+    elapsed: f32,
+}
+
+#[derive(Clone, Debug)]
+struct Node {
+    /// The landscape texture number the block stands on.
+    landscape: u16,
+    category: String,
+    rows: Vec<EnvSound>,
+    /// The block's ground samples over the map's, in percent.
+    share: f32,
+}
+
+impl AmbienceNodes {
+    /// The map's nodes from its per-landscape weights `(landscape, category, ground samples)`
+    /// and the script's `AttachSound` rows. The share denominator is every land sample the map
+    /// carries, so the nodes' shares add up to 100. The seed is the map's (never the sim's RNG).
+    pub fn new(weights: &[(u16, String, u32)], sounds: &[EnvSound], seed: u64) -> Self {
+        let total: u64 = weights.iter().map(|(_, _, w)| u64::from(*w)).sum();
+        let mut by_landscape: BTreeMap<u16, (&String, u64)> = BTreeMap::new();
+        for (landscape, category, weight) in weights {
+            let entry = by_landscape.entry(*landscape).or_insert((category, 0));
+            entry.1 += u64::from(*weight);
         }
-        // `0x00573CB0`: `index = step() % count` over the category's rows.
-        let index = usize::from(self.pick.step()) % self.rows.len();
-        let row = self.rows.get(index)?;
-        // `0x00574DD0`: `roll01 * 100 < probability * share`.
-        if !one_shot_plays(row.probability, self.share, self.roll.roll01()) {
-            return None;
+        let nodes: Vec<Node> = by_landscape
+            .into_iter()
+            .filter_map(|(landscape, (category, own))| {
+                let rows: Vec<EnvSound> = sounds
+                    .iter()
+                    .filter(|row| row.category.eq_ignore_ascii_case(category) && !loops(row))
+                    .cloned()
+                    .collect();
+                let share = if total == 0 {
+                    0.0
+                } else {
+                    own as f32 * 100.0 / total as f32
+                };
+                (share > 0.0 && !rows.is_empty()).then_some(Node {
+                    landscape,
+                    category: category.clone(),
+                    rows,
+                    share,
+                })
+            })
+            .collect();
+        Self {
+            nodes,
+            pick: EnvLcg::new(seed as u32),
+            roll: EnvLcg::new((seed >> 32) as u32),
+            codec: EnvLcg::new((seed as u32) ^ 0x00BC_614E),
+            elapsed: 0.0,
         }
-        let codec = row.codec_info();
-        // `0x00574E90`'s angle test: the night-only rows (codec bit 2) are heard only at night;
-        // the day rows play either side of it.
-        if codec.night_only() && !night {
-            return None;
+    }
+
+    /// How many blocks roll (a block whose category has no one-shot row does not).
+    pub fn nodes(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// How many one-shot rows the nodes share in all (the loops excluded).
+    pub fn sources(&self) -> usize {
+        self.nodes.iter().map(|n| n.rows.len()).sum()
+    }
+
+    /// Whether no block has a one-shot row.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// The landscape numbers that roll, in order.
+    pub fn landscapes(&self) -> impl Iterator<Item = u16> + '_ {
+        self.nodes.iter().map(|n| n.landscape)
+    }
+
+    /// The share of `category` over all its blocks, in percent (the sum of the blocks' shares).
+    pub fn share_of(&self, category: &str) -> f32 {
+        self.nodes
+            .iter()
+            .filter(|n| n.category.eq_ignore_ascii_case(category.trim()))
+            .map(|n| n.share)
+            .sum()
+    }
+
+    /// Advance by `dt` seconds and return the one-shots the blocks fire, in tick order and, in
+    /// one tick, in landscape order. Each block picks and rolls at most one row per tick.
+    pub fn tick(&mut self, dt: f32, night: bool) -> Vec<EnvOneShot> {
+        let mut out = Vec::new();
+        if !dt.is_finite() || dt <= 0.0 {
+            return out;
         }
-        let random = if codec.random_volume() {
-            self.codec.unit()
-        } else {
-            1.0
-        };
-        let pan = if codec.random_pan() {
-            self.codec.unit().mul_add(2.0, -1.0)
-        } else {
-            0.0
-        };
-        Some(EnvOneShot {
-            cue: row.stem.clone(),
-            gain: one_shot_gain(
-                MASTER_VOLUME,
-                row.volume,
-                self.share,
-                random,
-                codec.random_volume(),
-            ),
-            pan,
-        })
+        self.elapsed += dt;
+        while self.elapsed >= UPDATE_SECONDS {
+            self.elapsed -= UPDATE_SECONDS;
+            for node in &self.nodes {
+                if let Some(shot) = step_rows(
+                    &node.rows,
+                    node.share,
+                    &mut self.pick,
+                    &mut self.roll,
+                    &mut self.codec,
+                    night,
+                ) {
+                    out.push(shot);
+                }
+            }
+        }
+        out
     }
 }
 
@@ -820,5 +970,74 @@ EnvSoundCol:AttachSound("atmo_snow_one_bird_01", 1, 0.3, 3, "snow")
         let schedule = OneShotSchedule::new(&rows, 50.0, 3);
         assert_eq!(schedule.sources(), 1);
         assert!(OneShotSchedule::new(&rows[..2], 50.0, 3).is_empty());
+    }
+
+    fn cat_row(stem: &str, category: &str, probability: f32) -> EnvSound {
+        EnvSound {
+            stem: stem.to_string(),
+            volume: 1.0,
+            probability,
+            codec: 0,
+            category: category.to_string(),
+        }
+    }
+
+    /// The map's blocks are its landscapes, not its categories: two landscapes that attach to
+    /// `grass` roll as two nodes, each with its own ground share, while a landscape whose
+    /// category has no one-shot row is not a node but still counts in the denominator
+    /// (SOUND-01-42).
+    #[test]
+    fn the_nodes_are_the_landscapes_and_their_shares_are_the_blocks() {
+        let weights = [
+            (2u16, "grass".to_string(), 300u32),
+            (3, "grass".to_string(), 300),
+            (19, "snow".to_string(), 300),
+            (57, "unknown".to_string(), 100),
+        ];
+        let sounds = [
+            cat_row("atmo_grass_one_bird_01", "grass", 0.3),
+            cat_row("atmo_snow_one_crow_01", "snow", 0.3),
+            cat_row("atmo_grass_loop_wind", "grass", 0.3),
+        ];
+        let nodes = AmbienceNodes::new(&weights, &sounds, 7);
+        // Landscapes 2, 3 and 19 have a row; 57's category has none.
+        assert_eq!(nodes.nodes(), 3);
+        assert_eq!(nodes.landscapes().collect::<Vec<_>>(), vec![2, 3, 19]);
+        assert_eq!(nodes.sources(), 3);
+        // The shares are the blocks' ground over every land sample (including 57's).
+        assert!((nodes.share_of("grass") - 60.0).abs() < 1e-4);
+        assert!((nodes.share_of("snow") - 30.0).abs() < 1e-4);
+        assert_eq!(nodes.share_of("unknown"), 0.0);
+    }
+
+    /// A category that covers two landscapes gets one pick and one roll per block per tick: one
+    /// tick can fire two rows, where the single (map-wide) node could only fire one
+    /// (SOUND-01-42).
+    #[test]
+    fn two_blocks_of_one_category_can_fire_in_the_same_tick() {
+        let weights = [
+            (2u16, "grass".to_string(), 500u32),
+            (3, "grass".to_string(), 500),
+        ];
+        let sounds = [cat_row("atmo_grass_one_bird_01", "grass", 1.0)];
+        let mut nodes = AmbienceNodes::new(&weights, &sounds, 0x51A0_0027);
+        let mut double_ticks = 0usize;
+        let mut total = 0usize;
+        for _ in 0..2_000 {
+            let fired = nodes.tick(UPDATE_SECONDS, true).len();
+            total += fired;
+            if fired > 1 {
+                double_ticks += 1;
+            }
+        }
+        assert!(total > 0, "the blocks roll");
+        assert!(
+            double_ticks > 0,
+            "two blocks of one category can fire in one tick"
+        );
+        // Each block's share is half the map, so the two together keep one onset a tick on
+        // average (2 * 0.5) - the split changes the sequence, not the rate.
+        let expected = 2_000.0;
+        assert!((total as f32 - expected).abs() < 200.0, "{total}");
     }
 }

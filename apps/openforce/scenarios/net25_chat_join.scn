@@ -35,11 +35,15 @@ expect mp.session.start != ""
 # The host's line arrives over the session.
 wait_until mp.session.chat contains "1: hello from the host" within 90s
 print mp.session.chat
+# The host's team line went out first and is not for this window (the other team): the host's
+# line for all is the only one here.
+expect mp.session.chat.len == 1
 print mp.session.hud_chat
 # Answer it: Enter opens the chat, the text is typed, Enter sends it.
 key enter
 wait 2f
 expect ui.chat_open == true
+expect ui.chat_channel == "all"
 text hello from the joiner
 key enter
 wait 2f
@@ -51,6 +55,11 @@ expect ui.player_list == true
 print mp.session.players
 print mp.session.hud_players
 expect mp.session.hud_players.len == 2
+# The engine's list draws no race icon: each name takes its alliance's colour (team 1 the first,
+# blue; team 2 the second, red; MP-01-31).
+print mp.session.hud_player_inks
+expect mp.session.hud_player_inks contains "0804AB"
+expect mp.session.hud_player_inks contains "FF0000"
 capture net25_chat_join
 wait_until mp.session.tick >= 240 within 120s
 print mp.session.digest.240

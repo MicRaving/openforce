@@ -358,6 +358,72 @@ impl CreatorPreview {
     }
 }
 
+/// The kit words of a picked predefined hero (UI-01-305): the premade flag, and the
+/// list's index, which names the template `<family>_<index + 1>` (`PDS_%02d`,
+/// `PDC3_%02ds`/`p`, `0x00A04140`).
+pub(super) fn predefined_kit(stem: &str) -> sf_gamesave::fresh::GameKit {
+    let number: String = stem
+        .rsplit('_')
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    sf_gamesave::fresh::GameKit {
+        premade: true,
+        kit: number.parse::<u8>().unwrap_or(1).saturating_sub(1),
+    }
+}
+
+/// Whether the hero's points are spent by the auto-set alone (UI-01-312): a predefined
+/// hero (`+0x21C`) of any game but the Shadow of the Phoenix (`CAppMenu+0x49C` 2,
+/// `0x00599040`), outside the tutorial (`+0x224`, `0x009DEF60`).
+pub(super) fn autoset_only(
+    kit: sf_gamesave::fresh::GameKit,
+    game_type: GameType,
+    tutorial: bool,
+) -> bool {
+    kit.premade && game_type != GameType::ShadowOfThePhoenix && !tutorial
+}
+
+#[cfg(test)]
+mod kit_tests {
+    /// UI-01-305: the kit index is the picked template's number less one, both families,
+    /// the add-on's side suffix aside.
+    /// UI-01-312: the auto-set belongs to predefined heroes outside the Shadow of the
+    /// Phoenix and the tutorial.
+    #[test]
+    fn the_auto_set_is_a_predefined_heros() {
+        use super::{autoset_only, GameType};
+        let premade = super::predefined_kit("pds_02");
+        let created = sf_gamesave::fresh::GameKit::default();
+        for kind in [
+            GameType::OrderOfDawn,
+            GameType::BreathOfWinter,
+            GameType::FreeGame,
+        ] {
+            assert!(autoset_only(premade, kind, false), "{kind:?}");
+            assert!(!autoset_only(created, kind, false), "{kind:?}");
+            assert!(!autoset_only(premade, kind, true), "{kind:?}: tutorial");
+        }
+        assert!(!autoset_only(premade, GameType::ShadowOfThePhoenix, false));
+    }
+
+    #[test]
+    fn a_predefined_template_names_its_kit_index() {
+        for (stem, kit) in [
+            ("pds_01", 0),
+            ("pds_03", 2),
+            ("pdc3_04p", 3),
+            ("pdc3_08s", 7),
+        ] {
+            let got = super::predefined_kit(stem);
+            assert!(got.premade, "{stem}");
+            assert_eq!(got.kit, kit, "{stem}");
+        }
+    }
+}
+
 impl Shell {
     /// The prologue's end (PLAY-01-17): **the campaign is started again**, it is not a map change.
     ///
@@ -703,6 +769,7 @@ impl Shell {
                 if let Some(choice) = choice {
                     self.avatar = Some(choice);
                     self.start_template = Some(stem.clone());
+                    self.hero_kit = predefined_kit(&stem);
                     self.imported = false;
                     // The SotP start is the template's: the side's map (P201/P202) and the
                     // granted item, the level-28 sheet (PLAY-01-09).
@@ -730,6 +797,9 @@ impl Shell {
                     }
                 };
                 self.imported = imported;
+                // The kit index is the predefined list's alone (`0x00A06B00`): a created hero's
+                // stays 0.
+                self.hero_kit = Default::default();
                 // A saved character brings its whole avatar, not only the screen's summary.
                 self.import_carry = if imported {
                     crate::saves::find_importable(&self.import_dirs(), &choice.name)

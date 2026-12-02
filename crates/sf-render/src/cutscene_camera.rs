@@ -441,66 +441,99 @@ impl CutsceneCamera {
 }
 
 /// The dialog camera's shot (`CDrwCameraModeDialog`, CAM-01 mode 5; DIALOG-01-09): over the
-/// listener's shoulder at the talker. [trace T-001] One dialog (ticks 3572..3844, the hero at
-/// (66,154), the Captain at (68,151)) holds one still shot; these numbers reproduce it.
+/// listener's shoulder at the talker. The eye is the mode's position getter `0x007E6790`
+/// (DIALOG-01-32): an arm from the middle of the two figures towards the listener,
+/// turned a little aside and up. The aim is the talker's ground raised to its `Head` node
+/// (`0x007E6630`). The one dialog of trace T-001 (the hero at (66,154), the Captain at (68,151))
+/// holds exactly this pose. [decomp; trace T-001]
 pub mod dialog_shot {
-    /// How far behind the listener the eye sits, along listener -> talker.
-    pub const BACK: f64 = 1.917;
-    /// How far to the side (to the right of listener -> talker, seen from above).
-    pub const SIDE: f64 = 0.864;
-    /// The eye's height above the listener's ground for the reference figure of the trace.
-    pub const EYE_HEIGHT: f64 = 2.096;
-    /// The aim's height above the talker's ground for the reference figure of the trace.
-    pub const AIM_HEIGHT: f64 = 1.726;
-    /// The reference figures' **head-bone heights**. The shot builder (0x007E9BA0) lifts the eye
-    /// to the listener's Head bone (node 3, 0x0086E120) and aims at the talker's ground lifted to
-    /// its own Head (the mode's vtable getter 0x007E6630: ground + head), so each end of the shot
-    /// follows its figure's head. `HERO_HEAD` is the hero male's `Head` bone (measured with
-    /// `FigureModel::bone_points`), the body the trace's listener wears; `NPC_HEAD` is the traced
-    /// aim height itself, the talker's head. [decomp; trace T-001]
+    /// The arm starts this high above the middle of the two grounds, and points at the listener
+    /// this high above its own ground.
+    pub const ARM_HEIGHT: f64 = 1.7;
+    /// The height above the listener's ground the arm's length is measured to.
+    pub const REACH_HEIGHT: f64 = 2.0;
+    /// The arm is the measured length times this, but at least the length plus [`EXTRA`].
+    pub const STRETCH: f64 = 1.2;
+    /// The least length the arm gets beyond the measured one, world units.
+    pub const EXTRA: f64 = 2.0;
+    /// The turn about the up axis, towards the listener's right (the word `0x3E449809`, 11 degrees).
+    pub const YAW: f32 = f32::from_bits(0x3e44_9809);
+    /// The lift of the arm out of its direction (the word `0x3DB2B8C2`, 5 degrees).
+    pub const PITCH: f32 = f32::from_bits(0x3db2_b8c2);
+    /// The **fallback head-bone heights** for a figure without a model: the hero male's `Head`
+    /// bone (measured with `FigureModel::bone_points`) and the traced Captain's aim height.
     pub const HERO_HEAD: f64 = 1.685;
     pub const NPC_HEAD: f64 = 1.726;
 }
 
 /// The dialog camera's eye and forward direction for a listener and a talker (their ground
-/// positions in world units), at the traced shot's reference figures. `None` when they stand on
+/// positions in world units), aiming at the traced talker's head. `None` when they stand on
 /// the same spot.
 pub fn dialog_view(listener: [f64; 3], talker: [f64; 3]) -> Option<(Vec3, Vec3)> {
-    dialog_view_sized(
-        listener,
-        talker,
-        dialog_shot::HERO_HEAD,
-        dialog_shot::NPC_HEAD,
-    )
+    dialog_view_sized(listener, talker, dialog_shot::NPC_HEAD)
 }
 
-/// [`dialog_view`] with each figure's own head-bone height above its ground (round 25, UIG-19;
-/// `FigureModel::bone_points` of the `Head` bone). The builder reads the figures' heads
-/// (0x007E9BA0 -> 0x0086E120 node 3 for the listener, the mode getter 0x007E6630 = ground + head
-/// for the talker), so a taller or smaller speaker moves its end of the shot by the difference to
-/// the reference head: the eye sits `EYE_HEIGHT - HERO_HEAD` above the listener's head and the aim
-/// `AIM_HEIGHT - NPC_HEAD` above the talker's. [decomp; trace T-001]
+/// [`dialog_view`] with the talker's own head-bone height above its ground
+/// (`FigureModel::bone_points` of the `Head` bone). The eye does not read any head: it follows
+/// the two ground positions (`0x007E6790`); the aim stands at the talker's head (`0x007E6630`).
 pub fn dialog_view_sized(
     listener: [f64; 3],
     talker: [f64; 3],
-    listener_head: f64,
     talker_head: f64,
 ) -> Option<(Vec3, Vec3)> {
-    let flat = norm([talker[0] - listener[0], talker[1] - listener[1], 0.0])?;
-    // The right-hand side of the line of sight, seen from above (+z up).
-    let right = [flat[1], -flat[0], 0.0];
-    let eye_height = dialog_shot::EYE_HEIGHT + (listener_head - dialog_shot::HERO_HEAD);
-    let aim_height = dialog_shot::AIM_HEIGHT + (talker_head - dialog_shot::NPC_HEAD);
-    let eye = add(
-        add(listener, mul(flat, -dialog_shot::BACK)),
-        add(mul(right, dialog_shot::SIDE), [0.0, 0.0, eye_height]),
-    );
-    let aim = add(talker, [0.0, 0.0, aim_height]);
+    norm([talker[0] - listener[0], talker[1] - listener[1], 0.0])?;
+    let mid = [
+        (listener[0] + talker[0]) * 0.5,
+        (listener[1] + talker[1]) * 0.5,
+        (listener[2] + talker[2]) * 0.5 + dialog_shot::ARM_HEIGHT,
+    ];
+    let towards = [listener[0] - mid[0], listener[1] - mid[1]];
+    let rise = listener[2] + dialog_shot::REACH_HEIGHT - mid[2];
+    let length = (towards[0] * towards[0] + towards[1] * towards[1] + rise * rise).sqrt();
+    let reach = (length * dialog_shot::STRETCH).max(length + dialog_shot::EXTRA);
+    let arm = norm([
+        towards[0],
+        towards[1],
+        listener[2] + dialog_shot::ARM_HEIGHT - mid[2],
+    ])?;
+    let arm = pitched(yawed(mul(arm, reach)));
+    let eye = add(mid, arm);
+    let aim = add(talker, [0.0, 0.0, talker_head]);
     let forward = norm(sub(aim, eye))?;
     let v = |a: [f64; 3]| Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32);
     Some((v(eye), v(forward)))
 }
 
+/// The arm turned about the up axis by [`dialog_shot::YAW`], counter-clockwise seen from above.
+fn yawed(arm: [f64; 3]) -> [f64; 3] {
+    let (sin, cos) = f64::from(dialog_shot::YAW).sin_cos();
+    [
+        arm[0] * cos - arm[1] * sin,
+        arm[0] * sin + arm[1] * cos,
+        arm[2],
+    ]
+}
+
+/// The arm turned by [`dialog_shot::PITCH`] about the level axis across it, which lifts it
+/// (the axis `(y, -x, 0)` of the arm, `0x007E6790` through the axis-angle builder `0x005E7E60`).
+fn pitched(arm: [f64; 3]) -> [f64; 3] {
+    let Some(axis) = norm([arm[1], -arm[0], 0.0]) else {
+        return arm;
+    };
+    let (sin, cos) = f64::from(dialog_shot::PITCH).sin_cos();
+    let dot = axis[0] * arm[0] + axis[1] * arm[1];
+    let across = [
+        axis[1] * arm[2],
+        -axis[0] * arm[2],
+        axis[0] * arm[1] - axis[1] * arm[0],
+    ];
+    // Rodrigues: v cos + (axis x v) sin + axis (axis . v)(1 - cos); the level axis has no z.
+    [
+        arm[0] * cos + across[0] * sin + axis[0] * dot * (1.0 - cos),
+        arm[1] * cos + across[1] * sin + axis[1] * dot * (1.0 - cos),
+        arm[2] * cos + across[2] * sin,
+    ]
+}
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -523,56 +556,53 @@ mod tests {
         c
     }
 
-    /// Round 25 (UIG-19): the shot builder lifts the eye to the listener's Head bone and aims at
-    /// the talker's ground + its Head (0x007E9BA0 -> 0x0086E120 node 3; the mode getter
-    /// 0x007E6630). A figure whose head stands at another height moves its own end of the shot;
-    /// at the reference heights the traced shot is reproduced exactly.
+    /// DIALOG-01-32: the eye is built from the two grounds alone (`0x007E6790`): on
+    /// level ground at the arm's lift over the 1.7 height, behind the listener and to its right;
+    /// the aim is the talker's ground plus its own head, whatever the eye does.
     #[test]
-    fn the_dialog_shot_puts_each_end_at_its_figures_head_height() {
+    fn the_dialog_shot_follows_the_grounds_and_aims_at_the_talkers_head() {
         let listener = [0.0, 0.0, 10.0];
         let talker = [6.0, 0.0, 10.0];
         let (eye, forward) = dialog_view(listener, talker).unwrap();
-        let (sized, sized_forward) = dialog_view_sized(
-            listener,
-            talker,
-            dialog_shot::HERO_HEAD,
-            dialog_shot::NPC_HEAD,
-        )
-        .unwrap();
-        assert_eq!(eye, sized, "the reference heights are the traced shot");
-        assert_eq!(forward, sized_forward);
-        assert!((f64::from(eye.z) - 10.0 - dialog_shot::EYE_HEIGHT).abs() < 1e-4);
+        // h = 3, the measured length sqrt(9 + 0.3^2), the arm that plus 2.
+        let reach = (9.0f64 + 0.09).sqrt() + 2.0;
+        let (yaw, pitch) = (f64::from(dialog_shot::YAW), f64::from(dialog_shot::PITCH));
+        let want = [
+            3.0 - reach * pitch.cos() * yaw.cos(),
+            -reach * pitch.cos() * yaw.sin(),
+            10.0 + dialog_shot::ARM_HEIGHT + reach * pitch.sin(),
+        ];
+        for (got, want) in [eye.x, eye.y, eye.z].into_iter().zip(want) {
+            assert!((f64::from(got) - want).abs() < 1e-4, "{eye:?} {want}");
+        }
+        // Behind the listener (x < 0) and to its right, looking along +x that is -y.
+        assert!(eye.x < 0.0 && eye.y < 0.0, "{eye:?}");
+        // The aim stands at the talker's head; another head moves the look, never the eye.
+        assert!((aim_z_of(eye, forward, talker) - (10.0 + dialog_shot::NPC_HEAD)).abs() < 1e-3);
+        let (eye2, up) = dialog_view_sized(listener, talker, 4.5).unwrap();
+        assert_eq!(eye2, eye, "the eye reads no head");
+        assert!((aim_z_of(eye2, up, talker) - 14.5).abs() < 1e-3);
+        assert!(up.z > forward.z);
+        // A talker two units higher: the origin is 12.7, the arm points down at the lower
+        // listener (rise -1 over 3), its measured length sqrt(9 + 0.7^2) plus 2 = 5.0806; the
+        // pitch lifts its end by 0.42, so the eye stands at 11.52.
+        let (high, _) = dialog_view(listener, [6.0, 0.0, 12.0]).unwrap();
+        assert!((f64::from(high.z) - 11.5196).abs() < 1e-3, "{high:?}");
+        assert!(dialog_view(listener, listener).is_none());
+    }
 
-        // A troll's head (4.5) as the talker and a dwarf's (1.18) as the listener: the eye sits
-        // at the listener's head (plus the trace's own lift over it) and the aim at the talker's.
-        let troll = 4.5;
-        let dwarf = 1.18;
-        let (eye2, fwd2) = dialog_view_sized(listener, talker, dwarf, troll).unwrap();
-        let want_eye = dialog_shot::EYE_HEIGHT + (dwarf - dialog_shot::HERO_HEAD);
-        assert!(
-            (f64::from(eye2.z) - 10.0 - want_eye).abs() < 1e-4,
-            "the eye follows the listener's head: {eye2:?}"
-        );
-        // Reading the aim off the drawn shot: forward to the talker's column lands at its head.
-        let reach = (talker[0] - f64::from(eye2.x)) / f64::from(fwd2.x);
-        let aim_z = f64::from(eye2.z) + f64::from(fwd2.z) * reach;
-        assert!(
-            (aim_z - (10.0 + troll)).abs() < 1e-3,
-            "the aim stands at the talker's head {troll}: {aim_z}"
-        );
-        // The reference heights reproduce the traced shot exactly and aim at the traced talker.
-        assert!(
-            (aim_z_of(eye, forward, talker) - (10.0 + dialog_shot::NPC_HEAD)).abs() < 1e-3,
-            "the traced shot aims at the reference head"
-        );
-        // A taller talker makes the look rise over the reference's downward angle.
-        let (_, up) = dialog_view_sized(listener, talker, dialog_shot::HERO_HEAD, troll).unwrap();
-        assert!(
-            up.z > forward.z,
-            "the aim at a troll's head looks up: {} vs {}",
-            up.z,
-            forward.z
-        );
+    /// Far apart, the arm is the measured length times 1.2, not that plus 2.
+    #[test]
+    fn a_long_arm_is_stretched_by_a_fifth() {
+        let (eye, _) = dialog_view([0.0, 0.0, 0.0], [40.0, 0.0, 0.0]).unwrap();
+        let reach = (400.0f64 + 0.09).sqrt() * 1.2;
+        let offset = [
+            f64::from(eye.x) - 20.0,
+            f64::from(eye.y),
+            f64::from(eye.z) - 1.7,
+        ];
+        let length = offset.iter().map(|c| c * c).sum::<f64>().sqrt();
+        assert!((length - reach).abs() < 1e-4, "{length} {reach}");
     }
 
     /// The z where a shot's forward crosses the talker's column (`x`), for a check that reads the
@@ -581,7 +611,6 @@ mod tests {
         let reach = (talker[0] - f64::from(eye.x)) / f64::from(forward.x);
         f64::from(eye.z) + f64::from(forward.z) * reach
     }
-
     #[test]
     fn a_straight_flight_walks_at_constant_speed() {
         let mut c = camera();

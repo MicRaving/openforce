@@ -1,0 +1,46 @@
+# gush26: the shock wave's gush reaches its radius in cells (gush25, RENDER-04 4; lane
+# render26). Greyfell's grass in rain, the hero casting Shockwave (1285) around himself. The
+# probe `render.gush_push` is the push the drawn frames gave a plant 8 cells east of the blast:
+# the spell's radius is 10 cells (14 world units), and while the radius was taken as 10 world
+# units (7.1 cells) that plant did not move at all.
+#
+# Two captures from one camera: before the cast and at the push's swell. The renderer's clock
+# runs, so they are looked at, not compared with goldens.
+set covers render
+set window 1280 720
+set autostart on
+set speed 1
+set timeout 600
+set hero_spells 1285
+set wallclock on
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+speed 1
+setup reveal all
+setup select_hero
+setup peace
+setup vip
+setup mana 4000
+wait 3s
+weather rain
+setup hero_at 178 300
+setup stop
+wait 8s
+key space
+wait 1s
+wheel 1
+wait 1s
+pan_to cell 182 300
+wait 2s
+expect render.gushes == 0
+expect render.gush_push == 0
+capture gush_before
+click hud Command(0)
+wait_until render.gushes >= 1 within 10s
+wait 0.3s
+capture gush_swell
+wait 1s
+print render.gush_push
+expect render.gush_push >= 0.02

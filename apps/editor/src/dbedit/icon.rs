@@ -328,8 +328,8 @@ impl IconState {
                 .weak(),
         )
         .on_hover_text(
-            "the row's icon mesh: a quad whose UVs select one cell of its atlas texture \
-             (item_ui 2012 or spell_lines 2054 MeshName)",
+            "the row's icon mesh: a quad whose UVs select one cell of its atlas texture (the \
+             item icon or spell line's MeshName)",
         );
         if let Some(atlas) = art
             .and_then(|art| art.read(&format!("mesh/{}.msb", icon.mesh)))

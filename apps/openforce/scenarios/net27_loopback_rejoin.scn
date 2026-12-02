@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net27_loopback_rejoin: the rejoiner of net27_loopback (the host starts it after the first
+# joiner's process ended). It finds the running game in the browser and joins it again; the host
+# takes the seat back, sends its checkpoint, and every window plays the same world from a new
+# epoch with the host's hashes.
+set covers ui
+set retired a child scenario: the run of net27_loopback starts it and it cannot play alone
+set window 1280 720
+set mp_controls on
+set mp_port 25437
+set timeout 900s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+# The same browser: the running game answers the discovery and the row joins it again.
+click button Browse
+wait 2f
+expect mp.browsing == true
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+wait 2f
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.rejoin == true within 60s
+print mp.notice
+wait_until mp.session.on == true within 300s
+expect mp.session.me == 2
+expect mp.session.epoch == 1
+expect mp.session.hero_owner == 2
+print mp.session.tick
+print mp.session.figures
+wait 3s
+rclick cell 176 440
+wait_until mp.session.tick >= 320 within 600000s
+print mp.session.tick
+print mp.session.hashed
+print mp.session.digest.320
+print mp.session.figures
+print mp.session.waited
+print mp.session.stale
+print mp.session.stats
+expect mp.session.desync == 0
+expect errors.total == 0
+capture net27_loopback_rejoin
+wait 3s

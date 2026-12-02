@@ -1228,7 +1228,8 @@ pub fn scan_mismatch(src: &[u8]) -> Option<String> {
 /// (a packed install: inside `base.ofpak`), so the official tree is the readable copy a player's
 /// install has. A loose install that carries the platform folders itself is read first as before.
 pub fn lua_root(install: &Path) -> PathBuf {
-    let has_script = |root: &Path| root.join("script").is_dir();
+    let has_script =
+        |root: &Path| sf_io::casefs::resolve(root, "script").is_some_and(|dir| dir.is_dir());
     if let Some(env) = std::env::var_os("SPELLFORCE_LUA").filter(|value| !value.is_empty()) {
         let root = PathBuf::from(env);
         if has_script(&root) {
@@ -1241,7 +1242,9 @@ pub fn lua_root(install: &Path) -> PathBuf {
     if let Some(root) = crate::install::lua_text_root(install) {
         return root;
     }
-    if install.join("script").join("p1").is_dir() || install.join("script").join("P63").is_dir() {
+    if sf_io::casefs::resolve(install, "script/p1").is_some_and(|dir| dir.is_dir())
+        || sf_io::casefs::resolve(install, "script/P63").is_some_and(|dir| dir.is_dir())
+    {
         return install.to_path_buf();
     }
     if let Some(parent) = install.parent() {

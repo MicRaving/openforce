@@ -348,12 +348,6 @@ pub fn slot_title(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).strong().size(HEADING));
 }
 
-/// A warning line.
-pub fn pending(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(SPACE_2);
-    ui.label(RichText::new(text).color(EMBER_FORGE.warn));
-}
-
 /// What a tab shows when it has nothing to work on. Returns true when its one action is pressed.
 pub fn empty_state(ui: &mut egui::Ui, hint: &str, button: &str, tooltip: &str) -> bool {
     let mut pressed = false;

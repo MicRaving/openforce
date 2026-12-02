@@ -334,7 +334,7 @@ mod tests {
             name: name.to_string(),
             width: 32,
             height: 32,
-            pixels: TexturePixels::Rgba8(px),
+            pixels: TexturePixels::rgba(px),
             verdicts: None,
         }
     }
@@ -367,7 +367,7 @@ mod tests {
             name: name.to_string(),
             width: 16,
             height: 16,
-            pixels: TexturePixels::Rgba8(px),
+            pixels: TexturePixels::rgba(px),
             verdicts: None,
         }
     }

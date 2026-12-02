@@ -86,7 +86,7 @@ pub fn show(
                     Some(Icon::Database),
                     "Open cells in Game data",
                     true,
-                    "show chunk 2023's row of this faction in Game data",
+                    "show this faction's relations row in Game data",
                 )
                 .clicked()
                 {
@@ -95,8 +95,8 @@ pub fn show(
             });
             ui.label(
                 egui::RichText::new(
-                    "The engine compares the sign: negative is hostile, zero neutral and positive \
-                     friendly (0x0066d520, RACE-01-06). The corpus uses -100, 0 and 100.",
+                    "The game compares the sign: negative is hostile, zero neutral and \
+                     positive friendly. The shipped data uses -100, 0 and 100.",
                 )
                 .small()
                 .color(theme.mute),
@@ -105,8 +105,8 @@ pub fn show(
             if faction.relations.is_empty() {
                 ui.label(
                     egui::RichText::new(
-                        "This faction has no relation row: the checklist's Relations row names \
-                         it (chunk 2023).",
+                        "This faction has no relation row: the checklist's Relations row \
+                         names it.",
                     )
                     .small()
                     .color(theme.error),
@@ -126,8 +126,8 @@ pub fn show(
                     for cell in &faction.relations {
                         let label = factions::faction_label(doc, u16::from(cell.target));
                         let hover = format!(
-                            "{label}: FactionTarget {} of chunk 2023, the cell (this faction, \
-                             target)",
+                            "{label}: FactionTarget {} of the relations table, the cell (this \
+                             faction, target)",
                             cell.target
                         );
                         name_cell(ui, outgoing_name, &label, &hover);
@@ -138,7 +138,7 @@ pub fn show(
                                     .range(-128..=127)
                                     .speed(1.0),
                             )
-                            .on_hover_text("AggressionValue (i8): the engine reads its sign")
+                            .on_hover_text("the game only looks at whether the value is below, at or above zero")
                             .changed()
                         {
                             if let Ok(value) = i8::try_from(value) {
@@ -149,7 +149,7 @@ pub fn show(
                             }
                         }
                         ui.label(factions::relation_word(cell.value))
-                            .on_hover_text("what the sign means to the engine");
+                            .on_hover_text("what the game makes of this value");
                         ui.horizontal(|ui| {
                             for (word, value) in
                                 [("Hostile", -100i8), ("Neutral", 0), ("Friendly", 100)]

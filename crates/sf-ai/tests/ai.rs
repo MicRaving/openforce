@@ -831,6 +831,93 @@ fn a_computer_player_attacks_a_monument_another_player_holds_and_claims_only_fre
     );
 }
 
+/// AI-02-44 (round 26, ai26): the seat's army step answers a raid with its guard **before** the
+/// mustering pick. Both arms belong to that step, and the engine runs the seat's step in stage 1 of
+/// a tick, ahead of the figure jobs' battle checks in stage 4 (CORE-01-06): a soldier's own check
+/// walks at a visible enemy inside its 40-cell leash (0x0075BB20, kinds 9..=12 may move,
+/// COMBAT-01-40 item 1) on its next check (5-6 ticks idle), while the seat's step comes every
+/// `period` + jitter (20-30 at Medium). So a soldier is often already within 5 cells of the raider
+/// when the step lands; below the pick that masked the guard, and `computer.N.guard` stayed empty
+/// in most phases of `lonehero_r25` (the flake of round 26).
+#[test]
+fn the_guards_two_are_named_even_when_a_soldier_already_stands_by_the_raider() {
+    use sf_ai::brain::{military, Brain};
+    use sf_ai::observe::{Role, Unit};
+    use sf_ai::{Knowledge, Memory, Observation, SeatSight};
+    let w = world();
+    let home = Cell::new(25, 25);
+    let mut sight = SeatSight::new(w.grid.size());
+    let mut memory = Memory::default();
+    let soldier = Unit {
+        index: 7,
+        cell: Cell::new(23, 25),
+        owner: 2,
+        race: 3,
+        unit_id: 0,
+        level: 1,
+        life: 100,
+        life_max: 100,
+        mana: 0,
+        mana_max: 0,
+        role: Role::Soldier,
+        ranged: false,
+        reach: 1,
+        idle: true,
+        job: 42,
+        building: 0,
+        gathering: false,
+        gathers: None,
+        deposit: 0,
+        hostile: false,
+        damage: 10,
+    };
+    // One soldier closer to the raider than 5 cells: the mustering pick would take this fight.
+    let by_the_raider = Unit {
+        index: 8,
+        cell: Cell::new(25, 26),
+        ..soldier.clone()
+    };
+    let raider = Unit {
+        index: 90,
+        cell: Cell::new(26, 26),
+        owner: 1,
+        role: Role::Avatar,
+        damage: 40,
+        ..soldier.clone()
+    };
+    let mut brain = Brain::new(Difficulty::Medium, Vec::new());
+    let mut dice = Dice::from_words([1, 2, 3, 4]);
+    let mut out = Vec::new();
+    {
+        let mut obs = Observation::build(&w, 2, 3, home, &mut sight, &mut memory, Knowledge::Fair);
+        obs.own = vec![soldier, by_the_raider];
+        obs.enemies = vec![raider];
+        obs.tick = 2000;
+        military::step(&mut brain, &obs, &mut dice, &mut out);
+    }
+    assert_eq!(
+        brain.guard.len(),
+        2,
+        "the guard names its two although a soldier stands by the raider: {out:?}"
+    );
+    let answered: Vec<u16> = out
+        .iter()
+        .filter_map(|c| match c {
+            Command::Attack { figure, target: 90 } => Some(*figure),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answered.len(), 2, "the two go at the raider: {out:?}");
+    assert!(
+        brain
+            .notes
+            .iter()
+            .any(|(_, n)| n.starts_with("home guard: 2 at #90")),
+        "the alarm is named: {:?}",
+        brain.notes
+    );
+}
+
 /// AI-02-29 / AI-PLAN A2: the save's army mode 3 was the whole-army defence march, which the
 /// engine has not got (the home crew and each figure's battle check defend). The variant stays so
 /// an old save's byte still loads, and the first step musters instead of marching at a raider.

@@ -736,10 +736,7 @@ impl AssetsState {
 
     /// The shortlist filter for a tile list: `visible` plus the favourites' own switch.
     fn keep(&self, asset: &Asset) -> bool {
-        if self.favourites_only && !self.favourites.contains(&asset.name) {
-            return false;
-        }
-        true
+        !self.favourites_only || self.favourites.contains(&asset.name)
     }
 
     /// A page's next tile count for the header line: `12 of 240`.
@@ -1369,6 +1366,15 @@ impl AssetsState {
         self.removing = None;
         self.note = Some(format!("removed {target}"));
         Ok(())
+    }
+
+    /// How many movie tiles have their first picture decoded (a scenario's proof that the tile
+    /// drew a frame of the movie, not the camera glyph).
+    pub fn movie_tiles(&self) -> usize {
+        self.art
+            .values()
+            .filter(|art| matches!(art, art::Art::Movie(_)))
+            .count()
     }
 
     /// One scripted step (`assets:STEP`): `page=WORD`, `kind=WORD|all`, `source=mod|all`,

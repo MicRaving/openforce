@@ -23,7 +23,7 @@ chains (no cube maps, no DX10 headers, no duplicates and no case collisions).
 | files (without the readme) | 4,198 | 4,196 |
 | bytes | 4,841,102,708 | 11,105,925,820 |
 | `texture/*.dds` | 4,165 files, 4,835,399,624 B | 4,163 files, 11,100,222,736 B |
-| `cursor/*.TGA` | 33 files, 5,703,084 B | not KTX2 material: the cursor is read as `cursor/<name>.tga` (mods, loose files, paks) and shown as the window's own pointer at the file's size, with the hotspots of `ui_cursor_hotspots.des` in shipped pixels. The path would load these files, but they are 4x the shipped ones (128 px for 32, 256 for 64), so each would be shown four times as large with its hotspot in the wrong place; using them needs the hotspot and size scaled. |
+| `cursor/*.TGA` | 33 files, 5,703,084 B | not KTX2 material: the cursor is read as `cursor/<name>.tga` (mods, loose files, paks) and shown as the window's own pointer at the file's size, with the hotspots of `ui_cursor_hotspots.des` in shipped pixels. These files are 4x the shipped ones (128 px for 32, 256 for 64); one that lies over a shipped copy (a mod, the loose folder or a patch pack over the base paks) is scaled down to the shipped size, so the pointer and its click point stay right. They are still not part of these packs. |
 | `Optional/` | 461 files, 847,667,768 B (at inventory; see §6) | 461 files, 1,700,160,056 B |
 | formats | DXT1 2,187 / DXT5 1,978 (texture) | DXT1 2,216 / DXT5 1,947 (texture) |
 | dimensions (texture) | 1024² 2,293 · 512² 1,171 · 2048² 554 · 128² 79 · 256² 64 · 64² 2 · 4096² 2 | 2048² 2,427 · 1024² 1,452 · 512² 198 · 256² 83 · 128² 2 · 64² 1 |
@@ -76,7 +76,8 @@ install's VFS serves (`install_texture_stems`: a `.dds` wins over a `.tga` of th
 The 743 placed-pack-only stems are the classes our own pipeline adds and the mod skipped: 489
 terrain ground levels (`*_l8`), 263 `ui_*`, 75 font sheets, 64 water frames (`wm_*`), 40
 `editor_*`, 11 effects, 11 sky, checkmarks, the cube map, and a handful of singles. That asymmetry
-is why the packs are installed as an **overlay** (§4), not as a replacement.
+is why the packs are installed as an **overlay** (§4), not as a replacement. To have both without two
+near-full sets on disk, make the one combined pack of section 12 instead.
 
 ## 3. Conversion
 
@@ -102,7 +103,7 @@ the HD conversion uses:
 | **sheet cap** | an HD copy of a soft sheet is capped at the shipped maximum alpha (cobwebs stay sheets) |
 | **cut-out mask** | a copy that draws texels the shipped cut-out leaves empty takes the shipped mask (`mask_rule` 1; 1,409 outputs in each set) |
 | **black sheet** | a black-sheet cut-out takes a 1-bit alpha mask (no light rim) |
-| **soft edge / decontam** | the pale upscaler band and the contaminated edge colour are replaced from solid texels; effects are excluded |
+| **soft edge / decontam** | a pale upscaler band at a cut-out's edge takes the solid colour beside it; effects are excluded. The two packs of 4 were made with an earlier form of this rule that also repainted the dark gaps inside soft bushes (square patches of leaf colour); making the cut-outs again from the set's own pictures removes them |
 | **normal map** | decided by the texels, not the name; it keeps its data (no colour restoration, no cut-out mask) |
 | **colour** | the set's own picture: the upscaler colour restoration (`restore_source_colour`) is **not** applied, because a ready-made texture pack is the artist's colour |
 | **compression** | each level zstd level 3 inside the KTX2 (supercompression 2) |
@@ -251,7 +252,7 @@ the eye on a live scenario (the sets are the original mod's own resampling, not 
 | `Optional/` — "Vanilla upscaled textures" | 365 files, 299.1 MiB | upscales of the **vanilla** figure/equipment art, offered as an alternative to the default set's Goldfinch-derived art. All 365 stems are already in the default set; installing both would make the last one win by name, not by intent. |
 | `ui_*` | 387 files, 395,564,088 B | not in these two packs (built before the HUD asked the HD tier). The HUD now draws HD sheets: the x2 files are their own overlay pack, `hrt-x2-ui.ofpak` (9). |
 | `landscape_island_*` (the ground) | 242 files, 653,648,176 B | **not in these two packs; a pack of its own (section 10).** The reason given here before ("converting them would not reach the ground") was wrong: they are the files the ground is drawn from. The 64 non-island landscape textures are converted here. |
-| `cursor/*.TGA` | 33 files, 5,703,084 B | not KTX2 material: the cursor is read as `cursor/<name>.tga` (mods, loose files, paks) and shown as the window's own pointer at the file's size, with the hotspots of `ui_cursor_hotspots.des` in shipped pixels. The path would load these files, but they are 4x the shipped ones (128 px for 32, 256 for 64), so each would be shown four times as large with its hotspot in the wrong place; using them needs the hotspot and size scaled. |
+| `cursor/*.TGA` | 33 files, 5,703,084 B | not KTX2 material: the cursor is read as `cursor/<name>.tga` (mods, loose files, paks) and shown as the window's own pointer at the file's size, with the hotspots of `ui_cursor_hotspots.des` in shipped pixels. These files are 4x the shipped ones (128 px for 32, 256 for 64); one that lies over a shipped copy (a mod, the loose folder or a patch pack over the base paks) is scaled down to the shipped size, so the pointer and its click point stay right. They are still not part of these packs. |
 | fonts | 0 in the sets | the mod carries no font sheets; the 75 in the placed HD pack (and the install's 78 `font_*` textures) stay with the placed pack. |
 | cube maps | 0 in the sets | nothing to skip; the install's one cube map (`cube`) keeps its original because the converter refuses a cube map. |
 | `figure_npc_darkelf_dorkhan_fire_id{1,2}` | 2 files, 8,388,904 B | no install texture with that stem (only the unpacked corpus has it): without the shipped reference the sheet cap and the cut-out mask cannot be applied, so the converter reports them unmatched instead of guessing. |
@@ -324,7 +325,7 @@ Five more sheets the HRT set lacks keep the placed pack's 1-bit edges and pass t
 **What looks different.** The pictures are the set's own. Its stone resource icon, for one, is a
 white lattice with black outlines where the shipped icon is a solid crystal.
 
-**Installing.** One file beside `hrt-x2.ofpak`; it needs OpenForce 0.2.0 or newer and
+**Installing.** One file beside `hrt-x2.ofpak`; it needs OpenForce 0.2.1 or newer and
 `[Graphic] TextureLevel = 2`:
 
 ```powershell
@@ -338,7 +339,7 @@ file to uninstall. No setup stage has to run.
 folder; `assets.convert` with `pack_source` = that folder, `install_textures:false`, `hd:false`;
 set `upscale = "hrt"`, `upscale_settings = "hrt-x2"` and the note in the record and write
 `hrt-pack.json` (`set = "x2-ui"`); `pack.folder` with `as = "textures_hd"`. Use a converter of
-OpenForce 0.2.0 or newer.
+OpenForce 0.2.1 or newer.
 
 ## 10. The ground pack
 
@@ -369,3 +370,80 @@ Not in either: `landscape_island_transparency` (the set has none).
    `textures_hd/hrt-ground-manifest.json` and add `hrt-ground-pack.json`: a `textures_hd/manifest.json`
    in a patch pack would hide the base packs' own.
 4. `pack.folder` (`as` = `textures_hd`).
+
+## 11. Smooth cut-out edges
+
+Leaves, grass and hair are drawn with a smooth outline by the game itself, read from the mask the
+packs already carry: the x2 and x4 packs, the UI and ground packs and the game's own HD pack need no
+extra file for it, and no pack has to be made again for the outline. Two things follow for anyone
+building a pack:
+
+* keep the cut-out mask rule of 3 (the shipped mask on the shipped grid): the outline is read at the
+  shipped texel;
+* a pack built with this version's converter also keeps the set's own colours in soft bushes (3, soft
+  edge). The x2 set's 1,409 cut-outs are the outputs worth making again for that; the rest is unchanged.
+
+## 12. One combined pack
+
+Instead of overlays beside the HD pack, the game folder can hold one `textures_hd.ofpak` built from
+the HRT set. It takes, for each texture:
+
+1. HRT's picture where HRT has one (the ground, the interface sheets and everything else);
+2. else the picture of an HD pack you already have, if the game would draw it;
+3. else nothing, and the game draws the original picture.
+
+**Left out of your HD pack** because nothing in the game asks the HD tier for them, so the picture on
+screen is the same with or without them: the low-detail ground levels of a ground that has its own
+file, font sheets, water frames, sky layers, the cube maps, effect pictures and editor placeholder
+art. Also left out: pictures no different from a plain enlargement of the original (flat sheets and
+masks; ground levels are exempt), and interface sheets whose transparency differs from the original (the interface refuses them).
+Where HRT's version of such a sheet is refused, your pack's version is used if it passes.
+
+Measured on the HRT x2 set and the placed HD pack:
+
+| in the combined pack | pictures | size |
+|---|---|---|
+| HRT's, copied from the packs of 4, 9 and 10 | 2,748 | 3,476 MB |
+| HRT's cut-outs, converted again from the set | 1,409 | 1,316 MB |
+| your HD pack's, where HRT has none | 276 (240 interface sheets, 12 ground levels, 8 check marks, 16 others) | 75 MB |
+| **the file** | **4,433** | **4,867,890,472 bytes (4.87 GB)** |
+
+The HD pack with the HRT overlays beside it was 8.87 GB (9.13 GB with the ground pack).
+
+| left out of your HD pack | pictures | size |
+|---|---|---|
+| ground levels of a ground that has its own file | 239 | 63 MB |
+| font sheets | 75 | 7 MB |
+| water frames | 64 | 1 MB |
+| editor art | 40 | under 1 MB |
+| sky layers | 11 | 2 MB |
+| effect pictures | 11 | under 1 MB |
+| no different from a plain enlargement of the original | 26 | under 1 MB |
+| interface sheets the interface refuses | 4 | under 1 MB |
+| cube maps | 2 | under 1 MB |
+
+All the left-out pictures together are about 74 MB, so what makes the pack small is that HRT's
+pictures replace yours instead of lying beside them.
+
+The combined pack needs a game build that draws the near ground from the ground's own file (newer
+than 0.2.1): an older one finds most ground levels gone and draws the original ground.
+
+**The setup does this for you** (Textures row, see [INSTALL.md](INSTALL.md)). By hand:
+
+```
+sfkit command call pack.hrt --params "{\"set\":\"HRT x2 1.1.1.zip\",\"base\":\"textures_hd.ofpak\",\"out\":\"new/textures_hd.ofpak\"}"
+```
+
+`set` is the set as a folder, `.zip`, `.7z` or Workshop `.pak`; its `Optional` folder is not read.
+`overlays` (a list) names packs already made from the set (sections 4, 9 and 10): their pictures are
+copied without converting them again, except the cut-outs made before the edge clean-up kept the
+set's own colours (section 11), which are made again from `set`. `base` fills the gaps and may be
+the same file as `out`. The work folder (`<out>.work`) lets a stopped run continue. Every entry is
+checked before the new file takes the old one's name. `"plan": true` only reports what it would do.
+
+Each entry of `textures_hd/manifest.json` says where its picture comes from: `origin` `hrt` or `set`
+for the set, `own` for the HD pack.
+
+**Sharing.** The HRT download comes with no licence and no permission to redistribute its art (its
+readme only credits two other mods it builds on), and the combined pack also holds pictures made
+from the game's own art. Build it for your own computer and do not pass it on.

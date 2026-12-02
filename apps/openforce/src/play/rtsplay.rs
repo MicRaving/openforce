@@ -1697,45 +1697,54 @@ impl Game {
         out
     }
 
-    /// Select the next available (unassigned, idle) worker of `race` and add it to the selection
-    /// (the original's worker quick-access: each click adds the next one; text 4358). "Available"
-    /// is the placement rule's idle worker (RTS-01-10): no workplace, walking nowhere, not
-    /// waiting inside a monument — the owner's "the portrait also selects non-idle" was the old
+    /// Select the next available (unassigned, idle) worker of `race` (the race button's plain
+    /// click, `0x009F1B60`; text 4358). It is *added* only to a selection that is wholly plain
+    /// workers of that race (`0x00A29340`: every entry kind 2, idle unless Alt is held, of the
+    /// race); any other selection - the avatar's, say - is **replaced** by it
+    /// (UI-01-311). With no further idle worker nothing changes. "Available" is the
+    /// placement rule's idle worker (RTS-01-10): no workplace, walking nowhere, not waiting
+    /// inside a monument — the owner's "the portrait also selects non-idle" was the old
     /// labourer filter, which took the inside-the-monument production tasks (22/30) too.
     pub fn select_next_worker(&mut self, race: u8) {
-        let candidates = self.available_workers(race);
-        if candidates.is_empty() {
-            return;
-        }
-        let next = candidates
-            .iter()
-            .copied()
+        let Some(next) = self
+            .available_workers(race)
+            .into_iter()
             .find(|c| !self.selection.contains(c))
-            .or_else(|| candidates.first().copied())
-            .unwrap_or_default();
-        let mut selection = self.selection.clone();
-        if !selection.contains(&next) {
-            selection.push(next);
-        }
+        else {
+            return;
+        };
+        let mut selection = if self.extends_workers_of(race) {
+            self.selection.clone()
+        } else {
+            Vec::new()
+        };
+        selection.push(next);
         self.select_many(selection);
     }
 
-    /// Add **every** available (unassigned, idle) worker of `race` to the selection: the
-    /// owner's round-35 finding (Ctrl + a click on the race quick-access button selects all
-    /// available workers of that race, where a plain click adds the next one). Uses the same
-    /// "available" filter as [`Game::select_next_worker`] (RTS-01-10's idle worker).
+    /// Whether the race button's plain click adds to the selection (`0x00A29340`): it is not
+    /// empty and every entry is a plain worker of `race`, standing idle unless Alt is held.
+    fn extends_workers_of(&self, race: u8) -> bool {
+        let any_job = self.held.is(sf_render::LiveKey::Alt);
+        !self.selection.is_empty()
+            && self.selection.iter().all(|&i| {
+                self.figure(i).is_some_and(|f| {
+                    f.job.task == sf_game::rts::task::WORKER
+                        && (f.race == race || self.world.engine_race(f.race) == race)
+                        && (any_job || self.is_idle_worker(i, f))
+                })
+            })
+    }
+
+    /// Ctrl + a click on the race button (`0x009F1B60`): the selection is cleared and takes
+    /// **every** available (unassigned, idle) worker of `race` (UI-01-311). Uses the
+    /// same "available" filter as [`Game::select_next_worker`] (RTS-01-10's idle worker).
     pub fn select_all_workers(&mut self, race: u8) {
         let candidates = self.available_workers(race);
         if candidates.is_empty() {
             return;
         }
-        let mut selection = self.selection.clone();
-        for c in candidates {
-            if !selection.contains(&c) {
-                selection.push(c);
-            }
-        }
-        self.select_many(selection);
+        self.select_many(candidates);
     }
 
     /// Each tick: a pending claim is made once the hero is close enough; the panel follows the
@@ -1847,6 +1856,9 @@ impl Game {
             .library
             .get_or_insert_with(|| sf_render::objects::ObjectLibrary::load(art));
         crate::perf_probe::lap("dnb_library");
+        // A load's batch of buildings (a save's): their animated bodies are read side by side.
+        let kinds: Vec<u8> = fresh.iter().map(|(_, r)| r.kind).collect();
+        c.cache.load_anim_models(art, library, &kinds);
         for (index, r) in &fresh {
             let nodes = sf_render::objects::add_building(
                 &self.world,
@@ -1894,9 +1906,8 @@ impl Game {
                 })
                 .unwrap_or_default();
             if !cells.is_empty() {
-                if let Some(update) = self.live.patch_terrain(&self.world, &cells) {
-                    self.terrain_patches.push(update);
-                }
+                let updates = self.live.patch_terrain(&self.world, &cells);
+                self.terrain_patches.extend(updates);
             }
         }
         crate::perf_probe::lap("dnb_patch_terrain");
@@ -2310,8 +2321,12 @@ impl Game {
                     cell.x,
                     cell.y
                 );
-                // The gather tool's accepted order: a worker answers (103, 0x00A39600).
+                // The gather tool's accepted order: a worker answers (103, 0x00A39600) and the
+                // click itself plays the behaviour's success sample (SOUND-01-41).
                 self.voice_work_order(&workers);
+                if let Some(kind) = kind {
+                    self.ui_sound(gather_click_cue(kind));
+                }
                 return true;
             }
             if let Some(b) = self
@@ -2357,6 +2372,7 @@ impl Game {
                         self.queue(sf_game::Command::AttackMonument {
                             figure: f,
                             object: m,
+                            all: false,
                         });
                     }
                     self.rts.note = "Attack the stone".into();
@@ -3136,11 +3152,13 @@ impl Game {
             .unwrap_or_else(|| "Monument".into());
         if m.owner == 0 {
             let in_reach = self.claim_possible(w, player, m);
-            let lines = vec![if self.rts.pending_claim == Some(m.object) {
-                "The hero walks to the monument".into()
+            // The hint is ours (the engine's view only names the object), so it is kept in
+            // lines the 166-wide detail window holds.
+            let lines = if self.rts.pending_claim == Some(m.object) {
+                vec!["The hero walks".into(), "to the monument".into()]
             } else {
-                "Not claimed: right click it with the hero".into()
-            }];
+                vec!["Not claimed:".into(), "right click with the hero".into()]
+            };
             // The hero monument (type 6) shows one button per hero place of the rune board
             // (0x00A4FBB0): the place's rune art, alpha by the claim test; a place holding a
             // rune is enabled while the test passes and its click claims (0x00A4EDD0, the
@@ -3736,6 +3754,20 @@ pub(super) fn queue_text(why: sf_game::rts::QueueError) -> &'static str {
     }
 }
 
+/// The success sample of the player's gather click, by deposit kind (`SOUND-01-41`):
+/// the engine's cursor behaviours run their own success/failed pair when a valid target posts the
+/// order - `CUiMouseBehaviourCutTree` (`ui_cut_tree_success.wav`), `CUiMouseBehaviourCrushStone`
+/// (`0x00A396B0`, `ui_crush_stone_success.wav`) and `CUiMouseBehaviourCollectIron`
+/// (`0x00A39600`, `ui_collect_iron_success.wav`, the family every mine uses). A delivery plays
+/// no cue of its own (SOUND-01-6).
+fn gather_click_cue(resource: Resource) -> sf_sound::UiCue {
+    match resource {
+        Resource::Tree => sf_sound::UiCue::CutTreeSuccess,
+        Resource::Stone => sf_sound::UiCue::CrushStoneSuccess,
+        Resource::Iron => sf_sound::UiCue::CollectIronSuccess,
+    }
+}
+
 fn place_text(why: sf_game::rts::PlaceError) -> &'static str {
     use sf_game::rts::PlaceError as E;
     match why {
@@ -3930,5 +3962,29 @@ mod portal_pick_tests {
         assert_eq!(game.portal_under(Cell::new(34, 32)), Some(0));
         // Outside the ring (2.86 cells) nothing is picked.
         assert_eq!(game.portal_under(Cell::new(36, 32)), None);
+    }
+
+    /// The gather click's success sample is the deposit's own (SOUND-01-41): the
+    /// tree, stone and mine behaviours each have their pair; the click is one sample, not one
+    /// per worker.
+    #[test]
+    fn a_gather_click_plays_the_success_sample_of_its_deposit() {
+        assert_eq!(
+            gather_click_cue(Resource::Tree).name(),
+            "ui_cut_tree_success.wav"
+        );
+        assert_eq!(
+            gather_click_cue(Resource::Stone).name(),
+            "ui_crush_stone_success.wav"
+        );
+        assert_eq!(
+            gather_click_cue(Resource::Iron).name(),
+            "ui_collect_iron_success.wav"
+        );
+        assert_ne!(
+            gather_click_cue(Resource::Tree),
+            gather_click_cue(Resource::Stone),
+            "the three behaviours do not share one sample"
+        );
     }
 }

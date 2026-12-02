@@ -43,6 +43,8 @@ mod modstate;
 mod objsave_t001;
 #[path = "platform.rs"]
 mod platform;
+#[path = "race_byte_r26.rs"]
+mod race_byte_r26;
 #[path = "retail_dumps_o54.rs"]
 mod retail_dumps_o54;
 #[path = "retail_fog_t40.rs"]

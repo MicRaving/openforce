@@ -1,0 +1,51 @@
+# spell26_board: what the rune board refuses and takes in the window (HERO-01-19).
+# At level 1 Priest Thalia's rune (761, her level row asks for more) stays in the rune page. At a
+# higher level Warrior Cord's rune (776) goes on the board; a second Cord rune is refused (one
+# creature, one hero place) and stays in the rune page; Thalia's then takes the next place.
+set covers sim,ui
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 400
+
+wait_until cutscene == true within 120s
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+click hud Inventory
+wait 10f
+click charwin page runeboard
+wait 10f
+
+# Too low a level: the rune stays where it is.
+setup rune 761
+wait 10f
+expect heroes.runes.len == 1
+click right charwin bag 0
+wait 20f
+expect heroes.board.0 == 0
+expect heroes.runes.len == 1
+capture level_refused
+# Out of the way: the same rune goes on once the avatar has grown.
+setup hero_level 30
+wait 10f
+click right charwin bag 0
+wait 20f
+expect heroes.runes.len == 0
+capture thalia_placed
+
+setup rune 776
+wait 10f
+click right charwin bag 0
+wait 20f
+expect heroes.board.1 == 836
+expect heroes.runes.len == 0
+
+# A second Cord rune finds no place: the creature is on the board already.
+setup rune 776
+wait 10f
+click right charwin bag 0
+wait 20f
+expect heroes.board.2 == 0
+expect heroes.runes.len == 1
+capture second_cord_refused

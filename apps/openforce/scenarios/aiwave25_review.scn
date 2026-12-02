@@ -9,13 +9,14 @@
 # wave's target is that block, the player's influence peak (0x0077AD60; AI-01-45), 46 cells
 # south-east of the camp, so the wave is on the road for about 45 s.
 #
-# The captures use a pinned capture camera (`view`, renderer space: cell * 1.4, y up) at the
-# standard RTS distance and pitch (40 units above the ground, 30 cells back, fov 55 degrees). The
-# camera moves with the wave at every state: its target cells are (194,278), (213,317) and then
-# (232,328) for the arrival. The probe `ai_wave_view` projects the attack group's members through
-# that same camera; the scenario checks `all_in_view == true` right before every capture, so a
-# capture proves the wave is inside it (the members' screens stay within ~100 px of the window's
-# centre). Each state is held 20 s at speed 1:
+# The captures use a following capture camera (`view follow ai_wave 20`: renderer space, cell *
+# 1.4, y up, over ground height 20, at the standard RTS distance and pitch - 40 units above the
+# ground, 30 cells back, fov 55 degrees): every frame it is pinned over the middle of the wave's
+# box, backed off when the wave strings out, easing so the picture glides. A camera pinned on
+# fixed cells lost part of the wave in a real-time run, whose pace is the machine's. The probe
+# `ai_wave_view` projects the attack group's members through that same camera; the scenario checks
+# `all_in_view == true` right before every capture, so a capture proves the wave is inside it. Each
+# state is held 20 s at speed 1:
 #   1. the wave formed at the camp (an extra early capture at 3 s shows it leaving);
 #   2. the wave on the first stretch of road;
 #   3. the wave mid-way;
@@ -58,36 +59,30 @@ wait_until ai_wave_view.attacks >= 1 within 15s
 # pinned captures show it (a harness fixture, like the minimap scenarios).
 setup reveal 0
 
-# State 1: the wave leaves the camp (target cell (194,278)).
-view 271.6,60.0,347.2,271.6,20.0,389.2
+# State 1: the wave leaves the camp. The camera follows it from here on.
+view follow ai_wave 20
 wait 3s
 print ai_clans
 print ai_wave_view
 expect ai_wave_view.all_in_view == true
 capture aiwave25_camp_form
 
-# State 2: the first stretch of road (around cell (213,317), the lead on the way).
+# State 2: the first stretch of road.
 wait 20s
-view 298.2,60.0,401.8,298.2,20.0,443.8
-wait 1s
 expect ai_wave_view.all_in_view == true
 capture aiwave25_camp_hold
 print ai_clans
 print ai_wave_view
 
-# State 3: at the peak's block (the wave has arrived by now).
+# State 3: mid-way.
 wait 20s
-view 324.8,60.0,417.2,324.8,20.0,459.2
-wait 1s
 expect ai_wave_view.all_in_view == true
 capture aiwave25_camp_wave
 print ai_clans
 print ai_wave_view
 
-# State 4: at the peak's corner, held.
+# State 4: near the peak's block, held.
 wait 20s
-view 324.8,60.0,417.2,324.8,20.0,459.2
-wait 1s
 expect ai_wave_view.all_in_view == true
 capture aiwave25_camp_march
 print ai_clans

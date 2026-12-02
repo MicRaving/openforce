@@ -96,7 +96,9 @@ pub trait CueLoader: Send {
 pub struct VfsLoader {
     vfs: Arc<Vfs>,
     battle: BattleSounds,
-    sources: Vec<String>,
+    /// Shared with every fork ([`CueLoader::forker`]), so [`CueLoader::sources`] also names what
+    /// the music and cutscene-speech threads decoded.
+    sources: Arc<Mutex<Vec<String>>>,
     /// The speech language's own mount, tried first for speech (LANG-01).
     overlay: Option<(String, Vfs)>,
     choices: Vec<String>,
@@ -116,11 +118,19 @@ impl VfsLoader {
         Self {
             vfs,
             battle,
-            sources: Vec::new(),
+            sources: Arc::default(),
             overlay: None,
             choices: Vec::new(),
             fallback_logged: BTreeSet::new(),
         }
+    }
+
+    /// Add one served load to the shared record ([`CueLoader::sources`]).
+    fn note_source(&self, line: String) {
+        self.sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(line);
     }
 
     /// Note which mount a speech line came from; the first fallback of a language is printed.
@@ -150,7 +160,12 @@ impl VfsLoader {
 impl CueLoader for VfsLoader {
     fn forker(&self) -> Option<LoaderMaker> {
         let vfs = self.vfs.clone();
-        Some(Box::new(move || Box::new(VfsLoader::shared(vfs))))
+        let sources = self.sources.clone();
+        Some(Box::new(move || {
+            let mut fork = VfsLoader::shared(vfs);
+            fork.sources = sources;
+            Box::new(fork)
+        }))
     }
 
     fn load(&mut self, kind: CueKind, name: &str) -> R<DecodedAudio> {
@@ -158,8 +173,7 @@ impl CueLoader for VfsLoader {
             if let Some((_, overlay)) = self.overlay.as_ref() {
                 if let Ok(audio) = load_cue_mounted(overlay, kind, name, &self.battle) {
                     self.note_choice(name, true);
-                    self.sources
-                        .push(format!("{}:{name}:{}", kind.label(), audio.format.label()));
+                    self.note_source(format!("{}:{name}:{}", kind.label(), audio.format.label()));
                     return Ok(audio);
                 }
             }
@@ -168,13 +182,15 @@ impl CueLoader for VfsLoader {
         if kind == CueKind::Speech {
             self.note_choice(name, false);
         }
-        self.sources
-            .push(format!("{}:{name}:{}", kind.label(), audio.format.label()));
+        self.note_source(format!("{}:{name}:{}", kind.label(), audio.format.label()));
         Ok(audio)
     }
 
     fn sources(&self) -> Vec<String> {
-        self.sources.clone()
+        self.sources
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     fn set_speech_overlay(&mut self, overlay: Option<(String, Vfs)>) {
@@ -199,8 +215,7 @@ impl CueLoader for VfsLoader {
                     if let Ok(bytes) = overlay.read_virtual(&found.virtual_path) {
                         if let Ok(audio) = decode(&bytes) {
                             self.note_choice(name, true);
-                            self.sources
-                                .push(format!("speech_pc:{name}:{}", audio.format.label()));
+                            self.note_source(format!("speech_pc:{name}:{}", audio.format.label()));
                             return Ok(audio);
                         }
                     }
@@ -215,8 +230,7 @@ impl CueLoader for VfsLoader {
                     let bytes = self.vfs.read_virtual(&found.virtual_path)?;
                     let audio = decode(&bytes)
                         .map_err(|e| e.context(format!("cue: speech_pc ('{name}')")))?;
-                    self.sources
-                        .push(format!("speech_pc:{name}:{}", audio.format.label()));
+                    self.note_source(format!("speech_pc:{name}:{}", audio.format.label()));
                     return Ok(audio);
                 }
                 Err(e) => missing = missing.or(Some(e)),
@@ -564,6 +578,18 @@ pub struct SoundSystem {
     device: Option<crate::watch::DeviceGuard>,
     /// What the output device did, as log lines the owner drains ([`SoundSystem::take_notes`]).
     notes: Vec<String>,
+}
+
+/// The engine's music duck (`0x00954BA0`, called from `CAppSound::Trigger` at `0x005BF7B9`-
+/// `0x005BF7DF`): the system's stream gain target (`+0x98`) is **0.5** while a game runs or a
+/// cutscene/movie is up, and **1.0** in the menu. `0x009559C0` then smooths `+0x9C` toward it at
+/// 0.3/s and writes it to every stream as its `2ndVolume` (SOUND-01-38).
+pub fn music_duck(game_running: bool, bink_running: bool) -> f32 {
+    if game_running || bink_running {
+        0.5
+    } else {
+        1.0
+    }
 }
 
 impl SoundSystem {
@@ -1176,8 +1202,13 @@ impl SoundSystem {
     /// Replace the music state (what the game is doing); pending events are kept.
     pub fn set_music_state(&mut self, mut state: MusicState) {
         let pending = std::mem::take(&mut self.director.state_mut().events);
+        // The engine's music duck (`0x00954BA0`, called by `CAppSound::Trigger`): the system's
+        // stream gain target is half while a game runs or a cutscene is up (SOUND-01-R26-
+        // sound26-2). It is set with the state so every caller gets it.
+        let duck = music_duck(state.game_running, state.bink_running);
         state.events.splice(0..0, pending);
         *self.director.state_mut() = state;
+        lock(&self.mixer).set_stream_second_target(duck);
     }
 
     /// Edit the music state in place.
@@ -1501,5 +1532,20 @@ impl MusicIo for Io<'_> {
 
     fn is_playing(&self, voice: VoiceId) -> bool {
         lock(self.mixer).is_playing(voice)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::music_duck;
+
+    /// The engine's duck is a two-step: half while a game or a cutscene runs, full in the menu
+    /// (`0x00954BA0`; SOUND-01-38).
+    #[test]
+    fn the_music_duck_is_the_engines_two_step() {
+        assert_eq!(music_duck(false, false), 1.0);
+        assert_eq!(music_duck(true, false), 0.5);
+        assert_eq!(music_duck(false, true), 0.5);
+        assert_eq!(music_duck(true, true), 0.5);
     }
 }

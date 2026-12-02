@@ -244,6 +244,12 @@ pub fn float_value(n: f32) -> Option<Value> {
 /// Check a value against a field's kind and return its normal form (what an exported overlay
 /// carries, and what the baseline's value is compared with).
 pub fn validate_value(kind: Kind, value: &Value) -> Result<Value, EditProblem> {
+    validate_value_in(kind, value, sf_data::language::ENGLISH)
+}
+
+/// [`validate_value`] for a row of `language`: a text row's strings must fit its code page
+/// (Windows-1251 Russian, 1250 Polish, 1252 the rest).
+pub fn validate_value_in(kind: Kind, value: &Value, language: u8) -> Result<Value, EditProblem> {
     if let Some((min, max)) = int_range(kind) {
         let got = value.as_i64().ok_or(EditProblem::NotInteger)?;
         if got < min || got > max {
@@ -258,10 +264,9 @@ pub fn validate_value(kind: Kind, value: &Value) -> Result<Value, EditProblem> {
         }
         Kind::Str(max) => {
             let text = value.as_str().ok_or(EditProblem::NotString)?;
-            let (encoded, _, unmappable) = encoding_rs::WINDOWS_1252.encode(text);
-            if unmappable {
+            let Some(encoded) = sf_data::language::encode_text(text, language) else {
                 return Err(EditProblem::Unencodable);
-            }
+            };
             if encoded.len() > max {
                 return Err(EditProblem::TooLong {
                     bytes: encoded.len(),
@@ -303,7 +308,7 @@ pub fn default_value(kind: Kind) -> Value {
 /// their first NUL (the display form).
 fn record_value(record: &Record, field: &Field) -> Option<Value> {
     match field.kind {
-        Kind::Str(_) => record.string_display(field.name).map(Value::String),
+        Kind::Str(_) => record.display_text(field.name).map(Value::String),
         Kind::F32 => record.f32(field.name).and_then(float_value),
         _ => record.value(field.name),
     }
@@ -1302,9 +1307,17 @@ impl TableDoc {
                 EditProblem::NoSuchRow,
             ));
         }
-        let value = validate_value(f.kind, &value)
+        let language = self
+            .value_of(chunk, key, "Language")
+            .and_then(|v| language_value(&v))
+            .unwrap_or(sf_data::language::ENGLISH);
+        let value = validate_value_in(f.kind, &value, language)
             .map_err(|p| EditError::new(chunk, Some(key), Some(f.name), p))?;
-        if self.state.row_sets.contains_key(&(chunk, key)) {
+        // A per-field overlay row does not name its language, so a string of a row in another
+        // code page is written as a row set, which does.
+        let other_code_page = matches!(f.kind, Kind::Str(_))
+            && sf_data::language::encoding(language) != encoding_rs::WINDOWS_1252;
+        if self.state.row_sets.contains_key(&(chunk, key)) || other_code_page {
             return self.set_child_field(chunk, key, 0, f.name, value);
         }
         let mut next = self.draft();
@@ -1572,14 +1585,19 @@ impl TableDoc {
         let f = self
             .resolve(TEXT, field)
             .ok_or_else(|| EditError::new(TEXT, Some(i64::from(id)), None, EditProblem::NoField))?;
-        let words = validate_value(f.kind, &Value::String(words.to_string()))
-            .map_err(|p| EditError::new(TEXT, Some(i64::from(id)), Some(f.name), p))?;
         let mut rows = self.current_row_set(TEXT, i64::from(id));
         let language = u64::from(self.language);
         let at = rows
             .iter()
             .position(|r| r.get("Language").and_then(Value::as_u64) == Some(language))
             .or(if rows.is_empty() { None } else { Some(0) });
+        let written = at
+            .and_then(|i| rows.get(i))
+            .and_then(|r| r.get("Language"))
+            .and_then(language_value)
+            .unwrap_or(self.language);
+        let words = validate_value_in(f.kind, &Value::String(words.to_string()), written)
+            .map_err(|p| EditError::new(TEXT, Some(i64::from(id)), Some(f.name), p))?;
         match at {
             Some(i) => {
                 if let Some(r) = rows.get_mut(i) {
@@ -1647,7 +1665,7 @@ impl TableDoc {
         let f = self
             .resolve(TEXT, field)
             .ok_or_else(|| EditError::new(TEXT, Some(i64::from(id)), None, EditProblem::NoField))?;
-        let words = validate_value(f.kind, &Value::String(words.to_string()))
+        let words = validate_value_in(f.kind, &Value::String(words.to_string()), language)
             .map_err(|p| EditError::new(TEXT, Some(i64::from(id)), Some(f.name), p))?;
         let mut rows = self.current_row_set(TEXT, i64::from(id));
         let wanted = u64::from(language);
@@ -1777,9 +1795,13 @@ impl TableDoc {
                 EditProblem::NoSuchRow,
             ));
         }
-        let value = validate_value(f.kind, &value)
-            .map_err(|p| EditError::new(chunk, Some(key), Some(f.name), p))?;
         let mut rows = self.current_row_set(chunk, key);
+        let language = rows
+            .get(index)
+            .and_then(row_language)
+            .unwrap_or(sf_data::language::ENGLISH);
+        let value = validate_value_in(f.kind, &value, language)
+            .map_err(|p| EditError::new(chunk, Some(key), Some(f.name), p))?;
         let Some(row) = rows.get_mut(index) else {
             return Err(EditError::new(
                 chunk,
@@ -1872,6 +1894,12 @@ impl TableDoc {
                 fresh.insert(identity.to_string(), Value::from(*key));
                 next.rows.insert((*chunk, *key), fresh);
             }
+            let language = row_language(row)
+                .or_else(|| {
+                    self.value_of(*chunk, *key, "Language")
+                        .and_then(|v| language_value(&v))
+                })
+                .unwrap_or(sf_data::language::ENGLISH);
             for (name, value) in row {
                 let f = self.resolve(*chunk, name).ok_or_else(|| {
                     EditError::new(
@@ -1881,7 +1909,7 @@ impl TableDoc {
                         EditProblem::NoField,
                     )
                 })?;
-                let value = validate_value(f.kind, value)
+                let value = validate_value_in(f.kind, value, language)
                     .map_err(|p| EditError::new(*chunk, Some(*key), Some(f.name), p))?;
                 if f.name == identity {
                     if value.as_i64() != Some(*key) {
@@ -1918,6 +1946,7 @@ impl TableDoc {
             let mut normal: Vec<FieldEdits> = Vec::with_capacity(rows.len());
             for row in rows {
                 let mut fields = FieldEdits::new();
+                let language = row_language(row).unwrap_or(sf_data::language::ENGLISH);
                 for (name, value) in row {
                     let f = self.resolve(*chunk, name).ok_or_else(|| {
                         EditError::new(
@@ -1927,7 +1956,7 @@ impl TableDoc {
                             EditProblem::NoField,
                         )
                     })?;
-                    let value = validate_value(f.kind, value)
+                    let value = validate_value_in(f.kind, value, language)
                         .map_err(|p| EditError::new(*chunk, Some(*key), Some(f.name), p))?;
                     if f.name == identity {
                         if value.as_i64() != Some(*key) {
@@ -2006,6 +2035,20 @@ impl TableDoc {
     }
 }
 
+/// A `Language` column's value as a language index.
+fn language_value(value: &Value) -> Option<u8> {
+    value.as_u64().and_then(|l| u8::try_from(l).ok())
+}
+
+/// The language a row of edits names (only the text table has the column).
+pub fn row_language(row: &FieldEdits) -> Option<u8> {
+    row.iter()
+        .find(|(name, _)| {
+            name.eq_ignore_ascii_case("Language") || name.eq_ignore_ascii_case("LanguageID")
+        })
+        .and_then(|(_, value)| language_value(value))
+}
+
 /// The text ids: text id -> every `(language, string)` row, in file order. The display reads the
 /// chosen language, else the lowest one the id carries.
 fn build_texts(db: &Database) -> HashMap<u16, Vec<(u8, String)>> {
@@ -2019,13 +2062,13 @@ fn build_texts(db: &Database) -> HashMap<u16, Vec<(u8, String)>> {
             (
                 record.u16("StringID"),
                 Some(0u8),
-                record.string_display("Text"),
+                record.display_text("Text"),
             )
         } else {
             (
                 record.u16("ID"),
                 record.u8("Language"),
-                record.string_display("String"),
+                record.display_text("String"),
             )
         };
         let (Some(id), Some(language), Some(text)) = (id, language, text) else {

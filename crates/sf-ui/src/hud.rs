@@ -345,6 +345,9 @@ pub const DETAIL_EMPTY_SQUARE: Area = DETAIL_WINDOW;
 /// text's **vertical centres** (a zero-height label; the monument frame's groove only clears its
 /// level row when the row is a centre, UI-01-67), and the centre x.
 pub const DETAIL_NAME_Y: i32 = 595 + 132;
+/// Where the text of `lbItemType` ends (detail row 161, 0x00A43510): the row a selected
+/// building's or object's name takes (0x00A48A70, UI-01-304).
+pub const DETAIL_ITEM_TYPE_Y: i32 = 595 + 161;
 pub const DETAIL_LEVEL_Y: i32 = 595 + 146;
 pub const DETAIL_CENTRE_X: i32 = 86;
 /// The room the detail view's name has, canvas px (the window is 166 wide, with a margin).
@@ -428,22 +431,138 @@ const COOLDOWN_NUMBER: [u8; 3] = [255, 255, 255];
 const COOLDOWN_SHADOW: [u8; 3] = [12, 10, 8];
 const LABEL_FONT: u8 = 6;
 const ARMED_COLOUR: [u8; 4] = [255, 214, 64, 255];
+/// A line the engine's colour codes wrap whole, `%cRRGGBB`text`%d` (0x008F6E50, 0x008F7110),
+/// as its text and colour; any other line as it is, without one.
+pub fn colour_run(line: &str) -> (&str, Option<[u8; 3]>) {
+    let run = line
+        .strip_prefix("%c")
+        .and_then(|rest| rest.strip_suffix("%d"));
+    let parsed = run.and_then(|run| {
+        let code = run.get(..6)?;
+        if !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let v = u32::from_str_radix(code, 16).ok()?;
+        let [_, r, g, b] = v.to_be_bytes();
+        Some((run.get(6..)?, Some([r, g, b])))
+    });
+    parsed.unwrap_or((line, None))
+}
+
 /// The row of the centred interjection label (`<>lbInterjection`, y = 580).
 pub const NOTICE_Y: i32 = 580;
+/// The widest line of the transient row (OURS): centred, it stays right of the command strip's
+/// icons (their box ends near canvas x 178).
+pub const NOTICE_WRAP_W: i32 = 664;
+/// The step between the lines of a wrapped notice (OURS).
+pub const NOTICE_LINE_H: i32 = 15;
+/// The most lines a notice is drawn in (OURS: the repaint zone is this tall; the tutorial's
+/// longest tip takes four).
+pub const NOTICE_LINES: i32 = 6;
+
+/// The lines of a transient notice (OURS). The original's own row (`<>lbInterjection`,
+/// `0x009DF550`) is one 1024 wide, centred label with the wrap bit clear; how a script's
+/// `SetInfoText` (`0x1FAA`) is drawn is not read. OpenForce puts such tips on this row, so a
+/// long one is wrapped here: a line that fits the width stays as it was. The lines stack upward,
+/// the last on [`NOTICE_Y`].
+pub fn notice_lines(text: &str, max: u32, width: &dyn Fn(&str) -> u32) -> Vec<String> {
+    let mut lines = crate::tooltip::wrap(text, max, width);
+    lines.truncate(usize::try_from(NOTICE_LINES).unwrap_or(6));
+    lines
+}
 const NAME_COLOUR: [u8; 3] = [236, 230, 205];
 
 /// The chat's own block (NET-02): five lines like the engine's window (`CUiChat`, `0x009CD320`),
 /// bottom left, the input row under them, just above the notice row.
 const CHAT_ROWS: usize = 5;
 const CHAT_X: i32 = 16;
-const CHAT_BOTTOM: i32 = 548;
+/// The input row's top (ours): its 18 px end above the selection's command icons, which begin at
+/// canvas y 551.
+const CHAT_BOTTOM: i32 = 528;
 /// The most characters of a chat row or a player-list row drawn (the protocol's chat bound is
 /// 256 bytes; the label font's row is what fits the canvas' left side).
 const CHAT_CHARS: usize = 72;
 const CHAT_COLOUR: [u8; 3] = [224, 220, 198];
-/// The player list's rows (`L`, `CUiPlayerList` `0x00A54C20`), under the resource bar.
+/// The player list's rows (`L`, `CUiPlayerList` `0x00A54C20`).
 const PLAYER_ROWS: usize = 16;
-const PLAYER_TOP: i32 = 34;
+/// The player list's window (`CUiMain`'s build `0x009E7550` places `CUiPlayerList` with
+/// `(20, 200, 430, 350)` in canvas pixels; the engine's Init `0x00A54CF0` draws it in font 6 -
+/// `LABEL_FONT` - over a black background at alpha 0.1). A row's pitch is the font's.
+const PLAYER_X: i32 = 20;
+const PLAYER_TOP: i32 = 200;
+const PLAYER_WINDOW: (i32, i32) = (430, 350);
+/// How many characters of a name fit the window's width (the label font's advance is near 7 px).
+const PLAYER_CHARS: usize = 58;
+/// The list's header, "List of players participating", and the word for a player that holds
+/// nothing, "Defeated" (`0x00A54E80`).
+const PLAYER_LIST_HEADER: u16 = 0x1C9D;
+const PLAYER_DEFEATED: u16 = 0x1C9C;
+
+/// The engine's four alliance colours, by the alliance byte (the table at `0x00C0ED14`; the
+/// lobby's tables hold the same, MP-01-31): blue, red, yellow, green.
+pub const ALLIANCE_COLOURS: [[u8; 3]; 4] = [
+    [0x08, 0x04, 0xAB],
+    [0xFF, 0x00, 0x00],
+    [0xF0, 0xFF, 0x00],
+    [0x0B, 0xE8, 0x00],
+];
+
+/// An alliance byte's colour; `None` for a player without an alliance (0xFF).
+pub fn alliance_colour(alliance: u8) -> Option<[u8; 3]> {
+    ALLIANCE_COLOURS.get(usize::from(alliance)).copied()
+}
+
+/// One row of the multiplayer player list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlayerRow {
+    pub name: String,
+    /// The player's alliance byte, 0xFF for none.
+    pub alliance: u8,
+    /// The player holds no object and no living figure.
+    pub defeated: bool,
+    /// What follows: the ping, or how long the peer has been silent. Empty for none.
+    pub state: String,
+}
+
+impl PlayerRow {
+    /// The row after the name, in the list's own ink; `defeated_word` is the table's "Defeated".
+    pub fn tail(&self, defeated_word: &str) -> String {
+        let mut tail = String::new();
+        if self.defeated {
+            tail.push_str(&format!(" ({defeated_word})"));
+        }
+        tail.push_str(&self.state);
+        tail
+    }
+}
+
+#[cfg(test)]
+mod player_list_tests {
+    use super::*;
+
+    #[test]
+    fn an_alliance_takes_its_colour_and_no_alliance_takes_none() {
+        assert_eq!(alliance_colour(0), Some([0x08, 0x04, 0xAB]));
+        assert_eq!(alliance_colour(1), Some([0xFF, 0x00, 0x00]));
+        assert_eq!(alliance_colour(2), Some([0xF0, 0xFF, 0x00]));
+        assert_eq!(alliance_colour(3), Some([0x0B, 0xE8, 0x00]));
+        assert_eq!(alliance_colour(4), None);
+        assert_eq!(alliance_colour(0xFF), None);
+    }
+
+    #[test]
+    fn the_row_says_defeated_before_the_ping() {
+        let mut row = PlayerRow {
+            name: "joiner".into(),
+            alliance: 1,
+            defeated: false,
+            state: " (12 ms)".into(),
+        };
+        assert_eq!(row.tail("Defeated"), " (12 ms)");
+        row.defeated = true;
+        assert_eq!(row.tail("Defeated"), " (Defeated) (12 ms)");
+    }
+}
 
 /// `text` cut to `chars` characters (a chat row never overruns the screen).
 fn clip_to(text: &str, chars: usize) -> String {
@@ -798,10 +917,11 @@ pub struct HudState {
     /// input row; a session's chat window (`CUiChat` `0x009CD320`) shows its lines this way.
     pub chat: Vec<String>,
     /// The chat line being typed, while the field is open (Enter in a session, INPUT-02-06).
-    pub chat_input: Option<String>,
-    /// The multiplayer player list, one row per player (name and state), while it is shown
-    /// (`L`, the engine's `CUiPlayerList` `0x00A54C20` / `0x00A54E80`).
-    pub players: Option<Vec<String>>,
+    /// The open chat field: the UI string id of its channel label and the typed line.
+    pub chat_input: Option<(u16, String)>,
+    /// The multiplayer player list, one row per player, while it is shown (`L`, the engine's
+    /// `CUiPlayerList` `0x00A54C20` / `0x00A54E80`).
+    pub players: Option<Vec<PlayerRow>>,
     /// The player's stock: wood, stone, iron, moonsilver, aria, lenya, food.
     pub resources: [u32; 7],
     /// The dark side's stock when the player holds **both** banks (light and dark workers
@@ -2787,14 +2907,23 @@ impl Hud {
         self.draw_minimap(surface, scale, state, scene);
         sp.lap(7);
         if let (false, Some(face)) = (state.notice.is_empty(), fonts.get(LABEL_FONT)) {
-            let w = i32::try_from(face.text_width(&state.notice)).unwrap_or(0);
-            report.glyph_texels += face.draw_text_tinted(
-                surface,
-                scale.x(i32::try_from(CANVAS_WIDTH / 2).unwrap_or(512)) - w / 2,
-                scale.y(NOTICE_Y),
-                &state.notice,
-                NAME_COLOUR,
+            let (notice, colour) = colour_run(&state.notice);
+            let lines = notice_lines(
+                notice,
+                u32::try_from(scale.x(NOTICE_WRAP_W)).unwrap_or(u32::MAX),
+                &|s| face.text_width(s),
             );
+            let last = i32::try_from(lines.len()).unwrap_or(1) - 1;
+            for (i, line) in (0..).zip(&lines) {
+                let w = i32::try_from(face.text_width(line)).unwrap_or(0);
+                report.glyph_texels += face.draw_text_tinted(
+                    surface,
+                    scale.x(i32::try_from(CANVAS_WIDTH / 2).unwrap_or(512)) - w / 2,
+                    scale.y(NOTICE_Y - NOTICE_LINE_H * (last - i)),
+                    line,
+                    colour.unwrap_or(NAME_COLOUR),
+                );
+            }
         }
         if state.paused {
             self.draw_pause(surface, fonts, scale, &mut report);
@@ -2839,20 +2968,23 @@ impl Hud {
                 CHAT_COLOUR,
             );
         }
-        if let Some(input) = &state.chat_input {
+        if let Some((label, input)) = &state.chat_input {
+            let channel = self.strings.resolve(*label).unwrap_or_default();
             let y = base + 18 * i32::try_from(lines).unwrap_or(0);
             report.glyph_texels += face.draw_text_tinted(
                 surface,
                 scale.x(CHAT_X),
                 scale.y(y),
-                &clip_to(&format!("> {input}_"), CHAT_CHARS),
+                &clip_to(&format!("{channel}> {input}_"), CHAT_CHARS),
                 NAME_COLOUR,
             );
         }
     }
 
-    /// The player list (`L`, NET-02): one row per player at the top left, the local player's
-    /// first (the engine's `CUiPlayerList` `0x00A54C20`, refreshed by `0x00A54E80`).
+    /// The player list (`L`, MP-01-31, UI-01-100): the header "List of players participating:"
+    /// and one row per player, the name in its alliance's colour (`0x00A54E80`; the engine draws
+    /// no race icon). The window is the engine's `(20, 200, 430, 350)` in font 6 over a black
+    /// background at alpha 0.1 (`CUiMain`'s build `0x009E7550`; the Init `0x00A54CF0`).
     fn draw_player_list(
         &self,
         surface: &mut Surface,
@@ -2867,15 +2999,42 @@ impl Hud {
         let Some(face) = fonts.get(LABEL_FONT) else {
             return;
         };
-        for (i, row) in rows.iter().take(PLAYER_ROWS).enumerate() {
-            let y = PLAYER_TOP + 18 * i32::try_from(i).unwrap_or(0);
-            report.glyph_texels += face.draw_text_tinted(
-                surface,
-                scale.x(16),
-                scale.y(y),
-                &clip_to(row, CHAT_CHARS),
+        // The window's own veil (alpha 0.1, the Init's 0x3DCCCCCD).
+        let (x, y) = (scale.x(PLAYER_X), scale.y(PLAYER_TOP));
+        let (right, bottom) = (
+            scale.x(PLAYER_X + PLAYER_WINDOW.0).max(x + 1),
+            scale.y(PLAYER_TOP + PLAYER_WINDOW.1).max(y + 1),
+        );
+        surface.fill_rect(
+            Rect::new(
+                x,
+                y,
+                u32::try_from(right - x).unwrap_or(1),
+                u32::try_from(bottom - y).unwrap_or(1),
+            ),
+            [0, 0, 0, 26],
+        );
+        let mut line = |x: i32, y: i32, text: &str, ink: [u8; 3]| {
+            face.draw_text_tinted(surface, x + 1, y + 1, text, [0, 0, 0]);
+            report.glyph_texels += face.draw_text_tinted(surface, x, y, text, ink);
+        };
+        let left = x;
+        if let Some(header) = self.strings.resolve(PLAYER_LIST_HEADER) {
+            line(
+                left,
+                scale.y(PLAYER_TOP + 4),
+                &format!("{header}:"),
                 CHAT_COLOUR,
             );
+        }
+        let defeated = self.strings.resolve(PLAYER_DEFEATED).unwrap_or_default();
+        for (i, row) in rows.iter().take(PLAYER_ROWS).enumerate() {
+            let y = scale.y(PLAYER_TOP + 22 + 18 * i32::try_from(i).unwrap_or(0));
+            let name = clip_to(&row.name, PLAYER_CHARS);
+            let ink = alliance_colour(row.alliance).unwrap_or(CHAT_COLOUR);
+            line(left, y, &name, ink);
+            let width = i32::try_from(face.text_width(&name)).unwrap_or(0);
+            line(left + width, y, &row.tail(defeated), CHAT_COLOUR);
         }
     }
 
@@ -3531,7 +3690,8 @@ impl Hud {
             .flatten();
         // The out-of-sight state (0x100000, QUICKSPELL-01-02b): the painter dims the cell like a
         // not-usable one, but only while the bar's target is a building (0x009F0DD0's kind test);
-        // the hint the engine shows with it is string 0x202, whose text we do not carry.
+        // the engine's hint 0x202 belongs to its attack-action cells, which this bar does not
+        // list (QUICKSPELL-01-8).
         let out_of_sight = self.quick_target_building
             && self
                 .quick_sight
@@ -4706,7 +4866,16 @@ impl HudZones {
             ],
             xp: grown((XP_FILL.0, XP_FILL.1, XP_FILL_W, XP_FILL_H), 2, scale),
             minimap: grown(MINIMAP_HOLDER, 12, scale),
-            notice: grown((0, NOTICE_Y - 4, CANVAS_WIDTH, 40), 0, scale),
+            notice: grown(
+                (
+                    0,
+                    NOTICE_Y - 4 - NOTICE_LINE_H * (NOTICE_LINES - 1),
+                    CANVAS_WIDTH,
+                    40 + u32::try_from(NOTICE_LINE_H * (NOTICE_LINES - 1)).unwrap_or(0),
+                ),
+                0,
+                scale,
+            ),
             resource: std::array::from_fn(|i| {
                 let x = RESOURCE_ICON_X.get(i).copied().unwrap_or(0);
                 let right = RESOURCE_LABEL_RIGHT.get(i).copied().unwrap_or(x);

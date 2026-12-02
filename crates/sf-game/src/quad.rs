@@ -71,8 +71,8 @@ impl Adjacent {
     }
 
     pub fn clear(&mut self) {
-        self.len = 0;
-        self.more.clear();
+        // The whole value: the unused inline slots take part in the equality.
+        *self = Adjacent::default();
     }
 
     /// Keep the entries `keep` accepts, in order (what `Vec::retain` did).
@@ -202,10 +202,25 @@ fn touching(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
     ax1.min(bx1) - ax0.max(bx0) >= 0 && ay1.min(by1) - ay0.max(by0) >= 0
 }
 
+/// How long a freed node waits before a split may take its number again, in sim ticks (10 a
+/// second): 60 s (0x00726540's callers add 600 to the step counter, CORE-01-04). A route that
+/// still names the node meanwhile finds a node of size 0, never a new one.
+pub const REUSE_DELAY: u32 = 600;
+
+/// A node a collapse freed (PATH-01-13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FreedNode {
+    pub node: u32,
+    /// A split may take it once the step counter is **past** this tick.
+    pub after: u32,
+}
+
 /// The quad tree of one map.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QuadTree {
     nodes: Vec<QuadNode>,
+    /// The freed nodes in the order they were freed (the pairs chunk `0x34` stores first).
+    free: Vec<FreedNode>,
 }
 
 impl QuadTree {
@@ -256,14 +271,17 @@ impl QuadTree {
             children: [0; 4],
             adjacent: Adjacent::default(),
         });
-        let mut tree = QuadTree { nodes };
+        let mut tree = QuadTree {
+            nodes,
+            free: Vec::new(),
+        };
         // The uniform cut, level by level, down to COARSE_SIZE squares.
         let mut child = size / 2;
         let mut level_count: u32 = 1;
         let mut next: u32 = 0;
         while child >= COARSE_SIZE {
             for _ in 0..level_count {
-                tree.split(next, child);
+                tree.split(next, child, 0);
                 next += 1;
             }
             level_count = level_count.saturating_mul(4);
@@ -280,12 +298,232 @@ impl QuadTree {
                     n.sector = sector;
                 }
                 if sector == 0 && splittable && size > 1 {
-                    tree.split(i as u32, size / 2);
+                    tree.split(i as u32, size / 2, 0);
                 }
             }
             i += 1;
         }
         tree
+    }
+
+    /// Keep the tree current **in place** after the cells in `changed` were blocked or freed
+    /// (0x00720340, PATH-01-13): only the leaves the rectangle covers are tested, and only they
+    /// split or merge. `changed` must hold every cell whose blocking or sector id differs from
+    /// the grid the tree was built from - including a sector relabel's cells far outside the
+    /// footprint, which is why the caller passes `MapGrid::refresh_region_changed`'s bounds.
+    /// `now` is the sim's step counter: it dates the nodes a collapse frees and decides which
+    /// freed nodes a split may take.
+    ///
+    /// For each covered leaf the highest block above it that a whole build keeps as one leaf is
+    /// found and its subtree collapsed; if there is none above it, the leaf is stored with its
+    /// new sector and split when its block stopped being uniform. The nodes a split makes are
+    /// tested after the covered leaves: the reused numbers first, in the order they were taken,
+    /// then the appended ones by number. The table is **not** a fresh build's array (a fresh
+    /// build re-derives every number); what is preserved is the graph: the leaf partition and
+    /// every leaf's neighbour set are a whole build's.
+    pub fn update(
+        &mut self,
+        grid: &MapGrid,
+        changed: (Cell, Cell),
+        cache: &mut UniformCache,
+        now: u32,
+    ) {
+        cache.invalidate(grid, changed);
+        let mut covered = self.leaves_in(changed).into_iter();
+        let mut reused = std::collections::VecDeque::new();
+        // The first number this update appends.
+        let appended = self.nodes.len() as u32;
+        let mut cursor = appended;
+        loop {
+            let id = if let Some(id) = covered.next() {
+                id
+            } else if let Some(id) = reused.pop_front() {
+                id
+            } else if (cursor as usize) < self.nodes.len() {
+                cursor += 1;
+                cursor - 1
+            } else {
+                break;
+            };
+            let Some((size, answer)) = self.node(id).and_then(|node| {
+                // A hole (size 0), or a leaf another collapse of this update already removed.
+                (node.size != 0 && node.is_leaf()).then(|| (node.size, cache.answer(grid, node)))
+            }) else {
+                continue;
+            };
+            // The highest block above this leaf (the leaf itself included) that a whole build
+            // keeps as **one leaf**: uniform, or dead (sector 0, not splittable). A block
+            // answering `(0, may_split)` is one a build splits, so it is skipped - even when a
+            // coarser block above it is uniform again (a blocked cell interior to the coarse
+            // block can sit on a quadrant's corner or border).
+            let mut best: Option<(u32, u16)> =
+                (answer.0 != 0 || !answer.1).then_some((id, answer.0));
+            let mut at = id;
+            while at != 0 {
+                let Some(parent) = self.node(at).map(|n| n.parent) else {
+                    break;
+                };
+                let Some(p) = self.node(parent) else { break };
+                if p.size == 0 || p.size > COARSE_SIZE {
+                    break;
+                }
+                let a = cache.answer(grid, p);
+                if a.0 != 0 || !a.1 {
+                    best = Some((parent, a.0));
+                }
+                at = parent;
+            }
+            match best {
+                Some((top, sector)) if top != id => self.collapse(top, sector, now),
+                _ => {
+                    if let Some(node) = self.node_mut(id) {
+                        node.sector = answer.0;
+                    }
+                    if answer.0 == 0 && answer.1 && size > 1 {
+                        self.split(id, size / 2, now);
+                        if let Some(node) = self.node(id) {
+                            reused.extend(
+                                node.children
+                                    .iter()
+                                    .copied()
+                                    .filter(|c| *c != 0 && *c < appended),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The freed nodes waiting for reuse, in the order they were freed.
+    pub fn free_nodes(&self) -> &[FreedNode] {
+        &self.free
+    }
+
+    /// The leaves whose block overlaps the rectangle, in ascending index (0x00722AF0).
+    fn leaves_in(&self, rect: (Cell, Cell)) -> Vec<u32> {
+        let (lo, hi) = rect;
+        let area = (
+            i32::from(lo.x),
+            i32::from(lo.y),
+            i32::from(hi.x) + 1,
+            i32::from(hi.y) + 1,
+        );
+        let mut out = Vec::new();
+        let mut stack = vec![0u32];
+        while let Some(id) = stack.pop() {
+            let Some(node) = self.node(id) else { continue };
+            if node.size == 0 || !touching(node.block(), area) {
+                continue;
+            }
+            if node.is_leaf() {
+                out.push(id);
+            } else {
+                stack.extend(node.children.iter().copied().filter(|c| *c != 0));
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// Merge `parent`'s subtree back into it as one leaf of `sector` (PATH-01-13). The merge goes
+    /// one level at a time, deepest first (0x00723E10): a child that is itself split is merged
+    /// before its siblings are. The four children's neighbours are then gathered child by child,
+    /// each list in its order, the first mention winning; the siblings drop out, every neighbour
+    /// loses the children and gets the parent appended, and the gathered list is the parent's
+    /// (0x00720340).
+    ///
+    /// The whole subtree goes: a block can answer `uniform` while a quadrant inside it was split
+    /// earlier (a blocked cell interior to the block can sit on a quadrant's corner or border,
+    /// which the block's own test does not mind), and a whole build never splits that block.
+    fn collapse(&mut self, parent: u32, sector: u16, now: u32) {
+        let Some(children) = self.node(parent).map(|p| p.children) else {
+            return;
+        };
+        if children.contains(&0) {
+            return;
+        }
+        for &child in &children {
+            if self.node(child).is_some_and(|c| !c.is_leaf()) {
+                self.collapse(child, sector, now);
+            }
+        }
+        let mut gathered: Vec<u32> = Vec::new();
+        for &child in &children {
+            let Some(node) = self.node(child) else {
+                continue;
+            };
+            for &nb in &node.adjacent {
+                if !children.contains(&nb) && !gathered.contains(&nb) {
+                    gathered.push(nb);
+                }
+            }
+        }
+        for &nb in &gathered {
+            if let Some(n) = self.node_mut(nb) {
+                n.adjacent.retain(|v| !children.contains(v));
+                n.adjacent.push(parent);
+            }
+        }
+        for &child in &children {
+            if let Some(node) = self.node_mut(child) {
+                // A hole until its delay has passed: no live list names it any more.
+                *node = QuadNode::default();
+                self.free.push(FreedNode {
+                    node: child,
+                    after: now.saturating_add(REUSE_DELAY),
+                });
+            }
+        }
+        if let Some(p) = self.node_mut(parent) {
+            p.children = [0; 4];
+            p.sector = sector;
+            p.adjacent.clear();
+            for &nb in &gathered {
+                p.adjacent.push(nb);
+            }
+        }
+    }
+
+    fn node_mut(&mut self, index: u32) -> Option<&mut QuadNode> {
+        self.nodes.get_mut(usize::try_from(index).ok()?)
+    }
+
+    /// A tree from a stored node table and its freed nodes (a save's, PATH-01-14) for a map of
+    /// `side` cells. `None` when the table is not usable: no root over the whole map, a child,
+    /// parent or neighbour index outside the table, a child that is not half its parent's size
+    /// (which also keeps the descent finite), or a freed number that is not a hole or is listed
+    /// twice.
+    pub fn from_nodes(nodes: Vec<QuadNode>, free: Vec<FreedNode>, side: u16) -> Option<QuadTree> {
+        let count = nodes.len();
+        let inside = |i: u32| usize::try_from(i).is_ok_and(|i| i < count);
+        if nodes.first().is_none_or(|root| root.size != side) {
+            return None;
+        }
+        for node in &nodes {
+            if !inside(node.parent) || !node.adjacent.iter().all(|&a| inside(a)) {
+                return None;
+            }
+            for &child in node.children.iter().filter(|c| **c != 0) {
+                let halves = nodes
+                    .get(usize::try_from(child).ok()?)
+                    .is_some_and(|c| c.size != 0 && c.size == node.size / 2);
+                if !halves {
+                    return None;
+                }
+            }
+        }
+        let mut listed = std::collections::BTreeSet::new();
+        for entry in &free {
+            let hole = usize::try_from(entry.node)
+                .ok()
+                .and_then(|i| nodes.get(i))
+                .is_some_and(|n| n.size == 0);
+            if !hole || !listed.insert(entry.node) {
+                return None;
+            }
+        }
+        Some(QuadTree { nodes, free })
     }
 
     pub fn nodes(&self) -> &[QuadNode] {
@@ -303,7 +541,9 @@ impl QuadTree {
     /// neighbour touches, appended after the entries it keeps. A neighbour is read once (its
     /// block and the list it gets back are the same cache line, and every read of it is a miss
     /// in a 5 MB node array - the split is where a Sharrowdale rebuild spends its time).
-    fn split(&mut self, parent: u32, child_size: u16) {
+    /// The children take freed numbers whose delay has passed (`after < now`), in the freed
+    /// list's order, child by child; the rest are appended (0x00724BD0).
+    fn split(&mut self, parent: u32, child_size: u16, now: u32) {
         let Some(index) = usize::try_from(parent).ok() else {
             return;
         };
@@ -315,8 +555,18 @@ impl QuadTree {
         }) else {
             return;
         };
-        let first = self.nodes.len() as u32;
-        let ids = [first, first + 1, first + 2, first + 3];
+        let mut ids = [0u32; 4];
+        let mut ready = self.free.iter().filter(|f| f.after < now).map(|f| f.node);
+        let mut next = self.nodes.len() as u32;
+        for slot in &mut ids {
+            *slot = ready.next().unwrap_or_else(|| {
+                next += 1;
+                next - 1
+            });
+        }
+        if !self.free.is_empty() {
+            self.free.retain(|f| !ids.contains(&f.node));
+        }
         // Centres of the four children: (left, upper), (right, upper), (left, lower), (right, lower).
         let offsets: [(i32, i32); 4] = if child_size == 1 {
             [(-1, 0), (0, 0), (-1, -1), (0, -1)]
@@ -347,7 +597,7 @@ impl QuadTree {
                     at += 1;
                 }
             }
-            self.nodes.push(QuadNode {
+            let node = QuadNode {
                 parent,
                 size: child_size,
                 x,
@@ -355,7 +605,13 @@ impl QuadTree {
                 sector: 1,
                 children: [0; 4],
                 adjacent,
-            });
+            };
+            let id = ids.get(k).copied().unwrap_or(0);
+            match self.node_mut(id) {
+                Some(hole) => *hole = node,
+                // Appended numbers are handed out in the children's order.
+                None => self.nodes.push(node),
+            }
             if let Some(slot) = blocks.get_mut(k) {
                 *slot = block_of(child_size, x, y);
             }

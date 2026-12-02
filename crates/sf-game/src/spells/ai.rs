@@ -30,6 +30,7 @@
 use super::{alive, is_position_spell, relation, valid_spell_target, SpellRow};
 use crate::figure::{figure_flags, Cell, Figure, KIND_AVATAR};
 use crate::handlers::distance_squared;
+use crate::job::JobId;
 use crate::path::heuristic;
 use crate::world::World;
 
@@ -38,10 +39,16 @@ use crate::world::World;
 /// 0x9F (Fireburst), 0x3A (Hallow) - the towers' attack lines and the two curses.
 const ENEMY_EXEMPT: [u16; 6] = [1, 0xD, 0xE, 0x91, 0x9F, 0x3A];
 
-/// The friend filter's exempt set (0x007616AE sets its `local_44` flag for these): the three
-/// healing lines, which a figure may cast at a target that already carries the line. A later heal
-/// replaces the earlier one; every other line refuses a carrier.
-const FRIEND_EXEMPT: [u16; 3] = [2, 0x2D, 0x90];
+/// The friend filter's exempt set (the arms of 0x007616AE that skip the carrier refusal): the
+/// three healing lines, the self-cast summons and combat arts of the first mana group, and the
+/// four group abilities. Every other line refuses a carrier (SPELL-01-49).
+const FRIEND_EXEMPT: [u16; 23] = [
+    2, 0x2D, 0x90, 0x14, 0x1D, 0x1F, 0x21, 0x5C, 0x6A, 0x6D, 0x85, 0x88, 0x8D, 0xBC, 0xC6, 0xCB,
+    0xCE, 0xD1, 0xD3, 0x94, 0x95, 0x96, 0x97,
+];
+
+/// The class test the group abilities count (0x005C1510): kinds 9..=12.
+const WARRIOR_KINDS: std::ops::RangeInclusive<u8> = 9..=12;
 
 /// The engine's "not a figure any more" mark (record flag bit 31, set on a corpse).
 const GONE: u32 = 0x8000_0000;
@@ -688,21 +695,33 @@ impl World {
     }
 
     /// The friend-list filter (0x007616AE). Its base weight is **1** (a bonus below the neutral 2
-    /// of its default arm); the arms modelled here are the healing, cure, shield, Death Grasp and
-    /// Berserk ones. A line whose arm is not modelled falls to the neutral 2.
+    /// of its default arm). Every arm is built (SPELL-01-49): the enemy list is
+    /// [`World::known_enemies`] and the friend list is [`World::battle_friends`], which holds
+    /// the checker itself.
     fn friend_filter(&self, caster: u16, target: u16, row: &SpellRow) -> u32 {
-        let Some(t) = self.figure(target) else {
+        let (Some(c), Some(t)) = (self.figure(caster), self.figure(target)) else {
             return 0;
         };
+        let own = target == caster;
+        let enemy = || !self.known_enemies(caster).is_empty();
+        // The self-cast gate: the current mana is at least one and a half times the cost.
+        let spare = i64::from(c.stats.mana.current()) * 2 >= i64::from(row.mana) * 3;
+        let life = |f: &Figure| i64::from(f.stats.life.percent_left());
+        let one = |ok: bool| u32::from(ok);
+        // The group abilities' count: friends of a warrior kind not carrying the line.
+        let rest = || 100 - i64::from(row.param(0));
         match row.line {
             // Healing, Greater Healing, Healing Aura: a target below its maximum, but neither
-            // nearly whole (>= 90 %) nor nearly gone (< 10 %) - those cost twice.
+            // nearly whole (above 90 %) nor nearly gone (below 10 %) - those cost twice. Every
+            // cast already in flight at the target counts as this heal's power.
             2 | 0x2D | 0x90 => {
-                let left = t.stats.life.current();
-                let max = i32::from(t.stats.life.max());
-                if left <= 0 || max <= 0 || left >= max {
+                let left = i64::from(t.stats.life.current());
+                let max = i64::from(t.stats.life.max());
+                let healed =
+                    left + i64::from(self.casts_in_flight_at(target)) * i64::from(row.param(0));
+                if healed >= max || left <= 0 {
                     0
-                } else if left > max * 9 / 10 || left < max / 10 {
+                } else if healed > max * 9 / 10 || healed < max / 10 {
                     2
                 } else {
                     1
@@ -710,34 +729,29 @@ impl World {
             }
             // Cure Poison only when the target is poisoned (line 5); Cure Disease only when it is
             // diseased (line 0x17).
-            7 => {
-                if self.has_spell_line(target, 5) {
-                    1
-                } else {
-                    0
-                }
-            }
-            0x18 => {
-                if self.has_spell_line(target, 0x17) {
-                    1
-                } else {
-                    0
-                }
-            }
+            7 => one(self.has_spell_line(target, 5)),
+            0x18 => one(self.has_spell_line(target, 0x17)),
             // The shields (Fire Shield, Ice Shield, Thorn Shield and the two higher ones): only
             // with an enemy known; a small unit costs twice, a hurt caster twice again.
             0xC | 0xF | 0x2F | 0x74 | 0x8C => {
-                if self.known_enemies(caster).is_empty() {
+                if !enemy() {
                     return 0;
                 }
-                let mut weight = if self.unit_class(target) <= 30 { 4 } else { 2 };
-                if let Some(c) = self.figure(caster) {
-                    if c.stats.life.current() < i32::from(c.stats.life.max()) {
-                        weight *= 2;
-                    }
+                let weight = if self.unit_class(target) <= 30 { 4 } else { 2 };
+                if c.stats.life.current() < i32::from(c.stats.life.max()) {
+                    weight * 2
+                } else {
+                    weight
                 }
-                weight
             }
+            // The summons, combat arts and auras: the caster itself, an enemy known and the mana
+            // to spare. The helpful auras (0x66..0x81) also ask for a listed friend; the list
+            // holds the checker, so one is always there.
+            0x14 | 0x1D | 0x1F | 0x21 | 0x5C | 0x6A | 0x6D | 0x85 | 0x88 | 0x8D | 0xBC | 0xC6
+            | 0xCB | 0xCE | 0xD1 | 0xD3 | 0x58 | 0x59 | 0x5B | 0x5E | 0x5F | 0x61 | 0x62 | 0x7F
+            | 0x83 | 0x66 | 0x68 | 0x6E | 0x6F | 0x71 | 0x73 | 0x81 => one(own && spare && enemy()),
+            // Two of the helpful auras also want somebody of the list hurt.
+            0x67 | 0x6B => one(own && spare && enemy() && self.friends_miss_life(caster)),
             // Death Grasp: only a target below half its life; ten times the cost otherwise.
             0x20 => {
                 if t.stats.life.percent_left() < 50 {
@@ -746,56 +760,130 @@ impl World {
                     0
                 }
             }
+            // The engine's quotient `(2 * mana test) / max²` truncates to 0 on every path that
+            // reaches it.
+            0x42 => 0,
+            // Extinct: the caster, with an enemy within 9 cells whose life is at most
+            // `Params[0]`.
+            0x51 => one(own
+                && self.known_enemies(caster).into_iter().any(|e| {
+                    self.figure(e).is_some_and(|f| {
+                        i64::from(f.stats.life.current()) <= i64::from(row.param(0))
+                            && heuristic(c.cell, f.cell) < 10
+                    })
+                })),
+            // An undead caster casting on itself.
+            0x72 => one(t.flags & figure_flags::UNDEAD != 0 && own && spare && enemy()),
+            // The caster, with two enemies within 9 cells.
+            0x77 | 0x7E | 0x86 | 0x89 | 0x8E => one(own
+                && self
+                    .known_enemies(caster)
+                    .into_iter()
+                    .filter(|e| {
+                        self.figure(*e)
+                            .is_some_and(|f| heuristic(c.cell, f.cell) < 10)
+                    })
+                    .count()
+                    >= 2),
+            // War Cry, Patronize, Endurance: four friends listed, three of them warriors
+            // without the line.
+            0x94 | 0x96 | 0x97 => {
+                let friends = self.battle_friends(caster);
+                one(own
+                    && friends.len() >= 4
+                    && enemy()
+                    && friends
+                        .iter()
+                        .filter(|f| {
+                            !self.has_spell_line(**f, row.line)
+                                && self.figure(**f).is_some_and(|f| {
+                                    alive(f) && WARRIOR_KINDS.contains(&f.job.task)
+                                })
+                        })
+                        .count()
+                        >= 3)
+            }
+            // Blessing: nobody listed carries it, three warriors below `100 - Params[0]` percent.
+            0x95 => {
+                let friends = self.battle_friends(caster);
+                if !own || friends.len() < 4 || !enemy() || !self.friends_miss_life(caster) {
+                    return 0;
+                }
+                let mut hurt = 0u32;
+                for f in friends {
+                    let Some(m) = self.figure(f).filter(|m| alive(m)) else {
+                        continue;
+                    };
+                    if self.has_spell_line(f, row.line) {
+                        return 0;
+                    }
+                    if WARRIOR_KINDS.contains(&m.job.task) && life(m) < rest() {
+                        hurt += 1;
+                        if hurt >= 3 {
+                            break;
+                        }
+                    }
+                }
+                one(hurt >= 3)
+            }
             // Berserk: the caster itself, with an enemy known. The troll's version (requirement
             // level above 100, spell 1627) waits until a quarter of the life is left; the manual's
             // "half" is the troll's fury, the engine's threshold is 25 % (RACE-01-23).
-            0x98 => {
-                let refuses = target != caster
-                    || self.known_enemies(caster).is_empty()
-                    || (row.requirements[0][2] > 100 && t.stats.life.percent_left() > 25);
-                if refuses {
-                    0
-                } else {
-                    1
-                }
-            }
+            0x98 => one(own && enemy() && (row.requirements[0][2] <= 100 || life(c) <= 25)),
+            0x99 => one(own && enemy() && life(c) <= rest()),
+            0x9A | 0x9C | 0x9D | 0x9E => one(own && enemy()),
+            0x9B | 0xDD => one(own && enemy() && life(c) <= 80),
+            // Never chosen.
+            0xA4 | 0xF1 => 0,
+            // An enemy known; the engine moves the action's target to the caster, so only the
+            // caster's own candidate scores.
+            0xAB => one(own && enemy()),
+            0xDC => one(own && enemy() && life(c) <= 25),
+            // The caster, with a hurt hostile (below half life) within two cells.
+            0xDE => one(own
+                && enemy()
+                && self.figures().any(|(i, f)| {
+                    i != caster
+                        && alive(f)
+                        && self.enemies(c, f)
+                        && heuristic(c.cell, f.cell) <= 2
+                        && life(f) < 50
+                })),
             _ => 2,
         }
     }
 
-    /// The enemies the checker knows: the alive, hostile entries of its hate table plus the alive
-    /// hostiles within its vision. The engine's enemy list (`+0x1FA0`/`+0xACD0`) is filled from
-    /// the sight pass's area scan and the hate table; its exact composition is unread (AI-01-20),
-    /// so these two sources stand in.
-    fn known_enemies(&self, caster: u16) -> Vec<u16> {
-        let Some(me) = self.figure(caster) else {
-            return Vec::new();
-        };
-        let mut seen: Vec<u16> = me
-            .hate
-            .iter()
-            .filter(|e| e.figure != 0 && e.figure != caster)
-            .filter(|e| {
-                self.figure(e.figure)
-                    .is_some_and(|t| alive(t) && self.enemies(me, t))
+    /// The casts in flight at `target`: the list the pre-cast job appends to the target's record
+    /// (0x006EC750) and job 7 or a cancel takes off again (0x006AEB80). Ours reads it from the
+    /// casters' running jobs.
+    fn casts_in_flight_at(&self, target: u16) -> u32 {
+        let n = self
+            .figures()
+            .filter(|(_, f)| {
+                alive(f)
+                    && matches!(f.job.id, JobId::CAST | JobId::CAST_RESOLVE)
+                    && f.job.target.kind == 1
+                    && f.job.target.index == target
             })
-            .map(|e| e.figure)
-            .collect();
-        let vis = self
-            .battle
-            .as_ref()
-            .map_or(0, |r| u32::from(r.vis_range(me.race, self.daylight())));
-        if vis > 0 {
-            for (i, t) in self.figures() {
-                if i == caster || seen.contains(&i) || !alive(t) {
-                    continue;
-                }
-                if heuristic(me.cell, t.cell) <= vis && self.enemies(me, t) {
-                    seen.push(i);
-                }
-            }
-        }
-        seen
+            .count();
+        u32::try_from(n).unwrap_or(u32::MAX)
+    }
+
+    /// The friend list's missing life is not 0 (`+0x3F18`, summed by 0x0075E3D8).
+    fn friends_miss_life(&self, caster: u16) -> bool {
+        self.battle_friends(caster)
+            .into_iter()
+            .filter_map(|f| self.figure(f))
+            .any(|f| alive(f) && f.stats.life.current() < i32::from(f.stats.life.max()))
+    }
+
+    /// The enemies the checker knows: the engine's per-figure enemy vector at `+0xACD0`, whose
+    /// length the friend filter's `enemy()` test reads (`+0x1FA0`, 0x007616AE). The battle check
+    /// fills it from its three candidate arms (0x0075E491's area scan, 0x0075E982's own hate table
+    /// and 0x0075B7CE's friends' enemies, FIG-JOB-T3), so it is
+    /// [`World::battle_enemy_list`] - the same list the pick scores, one entry per figure.
+    fn known_enemies(&self, caster: u16) -> Vec<u16> {
+        self.battle_enemy_list(caster)
     }
 
     /// The radius gate a spell action must pass (0x0075F5DD for an enemy-list line, 0x007612F8
@@ -1175,6 +1263,113 @@ mod tests {
         assert_eq!(w.ai_weight(1, 1, &row(0x0C)), 0);
     }
 
+    /// SPELL-01-49: the self-cast gates, the life gates and the exempt set of
+    /// 0x007616AE. The caster is figure 1, its known enemy figure 2.
+    #[test]
+    fn the_friend_filters_self_cast_arms_follow_the_engine() {
+        let row = |line: u16, params: [u32; 10]| SpellRow {
+            id: 1600,
+            line,
+            mana: 20,
+            params,
+            relation: crate::spells::relation::FRIEND,
+            target_kind: 1,
+            ..SpellRow::default()
+        };
+        let with = |mana: u16, used: u16| {
+            let mut w = world(used);
+            let f = w.figure_mut(1).unwrap();
+            f.stats.mana.base = mana;
+            f.job.task = 11;
+            w
+        };
+        let none = [0u32; 10];
+        // A summon: 30 mana is one and a half times the cost of 20, 29 is not.
+        for line in [0x14, 0x58, 0x66, 0x81, 0xD3] {
+            assert_eq!(
+                with(30, 0).ai_weight(1, 1, &row(line, none)),
+                1,
+                "{line:#x}"
+            );
+            assert_eq!(
+                with(29, 0).ai_weight(1, 1, &row(line, none)),
+                0,
+                "{line:#x}"
+            );
+            assert_eq!(
+                with(30, 0).ai_weight(1, 2, &row(line, none)),
+                0,
+                "{line:#x}"
+            );
+        }
+        assert_eq!(world_alone(0).ai_weight(1, 1, &row(0x9A, none)), 0);
+        assert_eq!(with(0, 0).ai_weight(1, 1, &row(0x9A, none)), 1);
+        // 0x67 wants a hurt figure in the friend list.
+        assert_eq!(with(30, 0).ai_weight(1, 1, &row(0x67, none)), 0);
+        assert_eq!(with(30, 1).ai_weight(1, 1, &row(0x67, none)), 1);
+        // The life gates: 0x9B at most 80 percent, 0xDC at most 25, 0x99 at most 100 - P0.
+        assert_eq!(with(0, 19).ai_weight(1, 1, &row(0x9B, none)), 0);
+        assert_eq!(with(0, 20).ai_weight(1, 1, &row(0x9B, none)), 1);
+        assert_eq!(with(0, 74).ai_weight(1, 1, &row(0xDC, none)), 0);
+        assert_eq!(with(0, 75).ai_weight(1, 1, &row(0xDC, none)), 1);
+        let mut p = none;
+        p[0] = 40;
+        assert_eq!(with(0, 39).ai_weight(1, 1, &row(0x99, p)), 0);
+        assert_eq!(with(0, 40).ai_weight(1, 1, &row(0x99, p)), 1);
+        // Never, and the quotient that truncates to 0.
+        for line in [0xA4, 0xF1, 0x42] {
+            assert_eq!(
+                with(200, 50).ai_weight(1, 1, &row(line, none)),
+                0,
+                "{line:#x}"
+            );
+        }
+        // Extinct: the enemy beside has 100 life; Params[0] must reach it.
+        p[0] = 99;
+        assert_eq!(with(0, 0).ai_weight(1, 1, &row(0x51, p)), 0);
+        p[0] = 100;
+        assert_eq!(with(0, 0).ai_weight(1, 1, &row(0x51, p)), 1);
+        // One enemy is not two; an undead caster for 0x72.
+        assert_eq!(with(30, 0).ai_weight(1, 1, &row(0x77, none)), 0);
+        let mut w = with(30, 0);
+        assert_eq!(w.ai_weight(1, 1, &row(0x72, none)), 0);
+        w.figure_mut(1).unwrap().flags |= figure_flags::UNDEAD;
+        assert_eq!(w.ai_weight(1, 1, &row(0x72, none)), 1);
+    }
+
+    /// A heal counts every cast already in flight at its target as its own power.
+    #[test]
+    fn a_heal_counts_the_casts_in_flight_at_its_target() {
+        let mut params = [0u32; 10];
+        params[0] = 30;
+        let heal = SpellRow {
+            id: 1600,
+            line: 2,
+            params,
+            relation: crate::spells::relation::FRIEND,
+            target_kind: 1,
+            ..SpellRow::default()
+        };
+        let mut w = world(50);
+        assert_eq!(w.ai_weight(1, 1, &heal), 1);
+        // One cast in flight: 50 + 30 stays below 90 percent; a second one fills the target.
+        for caster in [3, 4] {
+            let mut f = Figure {
+                owner: 1,
+                race: 4,
+                cell: crate::Cell::new(20, 20),
+                ..Figure::default()
+            };
+            f.stats.life.base = 10;
+            f.job.id = crate::job::JobId::CAST;
+            f.job.target.kind = 1;
+            f.job.target.index = 1;
+            w.insert(caster, f);
+            let want = if caster == 3 { 1 } else { 0 };
+            assert_eq!(w.ai_weight(1, 1, &heal), want, "casters up to {caster}");
+        }
+    }
+
     /// 0x007612F8: line 0x1E needs three own-owner figures within `Params[2]` and re-stamps the
     /// goal at their centroid; two are not enough. 0x2B needs the group missing more than 4 % of
     /// its life.
@@ -1329,7 +1524,8 @@ mod tests {
     /// is scored once, against a goal cell, and only when its list holds **more than four**
     /// entries. Four enemies are not enough; with five the pick is the area spell, aimed at the
     /// **nearest** enemy's cell, and its cost is divided by the list's count - three more enemies
-    /// far away make the same cast cheaper.
+    /// inside the candidate radius make the same cast cheaper. The list is the battle check's own
+    /// (0x0075E982's 35-cell arm), so a hate entry beyond it does not count (round 26, ai26).
     #[test]
     fn the_area_spell_scores_a_horde_and_aims_at_its_nearest() {
         let four = [
@@ -1361,12 +1557,12 @@ mod tests {
             Some(Cell::new(11, 10)),
             "the goal is the nearest enemy's cell, not the picked one's"
         );
-        // Three more enemies far off: the same goal, and the divisor (8 instead of 5) makes the
-        // cast cheaper (`if cost < count { 1 } else { cost / count }`).
+        // Three more enemies inside the check's 35-cell reach: the same goal, and the divisor
+        // (8 instead of 5) makes the cast cheaper (`if cost < count { 1 } else { cost / count }`).
         let far = [
-            (7u16, Cell::new(40, 40)),
-            (8, Cell::new(41, 40)),
-            (9, Cell::new(40, 41)),
+            (7u16, Cell::new(28, 28)),
+            (8, Cell::new(30, 30)),
+            (9, Cell::new(32, 32)),
         ];
         let mut w = area_world(&four);
         let mut more = Vec::from(far);
@@ -1392,6 +1588,37 @@ mod tests {
             "eight known enemies divide the cost further: {} against {}",
             eight.cost,
             five.cost
+        );
+        // A hate entry beyond the own table's 35 cells (0x0075E982, engine distance 42) is not on
+        // the list: the same five enemies, the same cost.
+        let mut w = area_world(&four);
+        w.insert(
+            6,
+            Figure {
+                cell: Cell::new(6, 6),
+                owner: 2,
+                race: 5,
+                level: 10,
+                ..Figure::default()
+            },
+        );
+        crate::combat::add_hate(w.figure_mut(1).expect("the troll"), 6, 100);
+        w.insert(
+            7,
+            Figure {
+                cell: Cell::new(40, 40),
+                owner: 2,
+                race: 5,
+                level: 10,
+                ..Figure::default()
+            },
+        );
+        crate::combat::add_hate(w.figure_mut(1).expect("the troll"), 7, 100);
+        let beyond = w.ai_spell_choice(1, 2).expect("five enemies");
+        assert_eq!(beyond.spell, 2000);
+        assert_eq!(
+            beyond.cost, five.cost,
+            "an entry beyond 35 cells is not on the check's list"
         );
     }
 

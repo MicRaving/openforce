@@ -214,6 +214,8 @@ pub struct SaveFile {
     pub notes: Vec<SaveNote>,
     /// The original file bytes. The writers copy stored payloads from here.
     pub raw: Vec<u8>,
+    /// The platform dumps decoded more than once while a [`SaveFile::memo_dumps`] guard lives.
+    pub(crate) memo: crate::edits::DumpMemo,
 }
 
 /// Decode a `wstr` payload to text, or `None` when it is not one.
@@ -326,6 +328,7 @@ impl SaveFile {
             coverage: Vec::new(),
             notes,
             raw: bytes.to_vec(),
+            memo: Default::default(),
         })
     }
 

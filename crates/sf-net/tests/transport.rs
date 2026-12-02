@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use sf_game::Command as GameCommand;
-use sf_net::discover::{answer_visitors, Discovery, Found};
+use sf_net::discover::{answer_visitors, Discovery};
 use sf_net::link::{Link, PeerId};
 use sf_net::lobby::{Client, Host, Setup};
 use sf_net::proto::{decode, encode_message, Message, SeatByte, MAGIC, PROTOCOL_VERSION};
@@ -87,6 +87,7 @@ fn a_dual_stack_listener_takes_a_v4_and_a_v6_joiner_on_one_port() {
         seats_total: 3,
         players: Vec::new(),
         password: false,
+        difficulty: 1,
     };
     let found = std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -176,6 +177,7 @@ fn a_host_receives_a_probe_addressed_to_the_ipv6_discovery_group() {
         seats_total: 4,
         players: Vec::new(),
         password: false,
+        difficulty: 1,
     };
     let found = std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -319,6 +321,7 @@ fn a_strangers_datagram_is_a_visitor_the_host_answers() {
         seats_total: 4,
         players: vec!["host".into()],
         password: false,
+        difficulty: 1,
     };
     let answered = answer_visitors(&mut host, &announce).expect("the answers go out");
     assert_eq!(answered, 1);
@@ -434,19 +437,18 @@ fn run_parent() {
     let found = probe
         .probe(IpAddr::V4(Ipv4Addr::LOCALHOST), port, 2_000, "the parent")
         .expect("the probe runs");
-    assert_eq!(
-        found,
-        vec![Found {
-            addr: loopback(port),
-            name: "the child host".into(),
-            map_stem: "Coop_02_light".into(),
-            seats_used: 1,
-            seats_total: 4,
-            players: vec!["the child host".into()],
-            password: false,
-        }],
-        "two processes found each other on loopback"
-    );
+    assert_eq!(found.len(), 1, "two processes found each other on loopback");
+    let host = found.first().expect("the child answered the probe");
+    assert_eq!(host.addr, loopback(port));
+    assert_eq!(host.name, "the child host");
+    assert_eq!(host.map_stem, "Coop_02_light");
+    assert_eq!((host.seats_used, host.seats_total), (1, 4));
+    assert_eq!(host.players, ["the child host"]);
+    assert!(!host.password);
+    assert_eq!(host.difficulty, 1);
+    assert_eq!(host.version, PROTOCOL_VERSION);
+    assert!(host.compatible());
+    assert!(host.ping_ms < 2_000, "the ping is the probe's round trip");
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -467,6 +469,7 @@ fn run_child(port: u16, name: &str, map_stem: &str) {
         seats_total: 4,
         players: vec![name.to_string()],
         password: false,
+        difficulty: 1,
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(4);
     while std::time::Instant::now() < deadline {

@@ -52,6 +52,11 @@ pub enum Probe {
 /// above any honest probe (measured: the slowest is `mods.list`, 2.5-4 s, and a render refusal at
 /// 1.5 s under load) and far below the work it guards (a conversion is minutes, a match about a
 /// minute, a full census 4-60 s), so a command that starts doing the work still fails by name.
+///
+/// A front asks a probe **again** when one window is missed (`PROBE_ATTEMPTS` in
+/// `apps/sfkit/tests/fronts.rs`): a lane machine can starve a process for a whole window
+/// (2026-12-01: the control channel could not accept a loopback connection in 15 s while the
+/// handler refuses at once), and the work this guards misses the second window too.
 pub const PROBE_BUDGET_MS: u128 = 15_000;
 
 /// The time a [`Probe::Census`] may take **when a caller really asks it to walk a corpus**, in
@@ -82,7 +87,7 @@ pub fn probe_class_of(spec: &CommandSpec) -> Option<Probe> {
         | "walk.encode" | "mods.list" | "mods.mount" | "mods.inspect" => Probe::Dry,
         // `pack.folder` and `pack.patch` name the folder or the archive they work on, so the
         // registry refuses a parameterless call first (the hrt24 command's class was missing).
-        "pack.folder" | "pack.patch" => Probe::Needs,
+        "pack.folder" | "pack.patch" | "pack.hrt" => Probe::Needs,
         // The multiplayer harnesses (brief P1/P7): a parameterless `mp.run` / `mp.udp` refuses
         // (it would play whole games); `mp.peer` needs its player and peers; the 2v2 map list
         // reads the install's two multiplayer map folders.

@@ -15,7 +15,7 @@ use sf_render::effects::ObjectId;
 
 use crate::ui::icons::Icon;
 use crate::ui::style;
-use crate::ui::widgets::{self, ButtonKind, PropertyField, PropertyState};
+use crate::ui::widgets::{self, ButtonKind, ComboWidth, PropertyField, PropertyState};
 
 use super::doc::{FxDoc, Role};
 use super::graph;
@@ -126,13 +126,7 @@ fn field_combo(
     selected: &str,
     items: impl FnOnce(&mut Ui),
 ) {
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(selected)
-        .width(ui.available_width())
-        .truncate()
-        .show_ui(ui, items)
-        .response
-        .on_hover_text(selected);
+    widgets::combo(ui, id, selected, ComboWidth::Fill, items);
 }
 
 /// The kit's switch with its words; a click on either flips it. Returns whether it changed.
@@ -1071,20 +1065,19 @@ fn colour_row_swatch(ui: &mut Ui, label: &str, colour: &mut [f32; 4], alpha: boo
     let mut changed = false;
     ui.label(RichText::new(label).color(style::theme(ui.ctx()).dim));
     ui.horizontal_wrapped(|ui| {
-        let size = egui::vec2(28.0, 14.0);
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
         let to_byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        ui.painter().rect_filled(
-            rect,
-            2.0,
+        widgets::swatch(
+            ui,
+            egui::vec2(28.0, 14.0),
             egui::Color32::from_rgba_unmultiplied(
                 to_byte(colour[0]),
                 to_byte(colour[1]),
                 to_byte(colour[2]),
                 if alpha { to_byte(colour[3]) } else { 255 },
             ),
+            None,
+            "red, green, blue and alpha, 0 to 1",
         );
-        let _ = response.on_hover_text("red, green, blue and alpha, 0 to 1");
         for channel in colour.iter_mut().take(if alpha { 4 } else { 3 }) {
             changed |= ui
                 .add(

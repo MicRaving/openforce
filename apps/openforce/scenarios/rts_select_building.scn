@@ -32,6 +32,9 @@ wait_until rts.stock.wood >= 40 within 400s
 speed 1
 pan_to cell 194 293
 click figure $w
+# The map's roaming monsters stay away: one of a race that attacks buildings (RACE-01-10 bit 5)
+# destroys a hut on its first blow while it is being built.
+setup clear cell 182 288
 click rts Place(4)
 click site 4
 wait 1s

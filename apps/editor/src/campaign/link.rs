@@ -37,7 +37,7 @@ where
 /// Refuses an id of 0 (no row has it), a cell with no portal and a cell with several.
 pub fn set_portal_id(map: &[u8], cell: Cell, portal_id: u16) -> Result<Vec<u8>, String> {
     if portal_id == 0 {
-        return Err("portal id 0 is no row of table 2053".to_string());
+        return Err("portal id 0 is no row of the portal table".to_string());
     }
     edit(map, |chunks| {
         let mut hits = 0;
@@ -215,12 +215,12 @@ pub fn add_object(map: &[u8], cell: Cell, object: u16, script: u16) -> Result<Ve
             .iter_mut()
             .find(|c| matches!(c.body, EntityRecords::WorldObjects(_)))
         else {
-            return Err("the map has no object chunk (0x1D) to add to".to_string());
+            return Err("the map has no object list to add to".to_string());
         };
         let version = chunk.version;
         if version < 4 && script != 0 {
             return Err(format!(
-                "the map's object chunk is version {version}; its records carry no script word"
+                "the map's object list is version {version}; its records carry no script word"
             ));
         }
         if let EntityRecords::WorldObjects(objects) = &mut chunk.body {

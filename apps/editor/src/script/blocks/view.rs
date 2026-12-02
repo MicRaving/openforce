@@ -25,7 +25,7 @@ use crate::script::api::{ApiEntry, ApiIndex};
 use crate::script::highlight;
 use crate::ui::icons::Icon;
 use crate::ui::style;
-use crate::ui::widgets::{self, ButtonKind, PaneSide};
+use crate::ui::widgets::{self, ButtonKind, ComboWidth, PaneSide};
 use egui::{FontId, RichText, ScrollArea, TextEdit, Ui};
 
 /// How deep the view draws nested values before it stops opening frames.
@@ -543,10 +543,7 @@ fn block_ui(ui: &mut Ui, block: &mut Block, ctx: &mut Ctx) -> bool {
         Kind::Assign(a) => {
             ui.horizontal_wrapped(|ui| {
                 let mut local = a.local;
-                if ui
-                    .add_enabled(ctx.editable, egui::Checkbox::new(&mut local, "local"))
-                    .changed()
-                {
+                if widgets::checkbox(ui, ctx.editable, &mut local, "local").changed() {
                     a.local = local;
                     edited = true;
                 }
@@ -865,7 +862,7 @@ fn raw_value_ui(ui: &mut Ui, text: &mut String, param: Option<&Param>, ctx: &mut
     match param.kind {
         ParamKind::Boolean if is_bool_literal(text) => {
             let mut value = text.eq_ignore_ascii_case("true");
-            ui.add_enabled(ctx.editable, egui::Checkbox::new(&mut value, ""))
+            widgets::checkbox(ui, ctx.editable, &mut value, "")
                 .on_hover_text(format!("{}: yes or no", param.name));
             let new_text = if value { "true" } else { "false" }.to_string();
             if *text != new_text {
@@ -875,39 +872,35 @@ fn raw_value_ui(ui: &mut Ui, text: &mut String, param: Option<&Param>, ctx: &mut
         }
         ParamKind::Enum if !param.candidates.is_empty() && is_identifier_or_empty(text) => {
             let id = egui::Id::unique(("script_enum", param.name.clone(), text.clone()));
-            egui::ComboBox::from_id_salt(id)
-                .selected_text(current_or_empty(text))
-                .width(inline_value_width(ui).min(220.0))
-                .show_ui(ui, |ui| {
-                    let current_value = text.trim().to_string();
-                    if !current_value.is_empty()
-                        && !param.candidates.iter().any(|c| c == &current_value)
+            let shown = current_or_empty(text).to_string();
+            let width = ComboWidth::Fixed(inline_value_width(ui).min(220.0));
+            widgets::combo(ui, id, &shown, width, |ui| {
+                let current_value = text.trim().to_string();
+                if !current_value.is_empty()
+                    && !param.candidates.iter().any(|c| c == &current_value)
+                {
+                    // The value as written, when the shipped scripts never used it: kept,
+                    // and listed first so it is clear what is set now.
+                    ui.label(
+                        RichText::new(format!("{current_value} (as written)"))
+                            .small()
+                            .weak(),
+                    );
+                }
+                let mut chosen: Option<String> = None;
+                for candidate in &param.candidates {
+                    if ui
+                        .selectable_label(current_value.as_str() == candidate.as_str(), candidate)
+                        .clicked()
                     {
-                        // The value as written, when the shipped scripts never used it: kept,
-                        // and listed first so it is clear what is set now.
-                        ui.label(
-                            RichText::new(format!("{current_value} (as written)"))
-                                .small()
-                                .weak(),
-                        );
+                        chosen = Some(candidate.clone());
                     }
-                    let mut chosen: Option<String> = None;
-                    for candidate in &param.candidates {
-                        if ui
-                            .selectable_label(
-                                current_value.as_str() == candidate.as_str(),
-                                candidate,
-                            )
-                            .clicked()
-                        {
-                            chosen = Some(candidate.clone());
-                        }
-                    }
-                    if let Some(candidate) = chosen {
-                        *text = candidate;
-                        edited = true;
-                    }
-                });
+                }
+                if let Some(candidate) = chosen {
+                    *text = candidate;
+                    edited = true;
+                }
+            });
             ui.response().on_hover_text(format!(
                 "{}: one of the values the shipped scripts use",
                 param.name
@@ -1070,20 +1063,17 @@ fn pick_dropdown(
 ) -> bool {
     let mut edited = false;
     let id = egui::Id::unique(("script_pick", param.name.clone(), text.clone()));
-    egui::ComboBox::from_id_salt(id)
-        .selected_text("pick…")
-        .width(60.0)
-        .show_ui(ui, |ui| {
-            for choice in choices {
-                if ui
-                    .selectable_label(text.as_str() == choice.as_str(), choice)
-                    .clicked()
-                {
-                    *text = choice.clone();
-                    edited = true;
-                }
+    widgets::combo(ui, id, "pick…", ComboWidth::Fixed(60.0), |ui| {
+        for choice in choices {
+            if ui
+                .selectable_label(text.as_str() == choice.as_str(), choice)
+                .clicked()
+            {
+                *text = choice.clone();
+                edited = true;
             }
-        });
+        }
+    });
     ui.response().on_hover_text(hint);
     edited
 }

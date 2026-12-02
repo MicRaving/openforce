@@ -30,9 +30,11 @@ wait_until phase == InGame within 300s
 wait 3s
 expect hero.exists == true
 
-# The first save (F7), then a second one under a typed name, two seconds later.
+# The first save (F7), then a second one under a typed name, two seconds later. The wait is wall
+# time: a save's date has whole seconds, and `wait 2s` is 20 ticks - a few frames of a fast
+# machine, so both saves could carry one second and the list then keeps the name order.
 key f7
-wait 2s
+wait 2w
 key escape
 wait_until options.open == true within 10s
 click options menu 1

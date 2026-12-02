@@ -1,0 +1,50 @@
+# worker_colours_r26 (round 26, lane clothes26; RTS-01-139, 0x0086DFD0): a unit body's four meshes
+# are the OWNER's colour variants, not a map climate. `object_figure_init.lua` registers every
+# category-1, sub-category-13 body four times - `_cold` (variant 0), `_warm` (1), `_warm2` (2),
+# `_cold2` (3) - and the variant is the player record's clan byte (`+0x14E`) for every player
+# whose class word is not 1 or 2. This run puts four owners on four teams and gives each the same
+# kind of worker: a human worker on team 0, a dwarf on team 1, an elf on team 2 and an orc on
+# team 3, so one capture shows the four bodies side by side. The campaign's own player is team 0
+# (the engine's start writes 0), so the player's own workers wear the `_cold` body on every map,
+# a lava map included.
+set covers render,rts
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 700
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 6
+setup select_hero
+setup peace
+setup reveal all
+# The record bytes the colour reads (MP-02-01's seat table). The hero's own owner 1 stays team 0.
+setup team 1 0
+setup team 2 1
+setup team 3 2
+setup team 4 3
+# One worker per owner on open ground by the start monument; the fixture is the monument's own
+# production figure (World::place_free_worker).
+# Open ground outside the start monument's door (the exit the monument's own workers walk to,
+# 188,287), so the statue and its banners do not stand in front of them.
+setup worker 1 1 184 283
+setup worker 2 2 184 283
+setup worker 3 3 184 283
+setup worker 4 5 184 283
+wait 4s
+# The four bodies the owner colours picked, one per team.
+print render.effects.bodies
+expect render.effects.bodies.names.figure_human_worker_cold >= 1
+expect render.effects.bodies.names.figure_dwarf_worker_warm >= 1
+expect render.effects.bodies.names.figure_elf_worker_warm2 >= 1
+expect render.effects.bodies.names.figure_orc_worker_cold2 >= 1
+# The four bodies from the RTS camera, then closer.
+pan_to cell 184 283
+wheel 4
+wait 2s
+capture workers_owner_colours
+wheel 3
+wait 2s
+capture workers_owner_colours_closeup

@@ -286,6 +286,9 @@ impl Shell {
                 // line counts from this click, to the first frame with the avatar drawn.
                 self.campaign_started_at = Some(Instant::now());
                 self.profile_campaign_start("campaign button clicked");
+                // The intro converts in the background from here, so the character screen's own
+                // time pays for it (VID-1, video21).
+                self.prefetch_intro();
                 // The tutorial is the slot-0 flow: the engine's skip getter returns "skip" for
                 // the addon slots whatever the box says (PLAY-01-06).
                 if slot != 0 {

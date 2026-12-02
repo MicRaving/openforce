@@ -16,7 +16,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use sf_assets::MsbDocument;
 use sf_io::vfs::Vfs;
@@ -32,6 +32,12 @@ pub trait AssetSource {
     /// for it ([`AssetLoader::skin_texture`]).
     fn overridden(&self, _path: &str) -> bool {
         false
+    }
+
+    /// Every layer's copy of `path`, the winning one first: for a caller that has to know
+    /// what an override replaces (the cursors' shipped size).
+    fn copies(&self, path: &str) -> Vec<Vec<u8>> {
+        self.read(path).into_iter().collect()
     }
 }
 
@@ -56,6 +62,22 @@ fn note_refused(stem: &str) {
             "sf-ui: the HD copy of {stem} is not the shipped sheet upscaled with its alpha; \
              drawing the shipped one"
         );
+    }
+}
+
+/// Nanoseconds the HD sheet path spent in each step (lookup+read, KTX2 inflate and block
+/// decode, the coverage check) and the HD texels it decoded (the load's profile line).
+static HD_NS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// `(read ms, decode ms, check ms, megatexels)` so far.
+pub fn hd_sheet_cost() -> (f64, f64, f64, f64) {
+    let at = |i: usize| HD_NS.get(i).map_or(0, |a| a.load(Ordering::Relaxed)) as f64;
+    (at(0) / 1.0e6, at(1) / 1.0e6, at(2) / 1.0e6, at(3) / 1.0e6)
+}
+
+fn hd_lap(i: usize, value: u64) {
+    if let Some(a) = HD_NS.get(i) {
+        a.fetch_add(value, Ordering::Relaxed);
     }
 }
 
@@ -114,11 +136,9 @@ impl DirSource {
 
 impl AssetSource for DirSource {
     fn read(&self, path: &str) -> Option<Vec<u8>> {
-        let mut full = self.root.clone();
-        for part in path.split('/').filter(|p| !p.is_empty() && *p != "..") {
-            full.push(part);
-        }
-        std::fs::read(full).ok()
+        // The sheet is asked for by its lower-case stem; the tree may spell it otherwise
+        // (`texture/UI_x.tga`), which only a case-sensitive file system refuses to answer.
+        sf_io::casefs::read(&self.root, path)
     }
 }
 
@@ -159,6 +179,15 @@ impl<S: AssetSource> AssetSource for OverlaySource<S> {
 
     fn overridden(&self, path: &str) -> bool {
         self.primary.overridden(path)
+    }
+
+    fn copies(&self, path: &str) -> Vec<Vec<u8>> {
+        let copies = self.primary.copies(path);
+        if copies.is_empty() {
+            self.read(path).into_iter().collect()
+        } else {
+            copies
+        }
     }
 }
 
@@ -438,12 +467,45 @@ pub fn texture_candidates(stem: &str) -> Vec<String> {
     out
 }
 
+/// The skin sheets of several loaders over **one** art source and HD setting: the load's HUD
+/// builds its windows on several threads, and a quickload or a map change builds a new HUD while
+/// the running game's is still up. Each sheet is decoded by the first loader that asks and held
+/// once: the cache itself keeps nothing alive (it holds a [`Weak`]), so a sheet lives exactly as
+/// long as some screen draws from it, and the memory is what the screens hold.
+#[derive(Clone, Default)]
+pub struct SheetCache {
+    cells: Arc<Mutex<HashMap<String, SheetCell>>>,
+}
+
+/// One sheet. The lock is held while it is decoded, so another loader asking for it waits.
+type SheetCell = Arc<Mutex<SheetSlot>>;
+
+/// What the cache knows of one sheet.
+#[derive(Default)]
+enum SheetSlot {
+    /// Not asked yet.
+    #[default]
+    Unknown,
+    /// No such sheet.
+    Missing,
+    /// Decoded; gone once no screen holds it.
+    Held(Weak<Texture>),
+}
+
+impl SheetCache {
+    fn cell(&self, stem: &str) -> Option<SheetCell> {
+        let mut cells = self.cells.lock().ok()?;
+        Some(Arc::clone(cells.entry(stem.to_string()).or_default()))
+    }
+}
+
 /// Reads and caches the UI's meshes and textures.
 pub struct AssetLoader {
     source: Box<dyn AssetSource>,
     textures: HashMap<String, Option<Arc<Texture>>>,
     hd: Option<HdSheets>,
     skins: HashMap<String, Option<Arc<Texture>>>,
+    shared: Option<SheetCache>,
 }
 
 impl AssetLoader {
@@ -453,7 +515,16 @@ impl AssetLoader {
             textures: HashMap::new(),
             hd: None,
             skins: HashMap::new(),
+            shared: None,
         }
+    }
+
+    /// The same loader taking its skin sheets from `cache`.
+    #[must_use]
+    pub fn with_sheet_cache(mut self, cache: SheetCache) -> Self {
+        self.shared = Some(cache);
+        self.skins.clear();
+        self
     }
 
     /// The same loader with the upscaled UI sheets behind its skin quads.
@@ -472,14 +543,32 @@ impl AssetLoader {
         if let Some(hit) = self.skins.get(stem) {
             return hit.clone();
         }
+        let cell = self.shared.as_ref().and_then(|cache| cache.cell(stem));
+        let found = match cell.as_ref().and_then(|cell| cell.lock().ok()) {
+            Some(mut slot) => match &*slot {
+                SheetSlot::Missing => None,
+                SheetSlot::Held(weak) if weak.strong_count() > 0 => weak.upgrade(),
+                _ => {
+                    let found = self.load_skin(stem);
+                    *slot = found
+                        .as_ref()
+                        .map_or(SheetSlot::Missing, |t| SheetSlot::Held(Arc::downgrade(t)));
+                    found
+                }
+            },
+            None => self.load_skin(stem),
+        };
+        self.skins.insert(stem.to_string(), found.clone());
+        found
+    }
+
+    fn load_skin(&mut self, stem: &str) -> Option<Arc<Texture>> {
         let original = self.texture(stem);
-        let found = original
+        original
             .as_deref()
             .and_then(|original| self.hd_sheet(stem, original))
             .map(Arc::new)
-            .or(original);
-        self.skins.insert(stem.to_string(), found.clone());
-        found
+            .or(original)
     }
 
     fn hd_sheet(&self, stem: &str, original: &Texture) -> Option<Texture> {
@@ -492,6 +581,7 @@ impl AssetLoader {
         if candidates.iter().any(|p| self.source.overridden(p)) {
             return None;
         }
+        let clock = std::time::Instant::now();
         let bytes = provider(&stem)?;
         // The HD copy keeps its source file's row order: a `.dds` is flipped like the shipped
         // one ([`flip_rows`]), a `.tga` is not.
@@ -499,7 +589,9 @@ impl AssetLoader {
             .iter()
             .find(|p| self.source.read(p).is_some())
             .is_some_and(|p| p.ends_with(".dds"));
-        let hd = sf_image::ktx2::Ktx2Image::parse_mip0(&bytes)
+        hd_lap(0, clock.elapsed().as_nanos() as u64);
+        let clock = std::time::Instant::now();
+        let decoded = sf_image::ktx2::Ktx2Image::parse_mip0(&bytes)
             .ok()
             .and_then(|k| k.into_block_image().decode_mip0().ok())
             .and_then(|image| {
@@ -509,12 +601,21 @@ impl AssetLoader {
                     image.pixels
                 };
                 Texture::from_rgba(image.width, image.height, pixels)
-            })
-            .filter(|hd| hd_sheet_matches(original, hd))
-            .map(|hd| {
-                let factor = hd.width / original.width.max(1);
-                hd.upscaled(factor)
             });
+        hd_lap(1, clock.elapsed().as_nanos() as u64);
+        hd_lap(
+            3,
+            decoded
+                .as_ref()
+                .map_or(0, |t| u64::from(t.width) * u64::from(t.height)),
+        );
+        let clock = std::time::Instant::now();
+        let matched = decoded.filter(|hd| hd_sheet_matches(original, hd));
+        hd_lap(2, clock.elapsed().as_nanos() as u64);
+        let hd = matched.map(|hd| {
+            let factor = hd.width / original.width.max(1);
+            hd.upscaled(factor)
+        });
         if hd.is_none() {
             note_refused(&stem);
         }
@@ -530,6 +631,11 @@ impl AssetLoader {
     /// The raw bytes of a relative path.
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
         self.source.read(path)
+    }
+
+    /// Every layer's copy of a relative path, the winning one first ([`AssetSource::copies`]).
+    pub fn copies(&self, path: &str) -> Vec<Vec<u8>> {
+        self.source.copies(path)
     }
 
     /// A `.msb` mesh by name (`ui_mainmenu_bg_sf1`, with or without the extension).
@@ -822,6 +928,24 @@ mod tests {
             let mut l = loader(Vec::new(), ktx2(side, 128));
             assert_eq!(l.skin_texture("ui_panel").unwrap().width(), 8, "{side}");
         }
+    }
+
+    /// Two loaders over one cache decode a sheet once and hold one copy; the cache keeps
+    /// nothing alive, so once no loader holds it the next one loads it again.
+    #[test]
+    fn a_shared_sheet_is_one_copy_and_the_cache_holds_none() {
+        let cache = SheetCache::default();
+        let mut first = loader(Vec::new(), ktx2(16, 130)).with_sheet_cache(cache.clone());
+        let mut second = loader(Vec::new(), ktx2(16, 130)).with_sheet_cache(cache.clone());
+        let a = first.skin_texture("ui_panel").unwrap();
+        let b = second.skin_texture("ui_panel").unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(second.skin_texture("ui_missing").is_none());
+        let seen = Arc::downgrade(&a);
+        drop((a, b, first, second));
+        assert_eq!(seen.strong_count(), 0, "the cache keeps nothing alive");
+        let mut third = loader(Vec::new(), ktx2(16, 130)).with_sheet_cache(cache);
+        assert_eq!(third.skin_texture("ui_panel").unwrap().width(), 16);
     }
 
     #[test]

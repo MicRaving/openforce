@@ -84,6 +84,11 @@ pub struct GoldenOptions<'a> {
     pub no_run: bool,
     /// Approve the last run's captures of these scenarios (comma-separated) as references.
     pub approve: Option<&'a str>,
+    /// With `approve` or `no_run`: take the captures from this run folder instead of `target/scenario-runs`.
+    pub from: Option<&'a str>,
+    /// With `approve`: a CSV file (`scenario,capture,...`); only the captures it names are
+    /// approved, every other reference stays untouched.
+    pub list: Option<&'a str>,
 }
 
 /// How to play the suite.
@@ -549,13 +554,17 @@ fn last_passing(runs: &Path, names: &[String]) -> Vec<String> {
 
 pub fn run(rust_root: &Path, options: Options<'_>) -> i32 {
     let run_root = if options.packed {
-        "scenario-runs-packed"
+        PACKED_RUN_ROOT
     } else {
         "scenario-runs"
     };
-    let runs = rust_root.join("target").join(run_root);
+    let runs = options
+        .golden
+        .from
+        .map(PathBuf::from)
+        .unwrap_or_else(|| rust_root.join("target").join(run_root));
     if let Some(list) = options.golden.approve {
-        return approve(rust_root, &runs, list);
+        return approve(rust_root, &runs, list, options.golden.list);
     }
     if options.only.is_none()
         && !options.list
@@ -688,7 +697,7 @@ pub fn run(rust_root: &Path, options: Options<'_>) -> i32 {
     let corpus = corpus.as_deref();
     // The build runs before any machine slot is taken: a lane's compile must not hold the GPU's
     // slots. Then each scenario is its own process (its own window) and takes one of the
-    // machine's GPU slots only while it plays (`sf_testkit::slots`: three by default, 4K takes two,
+    // machine's GPU slots only while it plays (`sf_testkit::slots`: four by default, 4K takes two,
     // a fullscreen demo all of them; `OPENFORCE_GPU_SLOTS` overrides).
     // Concurrent suites lost the Vulkan device when more than that many windows ran at once
     // (`docs/TESTING.md`); the slots bound the whole machine, not one suite, so lanes interleave
@@ -999,24 +1008,97 @@ fn scenario_env(text: &str, scenarios_dir: &Path) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// The run-dir root of the install path (`--packed`).
+const PACKED_RUN_ROOT: &str = "scenario-runs-packed";
+
+/// The variable that names the converted game folder for the scenarios that need one.
+const GOLDEN_GAMEDATA_ENV: &str = "OPENFORCE_GOLDEN_GAMEDATA";
+
+/// Why a scenario needs a converted game folder, or `None`. The references are taken from the
+/// install alone, so only a scenario whose own lines say it needs the folder gets one: HD
+/// textures or HD models switched on, a `# requires gamedata:` line, or `set gamedata needed`.
+fn needs_gamedata(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).find(|line| {
+        if line.starts_with("# requires gamedata:") {
+            return true;
+        }
+        let mut words = line.split_whitespace();
+        words.next() == Some("set")
+            && matches!(
+                (words.next(), words.next()),
+                (Some("hdtextures" | "hdmodels"), Some("on")) | (Some("gamedata"), Some("needed"))
+            )
+    })
+}
+
+/// Which converted game folder a scenario run is given.
+#[derive(Debug, PartialEq, Eq)]
+enum RunGamedata {
+    /// The install path (`--packed`): the game's own lookup, as a player's launch has it.
+    Lookup,
+    /// None: `OPENFORCE_GAMEDATA` and the per-user cache are taken away.
+    None,
+    /// The folder `OPENFORCE_GOLDEN_GAMEDATA` names.
+    Folder(PathBuf),
+}
+
+/// The folder rule for one scenario; `Err` is the reason it cannot be played.
+fn run_gamedata(text: &str, packed: bool, golden: Option<PathBuf>) -> Result<RunGamedata, String> {
+    if packed {
+        return Ok(RunGamedata::Lookup);
+    }
+    let Some(line) = needs_gamedata(text) else {
+        return Ok(RunGamedata::None);
+    };
+    let line = line.split("::").next().unwrap_or(line).trim();
+    match golden {
+        Some(dir) if dir.is_dir() => Ok(RunGamedata::Folder(dir)),
+        Some(dir) => Err(format!(
+            "{GOLDEN_GAMEDATA_ENV} names {}, which is not a folder (`{line}`)",
+            dir.display()
+        )),
+        None => Err(format!(
+            "needs a converted game folder (`{line}`): name it with {GOLDEN_GAMEDATA_ENV}"
+        )),
+    }
+}
+
 /// The first prerequisite a scenario's header names that this machine lacks, as a reason, or
 /// `None` when every one is met. Header lines (the reason after `::` is printed on the SKIP line):
 /// - `# requires file:<path from the Rust root> :: <why>` - the path must exist;
-/// - `# requires gamedata:<sub folder> :: <why>` - the curated game folder the game itself will
-///   pick (`sf_install::gamedata`, the same order) must hold that sub folder with a file in it.
-fn unmet_requirement(text: &str, rust_root: &Path, install: &Path, exe: &Path) -> Option<String> {
+/// - `# requires gamedata:<sub folder> :: <why>` - the run's curated game folder
+///   ([`run_gamedata`]; for `--packed` the one the game's own lookup picks) must hold that sub
+///   folder with a file in it;
+/// - `# requires sound :: <why>` - the run keeps the sound (`sound` is false in every run but the
+///   `--packed` one, which passes no `--no-audio`).
+fn unmet_requirement(
+    text: &str,
+    rust_root: &Path,
+    install: &Path,
+    exe: &Path,
+    sound: bool,
+    gamedata: &RunGamedata,
+) -> Option<String> {
     for line in text.lines() {
         let Some(rest) = line.trim().strip_prefix("# requires ") else {
             continue;
         };
         let (what, why) = rest.split_once("::").unwrap_or((rest, ""));
         let (what, why) = (what.trim(), why.trim());
-        let missing = if let Some(path) = what.strip_prefix("file:") {
+        let missing = if what == "sound" {
+            (!sound).then(|| "the run is silent (--no-audio); play it with --packed".to_string())
+        } else if let Some(path) = what.strip_prefix("file:") {
             let p = rust_root.join(path.trim());
             (!p.exists()).then(|| format!("{} is absent", p.display()))
         } else if let Some(sub) = what.strip_prefix("gamedata:") {
-            let config = sf_install::default_config_path();
-            let dir = sf_install::gamedata(Some(install), exe.parent(), config.as_deref());
+            let dir = match gamedata {
+                RunGamedata::Lookup => {
+                    let config = sf_install::default_config_path();
+                    sf_install::gamedata(Some(install), exe.parent(), config.as_deref())
+                }
+                RunGamedata::None => None,
+                RunGamedata::Folder(dir) => Some(dir.clone()),
+            };
             let sub = sub.trim();
             let has = dir.as_ref().is_some_and(|d| gamedata_has(d, sub));
             (!has).then(|| match dir {
@@ -1415,6 +1497,59 @@ fn ensure_save_fixture_from(
             }
             Ok(Fixture::Ready)
         }
+        // A hero the add-on's import panel offers (triage27a): the panel lists **savegames**
+        // of level 25 and up (SAVE-01-64, SAVE-01-75), and the install ships none. The savegame
+        // copied is the largest named retail one of the base campaign (a late game, so a high
+        // level). `importhero`: the read-only part is the install's shipped `save\` (what a run
+        // without a fixture lists) with the savegame in its `campaign2\`, so the base
+        // campaign's own list is as without it. `importown`: the savegame lies in the run's own
+        // save root, where OpenForce writes a player's heroes.
+        "importhero" | "importown" => {
+            let size = |p: &PathBuf| p.metadata().map(|m| m.len()).unwrap_or(0);
+            let found = heroes
+                .iter()
+                .flat_map(|(_, files)| files)
+                .filter(|p| {
+                    let label = save_suffix(p).to_ascii_uppercase();
+                    !label.starts_with("AUTOSAVE") && !label.starts_with("QUICKSAVE")
+                })
+                .max_by_key(|p| (size(p), (*p).clone()));
+            let Some(from) = found else {
+                return Ok(Fixture::Skipped(
+                    "no local retail savegame of the base campaign to import".to_string(),
+                ));
+            };
+            std::fs::create_dir_all(fixture.join("own"))
+                .map_err(|e| format!("{}: {e}", fixture.display()))?;
+            if recipe == "importown" {
+                copy(from, &fixture.join("own").join(save_file_name(from)))?;
+                return Ok(Fixture::Ready);
+            }
+            let shipped = char_dir.parent().unwrap_or(char_dir);
+            let mut stack = vec![shipped.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for path in std::fs::read_dir(&dir)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|e| e.path())
+                {
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if let Ok(rel) = path.strip_prefix(shipped) {
+                        copy(&path, &fixture.join("readonly").join(rel))?;
+                    }
+                }
+            }
+            copy(
+                from,
+                &fixture
+                    .join("readonly")
+                    .join("campaign2")
+                    .join(save_file_name(from)),
+            )?;
+            Ok(Fixture::Ready)
+        }
         // A retail save on Eloni (perf2-final, `perf_orders_o25b`): the first `*~002_eloni.sav`
         // of the player's own save folder or the install's, copied as `udo~002_eloni.sav`. A
         // machine without one skips the run.
@@ -1624,11 +1759,23 @@ fn play_one(exe: &Path, rust_root: &Path, target: Target<'_>, name: &str) -> Out
         }
     }
     // A prerequisite the machine lacks is a stated SKIP, never a silent pass and never a failure
-    // of the game (`# requires ...` header lines).
-    if let Some(why) = std::fs::read_to_string(scenarios_dir.join(format!("{name}.scn")))
-        .ok()
-        .and_then(|t| unmet_requirement(&t, rust_root, install, exe))
-    {
+    // of the game (`# requires ...` header lines, and the converted game folder).
+    let text = std::fs::read_to_string(scenarios_dir.join(format!("{name}.scn"))).ok();
+    let golden = std::env::var_os(GOLDEN_GAMEDATA_ENV)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let gamedata = run_gamedata(
+        text.as_deref().unwrap_or(""),
+        target.run_root == PACKED_RUN_ROOT,
+        golden,
+    );
+    let unmet = match &gamedata {
+        Ok(folder) => text
+            .as_deref()
+            .and_then(|t| unmet_requirement(t, rust_root, install, exe, !target.no_audio, folder)),
+        Err(why) => Some(why.clone()),
+    };
+    if let Some(why) = unmet {
         return Outcome {
             name: name.to_string(),
             verdict: Verdict::Skip,
@@ -1691,6 +1838,17 @@ fn play_one(exe: &Path, rust_root: &Path, target: Target<'_>, name: &str) -> Out
         .env_remove("SPELLFORCE_CORPUS")
         .current_dir(rust_root)
         .stdin(Stdio::null());
+    match &gamedata {
+        Ok(RunGamedata::None) => {
+            command
+                .env_remove(sf_install::GAMEDATA_ENV)
+                .env(sf_install::NO_PER_USER_GAMEDATA_ENV, "1");
+        }
+        Ok(RunGamedata::Folder(dir)) => {
+            command.env(sf_install::GAMEDATA_ENV, dir);
+        }
+        Ok(RunGamedata::Lookup) | Err(_) => {}
+    }
     if no_audio {
         command.arg("--no-audio");
     }
@@ -2062,8 +2220,19 @@ fn last_run_passed(run_dir: &Path) -> Result<bool, String> {
 }
 
 /// `--approve`: write the references from the last run's captures of each named scenario.
-fn approve(rust_root: &Path, runs: &Path, list: &str) -> i32 {
+fn approve(rust_root: &Path, runs: &Path, list: &str, only_listed: Option<&str>) -> i32 {
     let golden_root = golden::golden_dir(rust_root);
+    let listed = match only_listed.map(std::fs::read_to_string) {
+        None => None,
+        Some(Ok(text)) => Some(golden::parse_approve_list(&text)),
+        Some(Err(e)) => {
+            println!(
+                "[golden] cannot read --list {}: {e}",
+                only_listed.unwrap_or("")
+            );
+            return 1;
+        }
+    };
     let names: Vec<String> = if list == "all" {
         scenario_names(&rust_root.join("apps").join("openforce").join("scenarios"))
     } else {
@@ -2072,6 +2241,13 @@ fn approve(rust_root: &Path, runs: &Path, list: &str) -> i32 {
     let mut code = 0;
     for name in &names {
         let run_dir = runs.join(name);
+        let keys = match &listed {
+            Some(map) => match map.get(name) {
+                Some(keys) => Some(keys),
+                None => continue,
+            },
+            None => None,
+        };
         match last_run_passed(&run_dir) {
             Ok(true) => {}
             Ok(false) => {
@@ -2084,6 +2260,26 @@ fn approve(rust_root: &Path, runs: &Path, list: &str) -> i32 {
                 code = 1;
                 continue;
             }
+        }
+        if let Some(keys) = keys {
+            match golden::approve_listed(&golden_root, name, &run_dir, keys) {
+                Ok((written, missing)) => {
+                    println!(
+                        "[golden] approved {name}: {} of {} listed reference(s) written",
+                        written.len(),
+                        keys.len()
+                    );
+                    for m in missing {
+                        println!("[golden]   no capture in the run: {name}/{m}");
+                        code = 1;
+                    }
+                }
+                Err(e) => {
+                    println!("[golden] {name}: {e}");
+                    code = 1;
+                }
+            }
+            continue;
         }
         match golden::approve(&golden_root, name, &run_dir) {
             Ok((written, pending)) => {
@@ -2263,6 +2459,37 @@ mod tests {
         assert!(scenario_env("set covers ui\n", Path::new("S")).is_empty());
     }
 
+    /// The references come from the install alone: only a scenario whose own lines ask for the
+    /// converted folder gets one, and without a named folder it is a stated SKIP.
+    #[test]
+    fn only_a_scenario_that_needs_it_gets_the_converted_folder() {
+        let folder = std::env::temp_dir();
+        let golden = || Some(folder.clone());
+        for text in [
+            "set hdtextures on\n",
+            "  set hdmodels on\n",
+            "set gamedata needed\n",
+            "# requires gamedata:videos :: the movie\n",
+        ] {
+            assert_eq!(
+                run_gamedata(text, false, golden()),
+                Ok(RunGamedata::Folder(folder.clone())),
+                "{text}"
+            );
+            let why = run_gamedata(text, false, None).unwrap_err();
+            assert!(why.contains(GOLDEN_GAMEDATA_ENV), "{why}");
+            assert!(run_gamedata(text, false, Some(folder.join("no-such-folder"))).is_err());
+            assert_eq!(run_gamedata(text, true, None), Ok(RunGamedata::Lookup));
+        }
+        for text in [
+            "set covers render\n",
+            "set hdtextures off\nset hdmodels off\n",
+            "# set hdtextures on\n",
+        ] {
+            assert_eq!(run_gamedata(text, false, golden()), Ok(RunGamedata::None));
+        }
+    }
+
     /// A `# requires` header names a prerequisite; a machine without it gets a reason (a stated
     /// SKIP), a header-free scenario none, and an unknown kind is never a silent pass.
     #[test]
@@ -2271,7 +2498,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let exe = root.join("bin").join("openforce.exe");
-        let ask = |t: &str| unmet_requirement(t, &root, &root, &exe);
+        let ask = |t: &str| unmet_requirement(t, &root, &root, &exe, false, &RunGamedata::None);
+        let why = ask("# requires sound :: mixer\n").unwrap();
+        assert!(why.contains("--packed") && why.contains("mixer"), "{why}");
+        assert_eq!(
+            unmet_requirement(
+                "# requires sound\n",
+                &root,
+                &root,
+                &exe,
+                true,
+                &RunGamedata::None
+            ),
+            None
+        );
         assert_eq!(ask("set covers ui\n"), None);
         let why = ask("# requires file:proof/x :: build it\n").unwrap();
         assert!(why.contains("proof") && why.contains("build it"), "{why}");

@@ -250,6 +250,12 @@ mod tests {
         // An empty folder is not a language.
         std::fs::create_dir_all(overlay_dir(&root, "fra")).unwrap();
         assert_eq!(scan_audio_languages(&root), 1 << 0);
+        // The setup's own import writes converted `.opus` twins (SETUP-01-16): a folder holding
+        // only those is still a language the options offer.
+        let converted = overlay_dir(&root, "ita").join("sound").join("speech");
+        std::fs::create_dir_all(&converted).unwrap();
+        std::fs::write(converted.join("darius001.opus"), b"not audio").unwrap();
+        assert_eq!(scan_audio_languages(&root), (1 << 0) | (1 << 4));
         let vfs = overlay_mount(&overlay_dir(&root, "ger")).unwrap();
         assert_eq!(
             vfs.read_virtual("sound/speech/darius001.mp3").unwrap(),

@@ -268,7 +268,7 @@ pub fn lint_grid(pass: &PassabilityGrid, heights: &[u16], placements: &Placement
             &mut counts,
             (0, 0),
             LintKind::NoStartPoint,
-            "the map has no start point (chunk 0x37), so reachability was not checked".to_string(),
+            "the map has no start point, so reachability was not checked".to_string(),
         );
     } else {
         let mut seen = vec![false; usize::from(side) * usize::from(side)];

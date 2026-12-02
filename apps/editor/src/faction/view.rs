@@ -5,9 +5,9 @@
 //! the left (the project's own races first, then the shipped six, then the creature and neutral
 //! races), the selected faction's tabs in the centre, and the completeness checklist always on
 //! the right. The tabs are Overview, Roster, Buildings & tech (the UX-12 graph, unchanged),
-//! Economy, Relations and AI & start. The AI half shows the race's profile's schema and state
-//! (AI-02-40; the game reads it from the mod's `ai/profiles.json`); its typed controls and the
-//! section's staged write are the open follow-up, so the tab does not present them.
+//! Economy, Relations and AI & start. The AI half edits the race's AI profile with typed controls
+//! ([`super::ai_view`]) over the project's section ([`super::ai::AiDoc`], the mod's
+//! `ai/profiles.json`, AI-02-40; EDITOR-FACTION-14).
 //!
 //! Every edit goes through the shared [`TableDoc`] the Data tab also uses, so an edit here is an
 //! ordinary overlay change and the one Save writes it. The right column reads
@@ -21,14 +21,16 @@
 use std::rc::Rc;
 
 use super::model::{Faction, RACES, RACE_EXTENSION};
-use super::rules::{Checklist, FactionTab, JumpTarget, Severity};
+use super::rules::{Checklist, Coverage, FactionTab, JumpTarget, Severity};
 use super::tech::TechState;
 use super::wizard::FactionTemplate;
 use crate::dbedit::factions;
 use crate::dbedit::model::TableDoc;
 use crate::ui::icons::Icon;
 use crate::ui::style;
-use crate::ui::widgets::{self, badge, BadgeTone, ButtonKind, PaneSide, PropertyState, TabItem};
+use crate::ui::widgets::{
+    self, badge, BadgeTone, ButtonKind, ComboWidth, PaneSide, PropertyState, TabItem,
+};
 
 /// The faction list's width, and the completeness column's.
 const LIST_WIDTH: f32 = 236.0;
@@ -38,7 +40,9 @@ const TEMPLATE_CARD: f32 = 258.0;
 const TEMPLATE_HEIGHT: f32 = 46.0;
 /// What the centre header needs beside the faction's name: the mark, both id badges and the three
 /// commands.
-const HEADER_REST: f32 = 545.0;
+const HEADER_REST: f32 = 505.0;
+/// The width of a value on the wizard's Review step.
+const REVIEW_VALUE_WIDTH: f32 = 380.0;
 /// The room the checklist's scroll bar takes beside its text.
 const SCROLL_BAR: f32 = 12.0;
 
@@ -124,14 +128,14 @@ impl Tab {
                 "Headquarters, the worker cap they raise, the monument, the worker rune and the \
                  goods the kit spends."
             }
-            Tab::Relations => "The directed diplomacy matrix (chunk 2023) this faction owns.",
+            Tab::Relations => "The directed diplomacy matrix this faction owns.",
             Tab::LookAndNames => {
                 "The faction's colour and crest and every name and description it references, in \
                  every language the database carries."
             }
             Tab::AiAndStart => {
-                "The map-start template and the race's AI profile (AI-02-40: the mod's \
-                 ai/profiles.json, Automatic by default)."
+                "The race's AI profile (the mod's ai/profiles.json, Automatic by default) and its \
+                 map-start template."
             }
         }
     }
@@ -289,6 +293,9 @@ pub struct CreateRequest {
 pub struct Outcome {
     /// The frame changed a table (the shell bumps the revision and marks the project dirty).
     pub edited: bool,
+    /// The frame changed the project's AI section (the shell bumps the revision; the section's
+    /// own state says whether work waits for Save).
+    pub ai_edited: bool,
     /// A row to show in Game data (a Fix whose owner is a later work package).
     pub open_row: Option<(u16, i64)>,
     /// The try-on-a-skirmish-map dialog asked to write a map and start the game (EDT-04).
@@ -379,6 +386,12 @@ pub struct FactionView {
     pub economy: super::economy::EconomyState,
     /// The Relations tab's state.
     pub relations: super::relations::RelationsState,
+    /// The project's AI profiles (the mod's `ai/profiles.json`, EDITOR-FACTION-14).
+    pub ai: super::ai::AiDoc,
+    /// The AI controls' own state (a slider being dragged).
+    ai_tab: super::ai_view::AiTabState,
+    /// The AI section changed this frame (the shell bumps the revision).
+    pub ai_edited: bool,
     /// The Look & names tab's state and the project's looks (EDT-03).
     pub look: super::look::LookState,
     pub looks: super::look::Looks,
@@ -403,13 +416,15 @@ pub struct FactionView {
 }
 
 /// A race's `(passed, total)` completeness at the revision it was evaluated.
-type Scores = std::collections::BTreeMap<u8, (usize, usize)>;
+/// Per race: checklist rows passed, their number, and the units in its kit (the header's count).
+type Scores = std::collections::BTreeMap<u8, (usize, usize, usize)>;
 
 impl FactionView {
     /// Point the project's looks at a folder and name the mod (a project change reloads the looks;
     /// the same folder and id is a no-op, so calling it every frame costs nothing).
     pub fn set_project(&mut self, dir: Option<&std::path::Path>, module: &str) {
         self.project_module = module.to_string();
+        self.ai.set_dir(dir);
         let wanted = dir.map(std::path::Path::to_path_buf);
         if self.looks_dir == wanted {
             return;
@@ -647,7 +662,11 @@ impl FactionView {
             if let Some(entry) = self.facts.get(doc, row.race, revision) {
                 scores.insert(
                     row.race,
-                    (entry.checklist.passed, entry.checklist.items.len()),
+                    (
+                        entry.checklist.passed,
+                        entry.checklist.items.len(),
+                        entry.faction.units.len(),
+                    ),
                 );
             }
         }
@@ -761,6 +780,14 @@ impl FactionView {
                     )
                 }
             }
+            "faction.ai" => race.map_or_else(
+                || "none".to_string(),
+                |race| super::ai_view::summary(&self.ai.profile(race)),
+            ),
+            "faction.ai.error" => self.ai.error().unwrap_or("none").to_string(),
+            "faction.ai.unsaved" => yes_no(self.ai.has_unsaved()),
+            // Whether the section's file is on the disk now (a Save wrote it).
+            "faction.ai.file" => yes_no(self.ai.file_on_disk()),
             _ => return Err(format!("unknown faction probe '{key}'")),
         })
     }
@@ -849,6 +876,7 @@ pub fn show(
 ) -> Outcome {
     let mut outcome = Outcome::default();
     let theme = style::theme(ui.ctx());
+    view.facts.set_ai(&view.ai);
     ensure_race(doc, view, revision);
     let races = view.races(doc, revision);
     let Some(entry) = view.entry(doc, revision) else {
@@ -891,6 +919,7 @@ pub fn show(
             revision,
         );
         outcome.edited |= edited;
+        outcome.ai_edited = std::mem::take(&mut view.ai_edited);
         if let Some(row) = view.roster.open_row.take() {
             outcome.open_row = Some(row);
         }
@@ -916,7 +945,8 @@ pub fn show(
                 .max_rect(check_rect)
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        if let Some(row) = checklist_pane(&mut check_ui, &entry.checklist) {
+        let coverage = view.facts.coverage(doc, entry.faction.race);
+        if let Some(row) = checklist_pane(&mut check_ui, &entry.checklist, coverage) {
             if let Some(tab) = Tab::of_rule(row.tab) {
                 view.tab = tab;
                 select_jump(view, tech, &row);
@@ -955,7 +985,16 @@ pub fn wizard_request(
 ) -> Option<CreateRequest> {
     // Only draw while the dialog is open (an open dialog's `Some` borrow is dropped at once).
     view.wizard.as_ref()?;
-    let races = view.races(doc, revision);
+    // The template cards count a kit's units as the faction's header does.
+    let scores = view.scores(doc, revision);
+    let races: Vec<RaceRow> = view
+        .races(doc, revision)
+        .iter()
+        .map(|row| RaceRow {
+            units: scores.get(&row.race).map_or(row.units, |s| s.2),
+            ..row.clone()
+        })
+        .collect();
     wizard_window(ctx, &races, view, doc, revision)
 }
 
@@ -1079,9 +1118,10 @@ fn list_pane(ui: &mut egui::Ui, view: &mut FactionView, races: &[RaceRow], score
                         );
                         for row in rows {
                             let selected = view.race == Some(row.race);
+                            let units = scores.get(&row.race).map_or(row.units, |s| s.2);
                             let subtitle = format!(
                                 "race {} · {} bld · {} unit(s)",
-                                row.race, row.buildings, row.units
+                                row.race, row.buildings, units
                             );
                             // The look comes from the project's file; a creature/neutral race
                             // keeps the plain users icon (it is not a player faction).
@@ -1093,7 +1133,7 @@ fn list_pane(ui: &mut egui::Ui, view: &mut FactionView, races: &[RaceRow], score
                                 &subtitle,
                                 group == Group::Other,
                                 look,
-                                scores.get(&row.race).copied(),
+                                scores.get(&row.race).map(|s| (s.0, s.1)),
                                 selected,
                             );
                             if clickable.clicked() {
@@ -1103,7 +1143,7 @@ fn list_pane(ui: &mut egui::Ui, view: &mut FactionView, races: &[RaceRow], score
                     }
                     if races.is_empty() {
                         ui.label(
-                            egui::RichText::new("This database has no race rows (2022).")
+                            egui::RichText::new("This database has no race rows.")
                                 .small()
                                 .color(theme.mute),
                         );
@@ -1270,8 +1310,11 @@ fn centre_pane(
                 .size(style::TITLE)
                 .color(theme.text),
         );
-        badge(ui, BadgeTone::Neutral, &format!("race {}", faction.race));
-        badge(ui, BadgeTone::Blue, &format!("faction {}", faction.faction));
+        // The diplomacy faction is in the badge's tooltip (and on Overview): as a second badge
+        // it crowded the commands.
+        ui.scope(|ui| badge(ui, BadgeTone::Neutral, &format!("race {}", faction.race)))
+            .response
+            .on_hover_text(format!("diplomacy faction {}", faction.faction));
         if !one_line {
             ui.end_row();
         }
@@ -1374,16 +1417,22 @@ fn centre_pane(
         Tab::Buildings => {
             let mut edited =
                 super::tech::view::show(ui, doc, faction.race, tech, install, revision);
-            edited |= super::try_map::add_buildings(
-                ui,
-                doc,
-                faction,
-                tech,
-                &mut view.try_map,
-                &mut view.notice,
-                &mut view.pending_artifacts,
-                mod_dir,
-            );
+            let width = tech.below_width;
+            ui.scope(|ui| {
+                if width > 0.0 {
+                    ui.set_max_width(width);
+                }
+                edited |= super::try_map::add_buildings(
+                    ui,
+                    doc,
+                    faction,
+                    tech,
+                    &mut view.try_map,
+                    &mut view.notice,
+                    &mut view.pending_artifacts,
+                    mod_dir,
+                );
+            });
             edited
         }
         Tab::Economy => super::economy::show(ui, doc, faction, &mut view.economy, &mut view.notice),
@@ -1399,7 +1448,7 @@ fn centre_pane(
             &mut view.notice,
         ),
         Tab::AiAndStart => {
-            ai_and_start(ui, doc, faction);
+            ai_and_start(ui, doc, faction, view);
             false
         }
     }
@@ -1413,14 +1462,14 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let unchanged = |value: &str| PropertyState::new(value, Some(value));
-            let race = format!("{} (2022 CreoID)", faction.race);
+            let race = faction.race.to_string();
             widgets::property_value(
                 ui,
                 "Race",
                 &race,
                 &unchanged(&race),
                 None,
-                "the engine race every kit table is keyed by (RACE-01-01)",
+                "the faction's race number: its buildings, creatures and starting kit carry it",
             );
             let name = format!("{} · text {}", faction.name, faction.name_text);
             widgets::property_value(
@@ -1429,7 +1478,7 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                 &name,
                 &unchanged(&name),
                 None,
-                "the 2016 text row the race's name comes from",
+                "the text entry the faction's name comes from",
             );
             let diplomacy = factions::faction_label(doc, faction.faction);
             widgets::property_value(
@@ -1438,8 +1487,8 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                 &diplomacy,
                 &unchanged(&diplomacy),
                 None,
-                "the 2022 Faction column: this race's row and column of the 2023 matrix \
-                 (RACE-01-06)",
+                "the diplomacy faction number: this faction's row and column in the \
+                 relations table",
             );
             if let Some(source) = faction.source_race {
                 // The creation command cannot store the source in the tables; a model loaded from
@@ -1451,37 +1500,48 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                     &source,
                     &unchanged(&source),
                     None,
-                    "the race the creation command copied this one from (kept for this session \
-                     only; no table column stores it)",
+                    "the faction this one was copied from (remembered until the editor is \
+                     closed; the game data does not record it)",
                 );
             }
-            let ai = if faction.ai.is_some() {
-                "a draft profile is on this faction"
-            } else {
-                "Automatic (the difficulty and the race's data)"
-            };
+            let ai = faction.ai.as_ref().map_or_else(
+                || "Automatic (the difficulty and the race's data)".to_string(),
+                super::ai_view::summary,
+            );
             widgets::property_value(
                 ui,
                 "AI profile",
-                ai,
-                &unchanged(ai),
+                &ai,
+                &unchanged(&ai),
                 None,
-                "the per-race profile (AI-02-40): the game reads it from the mod's \
-                 ai/profiles.json at a free game's start; Automatic is the profile with no \
-                 override. This editor's typed controls and that file's staged write are the \
-                 open follow-up (docs/UNIMPLEMENTED.md, aiprofile25)",
+                "the per-race profile: edited on the AI & start tab, saved to the mod's \
+                 ai/profiles.json and read at a free game's start; Automatic is the profile \
+                 with no override",
             );
             ui.add_space(style::SPACE_3);
             ui.label(egui::RichText::new("Kit").strong().color(theme.text));
             let hq = faction.headquarters.map_or_else(
                 || "none".to_string(),
                 |(small, medium, large)| {
-                    format!(
-                        "{} · {} · {}",
-                        building_name(doc, small),
-                        building_name(doc, medium),
-                        building_name(doc, large)
-                    )
+                    let sizes = [("small", small), ("medium", medium), ("large", large)];
+                    let mut names: Vec<String> = sizes
+                        .iter()
+                        .filter(|(_, id)| *id != 0)
+                        .map(|(_, id)| building_name(doc, *id))
+                        .collect();
+                    let unset: Vec<&str> = sizes
+                        .iter()
+                        .filter(|(_, id)| *id == 0)
+                        .map(|(size, _)| *size)
+                        .collect();
+                    if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        if !unset.is_empty() {
+                            names.push(format!("no {} one", unset.join(" or ")));
+                        }
+                        names.join(" · ")
+                    }
                 },
             );
             let unchanged_hq = unchanged(&hq);
@@ -1491,11 +1551,20 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                 &hq,
                 &unchanged_hq,
                 None,
-                "2037 HeadSmall/HeadMedium/HeadLarge, else the shipped table (RACE-NEW)",
+                "the faction's small, medium and large headquarters",
             );
-            let monument = faction.monument.as_ref().map_or_else(
-                || "none".to_string(),
-                |monument| format!("0x{:03X} {}", monument.kind, monument.name),
+            let monument = faction
+                .monument
+                .as_ref()
+                .map_or_else(|| "none".to_string(), |monument| monument.name.clone());
+            let monument_tip = faction.monument.as_ref().map_or_else(
+                || "the object that raises the faction's workers".to_string(),
+                |monument| {
+                    format!(
+                        "the object that raises the faction's workers (object 0x{:03X})",
+                        monument.kind
+                    )
+                },
             );
             widgets::property_value(
                 ui,
@@ -1503,7 +1572,7 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                 &monument,
                 &unchanged(&monument),
                 None,
-                "the object row whose special kind raises the worker (RACE-NEW)",
+                &monument_tip,
             );
             let counts = format!(
                 "{} building(s) · {} unit(s) · {} plan item(s)",
@@ -1517,7 +1586,7 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                 &counts,
                 &unchanged(&counts),
                 None,
-                "2029 buildings, 2024 units and 2003 plan items that belong to this race",
+                "buildings, units and plan items that belong to this race",
             );
             let roster = faction.roster_units().len();
             let workers = faction.worker_runes.len();
@@ -1528,7 +1597,7 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                 &army,
                 &unchanged(&army),
                 None,
-                "2003 type 6/8 plans (the monument board) and type 2 worker runes (RTS-01-05)",
+                "the units the monument can train, and the worker runes",
             );
             let goods = if faction.resources.is_empty() {
                 "no goods named".to_string()
@@ -1546,15 +1615,15 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                 &goods,
                 &unchanged(&goods),
                 None,
-                "the 2044 goods this kit's 2031/2028 costs name (RTS-01-03)",
+                "the goods this kit's building and unit costs name",
             );
             ui.add_space(style::SPACE_3);
             ui.label(
                 egui::RichText::new(
-                    "A faction is keyed by the engine race (2022 CreoID, 2029 RaceID, 2005 Race); \
-                     its 2022 Faction is the separate diplomacy key the 2023 matrix uses. The \
-                     checklist on the right evaluates the same rules as the Problems service \
-                     (EDITOR-FACTION-4).",
+                    "A faction is identified by its race number: its race entry, its \
+                     buildings and its creatures carry it. The diplomacy faction is a separate \
+                     number, used by the relations table. The checklist on the right checks \
+                     the same rules as the Problems list.",
                 )
                 .small()
                 .color(theme.mute),
@@ -1562,13 +1631,22 @@ fn overview(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
         });
 }
 
-/// The AI & start tab: the map-start template, and the reserved AI place.
-fn ai_and_start(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
+/// The AI & start tab: the race's AI profile (its typed controls) and the map-start template.
+fn ai_and_start(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction, view: &mut FactionView) {
     let theme = style::theme(ui.ctx());
     egui::ScrollArea::vertical()
         .id_salt("faction_ai_start")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            ui.set_max_width((ui.available_width() - SCROLL_BAR).max(80.0));
+            if let Some(edit) = super::ai_view::card(ui, faction, &view.ai, &mut view.ai_tab) {
+                match super::ai_view::apply(&mut view.ai, faction, edit) {
+                    Ok(changed) => view.ai_edited |= changed,
+                    Err(why) => view.notice = Some((true, why)),
+                }
+            }
+            ui.add_space(style::SPACE_4);
+            ui.separator();
             ui.label(egui::RichText::new("Start").strong().color(theme.text));
             let unchanged = |value: &str| PropertyState::new(value, Some(value));
             let starts = if faction.start.buildings.is_empty() {
@@ -1588,67 +1666,44 @@ fn ai_and_start(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction) {
                 &starts,
                 &unchanged(&starts),
                 None,
-                "the headquarters a map starts this race with (RTS-01-41)",
+                "the headquarters a map starts this faction with",
             );
-            let monument = faction
-                .start
-                .monument
-                .map_or_else(|| "none".to_string(), |kind| format!("0x{kind:03X}"));
+            let monument = faction.start.monument.map_or_else(
+                || "none".to_string(),
+                |kind| match faction.monument.as_ref().filter(|m| m.kind == kind) {
+                    Some(monument) => monument.name.clone(),
+                    None => format!("object 0x{kind:03X}"),
+                },
+            );
+            let monument_tip = faction.start.monument.map_or_else(
+                || "the monument a map sets up for this faction".to_string(),
+                |kind| format!("the monument a map sets up for this faction (object 0x{kind:03X})"),
+            );
             widgets::property_value(
                 ui,
                 "Start monument",
                 &monument,
                 &unchanged(&monument),
                 None,
-                "the object kind a map raises for the race",
+                &monument_tip,
             );
             ui.label(
                 egui::RichText::new(
-                    "Coordinates, owner and level belong to a map (chunk 0xB, RTS-01-41), so a \
-                     start template with placement is UX-13's Start half; this tab shows the \
-                     kit's start types today.",
+                    "Where a start building stands, who owns it and its level belong to each \
+                     map, so placing them is done on the map; this tab shows the kit's start \
+                     types.",
                 )
                 .small()
                 .color(theme.mute),
             );
-            ui.add_space(style::SPACE_4);
-            egui::Frame::NONE
-                .fill(theme.bg2)
-                .stroke(egui::Stroke::new(1.0, theme.line))
-                .corner_radius(egui::CornerRadius::same(style::RADIUS))
-                .inner_margin(egui::Margin::same(style::SPACE_3 as i8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(Icon::Cpu.rich(style::ICON, theme.accent));
-                        ui.label(
-                            egui::RichText::new("Faction AI profile")
-                                .strong()
-                                .color(theme.text),
-                        );
-                        badge(ui, BadgeTone::Blue, "read by the free game");
-                    });
-                    ui.label(
-                        egui::RichText::new(
-                            "A race's AI profile (AI-02-40) is a versioned JSON section of the \
-                             mod, ai/profiles.json, keyed by race. Every field is an override: \
-                             absent means Automatic, where the difficulty and the race's own kit \
-                             decide as they always have. The fields are the attack margin, the \
-                             first raid's clock and the home crew (each inside the difficulty's \
-                             bounds), the AI-02-37 defence preset, a weighted preferred army list \
-                             and an explicit build order - never a wave size, a reaction time or \
-                             an APM. A save freezes the profile with the parameters it resolved \
-                             to. The typed controls on this tab and the section's staged write \
-                             are the open follow-up (docs/UNIMPLEMENTED.md, aiprofile25).",
-                        )
-                        .small()
-                        .color(theme.dim),
-                    );
-                });
         });
 }
-
 /// The right column: the completeness checklist, live from the same rule registry.
-fn checklist_pane(ui: &mut egui::Ui, checklist: &Checklist) -> Option<JumpTarget> {
+fn checklist_pane(
+    ui: &mut egui::Ui,
+    checklist: &Checklist,
+    coverage: Coverage,
+) -> Option<JumpTarget> {
     let theme = style::theme(ui.ctx());
     let mut fix = None;
     let caption = format!("{} / {}", checklist.passed, checklist.items.len());
@@ -1689,6 +1744,15 @@ fn checklist_pane(ui: &mut egui::Ui, checklist: &Checklist) -> Option<JumpTarget
             done.set_width(bar.width() * share);
             ui.painter().rect_filled(done, round, theme.accent);
             ui.add_space(style::SPACE_1);
+            if checklist.errors + checklist.warnings > 0 {
+                if let Some(note) = coverage.note() {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(note).small().color(theme.mute))
+                            .wrap(),
+                    );
+                    ui.add_space(style::SPACE_1);
+                }
+            }
             egui::ScrollArea::vertical()
                 .id_salt("faction_checklist")
                 .auto_shrink([false, false])
@@ -1894,11 +1958,12 @@ fn wizard_window(
                     }
                 }
                 if let Some(back) = wizard.step.back() {
+                    // The icon font has no left chevron.
                     if widgets::button(
                         ui,
                         ButtonKind::Ghost,
-                        Some(Icon::ChevronRight),
-                        "Back",
+                        None,
+                        "‹  Back",
                         true,
                         "go back one step",
                     )
@@ -1988,10 +2053,12 @@ fn template_step(ui: &mut egui::Ui, races: &[RaceRow], wizard: &mut Wizard) {
                     || format!("race {}", wizard.source.unwrap_or(0)),
                     |row| row.name.clone(),
                 );
-            egui::ComboBox::from_id_salt("faction_wizard_source")
-                .selected_text(label)
-                .width(280.0)
-                .show_ui(ui, |ui| {
+            widgets::combo(
+                ui,
+                "faction_wizard_source",
+                &label,
+                ComboWidth::Fixed(280.0),
+                |ui| {
                     for row in races.iter().filter(|row| row.buildings > 0) {
                         ui.selectable_value(
                             &mut wizard.source,
@@ -2002,7 +2069,8 @@ fn template_step(ui: &mut egui::Ui, races: &[RaceRow], wizard: &mut Wizard) {
                             ),
                         );
                     }
-                });
+                },
+            );
         });
     }
 }
@@ -2133,8 +2201,8 @@ fn identity_step(ui: &mut egui::Ui, wizard: &mut Wizard) {
     );
     ui.label(
         egui::RichText::new(
-            "The mark the faction shows in this editor. It is project presentation, not game \
-             data: the engine has no per-race colour or crest column.",
+            "The mark the faction shows in this editor. The game has no setting for a \
+             faction's colour or crest, so they are saved with your project only.",
         )
         .small()
         .color(theme.mute),
@@ -2163,27 +2231,14 @@ fn identity_step(ui: &mut egui::Ui, wizard: &mut Wizard) {
             ui.horizontal_wrapped(|ui| {
                 for (_, colour) in super::look::PALETTE {
                     let selected = wizard.look.colour == colour;
-                    let (swatch, response) =
-                        ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
-                    ui.painter().rect_filled(
-                        swatch,
-                        4.0,
+                    let response = widgets::swatch(
+                        ui,
+                        egui::vec2(20.0, 20.0),
                         egui::Color32::from_rgb(colour[0], colour[1], colour[2]),
+                        Some(selected),
+                        &super::look::hex(colour),
                     );
-                    ui.painter().rect_stroke(
-                        swatch,
-                        4.0,
-                        egui::Stroke::new(
-                            if selected { 2.0 } else { 1.0 },
-                            if selected {
-                                theme.text
-                            } else {
-                                theme.line_strong
-                            },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    if response.on_hover_text(super::look::hex(colour)).clicked() {
+                    if response.clicked() {
                         wizard.look.colour = colour;
                     }
                 }
@@ -2217,9 +2272,10 @@ fn kit_step(ui: &mut egui::Ui, wizard: &mut Wizard) {
     if wizard.source.is_none() {
         ui.label(
             egui::RichText::new(
-                "A blank faction is the minimal kit: a small headquarters, one worker rune with \
-                 its creature and three starter buildings (the source race's first three \
-                 buildings with no prerequisite), all at fresh ids. Nothing else is copied.",
+                "A blank faction is the smallest kit: a small headquarters, one worker rune with \
+                 its creature and three starter buildings (the first three of the source \
+                 faction that need no other building), all as new copies. Nothing else is \
+                 copied.",
             )
             .small()
             .color(theme.mute),
@@ -2237,25 +2293,21 @@ fn kit_step(ui: &mut egui::Ui, wizard: &mut Wizard) {
     );
     ui.add_space(style::SPACE_2);
     ui.horizontal(|ui| {
-        ui.add(egui::Checkbox::new(
+        widgets::checkbox(
+            ui,
+            true,
             &mut wizard.kit.units,
             "Army units and their creatures",
-        ));
-        ui.add(egui::Checkbox::new(
-            &mut wizard.kit.research,
-            "Research (2036)",
-        ));
-        ui.add(egui::Checkbox::new(
-            &mut wizard.kit.relations,
-            "Relations (2023)",
-        ));
+        );
+        widgets::checkbox(ui, true, &mut wizard.kit.research, "Research");
+        widgets::checkbox(ui, true, &mut wizard.kit.relations, "Relations");
     });
     ui.add_space(style::SPACE_1);
     ui.label(
         egui::RichText::new(
-            "No relations copies the matrix as neutral cells (0 to every source, the template's \
-             own self value). No units leaves the monument without a roster; no research drops \
-             the upgrades the copied buildings host.",
+            "Without relations the new faction is neutral to every other one (its attitude \
+             to itself stays the source's). Without units the monument has nothing to train; \
+             without research the copied buildings offer no upgrades.",
         )
         .small()
         .color(theme.mute),
@@ -2272,12 +2324,9 @@ fn review_step(ui: &mut egui::Ui, doc: &TableDoc, revision: u64, wizard: &mut Wi
         }
         Ok(plan) => {
             ui.label(
-                egui::RichText::new(
-                    "These are the ids the creation will write (the same allocation the real \
-                     command runs, on a preview of the document):",
-                )
-                .small()
-                .color(theme.mute),
+                egui::RichText::new("These are the ids the new faction will get (old → new):")
+                    .small()
+                    .color(theme.mute),
             );
             ui.add_space(style::SPACE_1);
             let report = &plan.report;
@@ -2330,12 +2379,16 @@ fn review_step(ui: &mut egui::Ui, doc: &TableDoc, revision: u64, wizard: &mut Wi
                     ];
                     for (label, value) in rows {
                         ui.label(egui::RichText::new(label).color(theme.dim));
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(value).monospace().color(theme.text),
-                            )
-                            .truncate(),
-                        );
+                        // A long id list takes a second line instead of leaving the dialog.
+                        ui.vertical(|ui| {
+                            ui.set_max_width(REVIEW_VALUE_WIDTH);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(value).monospace().color(theme.text),
+                                )
+                                .wrap(),
+                            );
+                        });
                         ui.end_row();
                     }
                 });
@@ -2357,7 +2410,7 @@ fn formats(pairs: impl Iterator<Item = String>) -> String {
     }
     if all.len() > 6 {
         let shown: Vec<&str> = all.iter().take(6).map(String::as_str).collect();
-        format!("{}, … ({} rows)", shown.join(", "), all.len())
+        format!("{}, … ({} in all)", shown.join(", "), all.len())
     } else {
         all.join(", ")
     }

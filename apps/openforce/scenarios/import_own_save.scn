@@ -1,0 +1,25 @@
+# import_own_save (triage27a, SAVE-01-78): a hero raised in this game - a savegame in
+# OpenForce's own save root - is on the Shadow of the Phoenix's import panel, and Accept plays the
+# add-on's first map with it. Before, the panel listed only the install's and the original's
+# folders.
+set covers ui,campaign
+set save_fixture target/scenario-saves/importown
+set window 1280 720
+set intro off
+set timeout 900
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(ShadowOfThePhoenix)
+wait_until phase == PreGame within 35s
+click button ImportCharacter
+wait_until pregame.import == true within 10s
+wait 1s
+capture import_own_row
+# The first row is chosen; the panel's Accept (canvas 936,705).
+click px 1168 660
+wait_until phase == InGame within 600s
+expect map.stem == P201_Blackwater_Coast
+wait_until hero.exists == true within 60s
+print hero
+wait 2s
+capture imported_hero

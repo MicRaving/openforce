@@ -15,12 +15,23 @@
 
 /// How many texels outward a cut-out's edge colour is carried.
 const BLEED_PASSES: usize = 4;
+/// How far from a hole a soft texel still is the cut's edge band: the ring an artist's cut leaves
+/// is one texel, two in an upscaled copy ([`bleed_soft_edge_colour`]).
+const EDGE_BAND: usize = 2;
+/// How much paler than the texels beside it a band texel of an upscaled copy must be to be a halo
+/// (the sum of the channels: 24 is 8 of 255, what a BC-coded source's colours scatter).
+const HALO_LUMA: u32 = 24;
+
+/// A colour's brightness as the sum of its channels.
+fn luma(rgb: [u8; 3]) -> u32 {
+    rgb.into_iter().map(u32::from).sum()
+}
 
 /// Replace the colour of every alpha-0 texel within [`BLEED_PASSES`] texels of a drawn one by the
 /// mean colour of its drawn (or already filled) 8-neighbours. Alpha is untouched. A texture with
 /// no alpha-0 texel, or none drawn at all, is left as it is.
 pub fn bleed_cut_out_colour(rgba: &mut [u8], width: usize, height: usize) {
-    bleed_below(rgba, width, height, 1);
+    bleed_below(rgba, width, height, 1, None);
 }
 
 /// Alpha to 0 or 255 at the midpoint (colour untouched).
@@ -78,21 +89,29 @@ pub fn decontaminate_cut_out_edge(rgba: &mut [u8], width: usize, height: usize) 
         return;
     }
     if mostly_solid_cut_out(rgba) {
-        bleed_below(rgba, width, height, 255);
+        bleed_below(rgba, width, height, 255, None);
     }
 }
 
 /// [`decontaminate_cut_out_edge`] for an **upscaled cut-out**: the upscaler anti-aliases a
 /// leaf's edge into a band of low-alpha texels whose colour is a pale halo (the white under the
-/// original's cut-out). Same rule, same guard (ASSETS-02 r44, r47).
+/// original's cut-out). Same rule, same guard (ASSETS-02 r44, r47), but only for that halo: a soft
+/// texel more than [`EDGE_BAND`] texels from every hole, or no paler than the texels beside it
+/// ([`HALO_LUMA`]), is the shaded inside of a leaf or a dark gap between leaves, and keeps the
+/// copy's own colour. Refilled, such texels became flat blocks of the leaf's colour on the shipped
+/// grid (the square patches in the owner's bush, ASSETS-02-3).
 pub fn bleed_soft_edge_colour(rgba: &mut [u8], width: usize, height: usize) {
-    decontaminate_cut_out_edge(rgba, width, height)
+    if rgba.len() == width * height * 4 && mostly_solid_cut_out(rgba) {
+        bleed_below(rgba, width, height, 255, Some(EDGE_BAND));
+    }
 }
 
 /// Fill the colour of every texel whose alpha is below `min_alpha` and within [`BLEED_PASSES`]
 /// texels of a texel at or above it; texels still unfilled after the passes flood from the
-/// nearest known one, but only where they are holes (see the mark before the flood).
-fn bleed_below(rgba: &mut [u8], width: usize, height: usize, min_alpha: u8) {
+/// nearest known one, but only where they are holes (see the mark before the flood). With a
+/// `band`, a drawn texel farther than that from every hole, or no paler than its filled neighbours,
+/// is left as it is.
+fn bleed_below(rgba: &mut [u8], width: usize, height: usize, min_alpha: u8, band: Option<usize>) {
     if rgba.len() != width * height * 4 {
         return;
     }
@@ -103,12 +122,19 @@ fn bleed_below(rgba: &mut [u8], width: usize, height: usize, min_alpha: u8) {
     if known.iter().all(|k| *k) || !known.iter().any(|k| *k) {
         return;
     }
+    // Drawn texels off the edge band are neither refilled nor a source of colour.
+    let keep: Vec<bool> = band.map_or_else(Vec::new, |band| {
+        let near = near_holes(rgba, width, height, band);
+        (0..width * height)
+            .map(|i| alpha(rgba, i) > 0 && !near.get(i).copied().unwrap_or(true))
+            .collect()
+    });
     for _ in 0..BLEED_PASSES {
         let mut filled: Vec<(usize, [u8; 3])> = Vec::new();
         for y in 0..height {
             for x in 0..width {
                 let i = y * width + x;
-                if known.get(i).copied().unwrap_or(true) {
+                if known.get(i).copied().unwrap_or(true) || keep.get(i).copied().unwrap_or(false) {
                     continue;
                 }
                 let mut sum = [0u32; 3];
@@ -135,7 +161,15 @@ fn bleed_below(rgba: &mut [u8], width: usize, height: usize, min_alpha: u8) {
                     }
                 }
                 if n > 0 {
-                    filled.push((i, sum.map(|s| (s / n) as u8)));
+                    let mean = sum.map(|s| (s / n) as u8);
+                    // With a band, a drawn texel no paler than what is beside it is no halo: it
+                    // keeps its own colour.
+                    let own = band
+                        .filter(|_| alpha(rgba, i) > 0)
+                        .and_then(|_| rgba.get(i * 4..i * 4 + 3))
+                        .and_then(|c| <[u8; 3]>::try_from(c).ok())
+                        .filter(|own| luma(*own) <= luma(mean) + HALO_LUMA);
+                    filled.push((i, own.unwrap_or(mean)));
                 }
             }
         }
@@ -163,6 +197,27 @@ fn bleed_below(rgba: &mut [u8], width: usize, height: usize, min_alpha: u8) {
         }
     }
     flood_fill_colour(rgba, width, height, &mut known);
+}
+
+/// Which texels are within `band` texels (a square) of a hole (alpha 0).
+fn near_holes(rgba: &[u8], width: usize, height: usize, band: usize) -> Vec<bool> {
+    let mut near: Vec<bool> = rgba.as_chunks::<4>().0.iter().map(|p| p[3] == 0).collect();
+    // The square as two passes: along the rows, then along the columns.
+    for (count, length, step, stride) in [(height, width, 1, width), (width, height, width, 1)] {
+        let before = near.clone();
+        for line in 0..count {
+            for k in 0..length {
+                let low = k.saturating_sub(band);
+                let high = (k + band).min(length - 1);
+                let at = |k: usize| line * stride + k * step;
+                let hit = (low..=high).any(|k| before.get(at(k)).copied().unwrap_or(false));
+                if let Some(slot) = near.get_mut(at(k)) {
+                    *slot = hit;
+                }
+            }
+        }
+    }
+    near
 }
 
 /// Carry the colour of the nearest known texel into every texel still unknown (multi-source
@@ -552,6 +607,55 @@ mod tests {
         let before = web.clone();
         bleed_soft_edge_colour(&mut web, 2, 1);
         assert_eq!(web, before);
+    }
+
+    /// ASSETS-02-3: in an upscaled copy a soft texel off the edge band keeps the
+    /// copy's colour (a dark gap between leaves), the band beside the hole takes the solid one.
+    #[test]
+    fn an_upscaled_soft_texel_off_the_edge_band_keeps_its_colour() {
+        // One row: twelve solid green (a mostly solid cut-out), four dark soft (alpha 85), two pale
+        // band texels, two holes.
+        let mut t: Vec<u8> = Vec::new();
+        for _ in 0..12 {
+            t.extend_from_slice(&[0, 200, 0, 255]);
+        }
+        for _ in 0..4 {
+            t.extend_from_slice(&[20, 20, 20, 85]);
+        }
+        for _ in 0..2 {
+            t.extend_from_slice(&[250, 250, 250, 40]);
+        }
+        for _ in 0..2 {
+            t.extend_from_slice(&[255, 255, 255, 0]);
+        }
+        let mut shipped = t.clone();
+        bleed_soft_edge_colour(&mut t, 20, 1);
+        for x in 12..16 {
+            assert_eq!(&t[x * 4..x * 4 + 4], &[20, 20, 20, 85], "texel {x}");
+        }
+        // A shipped texture's own rule is unchanged: the whole soft run beside solid is refilled.
+        decontaminate_cut_out_edge(&mut shipped, 20, 1);
+        assert_eq!(&shipped[12 * 4..12 * 4 + 4], &[0, 200, 0, 85]);
+        // A dark texel beside the hole keeps its colour too.
+        let mut dark: Vec<u8> = Vec::new();
+        for _ in 0..6 {
+            dark.extend_from_slice(&[0, 200, 0, 255]);
+        }
+        dark.extend_from_slice(&[10, 20, 10, 120]);
+        dark.extend_from_slice(&[255, 255, 255, 0]);
+        bleed_soft_edge_colour(&mut dark, 8, 1);
+        assert_eq!(&dark[24..28], &[10, 20, 10, 120]);
+        // The pale band between a solid leaf and its hole is refilled as before.
+        let mut leaf: Vec<u8> = Vec::new();
+        for _ in 0..6 {
+            leaf.extend_from_slice(&[0, 200, 0, 255]);
+        }
+        leaf.extend_from_slice(&[250, 250, 250, 120]);
+        leaf.extend_from_slice(&[250, 250, 250, 40]);
+        leaf.extend_from_slice(&[255, 255, 255, 0]);
+        bleed_soft_edge_colour(&mut leaf, 9, 1);
+        assert_eq!(&leaf[24..28], &[0, 200, 0, 120]);
+        assert_eq!(&leaf[28..32], &[0, 200, 0, 40]);
     }
 
     /// The round-47 leaf rim (look-r47): a cut-out's whole edge band (alpha 1..254) carries the

@@ -291,7 +291,8 @@ pub enum BattleOutcome {
     /// scan of 0x0075C5C1). The figure starts job 141 on the building ([`World::order_attack_building`]).
     AttackBuilding(u16),
     /// Attack a claimed monument or bindstone (RTS-01-66: ours, the engine's battle check has no
-    /// monument branch). The figure starts job 8 ([`World::order_attack_monument`]).
+    /// monument branch). The figure starts job 8 ([`World::order_attack_monument_auto`], the
+    /// dispatcher's path rather than the attack command's validator).
     AttackMonument(u16),
 }
 
@@ -544,6 +545,16 @@ impl World {
         self.battle_candidates(index, except).0
     }
 
+    /// The ids the battle check's candidate list holds for `index` - the engine's per-figure
+    /// enemy vector at `+0xACD0` (AI-01-41, written each check; the spell filter's `enemy()` test
+    /// reads its length, `0x007616AE` at `+0x1FA0`). One entry per figure.
+    pub(crate) fn battle_enemy_list(&self, index: u16) -> Vec<u16> {
+        let mut may_hunt = false;
+        let mut ids = Vec::new();
+        self.battle_scan(index, None, &mut may_hunt, &mut ids);
+        ids
+    }
+
     /// The battle check's pick with the decision's "may hunt" word (`+0x129D8`): set when any
     /// candidate taken from a hate table or from a friend carries hate (0x0075E982, 0x0075B7CE),
     /// whichever candidate wins the pick.
@@ -553,7 +564,8 @@ impl World {
         except: Option<u16>,
     ) -> (Option<(u16, AttackKind)>, bool) {
         let mut may_hunt = false;
-        let pick = self.battle_scan(index, except, &mut may_hunt);
+        let mut ids = Vec::new();
+        let pick = self.battle_scan(index, except, &mut may_hunt, &mut ids);
         (pick, may_hunt)
     }
 
@@ -562,6 +574,7 @@ impl World {
         index: u16,
         except: Option<u16>,
         may_hunt: &mut bool,
+        ids: &mut Vec<u16>,
     ) -> Option<(u16, AttackKind)> {
         self.battle.as_ref()?;
         let me = self.figure(index)?;
@@ -628,6 +641,11 @@ impl World {
         let mut best: Option<(u64, u64, u32, u16, AttackKind)> = None;
         let mut consider = |key: (u64, u64, u32, u16, AttackKind)| {
             let (cost, rank, d2, figure, kind) = key;
+            // The engine's per-figure list is one entry per figure (AI-01-41): the arms can name
+            // the same enemy twice (area scan and own table), the list holds it once.
+            if !ids.contains(&figure) {
+                ids.push(figure);
+            }
             let better = match best {
                 None => true,
                 Some(b) => {
@@ -1155,8 +1173,8 @@ impl World {
     /// an unreachable stone's -1 makes the next stone multiply a wrapped value, so the order of
     /// the specials matters whenever two are seen at once.
     ///
-    /// The gates are the scan's own (RTS-01-118): the checker's action is a melee one (a shot
-    /// refuses, 0x00679E30), it is not the avatar (+0x3F2C, task 0xA), not a hero (+0x3F30,
+    /// The gates are the scan's own (RTS-01-118): the checker holds a blow in its action slots
+    /// ([`Figure::has_blow_action`], 0x00679E30 per slot - whatever its job is doing), it is not the avatar (+0x3F2C, task 0xA), not a hero (+0x3F30,
     /// `bHero`, kind 9), no civilian (0x00679CC0) and not amok (AI byte 0x80). The formation
     /// exclusion sits one level up (the battle hook skips a formation figure, FIG-JOB-T3), and
     /// `hold` is ours (PARITY "Hold position"). **No race `Flags` bit is asked** (the building pass
@@ -1175,7 +1193,7 @@ impl World {
             || me.job.task == crate::figure::KIND_HERO
             || crate::rts::is_civilian(me.job.task)
             || self.runs_amok(index)
-            || me.job.action_type == crate::figure::RANGED_ACTION
+            || !me.has_blow_action()
         {
             return None;
         }
@@ -1640,7 +1658,7 @@ impl World {
             // the stone walks the figure to it (ours, PARITY "Auto-attack").
             if !stand_ground {
                 if let Some(object) = self.battle_pick_monument(index) {
-                    if self.order_attack_monument(index, object) {
+                    if self.order_attack_monument_auto(index, object) {
                         if let Some(f) = self.figure_mut(index) {
                             f.flags |= figure_flags::GOT_AGGRO;
                             f.job.flags |= job_flags::RUN_MODE;
@@ -2110,12 +2128,16 @@ impl World {
 
     /// Job 3's entry (0x006F0EF0's new-job-3 arm runs Eng_Figure_JobDispatch 0x006DF980): the
     /// figure never keeps job 3 — the dispatcher re-enters its routine job by kind, 42
-    /// WarriorNothing for a hero, the avatar and a unit, 1 Nothing for a worker (kind 2), 106
-    /// PetIdle for a pet (kind 12) and 142 WarTowerIdle for a tower crew (kind 28); a merchant
-    /// (kind 17) keeps its job. The tail clears the round-hit/death-blow/force-job job bits
-    /// (0x314) and the left-hand and swap figure flags (0x4040000).
+    /// WarriorNothing for a hero, the avatar, a unit **and a merchant** (kind 17 falls through the
+    /// nested kind tests into the same job-42 tail), 1 Nothing for a worker (kind 2), 106 PetIdle
+    /// for a pet (kind 12) and 142 WarTowerIdle for a tower crew (kind 28). A kind the dispatcher
+    /// has no arm for keeps its job (0x006DF980 jumps straight to the flag tail) — ours has no
+    /// such kind in a campaign (every placed or spawnable figure carries 9..=12, 17 or 28), so the
+    /// fallback stays our job 1 for a bare fixture figure and is recorded as the lead's open item
+    /// (SCRIPT-01-B2). The tail clears the round-hit/death-blow/force-job job bits (0x314) and the
+    /// left-hand and swap figure flags (0x4040000).
     pub(crate) fn dispatch_routine(&mut self, index: u16) {
-        use crate::figure::{KIND_HERO, KIND_MERCHANT, KIND_PET, KIND_UNIT};
+        use crate::figure::{KIND_HERO, KIND_PET, KIND_UNIT};
         use crate::rts::task;
         let Some(kind) = self.figure(index).map(|f| f.job.task) else {
             return;
@@ -2123,8 +2145,8 @@ impl World {
         let routine = match kind {
             task::WAR_TOWER => JobId::WAR_TOWER_IDLE,
             KIND_PET => JobId::PET_IDLE,
-            KIND_MERCHANT => return,
-            KIND_HERO..=KIND_UNIT => JobId::WARRIOR_NOTHING,
+            // 0x006DF980: kinds 9, 10, 11 and 17 all leave through 0x006E2180(f, 0x2A).
+            KIND_HERO..=KIND_UNIT | crate::figure::KIND_MERCHANT => JobId::WARRIOR_NOTHING,
             _ => JobId::NOTHING,
         };
         if routine == JobId::WARRIOR_NOTHING {
@@ -2139,7 +2161,7 @@ impl World {
             f.job.walking_mode = 0;
             f.job.pathing_mode = 1;
             f.job.target = crate::job::JobTarget::default();
-            f.job.flags &= !(job_flags::MANUAL_HIT_TARGET | 0x314);
+            f.job.flags &= !(job_flags::MANUAL_HIT_TARGET | job_flags::ATTACK_ANYTHING | 0x314);
             enter_job_flags(f, routine);
             f.flags &= !(crate::figure::figure_flags::HIT_LEFT_HAND_NEXT
                 | crate::figure::figure_flags::IS_SWAPPING);
@@ -2254,6 +2276,10 @@ mod tests {
             ..Figure::default()
         };
         f.stats.life.base = 100;
+        // A fighting unit's weapon block carries the band the attack validator's shared preamble
+        // reads (0x006B3050; RTS-01-123), as every real unit's does.
+        f.melee.min_range = 1;
+        f.melee.max_range = 1;
         f.job.id = JobId::WARRIOR_NOTHING;
         f.job.flags = job_flags::CHECK_BATTLE;
         f
@@ -2265,6 +2291,50 @@ mod tests {
         let mut world = World::new(MapGrid::flat(64), jobs);
         world.set_battle_rules(rules());
         world
+    }
+
+    /// SCRIPT-01-103b: job 3's entry runs the engine's kind dispatcher (0x006DF980),
+    /// and each kind leaves in its own routine job: 42 for a hero, the avatar, a unit **and a
+    /// merchant** (kind 17 falls through the nested tests into the job-42 tail), 1 for a worker,
+    /// 106 for a pet, 142 for a tower crew. Only a kind with no arm keeps its job.
+    #[test]
+    fn job_three_dispatches_the_routine_job_by_kind() {
+        use crate::figure::{KIND_AVATAR, KIND_HERO, KIND_MERCHANT, KIND_PET, KIND_UNIT};
+        let arms: [(u8, JobId); 6] = [
+            (KIND_HERO, JobId::WARRIOR_NOTHING),
+            (KIND_AVATAR, JobId::WARRIOR_NOTHING),
+            (KIND_UNIT, JobId::WARRIOR_NOTHING),
+            (KIND_MERCHANT, JobId::WARRIOR_NOTHING),
+            (crate::rts::task::WORKER, JobId::NOTHING),
+            (crate::rts::task::WAR_TOWER, JobId::WAR_TOWER_IDLE),
+        ];
+        for (kind, expected) in arms {
+            let mut w = world();
+            let mut f = figure(1, 0, 10, 10);
+            f.job.task = kind;
+            // A job 3 in force, as HoldPosition and the give-up leave it.
+            f.job.id = JobId(3);
+            w.insert(1, f);
+            w.dispatch_routine(1);
+            assert_eq!(
+                w.figure(1).unwrap().job.id,
+                expected,
+                "kind {kind} leaves job 3 for its routine job"
+            );
+            assert_ne!(
+                w.figure(1).unwrap().job.id,
+                JobId(3),
+                "job 3 has no handler"
+            );
+        }
+        // The pet is its own arm (job 106), not the worker's.
+        let mut w = world();
+        let mut f = figure(1, 0, 10, 10);
+        f.job.task = KIND_PET;
+        f.job.id = JobId(3);
+        w.insert(1, f);
+        w.dispatch_routine(1);
+        assert_eq!(w.figure(1).unwrap().job.id, JobId::PET_IDLE);
     }
 
     fn engage(victim: &mut Figure, victim_index: u16, attacker: u16) {
@@ -4169,7 +4239,7 @@ mod tests {
         w.handlers
             .spells
             .set_race_flags(PLAYER, crate::race::flags::ATTACKS_BUILDINGS);
-        w.insert(9, figure(1, PLAYER, 20, 20));
+        w.insert(9, swordsman());
         let mut m = Monument::placed(&SpecialObject {
             id: 7,
             kind: 0x303,
@@ -4206,6 +4276,39 @@ mod tests {
         assert_eq!(w.battle_pick_monument(9), None);
     }
 
+    /// The stone scan's checker: a figure with a blade, so one of its action slots is a blow.
+    fn swordsman() -> Figure {
+        let mut f = figure(1, PLAYER, 20, 20);
+        f.melee.min_damage = 1;
+        f.melee.max_damage = 3;
+        f
+    }
+
+    /// SPELL-01-50: the scan runs for a blow **slot**, not for the job's current
+    /// action. A figure with only a bow or only spells holds none; one with a blade and a bow
+    /// picks the stone even while its job record names the shot; a second one-handed weapon is a
+    /// blow of its own.
+    #[test]
+    fn the_stone_scan_asks_for_a_blow_slot_not_the_current_action() {
+        let mut w = world();
+        w.rts.monuments.insert(7, held_stone(7, Cell::new(26, 20)));
+        let mut archer = figure(1, PLAYER, 20, 20);
+        archer.shoots = true;
+        w.insert(9, archer);
+        assert_eq!(w.battle_pick_monument(9), None, "a bow alone");
+        w.figure_mut(9).unwrap().shoots = false;
+        assert_eq!(w.battle_pick_monument(9), None, "no weapon slot at all");
+        let f = w.figure_mut(9).unwrap();
+        f.shoots = true;
+        f.melee.max_damage = 3;
+        f.job.action_type = crate::figure::RANGED_ACTION;
+        assert_eq!(w.battle_pick_monument(9), Some(7), "blade and bow");
+        let f = w.figure_mut(9).unwrap();
+        f.melee.max_damage = 0;
+        f.dual_wields = true;
+        assert_eq!(w.battle_pick_monument(9), Some(7), "the off-hand blow");
+    }
+
     /// A hostile held stone of another player, with power: the battle scan's target shape.
     fn held_stone(id: u16, cell: Cell) -> crate::rts::Monument {
         use crate::rts::objects::SpecialObject;
@@ -4227,7 +4330,7 @@ mod tests {
     #[test]
     fn a_stone_is_picked_when_no_enemy_figure_is_around() {
         let mut w = world();
-        w.insert(9, figure(1, PLAYER, 20, 20));
+        w.insert(9, swordsman());
         w.rts.monuments.insert(7, held_stone(7, Cell::new(26, 20)));
         assert_eq!(w.battle_pick_monument(9), Some(7));
         assert_eq!(w.battle_check(9), BattleOutcome::AttackMonument(7));
@@ -4253,14 +4356,16 @@ mod tests {
         assert_eq!(f.job.target.index, 5);
     }
 
-    /// RTS-01-118's -1 arm: a stone whose standing place fails (0x006BBF70 finds no free slot,
+    /// RTS-01-118's -1 arm: a stone whose slot pick fails (0x006BBF70 finds no free slot,
     /// 0x006FED60 rejects a zero cell) is stored with cost -1 and **still wins the pick** - the
-    /// flag the store forces is diagnostic (`bWaitAndSee` in the dump 0x006C9979), and the
-    /// decision walks at the stone's own cell, where job 8's walk answers no way.
+    /// flag the store forces is diagnostic (`bWaitAndSee` in the dump 0x006C9979). The dispatcher
+    /// 0x006DEB30 then asks 0x006BBF70 for a slot itself and gives the figure its generic idle
+    /// (RTS-01-110, round 26 orders26: ours no longer falls back to a standing place), so the
+    /// decision starts no job 8.
     #[test]
-    fn a_stone_with_no_standing_place_still_wins_the_pick() {
+    fn a_stone_with_no_free_slot_wins_the_pick_but_starts_no_attack() {
         let mut w = world();
-        w.insert(9, figure(1, PLAYER, 20, 20));
+        w.insert(9, swordsman());
         let at = Cell::new(26, 20);
         w.rts.monuments.insert(7, held_stone(7, at));
         // Every slot of the stone is another figure's: the slot list is its eight neighbours when
@@ -4277,9 +4382,16 @@ mod tests {
             holder.job.walk_to = (slot.x, slot.y);
             w.insert(20 + u16::from(d), holder);
         }
-        assert_eq!(w.monument_free_slot(9, 7), None, "no free slot");
+        assert_eq!(w.monument_attack_spot(9, 7), None, "no free slot");
         assert_eq!(w.battle_pick_monument(9), Some(7), "the -1 record wins");
-        assert_eq!(w.battle_check(9), BattleOutcome::AttackMonument(7));
+        assert_eq!(
+            w.battle_check(9),
+            BattleOutcome::None,
+            "the dispatcher idles the figure instead of walking it to a standing place"
+        );
+        let f = w.figure(9).unwrap();
+        assert_ne!(f.job.id, JobId::WALK_TO_ATTACK_MONUMENT);
+        assert_ne!(f.next_job.id, JobId::WALK_TO_ATTACK_MONUMENT);
     }
 
     /// RTS-01-118: the cost is **one accumulator over the whole walk**, never reloaded. The first
@@ -4289,7 +4401,7 @@ mod tests {
     #[test]
     fn the_stone_cost_carries_across_the_walk() {
         let mut w = world();
-        w.insert(9, figure(1, PLAYER, 20, 20));
+        w.insert(9, swordsman());
         // Ten cells off against two: the nearer stone is the second of the walk.
         w.rts.monuments.insert(5, held_stone(5, Cell::new(30, 20)));
         w.rts.monuments.insert(7, held_stone(7, Cell::new(22, 20)));

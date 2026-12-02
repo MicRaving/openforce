@@ -743,7 +743,7 @@ fn stand_in(figure: bool, ground_y: f32) -> Scene {
         .zip(&meshes)
         .map(|(colour, mesh)| Material::flat(Some(mesh.name.clone()), colour))
         .collect();
-    scene.meshes = meshes;
+    scene.meshes = meshes.into_iter().map(std::sync::Arc::new).collect();
     scene.nodes = nodes;
     scene.camera = CameraSpec::named(
         "particle preview",

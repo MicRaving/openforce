@@ -635,6 +635,42 @@ pub struct CharOffsets {
     pub trailing: usize,
 }
 
+/// The `0x1B59` v8 payload the engine's writer builds (0x00586BA0, then the hero block writer
+/// 0x005A1940): label (the file name without `.sav`), path, time, the four header words
+/// `u16 0, u32 1, u32 0, u8 0` every retail sample holds, the 212-byte block, and the item list
+/// as a count and 10-byte records. [`CharSave::parse`] reads it back.
+pub fn encode_payload(
+    label: &str,
+    path: &str,
+    timestamp: u32,
+    hero: &[u8; HERO_BLOCK_BYTES],
+    records: &[[u8; ITEM_RECORD_BYTES]],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for text in [label, path] {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        out.extend_from_slice(&u32::try_from(units.len()).unwrap_or(u32::MAX).to_le_bytes());
+        for unit in units {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    out.extend_from_slice(&timestamp.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.push(0);
+    out.extend_from_slice(hero);
+    out.extend_from_slice(
+        &u32::try_from(records.len())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
+    for record in records {
+        out.extend_from_slice(record);
+    }
+    out
+}
+
 /// A parsed char save: the typed view of chunk `0x1B59` v8.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CharSave {

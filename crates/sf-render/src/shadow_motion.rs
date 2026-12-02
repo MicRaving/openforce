@@ -164,6 +164,20 @@ mod tests {
 
     const FPS: f64 = 90.0;
 
+    /// RENDER-01-81: our box follows the standard camera's zoom, so a close zoom draws
+    /// the same map over less ground; it never leaves out what the original's own box (zoom
+    /// distance plus 7) covers. A scripted or dialog camera takes the base mode's 64 m box.
+    #[test]
+    fn our_box_follows_the_zoom_and_covers_the_originals() {
+        assert_eq!(sun_box_half_width(15.0), 40.0);
+        assert_eq!(sun_box_half_width(45.0), 80.0);
+        for focus in [15.0_f32, 20.0, 30.0, 45.0] {
+            assert!(sun_box_half_width(focus) >= crate::gpu::standard_shadow_half(focus));
+        }
+        let texel = crate::gpu::original_shadow_texel_world(crate::gpu::BASE_SHADOW_HALF);
+        assert!((texel - 0.125).abs() < 1e-6, "{texel}");
+    }
+
     /// Ten seconds of 90 fps frames from `hour` at `speed` times the game's pace (10 ticks a
     /// second), as the app draws them: the day between two ticks, the light of that day, the
     /// shadow box of the High level round a point 300 m and more from the map's origin.

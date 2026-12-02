@@ -2,7 +2,9 @@
 # crate sf-ai) play The Pit against each other through the player's commands, each seeing only
 # its own fog. The dark elves (owner 2, Hard) start in the west, the orcs (owner 3, Hard) in
 # the south-east; the human hero stands aside, left alone by fights, and the map is revealed
-# for the watcher; the camera is pinned by `view` (renderer space, a cell is 1.4). Run realtime through preview-skirmish-r38.bat. No captures; for watching.
+# for the watcher; the camera is pinned by `view` (renderer space, a cell is 1.4). Run realtime
+# through preview-skirmish-r38.bat, or for the suite
+# `cargo xtask scenarios --only skirmish_r38 --profile dev --review`.
 #
 #   1. Opening (game speed 4): each avatar claims its race monument and bindstone, workers are
 #      queued, the gatherers' huts, the producers and the food go up.
@@ -41,9 +43,15 @@ wait 20s
 view 205.9,80.0,583.9,235.9,30.0,613.9
 wait 20s
 
-# 3. The armies.
+# 3. The armies. The deadline follows from the goal's own clock (AI-01-36, 0x00775AD0): a seat's
+# first wave leaves `AttackWaitTime` = 12,000 ticks after its attack group first holds the pool
+# (MinimalHomePointCrew 5 + ScoutGroupSize 2, AI-02-26). On this seed the orcs form it near tick
+# 4,100, so their wave leaves near tick 16,107. This wait starts near tick 1,620; 2,100 s
+# (21,000 ticks) of budget ends near 22,620, some 6,500 ticks after the expected march. (The old
+# 900 s ended near tick 10,620, before any seat could have marched.)
 speed 6
-wait_until computer.1.waves >= 1 within 900s
+wait_until computer.1.waves >= 1 within 2100s
+print computer.1
 view 124.7,80.0,523.7,154.7,30.0,553.7
 wait 60s
 view 82.7,80.0,481.7,112.7,30.0,511.7

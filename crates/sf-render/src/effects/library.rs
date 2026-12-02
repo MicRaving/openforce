@@ -122,6 +122,9 @@ pub struct EffectObject {
     pub bone: u8,
     /// The bone a flight starts from on the source figure.
     pub bone_source: u8,
+    /// `CastShadow` (0x008A9F50, the +0x54 word): the object is drawn into the sun's shadow
+    /// map (0x008AA310; RENDER-01-79). `NewObject` sets it from `shadow=1`.
+    pub casts_shadow: bool,
     pub elements: Vec<Element>,
 }
 
@@ -1304,9 +1307,13 @@ fn object_method(
         return None;
     }
     let obj = lib.objects.get_mut(o)?;
+    if name == "CastShadow" {
+        obj.casts_shadow = numf(args, 0, 0.0) != 0.0;
+        return None;
+    }
     let element = match name {
         "GetBoundingRadius" => return Some(Value::num(f64::from(obj.radius))),
-        "CastShadow" | "Dump" => return None,
+        "Dump" => return None,
         "ElementBillboard" => text.map(|t| Element::Billboard(stem(t))),
         "ElementDecal" => text.map(|t| Element::Decal(stem(t))),
         "ElementMesh" => text.map(|t| Element::Mesh(stem(t))),

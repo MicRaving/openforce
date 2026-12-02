@@ -72,6 +72,9 @@ fn summon(world: &mut World, rune: u16) -> u16 {
     let mut inv = world.loot.inventory(1).cloned().unwrap_or_default();
     inv.put(rune, 1, 0x10, |_| 0x10);
     world.loot.set_inventory(1, inv);
+    // The rune's requirement row asks for the avatar's level (the drop's equip check).
+    let avatar = world.avatar_of(1).expect("the avatar");
+    world.figure_mut(avatar).unwrap().level = 50;
     world.place_rune(1, rune, BoardSlot::Hero(0)).unwrap();
     world.tick = 6514;
     let hero = world.summon_hero(1, monument, 0).expect("summon");

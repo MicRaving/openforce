@@ -69,6 +69,10 @@ pub struct Settings {
     pub wallclock: bool,
     /// A folder of custom campaigns, listed besides the player's (`set campaigns <dir>`).
     pub campaigns: Option<std::path::PathBuf>,
+    /// The run's mods root (`set mods <dir>`): the folder that holds `mods.json`, set as
+    /// `OPENFORCE_MODS_ROOT` before the boot, so a scenario can point the game at a fixture mod
+    /// set instead of the install's own `mods.json` (the `# env` header the suite also accepts).
+    pub mods: Option<std::path::PathBuf>,
     /// The whole run's wall-clock limit, seconds.
     pub timeout_s: f32,
     /// The scenario is expected to fail, and why (`set known_failure <text>`): it is reported as a
@@ -119,6 +123,7 @@ impl Default for Settings {
             hour: None,
             wallclock: false,
             campaigns: None,
+            mods: None,
             timeout_s: 600.0,
             known_failure: None,
             frame_dir: None,
@@ -334,6 +339,14 @@ pub enum Setup {
     /// that test the economy, buildings or the UI: a roaming monster raid used to kill the
     /// workers mid-run. The AI's rules are unchanged; only these figures are not hunted.
     Peace,
+    /// `setup team OWNER TEAM`: write a player's clan byte (the lobby's seat table, MP-02-01).
+    /// It is the byte the body colour reads (RTS-01-139): team 0 `_cold`, 1 `_warm`, 2 `_warm2`,
+    /// 3 `_cold2`. A figure already dressed keeps its body.
+    Team(u16, u8),
+    /// `setup worker OWNER RACE X Y`: a free worker of a player, the monument's production figure
+    /// (`World::place_free_worker`), on the free standing cell nearest X, Y. A harness fixture for
+    /// the owner-colour scenario (RTS-01-139); the engine makes a worker the same way.
+    Worker(u16, u8, u16, u16),
     /// Stop the hero: drop the order and the Shift queue and stand (the engine's `Stop{NpcId}`
     /// on the avatar, 0xFCC; a resumed manual fight of COMBAT-01-14 ends too).
     Stop,
@@ -448,6 +461,9 @@ pub enum Setup {
     /// Grow the farm fields sown so far to ripeness (size 75, RTS-01-23), so a scenario about the
     /// harvest need not wait the 74 minutes of growth.
     RipeFields,
+    /// `setup notice <line>`: put a line on the HUD's message row, colour codes and all
+    /// (`%cRRGGBB`..`%d`), for the lines only a game of several players posts.
+    Notice(String),
     /// `clock_watch`: start the effect clock's rewind observation afresh
     /// (`render.effects.clock_back_max`, TST-07) - a scenario resets it after the cloak's known
     /// hand-over and then watches the visible stretch for a rewind. A harness fixture.
@@ -475,6 +491,12 @@ pub enum Setup {
     /// Give the first board hero's record the ability line `(school, specialisation, level)` in
     /// its third slot (the record's own table, which the equip check reads).
     HeroAbility(u8, u8, u8),
+    /// `setup avatar_ability SCHOOL SPEC LEVEL`: the avatar owns the ability at that level
+    /// (what a spell scroll's requirement is checked against).
+    AvatarAbility(u8, u8, u8),
+    /// `setup script_action ACTION`: one script action (`QuestBegin{QuestId=1}`) run by a private
+    /// state machine, as the headless script tests run it; it fires on the next pumps.
+    ScriptAction(String),
     /// Put a ranged weapon (an item id; 1402 is the hunters' bow) into the hero's second hand, so
     /// it shoots (COMBAT-01-09).
     Bow(u16),
@@ -652,9 +674,17 @@ pub enum Op {
     /// `none|modern` - which parts draw the original's rules from here on. Presentation
     /// only; the sim never reads it.
     Classic(sf_render::classic::ClassicLook),
+    GroundTone(sf_render::lighting::GroundTone),
     /// The cloth switch (RENDER-10): `cloth on|off` - capes and robe skirts swing from here on.
     /// Presentation only; the sim never reads it.
     Cloth(bool),
+    /// `cloth full`: the cloth on, and every figure in view running it however small
+    /// (PERF-01-106); `cloth on` gives the tuning key back.
+    ClothFull,
+    /// The cut-outs' smooth magnified outline (RENDER-05-4): `cutoutedge
+    /// on|off|auto` (`auto`: the light decides), and `cutoutedge sheets` (on, the HD black sheets
+    /// too). Presentation only.
+    CutoutEdge(Option<bool>, bool),
     /// The dialog countershot switch (DIALOG-01-20): `dialogcam on|off`. Presentation only.
     DialogCam(bool),
     /// Pin the day hour mid-run (`hour H`, 0..24): the light, fog and sky jump to it and
@@ -669,6 +699,9 @@ pub enum Op {
     View([f32; 6]),
     /// `view off`: release a pinned capture camera.
     ViewOff,
+    /// `view follow ai_wave Y`: pin the capture camera on the campaign attack wave, over the
+    /// ground height `Y` (renderer units), and keep it there as the wave walks.
+    ViewFollow(f32),
     Tap(LiveKey),
     KeyDown(LiveKey),
     KeyUp(LiveKey),
@@ -1056,6 +1089,8 @@ fn setting(settings: &mut Settings, t: &[&str]) -> Result<(), String> {
         }
         "mp_controls" => settings.mp.controls = flag(need()?)?,
         "mp_port" => settings.mp.port = num::<u16>(t.get(1), "port")?,
+        "mp_workers" => settings.mp.workers = num::<u8>(t.get(1), "workers per seat")?,
+        "mp_stock" => settings.mp.stock = num::<u32>(t.get(1), "goods per seat")?,
         "mp_map" => settings.mp.map = Some(need()?.to_string()),
         "mp_seats" => settings.mp.seats = Some(need()?.to_string()),
         "mp_teams" => {
@@ -1100,6 +1135,9 @@ fn setting(settings: &mut Settings, t: &[&str]) -> Result<(), String> {
         "wallclock" => settings.wallclock = flag(need()?)?,
         // A folder of custom campaigns to list (MOD-02-19); relative to the working directory.
         "campaigns" => settings.campaigns = Some(std::path::PathBuf::from(need()?)),
+        // The run's mods root (SFSF's `sfsf/screens.json` and any other mod file live under it):
+        // set as `OPENFORCE_MODS_ROOT` before the boot; relative to the working directory.
+        "mods" => settings.mods = Some(std::path::PathBuf::from(need()?)),
         "hero" => {
             let (x, y) = need()?.split_once(',').ok_or("hero is X,Y")?;
             settings.hero = Some((
@@ -1137,6 +1175,12 @@ fn setting(settings: &mut Settings, t: &[&str]) -> Result<(), String> {
         // keeps a superseded scenario out of the suite (it still runs by name), and
         // `covers <area,area>` names the areas `gate --changed` plays it for.
         "retired" | "covers" => {}
+        // Read by `cargo xtask scenarios`: the scenario needs the converted game folder
+        // although none of its `set` lines says so (faces, converted videos).
+        "gamedata" => match need()? {
+            "needed" => {}
+            other => return Err(format!("gamedata needed, not '{other}'")),
+        },
         other => return Err(format!("unknown setting '{other}'")),
     }
     Ok(())
@@ -1337,10 +1381,25 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                 .ok_or("classic is water|sky|light|all|off|modern")?;
             Op::Classic(sf_render::classic::ClassicLook::parse(word))
         }
+        "groundtone" => Op::GroundTone(
+            // `groundtone off|rolloff|match` (RENDER-01-76): the correction
+            // of the Modern ground, over the tuning key.
+            rest.first()
+                .and_then(|w| sf_render::lighting::GroundTone::from_name(w))
+                .ok_or("groundtone is off|rolloff|match")?,
+        ),
         "cloth" => match rest.first().copied() {
             Some("on") => Op::Cloth(true),
             Some("off") => Op::Cloth(false),
-            _ => return Err("cloth is on|off".into()),
+            Some("full") => Op::ClothFull,
+            _ => return Err("cloth is on|off|full".into()),
+        },
+        "cutoutedge" => match rest.first().copied() {
+            Some("on") => Op::CutoutEdge(Some(true), false),
+            Some("off") => Op::CutoutEdge(Some(false), false),
+            Some("auto") => Op::CutoutEdge(None, true),
+            Some("sheets") => Op::CutoutEdge(Some(true), true),
+            _ => return Err("cutoutedge is on|off|auto|sheets".into()),
         },
         "dialogcam" => match rest.first().copied() {
             Some("on") => Op::DialogCam(true),
@@ -1397,6 +1456,16 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
         // `view off`: the game's own camera again (portalfx20: a run that captures from pinned
         // cameras and then walks and clicks through the standard view).
         "view" if rest.first() == Some(&"off") => Op::ViewOff,
+        "view" if rest.first() == Some(&"follow") => {
+            if rest.get(1) != Some(&"ai_wave") {
+                return Err("view follow ai_wave <target height>".into());
+            }
+            Op::ViewFollow(
+                rest.get(2)
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .ok_or("view follow ai_wave <target height>")?,
+            )
+        }
         "view" => {
             let text = rest.first().ok_or("view is ex,ey,ez,tx,ty,tz")?;
             let parts: Vec<&str> = text.split(',').map(str::trim).collect();
@@ -1492,6 +1561,13 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     })
                 }
                 "peace" => Setup::Peace,
+                "team" => Setup::Team(num(args.first(), "owner")?, num(args.get(1), "team")?),
+                "worker" => Setup::Worker(
+                    num(args.first(), "owner")?,
+                    num(args.get(1), "race")?,
+                    num(args.get(2), "x")?,
+                    num(args.get(3), "y")?,
+                ),
                 "stop" => Setup::Stop,
                 "clear" => Setup::Clear(only_target(args)?),
                 "building" => {
@@ -1701,6 +1777,7 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     _ => return Err("free_game on|off".into()),
                 }),
                 "ripe_fields" => Setup::RipeFields,
+                "notice" if !args.is_empty() => Setup::Notice(args.join(" ")),
                 "kill" => Setup::Kill(if args.is_empty() {
                     None
                 } else {
@@ -1743,6 +1820,12 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                 "hero_level" => Setup::HeroLevel(num(args.first(), "level")?),
                 "ability_points" => Setup::AbilityPoints(num(args.first(), "points")?),
                 "hero_ability" => Setup::HeroAbility(
+                    num(args.first(), "school")?,
+                    num(args.get(1), "spec")?,
+                    num(args.get(2), "level")?,
+                ),
+                "script_action" if !args.is_empty() => Setup::ScriptAction(args.join(" ")),
+                "avatar_ability" => Setup::AvatarAbility(
                     num(args.first(), "school")?,
                     num(args.get(1), "spec")?,
                     num(args.get(2), "level")?,
@@ -2073,6 +2156,23 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// `set mods DIR` names the run's mods root (`OPENFORCE_MODS_ROOT`); it needs a value.
+    #[test]
+    fn set_mods_names_the_runs_mods_root() {
+        let s = Scenario::parse(
+            "t",
+            "set mods apps/openforce/scenarios/fixtures/mods_screen26\n",
+        )
+        .unwrap();
+        assert_eq!(
+            s.settings.mods.as_deref(),
+            Some(std::path::Path::new(
+                "apps/openforce/scenarios/fixtures/mods_screen26"
+            ))
+        );
+        assert!(Scenario::parse("t", "set mods\n").is_err());
     }
 
     /// L3-10: `setup vip` sets the VIP flag on the avatar and `setup vip off` clears it again (the

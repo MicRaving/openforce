@@ -1,0 +1,54 @@
+# restore_quest984: the restored-content layer `skerg-path` in the window on Raven Pass
+# (RESTORE-02-32): quest 984 begins when Skerg appears (two deaths in the lever
+# maze while the riddle, quest 983, is open), shows its text in the quest log, and is solved when
+# his help is agreed (the platform's own flag). The platform's triggers are set by setup steps.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore26c
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set map map/campaign3/P207_Raven_Pass.map
+set config apps/openforce/scenarios/fixtures/restore26c_quests.cfg.txt
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 300s
+expect map.platform == 207
+wait 5s
+speed 12
+wait_until cutscene == false within 300s
+speed 4
+setup peace
+wait 3s
+# The parent quest and the riddle stand open by then in play.
+setup script_action QuestBegin{QuestId=981}
+wait 2s
+setup script_action QuestBegin{QuestId=983}
+wait 2s
+setup counter g_p207_Avatar_Tot 2
+wait_until script.quest.984 == 3 within 60s
+wait 3s
+click hud Inventory
+wait 1s
+click charwin page questbook
+wait 1s
+click charwin quest 1
+wait 1s
+capture quest984_begun_row1
+click charwin quest 2
+wait 1s
+capture quest984_begun_row2
+click charwin quest 3
+wait 1s
+capture quest984_begun_row3
+setup flag g_p207_Skerg_Hilf_Avatar on
+wait_until script.quest.984 == 4 within 60s
+wait 2s
+click charwin quest 1
+wait 1s
+capture quest984_solved_row1
+click charwin quest 2
+wait 1s
+capture quest984_solved_row2
+click charwin quest 3
+wait 1s
+capture quest984_solved_row3

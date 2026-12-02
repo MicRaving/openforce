@@ -1117,6 +1117,10 @@ pub struct FontAtlas {
     cell: u16,
     pixels: Vec<u8>,
     table: FontTable,
+    /// The face's `_outline` sibling's pixels: the engine's second display (`font[1]`), drawn as
+    /// pass 0 under the plain text (`0x00938C80`, UI-01-238). `None` for a face whose install has
+    /// no sibling (every odd `_neg` face).
+    outline: Option<Vec<u8>>,
 }
 
 impl FontAtlas {
@@ -1129,6 +1133,7 @@ impl FontAtlas {
             cell: table.cell(),
             pixels: rgba.to_vec(),
             table,
+            outline: None,
         })
     }
 
@@ -1146,13 +1151,20 @@ impl FontAtlas {
         &self.table
     }
 
-    /// Fold the face's `_outline` sheet into the drawn metrics (the engine's metric pass,
-    /// `UI-01-236`): a glyph's box is the union of the two sheets' ink boxes and the
-    /// pen advance does not move, so the sheet widens the drawn glyph only. The outline's pixels
-    /// are not kept: the painter draws the plain sheet's ink, and the union's extra margin is a
-    /// transparent texel of that sheet.
-    pub fn merge_outline(&mut self, outline: &FontTable) {
-        self.table.merge_outline(outline);
+    /// Fold the face's `_outline` sheet into this atlas: the engine's metric pass (`UI-01-236`)
+    /// makes each glyph's box the union of the two sheets' ink boxes and keeps the plain sheet's
+    /// advance, and the engine's draw (`0x00938C80`, `UI-01-238`) then paints **pass 0** from the
+    /// `_outline` display before **pass 1** from the plain one, over the same merged cells. This
+    /// keeps the sibling's pixels, so [`Self::draw_text_tinted`] draws that shadow layer; the
+    /// union's extra texel has ink in the sibling, which is what makes the outline visible.
+    pub fn merge_outline(&mut self, outline: &FontAtlas) {
+        self.table.merge_outline(outline.table());
+        self.outline = Some(outline.pixels.clone());
+    }
+
+    /// Whether this face has an `_outline` sibling (its shadow pass is drawn).
+    pub fn has_outline(&self) -> bool {
+        self.outline.is_some()
     }
 
     /// The pen advance of a string, in texels.
@@ -1173,6 +1185,11 @@ impl FontAtlas {
     /// [`FontAtlas::draw_text`] with the ink painted in `rgb` instead of white (the sheet's
     /// alpha is still the coverage). Added for the UI screens (`sf-ui`), whose labels carry a
     /// colour.
+    ///
+    /// A face with an `_outline` sibling draws **two passes** as the engine does (`0x00938C80`,
+    /// UI-01-238): pass 0 from the sibling under the text, then pass 1 in `rgb`. The sibling's
+    /// texels keep their own colour (the shipped sheets are black), so `rgb` never tints the
+    /// outline.
     pub fn draw_text_tinted(
         &self,
         surface: &mut Surface,
@@ -1180,6 +1197,26 @@ impl FontAtlas {
         top: i32,
         text: &str,
         rgb: [u8; 3],
+    ) -> u64 {
+        let mut painted = 0u64;
+        if let Some(outline) = self.outline.as_deref() {
+            painted = painted.saturating_add(self.draw_pass(surface, x, top, text, outline, None));
+        }
+        painted.saturating_add(self.draw_pass(surface, x, top, text, &self.pixels, Some(rgb)))
+    }
+
+    /// One draw pass of `text` at `(x, top)` reading the texels of `pixels` (the plain sheet or
+    /// its `_outline` sibling): `tint` paints the caller's colour with the texel's alpha, and
+    /// `None` keeps the texel's own colour (the outline pass). The quad is the merged cell box, so
+    /// both passes read the same cell coordinates.
+    fn draw_pass(
+        &self,
+        surface: &mut Surface,
+        x: i32,
+        top: i32,
+        text: &str,
+        pixels: &[u8],
+        tint: Option<[u8; 3]>,
     ) -> u64 {
         let face_top = i32::from(self.table.ink_top());
         let mut pen = x;
@@ -1205,11 +1242,11 @@ impl FontAtlas {
                 let sy0 = u32::from(glyph.row).saturating_mul(cell);
                 for row in 0..u32::from(ink.height()) {
                     for column in 0..u32::from(ink.width()) {
-                        let alpha = self.alpha_at(
-                            sx0.saturating_add(u32::from(ink.left))
-                                .saturating_add(column),
-                            sy0.saturating_add(u32::from(ink.top)).saturating_add(row),
-                        );
+                        let x_at = sx0
+                            .saturating_add(u32::from(ink.left))
+                            .saturating_add(column);
+                        let y_at = sy0.saturating_add(u32::from(ink.top)).saturating_add(row);
+                        let (alpha, colour) = Self::texel(pixels, self.sheet, x_at, y_at);
                         if alpha == 0 {
                             continue;
                         }
@@ -1218,6 +1255,7 @@ impl FontAtlas {
                         let (Ok(px), Ok(py)) = (u32::try_from(px), u32::try_from(py)) else {
                             continue;
                         };
+                        let rgb = tint.unwrap_or(colour);
                         if surface.blend(px, py, [rgb[0], rgb[1], rgb[2], alpha]) {
                             painted = painted.saturating_add(1);
                         }
@@ -1229,19 +1267,26 @@ impl FontAtlas {
         painted
     }
 
-    /// One sheet texel's alpha, or `0` outside the sheet.
-    fn alpha_at(&self, x: u32, y: u32) -> u8 {
-        if x >= self.sheet || y >= self.sheet {
-            return 0;
-        }
+    /// One sheet texel's `(alpha, rgb)`, or `(0, black)` outside the sheet.
+    fn texel(pixels: &[u8], sheet: u32, x: u32, y: u32) -> (u8, [u8; 3]) {
         let at = (y as usize)
-            .checked_mul(self.sheet as usize)
+            .checked_mul(sheet as usize)
             .and_then(|row| row.checked_add(x as usize))
-            .and_then(|index| index.checked_mul(4))
-            .and_then(|index| index.checked_add(3));
-        at.and_then(|index| self.pixels.get(index))
-            .copied()
-            .unwrap_or(0)
+            .and_then(|index| index.checked_mul(4));
+        let Some(at) = at else {
+            return (0, [0, 0, 0]);
+        };
+        match pixels.get(at..at.saturating_add(4)) {
+            Some(texel) => (
+                texel.get(3).copied().unwrap_or(0),
+                [
+                    texel.first().copied().unwrap_or(0),
+                    texel.get(1).copied().unwrap_or(0),
+                    texel.get(2).copied().unwrap_or(0),
+                ],
+            ),
+            None => (0, [0, 0, 0]),
+        }
     }
 }
 
@@ -2398,18 +2443,76 @@ mod tests {
         // the pen stays the plain sheet's, so no text changes width.
         let plain = atlas(256, 6);
         let mut merged = atlas(256, 6);
-        let outline = FontTable::from_rgba(256, 256, &outline_sheet(256, 9)).unwrap();
+        let outline =
+            FontAtlas::from_rgba("synthetic_outline", 256, 256, &outline_sheet(256, 9)).unwrap();
         merged.merge_outline(&outline);
         assert_eq!(
             merged.text_width("SpellForce"),
             plain.text_width("SpellForce")
         );
         assert_ne!(
-            outline.measure(b"SpellForce").width,
+            outline.table().measure(b"SpellForce").width,
             plain.text_width("SpellForce")
         );
         let box_ = merged.table().glyph(b'A').and_then(|g| g.ink).expect("ink");
         assert_eq!((box_.left, box_.top, box_.right, box_.bottom), (1, 1, 5, 4));
+        // The merge keeps the plain sheet's pitch: the screens lay text blocks out by the ink
+        // extent, and the engine's own step (`+0x1F94`, the merged maximum) is not modelled.
+        assert_eq!(merged.table().line_height(), plain.table().line_height());
+    }
+
+    /// A face with its `_outline` sibling draws the sibling as **pass 0** under the plain text
+    /// (`0x00938C80`, UI-01-238): the ring the union box added is painted in the sibling's own
+    /// colour, and the plain pass keeps the caller's tint.
+    #[test]
+    fn the_outline_pass_paints_the_siblings_ring_under_the_plain_text() {
+        let mut merged = atlas(256, 6);
+        let outline =
+            FontAtlas::from_rgba("synthetic_outline", 256, 256, &outline_sheet(256, 9)).unwrap();
+        merged.merge_outline(&outline);
+        assert!(merged.has_outline());
+        // A white surface makes both the black ring and the red block visible.
+        let white = Frame {
+            width: 32,
+            height: 32,
+            rgba8: vec![255u8; 32 * 32 * 4],
+        };
+        let mut surface = Surface::from_frame(white.clone()).unwrap();
+        merged.draw_text_tinted(&mut surface, 4, 4, "A", [200, 30, 40]);
+        let frame = surface.into_frame();
+        let pixel = |x: u32, y: u32| {
+            let at = ((y * frame.width + x) * 4) as usize;
+            [frame.rgba8[at], frame.rgba8[at + 1], frame.rgba8[at + 2]]
+        };
+        let glyph = merged.table().glyph(b'A').expect("glyph");
+        let ink = glyph.ink.expect("ink");
+        let ink_top = merged.table().ink_top();
+        let left = 4 + i32::from(ink.left) - i32::from(glyph.bar_start);
+        let top = 4 + i32::from(ink.top) - i32::from(ink_top);
+        // The plain block (cell columns 2..5, rows 2..4) keeps the caller's tint: it is the
+        // union-relative (2, 2) texel.
+        let plain = pixel(
+            u32::try_from(left + 2).unwrap(),
+            u32::try_from(top + 2).unwrap(),
+        );
+        assert_eq!(plain, [200, 30, 40], "the plain pass keeps the tint");
+        // The sibling's ring, one texel to the left, is its own black.
+        let ring = pixel(
+            u32::try_from(left).unwrap(),
+            u32::try_from(top + 2).unwrap(),
+        );
+        assert_eq!(ring, [0, 0, 0], "the outline pass under the text");
+        // The same spot without the sibling stays untouched: one pass, the plain box only.
+        let mut plain_only = Surface::from_frame(white).unwrap();
+        atlas(256, 6).draw_text_tinted(&mut plain_only, 4, 4, "A", [200, 30, 40]);
+        let alone = plain_only.into_frame();
+        let at = (((u32::try_from(top + 2).unwrap()) * alone.width + u32::try_from(left).unwrap())
+            * 4) as usize;
+        assert_eq!(
+            [alone.rgba8[at], alone.rgba8[at + 1], alone.rgba8[at + 2]],
+            [255, 255, 255],
+            "no sibling, no ring"
+        );
     }
 
     fn lines(texts: &[&str]) -> Vec<String> {

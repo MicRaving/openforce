@@ -122,6 +122,12 @@ impl Kind {
 /// A PNG or DDS signature is a texture; a WAV, MPEG or ADTS signature is audio; a glTF 2.0
 /// binary container (`glTF` magic) is a model; TGA has no magic and is a texture only when
 /// nothing else matches.
+///
+/// **A TGA is decided before the audio scan.** The audio scan looks for a run of MPEG frames
+/// anywhere in the buffer (`sf_audio::decode::detect`), and a 32-bit TGA's pixel and alpha bytes
+/// can carry bytes that chain like frames, so a real texture was offered as an MP3 (EDT-10). A
+/// TGA whose header *and* pixel extent both read back (`sf_image::Tga::parse`, stricter than the
+/// signature test) is a texture here.
 pub fn detect_kind(bytes: &[u8]) -> Option<Kind> {
     let image = sf_image::detect(bytes);
     if matches!(
@@ -133,6 +139,9 @@ pub fn detect_kind(bytes: &[u8]) -> Option<Kind> {
     if bytes.get(..4) == Some(&b"glTF"[..]) {
         return Some(Kind::Model);
     }
+    if matches!(image, Some(sf_image::ImageFormat::Tga)) && sf_image::Tga::parse(bytes).is_ok() {
+        return Some(Kind::Texture);
+    }
     if sf_audio::decode::detect(bytes) != sf_audio::decode::AudioFormat::Unknown {
         return Some(Kind::Audio);
     }
@@ -140,6 +149,21 @@ pub fn detect_kind(bytes: &[u8]) -> Option<Kind> {
         return Some(Kind::Texture);
     }
     None
+}
+
+/// [`detect_kind`] for a source whose file name is known: an extension that names an image
+/// settles a tie the loose audio scan could otherwise win. `.tga` is the one image kind with no
+/// magic; a TGA whose header reads back but whose strict parse fails (a damaged file) still goes
+/// to the texture path, so the importer reports the TGA's own error rather than calling it audio.
+pub fn detect_kind_named(name: &str, bytes: &[u8]) -> Option<Kind> {
+    let is_tga = Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("tga"));
+    if is_tga && sf_image::tga::looks_like_tga(bytes) {
+        return Some(Kind::Texture);
+    }
+    detect_kind(bytes)
 }
 
 /// Who made a file and under what terms it may be used. Required before an import.
@@ -317,7 +341,7 @@ pub fn import_file(
     let name = file_name(source);
     let kind = options
         .kind
-        .or_else(|| detect_kind(&bytes))
+        .or_else(|| detect_kind_named(&name, &bytes))
         .ok_or_else(|| {
             Error::Unsupported(format!(
             "{name}: neither a texture (PNG, DDS, TGA), a sound (WAV, MP3, AAC, Ogg Vorbis, Opus, \
@@ -641,6 +665,73 @@ mod tests {
     fn png_bytes_are_a_texture() {
         let png = texture::tests::synthetic_png(4, 4, false);
         assert_eq!(detect_kind(&png), Some(Kind::Texture));
+    }
+
+    /// A 32-bit uncompressed TGA (40 x 40) whose pixel bytes carry two chained MPEG-1 Layer III
+    /// frames (128 kbps at 44100 Hz, 417 bytes each): the loose audio scan confirms them, so the
+    /// kind must come from the image header (EDT-10).
+    fn tga_with_an_mpeg_run() -> Vec<u8> {
+        const W: u16 = 40;
+        const H: u16 = 40;
+        let mut tga = vec![0u8; 18 + usize::from(W) * usize::from(H) * 4];
+        tga[2] = 2; // uncompressed true colour
+        tga[12..14].copy_from_slice(&W.to_le_bytes());
+        tga[14..16].copy_from_slice(&H.to_le_bytes());
+        tga[16] = 32; // 32 bits per pixel
+                      // The alpha bytes a real 32-bit TGA writes.
+        for pixel in tga[18..].as_chunks_mut::<4>().0 {
+            pixel[3] = 0xFF;
+        }
+        // Two MPEG frames, the second exactly one frame length (417 bytes) after the first.
+        for at in [20usize, 437] {
+            tga[at..at + 4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        }
+        tga
+    }
+
+    /// A colour-mapped 8-bit TGA (4 x 4, a 256-entry 24-bit palette) whose palette bytes carry the
+    /// same two-frame MPEG chain. This build refuses the colour-mapped family, so its strict parse
+    /// fails while the loose audio scan confirms the frames - the one case the `.tga` extension
+    /// guard settles.
+    fn tga_colour_mapped_with_an_mpeg_run() -> Vec<u8> {
+        const W: u16 = 4;
+        const H: u16 = 4;
+        let mut tga = vec![0u8; 18 + 768 + usize::from(W) * usize::from(H)];
+        tga[1] = 1; // colour map present
+        tga[2] = 1; // colour-mapped image
+        tga[5..7].copy_from_slice(&256u16.to_le_bytes()); // colour map length
+        tga[7] = 24; // colour map entry size
+        tga[12..14].copy_from_slice(&W.to_le_bytes());
+        tga[14..16].copy_from_slice(&H.to_le_bytes());
+        tga[16] = 8; // index bits
+        for at in [20usize, 437] {
+            tga[at..at + 4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        }
+        tga
+    }
+
+    #[test]
+    fn a_tga_with_an_mpeg_looking_run_is_a_texture() {
+        let tga = tga_with_an_mpeg_run();
+        // The run is real: the audio scan on its own calls this an MP3.
+        assert_eq!(
+            sf_audio::decode::detect(&tga),
+            sf_audio::decode::AudioFormat::Mp3
+        );
+        assert_eq!(detect_kind(&tga), Some(Kind::Texture));
+        // The extension guard carries a `.tga` whose strict parse refuses it (a colour-mapped
+        // family this build does not decode) to the texture path, so the importer reports the
+        // TGA's own refusal instead of calling it audio.
+        let colour_mapped = tga_colour_mapped_with_an_mpeg_run();
+        assert_eq!(
+            sf_audio::decode::detect(&colour_mapped),
+            sf_audio::decode::AudioFormat::Mp3
+        );
+        assert_eq!(detect_kind(&colour_mapped), Some(Kind::Audio));
+        assert_eq!(
+            detect_kind_named("art.tga", &colour_mapped),
+            Some(Kind::Texture)
+        );
     }
 
     /// B6: an import inside the project's mod folder waits for the one Save — the files and the

@@ -109,6 +109,9 @@ pub enum EffectAt {
     Nothing,
     Figure(u16),
     Cell(Cell),
+    /// A map object by its id: the record keeps the reference, as the engine's keeps the
+    /// spawner's target block (0x00729B30; SPELL-01-51).
+    Object(u16),
 }
 
 /// One effect record.
@@ -240,6 +243,17 @@ impl VisualEffects {
 }
 
 impl World {
+    /// The cell an anchor is at now; `None` for no anchor and for a figure or object that is
+    /// not there.
+    pub fn effect_cell(&self, at: EffectAt) -> Option<Cell> {
+        match at {
+            EffectAt::Nothing => None,
+            EffectAt::Figure(i) => self.figure(i).map(|f| f.cell),
+            EffectAt::Cell(c) => Some(c),
+            EffectAt::Object(id) => self.map_objects.object(id).map(|o| o.cell),
+        }
+    }
+
     /// Add an effect record of `kind` for `spell` from `source` on `target`, `length` ticks
     /// long, starting this tick.
     pub fn add_visual_effect(

@@ -40,6 +40,21 @@ pub struct Found {
     pub players: Vec<String>,
     /// Whether the lobby wants a password (v1.1 checks it; the flag shows).
     pub password: bool,
+    /// The host's difficulty index (0 less, 1 normal, 2 more, 3 extreme; UI-01-292).
+    pub difficulty: u8,
+    /// The protocol version the host speaks. A browser marks a game of another version instead
+    /// of offering it (the engine's Status mark is the version check, UI-01-292).
+    pub version: u16,
+    /// The round trip of the probe this answer came to, in milliseconds: what the browser's
+    /// Ping column shows. A first answer only; a repeat from the same host is dropped.
+    pub ping_ms: u32,
+}
+
+impl Found {
+    /// Whether this host speaks this build's protocol (the browser's Status column).
+    pub fn compatible(&self) -> bool {
+        self.version == PROTOCOL_VERSION
+    }
 }
 
 /// One discovery probe: an ephemeral socket per family, one `Discover`, the `Announce`s that
@@ -71,8 +86,9 @@ impl Discovery {
     /// answers that are not `Announce`s are ignored.
     pub fn probe(&mut self, to: IpAddr, port: u16, ms: u64, my_name: &str) -> R<Vec<Found>> {
         let frame = self.discover_frame(my_name)?;
+        let started = Instant::now();
         self.send_to(to, port, &frame)?;
-        Ok(self.collect(ms))
+        Ok(self.collect(ms, started))
     }
 
     /// The lobby's LAN search (MP-01-23): the IPv4 limited broadcast, the IPv6 all-nodes
@@ -81,6 +97,7 @@ impl Discovery {
     /// that answers on both families appears once per address it is reachable at.
     pub fn probe_lan(&mut self, port: u16, ms: u64, my_name: &str) -> R<Vec<Found>> {
         let frame = self.discover_frame(my_name)?;
+        let started = Instant::now();
         let mut sent = 0u32;
         for to in [Ipv4Addr::BROADCAST, Ipv4Addr::LOCALHOST] {
             if self.send_to(IpAddr::V4(to), port, &frame).is_ok() {
@@ -105,7 +122,7 @@ impl Discovery {
             return Err(Error::new(ErrorKind::Io)
                 .context("the discovery probe: no broadcast or multicast went out"));
         }
-        let mut found = self.collect(ms);
+        let mut found = self.collect(ms, started);
         found.sort_by_key(|entry| entry.addr);
         found.dedup_by_key(|entry| entry.addr);
         Ok(found)
@@ -142,9 +159,11 @@ impl Discovery {
     }
 
     /// Read the answers from both sockets until `ms` elapsed; a datagram that is not an
-    /// `Announce` of our magic is ignored (a stray one costs one read).
-    fn collect(&mut self, ms: u64) -> Vec<Found> {
-        let deadline = Instant::now() + Duration::from_millis(ms);
+    /// `Announce` of our magic is ignored (a stray one costs one read). Each answer's round trip
+    /// is measured from the probe's send (`started`), so a host that answers twice keeps the
+    /// first, lowest value.
+    fn collect(&mut self, ms: u64, started: Instant) -> Vec<Found> {
+        let deadline = started + Duration::from_millis(ms);
         let mut found = Vec::new();
         let mut buf = vec![0u8; 4096];
         while Instant::now() < deadline {
@@ -162,13 +181,14 @@ impl Discovery {
                     };
                     let Ok(Message::Announce {
                         magic,
-                        version: _,
+                        version,
                         name,
                         map_stem,
                         seats_used,
                         seats_total,
                         players,
                         password,
+                        difficulty,
                     }) = proto::decode(bytes)
                     else {
                         continue;
@@ -176,14 +196,26 @@ impl Discovery {
                     if magic != MAGIC {
                         continue;
                     }
+                    let addr = crate::udp::plain_addr(from);
+                    if found.iter().any(|f: &Found| f.addr == addr) {
+                        continue;
+                    }
                     found.push(Found {
-                        addr: crate::udp::plain_addr(from),
+                        addr,
                         name,
                         map_stem,
                         seats_used,
                         seats_total,
                         players,
                         password,
+                        difficulty,
+                        version,
+                        ping_ms: u32::try_from(
+                            Instant::now()
+                                .saturating_duration_since(started)
+                                .as_millis(),
+                        )
+                        .unwrap_or(u32::MAX),
                     });
                 }
             }

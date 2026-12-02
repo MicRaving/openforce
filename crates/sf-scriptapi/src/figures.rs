@@ -31,11 +31,17 @@ pub fn change_owner(world: &mut World, slot: u16, owner: u16) {
     }
 }
 
-/// `CGdsFigureChangeUnit` (command 0xFDB -> 0x00700C45): the figure becomes `unit`: race, worn
-/// items, attribute blocks and weapons are built from the unit table as for a new figure of the
-/// unit (FIG-STAT-T2), the level too when `change_level` is set; the current life and mana stay
-/// (clamped to the new maxima), and the figure starts idle. The npc id, owner, clan, cell and
-/// flags stay. Without a unit table, or for a unit it lacks, nothing changes.
+/// `CGdsFigureChangeUnit` (command 0xFDB -> 0x00700C45): the figure becomes `unit`: worn items,
+/// attribute blocks and weapons are built from the unit table as for a new figure of the unit
+/// (FIG-STAT-T2), the level too when `change_level` is set; the current life and mana stay
+/// (clamped to the new maxima), and the figure starts idle. The npc id, owner, clan, cell, flags,
+/// **race** and scale stay. Without a unit table, or for a unit it lacks, nothing changes.
+///
+/// The **race** is not written by the rebuild: 0x00700C45 and the writers it calls store the unit
+/// id, the level, the stat words and the equipment, and none writes record +0x1A (`0x006B6DD0`,
+/// whose only callers are the creations 0x006F6082/0x0070002E and `ChangeRace` 0x006FCC35).
+/// RTS-01-127 reads it the same way: a changed figure keeps its old race byte, so `ChangeUnit`
+/// cannot turn an NPC hostile through a new unit row.
 ///
 /// The rebuild stamps the figure's **kind**: 11 (0x006B7110 with the constant 0xB) and 17 when the
 /// unit is a merchant (`0x0066C790` -> 0x006B7110 with 0x11) - the same pair
@@ -69,7 +75,8 @@ pub fn change_unit(world: &mut World, slot: u16, unit: u16, change_level: bool) 
     let mana = old.stats.mana.current().max(0) as u16;
     if let Some(f) = world.figure_mut(slot) {
         f.unit_id = built.unit_id;
-        f.race = built.race;
+        // The race is the figure's own: 0x00700C45 writes no +0x1A (RTS-01-127), so `f.race` is
+        // deliberately left alone.
         // The unit row's scaling (record +515, `units.rs`): a changed unit also changes size.
         f.scale = built.scale;
         f.level = built.level;

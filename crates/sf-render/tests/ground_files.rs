@@ -218,3 +218,44 @@ fn a_replaced_landscape_island_file_reaches_the_ground() {
     assert_eq!(found.data.name, "texture/landscape_island_001_base.dds");
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// A stem the HD folder lacks is the shipped picture on every lookup, also where a packed install
+/// keeps only the converted copy (its base pack drops the file a converted twin serves): the HD
+/// setting never turns a gap into "no texture". A combined HD pack has such gaps on purpose.
+#[test]
+fn a_gap_in_the_hd_folder_falls_back_to_the_converted_copy() {
+    let Some(install) = env_path("SPELLFORCE_INSTALL") else {
+        eprintln!("skipped: SPELLFORCE_INSTALL absent");
+        return;
+    };
+    let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+    let scratch = std::env::temp_dir().join(format!("of-hd-gap-{}", std::process::id()));
+    let gamedata = sf_assets::GamedataDir::at(scratch.join("gamedata"));
+    std::fs::create_dir_all(gamedata.textures_dir()).unwrap();
+    std::fs::create_dir_all(gamedata.textures_hd_dir()).unwrap();
+    // No install file of this name exists: the converted copy is the only one.
+    std::fs::write(
+        gamedata.converted_texture("hdgap_pruned"),
+        ktx2(16, [255, 0, 0, 255]),
+    )
+    .unwrap();
+    std::fs::write(
+        gamedata.hd_texture("hdgap_held"),
+        ktx2(32, [0, 0, 255, 255]),
+    )
+    .unwrap();
+    let art = Art::from_vfs(mount(&install, None), &db).unwrap();
+    art.set_curated_textures(Some(gamedata));
+    art.set_hd_textures(true);
+    for streaming in [false, true] {
+        art.set_streaming(streaming);
+        for (name, side) in [("hdgap_pruned", 16), ("hdgap_held", 32)] {
+            let found = art.texture(name).map(|t| t.width);
+            assert_eq!(found, Some(side), "texture {name}, streaming {streaming}");
+            let found = art.texture_with_pixels(name).map(|t| t.width);
+            assert_eq!(found, Some(side), "pixels {name}, streaming {streaming}");
+            assert!(art.source_bytes(name).is_ok(), "bytes {name}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}

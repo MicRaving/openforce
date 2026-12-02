@@ -160,7 +160,7 @@ impl Launcher {
         if self.playing.is_some() {
             return;
         }
-        let game = root.join("openforce.exe");
+        let game = root.join(GAME);
         if !game.is_file() {
             self.error = format!("{} is missing", game.display());
             return;
@@ -175,8 +175,11 @@ impl Launcher {
         }
     }
 
-    /// Take what the game and the workers reported. Called once per frame.
-    pub fn poll(&mut self, root: &Path) {
+    /// Take what the game and the workers reported. Called once per frame. `install_running` is
+    /// whether a setup run (an install or an import) is under way: the automatic apply waits for
+    /// it, because the apply replaces the setup's own programmes and the setup would restart
+    /// mid-run.
+    pub fn poll(&mut self, root: &Path, install_running: bool) {
         if let Some(child) = self.playing.as_mut() {
             match child.try_wait() {
                 Ok(Some(_)) => {
@@ -205,8 +208,8 @@ impl Launcher {
         }
         // The automatic apply: a marker the game or this session's check wrote is installed once
         // nothing of this install runs. One attempt per tag (a failure does not loop; the
-        // Install-now button stays for the player).
-        if !self.busy() && self.playing.is_none() && self.automatic {
+        // Install-now button stays for the player). A setup run under way waits for its end.
+        if !self.busy() && !install_running && self.playing.is_none() && self.automatic {
             if let Some(tag) = self.pending.as_ref().map(|p| p.tag.clone()) {
                 if self.auto_tried.as_deref() != Some(tag.as_str())
                     && update::running_from(root).is_empty()
@@ -376,8 +379,12 @@ impl Launcher {
     }
 }
 
-/// The executable name the launcher starts.
-pub const GAME: &str = "openforce.exe";
+/// The executable name the launcher starts (`.exe` on Windows only).
+pub const GAME: &str = if cfg!(windows) {
+    "openforce.exe"
+} else {
+    "openforce"
+};
 
 /// Whether `root` is an install the launcher can play: the game beside the setup, and the
 /// converted folder the setup writes (the manifest or the converted folders).
@@ -501,6 +508,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&install);
     }
 
+    /// An update noticed during a setup run waits for the run's end: the apply replaces the
+    /// setup's programmes, so starting it mid-install would restart the setup in the middle of
+    /// the run (the run is `Setup::running`).
+    #[test]
+    fn an_update_waits_while_a_setup_run_is_under_way() {
+        let root = scratch("run-waits");
+        let pending = sf_install::PendingUpdate {
+            tag: "v0.2.0".to_string(),
+            asset: "openforce-v0.2.0-windows-x86_64.zip".to_string(),
+            url: "http://127.0.0.1:1/zip".to_string(),
+            size: 10,
+            sha256: "ab".repeat(32),
+            sums_url: "http://127.0.0.1:1/sums".to_string(),
+            checked_at: 1,
+            ..sf_install::PendingUpdate::default()
+        };
+        sf_install::write_pending(&root, &pending).unwrap();
+        let mut launcher = Launcher::new(&root, &root, false);
+        assert!(launcher.automatic, "on by default");
+        // A run is under way: the automatic apply does not start, and the marker stays.
+        for _ in 0..3 {
+            launcher.poll(&root, true);
+        }
+        assert!(!launcher.busy(), "no apply while a setup run is under way");
+        assert!(launcher.auto_tried.is_none(), "not even tried");
+        assert!(
+            sf_install::read_pending(&root).is_some(),
+            "the marker waits"
+        );
+        // The run ended: the same marker is applied now (it fails at the unreachable URL).
+        launcher.poll(&root, false);
+        assert!(launcher.busy(), "the apply starts once the run is over");
+        let started = Instant::now();
+        while launcher.busy() && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+            launcher.poll(&root, false);
+        }
+        assert!(!launcher.busy(), "the worker answered");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// With automatic installation on, the launcher starts the apply by itself (here it fails at
     /// the unreachable sums URL and keeps the marker); with the setting off it touches nothing.
     #[test]
@@ -522,13 +570,13 @@ mod tests {
             };
             sf_install::write_pending(&root, &pending).unwrap();
             let mut launcher = Launcher::new(&root, &root, false);
-            launcher.poll(&root);
+            launcher.poll(&root, false);
             assert_eq!(launcher.busy(), expect_busy, "automatic {on}");
             if expect_busy {
                 let started = Instant::now();
                 while launcher.busy() && started.elapsed() < Duration::from_secs(10) {
                     std::thread::sleep(Duration::from_millis(20));
-                    launcher.poll(&root);
+                    launcher.poll(&root, false);
                 }
                 assert!(!launcher.busy(), "the worker answered");
                 assert!(!launcher.error.is_empty(), "the failure is shown");

@@ -87,7 +87,7 @@ macro_rules! step_words {
         "open:PATH, save:PATH, confirm, tab:NAME (also section:NAME), map:PATH, \
          start, newproject[:NAME,FOLDER[,TEMPLATE]], settings[:snapshots|keys], autosave, restore:STAMP, \
          brush:KIND,RADIUS,STRENGTH, paint:X,Y[,SECONDS], stroke, undo, redo, \
-         view:textured|tiles, savemap:PATH, play, playmenu, saveproject, close, quit, windowclose, \
+         view:textured|tiles, savemap:PATH, play, playstop, playmenu, saveproject, close, quit, windowclose, \
          guard:save|discard|cancel, wait:SECONDS, capture:NAME, probe:KEY, \
          terrain:STEP (tool=height|paint|water|measure, view=textured|tiles, overlay=none|passability, \
          ground=, tile=N, paintsize=, paint=X,Y, measure=X,Y|none, lintmarks=on|off, lint, hover=, water=...), \
@@ -146,6 +146,8 @@ pub enum Step {
     SaveMap(String),
     /// The terrain panel's Play in game button.
     Play,
+    /// End the game the Play button started (a scripted run never leaves one behind).
+    PlayStop,
     /// The Play split button's arrow menu (the same state the arrow's click sets): `playmenu`,
     /// then `wait 1s; capture play_menu` shows the popup at the arrow (EDT-11).
     PlayMenu,
@@ -346,6 +348,7 @@ impl Step {
             "view" if !rest.is_empty() => Ok(Step::View(rest.to_string())),
             "savemap" if !rest.is_empty() => Ok(Step::SaveMap(rest.to_string())),
             "play" => Ok(Step::Play),
+            "playstop" => Ok(Step::PlayStop),
             "playmenu" => Ok(Step::PlayMenu),
             "saveproject" => Ok(Step::SaveProject),
             "guard" => match rest.to_ascii_lowercase().as_str() {
@@ -1440,10 +1443,18 @@ impl App {
         if let Err(e) = self.editor.uilayout.save_changed() {
             errors.push(format!("UI layout: {e}"));
         }
+        // The race AI profiles, a document of their own (EDITOR-FACTION-14): its pending bytes
+        // join the staged files the flush below writes.
+        if let Err(e) = self.editor.faction.ai.save_into(&dir) {
+            errors.push(format!("AI profiles: {e}"));
+        }
         // Everything the editors staged (dialogs, quest scripts, cutscenes, splines, cues,
         // overlays) reaches the disk here, after every buffer contributed its part.
         let staged = match crate::staged::flush() {
-            Ok(count) => count,
+            Ok(count) => {
+                self.editor.faction.ai.saved();
+                count
+            }
             Err(e) => {
                 errors.push(format!("staged files: {e}"));
                 0
@@ -1836,6 +1847,9 @@ impl App {
                 }
             }
             Step::Play => self.play_map(),
+            Step::PlayStop => {
+                self.play.kill();
+            }
             Step::PlayMenu => self.editor.open_play_menu(),
             Step::SaveProject => {
                 self.save_everything();
@@ -2464,6 +2478,12 @@ impl App {
         if key.starts_with("effects.") {
             self.editor.particles.refresh_mod();
         }
+        if key.trim() == "play.running" {
+            return Ok(if self.play.running() { "yes" } else { "no" }.to_string());
+        }
+        if key.trim() == "play.report" {
+            return Ok(crate::terrain::play::Play::report());
+        }
         self.probe_value(key)
     }
 
@@ -2553,6 +2573,7 @@ impl App {
                 .and_then(|asset| asset.provenance_line())
                 .unwrap_or_default(),
             "assets.shown" => editor.assets.visible_count().to_string(),
+            "assets.movietiles" => editor.assets.movie_tiles().to_string(),
             "dock.tab" => editor.dock.tab.id().to_string(),
             "campaign.view" => editor.campaign.view.label().to_string(),
             "script.cursor_line" => editor.script.cursor_line().to_string(),
@@ -2614,8 +2635,8 @@ impl App {
                      script.file|dirty|readonly|lines|commits|status|cursor_line|first_line|last_line|reveals, \
                      quests.count|selected|pending|name, campaign.view, dock.tab, \
                      hub.maps|units|spells|scripts|quests|assets, hub.check.errors|warnings|infos|rows, \
-                     play.target|map|install|language, session.tab|selection, effects.*, \
-                     assets.page|kind|selected|favourites|favourites_only|usages|usages.scanning|licence|shown, \
+                     play.target|map|install|language|running|report, session.tab|selection, effects.*, \
+                     assets.page|kind|selected|favourites|favourites_only|usages|usages.scanning|licence|shown|movietiles, \
                      spells.loaded, faction.*, captures, status)"
                 ))
             }
@@ -3571,7 +3592,7 @@ fn replace_water(state: &mut State, editor: &mut Editor) -> bool {
     let Some(slot) = viewport.scene.meshes.get_mut(index) else {
         return false;
     };
-    *slot = mesh;
+    *slot = mesh.into();
     let done = viewport.renderer.replace_mesh(
         &state.context.device,
         &state.context.queue,
@@ -3791,7 +3812,12 @@ fn patch_tile_stroke(state: &mut State, editor: &mut Editor, built_rest: u64) ->
                 return TilePatch::Rebuild;
             };
             let across = usize::from(side);
-            if let Some(mesh) = viewport.scene.meshes.get_mut(index) {
+            if let Some(mesh) = viewport
+                .scene
+                .meshes
+                .get_mut(index)
+                .map(std::sync::Arc::make_mut)
+            {
                 mesh.indices = sf_render::grid_quad_indices(side, side, |x, y| {
                     cells.get(y * across + x).copied().unwrap_or(0) != 0
                 });
@@ -3844,7 +3870,8 @@ fn patch_ground(
     let Some(mesh_index) = crate::terrain::scene::terrain_mesh_index(&viewport.scene) else {
         return;
     };
-    let Some(mesh) = viewport.scene.meshes.get_mut(mesh_index) else {
+    let terrain = viewport.scene.meshes.get_mut(mesh_index);
+    let Some(mesh) = terrain.map(std::sync::Arc::make_mut) else {
         return;
     };
     let (mut lo, mut hi) = ((u16::MAX, u16::MAX), (0u16, 0u16));

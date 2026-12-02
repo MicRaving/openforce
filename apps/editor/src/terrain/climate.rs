@@ -63,7 +63,7 @@ impl std::fmt::Display for ClimateError {
         match self {
             ClimateError::ShortPayload(n) => write!(
                 f,
-                "the settings chunk is {n} B; a weather byte needs its second byte"
+                "the map settings are {n} B; a weather byte needs the second byte"
             ),
             ClimateError::UnknownType(t) => write!(
                 f,

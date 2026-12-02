@@ -590,7 +590,7 @@ fn a_part_the_rts_reader_refuses_does_not_stop_the_parts_after_it() {
             .iter_mut()
             .find(|c| c.id == id && c.slot == 0)
             .unwrap_or_else(|| panic!("the dump has chunk 0x{id:02X}"));
-        chunk.payload = vec![0xFF; 3];
+        chunk.payload = vec![0xFF; 3].into();
     }
     let (mut back, _) = env.world(&map, 1);
     let problems = platform::apply(&mut back, &damaged).unwrap();
@@ -762,7 +762,8 @@ fn a_save_from_before_the_live_table_loads_its_buildings_from_the_trailer_captur
     // A capture made at another clock is not the save's instant and is not used.
     let mut later = capture.clone();
     let clock = later.chunks.iter_mut().find(|c| c.id == 0x09).unwrap();
-    clock.payload[6] = clock.payload[6].wrapping_add(1);
+    let bytes = std::sync::Arc::make_mut(&mut clock.payload);
+    bytes[6] = bytes[6].wrapping_add(1);
     let other = load(std::slice::from_ref(&later));
     assert!(
         other.rts.records.contains_key(&hut),

@@ -120,4 +120,34 @@ impl World {
     pub fn set_clan(&mut self, owner: u16, clan: u8) {
         self.player_clans.insert(owner, clan);
     }
+
+    /// The player record's own clan byte (`+0x14E`, 0x00678D30): the lobby's value, and **0**
+    /// when no lobby wrote the seat - the engine zeroes the local player description at a start
+    /// (0x006A5FE0) and a load restores the saved byte. This is the byte the colour variant
+    /// reads (RTS-01-139); [`World::clan_of`] keeps its own-number default for the team tests
+    /// (MP-02-01). `0xFF` for player 0, the neutral side.
+    pub fn player_clan_byte(&self, owner: u16) -> u8 {
+        if owner == 0 {
+            return u8::MAX;
+        }
+        self.player_clans.get(&owner).copied().unwrap_or(0)
+    }
+
+    /// The body-mesh variant a figure of `owner` draws with (RTS-01-133/139, 0x0086DFD0): owner
+    /// 0 or above 199 answers 0; every other player answers its clan byte (`+0x14E`). Variants
+    /// 0..=3 are the four meshes (`_cold`, `_warm`, `_warm2`, `_cold2`); a byte above 3 has no
+    /// registered mesh variant, so the library falls back to 0. The original's player classes 1
+    /// and 2 (the network lobby's word `+0x185`) take the view's colour list instead; our world
+    /// carries class 3, the word a load writes (0x006A2F40), so it never enters that arm.
+    pub fn body_colour(&self, owner: u16) -> u8 {
+        if owner == 0 || owner > 199 {
+            return 0;
+        }
+        let clan = self.player_clan_byte(owner);
+        if clan <= 3 {
+            clan
+        } else {
+            0
+        }
+    }
 }

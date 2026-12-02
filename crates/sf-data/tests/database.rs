@@ -75,9 +75,54 @@ fn golden_header_and_container_facts() {
         db.undecoded.is_empty(),
         "every shipped chunk has a field map"
     );
-    for gap in sf_data::fields::GAP_IDS {
+    for gap in sf_data::fields::GAP_IDS
+        .iter()
+        .chain(sf_data::fields::OUR_GAP_TABLES)
+    {
         assert!(db.table(*gap).is_none(), "gap id {gap} must not be present");
     }
+}
+
+/// The gap lists say **whose** each id is: the original's free ids, this project's faction
+/// extension tables, and 2037, which is no game-data gap at all (the player database's
+/// script-variable page in a save, DATA-01-23; this project's race-extension table in a mod's
+/// `GameData.cff`).
+#[test]
+fn the_gap_ids_are_split_from_the_tables_this_project_defines() {
+    for id in sf_data::fields::GAP_IDS {
+        assert!(
+            !sf_data::fields::OUR_GAP_TABLES.contains(id),
+            "{id} is in both gap lists"
+        );
+        assert!(
+            sf_data::fields::spec(*id).is_none(),
+            "gap id {id} must have no table spec"
+        );
+    }
+    for id in sf_data::fields::OUR_GAP_TABLES {
+        assert!(
+            sf_data::fields::spec(*id).is_some(),
+            "our gap {id} must have a table spec"
+        );
+    }
+    assert_eq!(
+        sf_data::fields::spec(2033).map(|s| s.name),
+        Some("building_extension")
+    );
+    assert_eq!(
+        sf_data::fields::spec(2034).map(|s| s.name),
+        Some("unit_extension")
+    );
+    assert_eq!(
+        sf_data::fields::spec(2035).map(|s| s.name),
+        Some("upgrade_extension")
+    );
+    // 2037 is a table of ours, never a gap a parser may ignore.
+    assert!(!sf_data::fields::GAP_IDS.contains(&2037));
+    assert_eq!(
+        sf_data::fields::spec(2037).map(|s| s.name),
+        Some("race_extension")
+    );
 }
 
 #[test]

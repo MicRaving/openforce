@@ -4,7 +4,7 @@
 //! client state and outputs (SCRIPT-02-05, -06).
 
 use super::*;
-use sf_game::effects::{kind, EffectAt};
+use sf_game::effects::kind;
 use sf_game::map::cell_flags;
 use sf_render::objects::{sync_resources, ObjectLibrary, ResourceSync};
 use sf_scriptapi::outputs::ScriptOut;
@@ -616,11 +616,7 @@ impl Game {
             if !IMPACTS.contains(&record.kind) {
                 continue;
             }
-            let cell = match record.target {
-                EffectAt::Cell(c) => Some(c),
-                EffectAt::Figure(i) => self.figure(i).map(|f| f.cell),
-                EffectAt::Nothing => None,
-            };
+            let cell = self.world.effect_cell(record.target);
             if let Some(cell) = cell.filter(|c| self.in_water(*c)) {
                 found.push((cell, IMPACT_SPLASH));
             }
@@ -1048,6 +1044,7 @@ impl Game {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use sf_game::effects::EffectAt;
 
     /// A chest's lid answers the **open event**, not an already-empty store: a chest whose table
     /// rolled nothing at load reads empty from the first tick and must stay shut (SCRIPT-02-13,

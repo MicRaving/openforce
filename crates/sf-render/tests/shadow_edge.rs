@@ -51,17 +51,23 @@ fn scene() -> Scene {
         Some("stone".to_string()),
         [0.8, 0.8, 0.8, 1.0],
     ));
-    scene.meshes.push(quad(
-        "floor",
-        [(-30.0, -30.0), (30.0, -30.0), (30.0, 30.0), (-30.0, 30.0)],
-        0.0,
-    ));
+    scene.meshes.push(
+        quad(
+            "floor",
+            [(-30.0, -30.0), (30.0, -30.0), (30.0, 30.0), (-30.0, 30.0)],
+            0.0,
+        )
+        .into(),
+    );
     // The sun comes from -x at 45 degrees: the plate's edge at x = -10 falls on x = 0.
-    scene.meshes.push(quad(
-        "plate",
-        [(-22.0, -8.0), (-10.9, -8.0), (-9.1, 8.0), (-22.0, 8.0)],
-        10.0,
-    ));
+    scene.meshes.push(
+        quad(
+            "plate",
+            [(-22.0, -8.0), (-10.9, -8.0), (-9.1, 8.0), (-22.0, 8.0)],
+            10.0,
+        )
+        .into(),
+    );
     for (mesh, label) in ["floor", "plate"].into_iter().enumerate() {
         scene.nodes.push(Node {
             mesh,

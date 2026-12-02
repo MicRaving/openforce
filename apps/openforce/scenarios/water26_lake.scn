@@ -1,0 +1,44 @@
+# water26_lake (round 26, lane water26; RENDER-01-67): the Classic lake is drawn twice
+# - the first pass and the second, darker pass at half the atmosphere (fog) colour (0x007B8C60 ->
+# 0x0094E320) - and each lake part animates its bump frames inside its own 10 s window
+# (0x0088E250/0x0088DC60/0x0088DAA0): the same camera at two clock values 20 s apart, so the
+# part's window has moved on and its frame stands elsewhere.
+#
+# Fixed size for the golden set: both captures compare byte for byte. They are PENDING until the
+# lead approves them (their sidecars say why).
+set covers render
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 400
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup reveal all
+# The original's water (RENDER-08 C8): the Classic lake is the one with the second pass
+# (RENDER-01-67); the Modern water draws one.
+classic water
+
+# A finished house (kind 2) on the lake's north bank, as water_reflection does: the bank and the
+# mirrored trees give the second pass and the bump frames something to read against.
+setup building 2 330 212 complete
+expect rts.placed.2 >= 1
+wait 2s
+
+# Over the lake looking north: the far bank's trees, ruins and the house in the water. The two
+# clocks are one bump frame apart (a frame is 3 s), so the part's ripples have moved between them.
+# The probe names the draw list: the second pass draws the same lake parts again (`second` = the
+# first passes' count), in the Classic water which is the only look that has it.
+print render.water
+expect render.water.first >= 1
+expect render.water.second == @render.water.first
+view 460.6,44.0,362.0,461.0,27.0,306.0
+clock 41
+wait 2s
+capture lake_second_pass
+clock 44.5
+wait 2s
+capture lake_bump_later

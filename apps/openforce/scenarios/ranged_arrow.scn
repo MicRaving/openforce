@@ -35,13 +35,12 @@ rclick figure $m
 wait_until hero.job == 71 within 30s
 speed 0.1
 wait_until fx.arrows >= 1 within 60s
-wait 4f
+# The flight is about four ticks, and at this speed a frame is about one: no wait before the first
+# two captures (each takes a frame or two itself), or the arrow has landed before them.
+expect render.effects.kinds contains 24
 capture flying_a
-wait 4f
 capture flying_b
-wait 4f
 capture flying_c
-wait 4f
 capture flying_d
 speed 3
 wait_until figure.$m.life < @figure.$m.life_max within 90s

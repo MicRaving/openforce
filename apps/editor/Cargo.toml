@@ -50,6 +50,9 @@ pollster = "1"
 # The project file (`.sfedit`) is JSON.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# A race's AI profile (AI-02-40): the typed schema, its bounds and its JSON reader/writer the
+# Faction editor's AI tab edits and saves as the mod's `ai/profiles.json`. Layer 4.
+sf-ai = { path = "../../crates/sf-ai" }
 # The database editor (src/dbedit): the mod package the decoded rows are written back into.
 sf-mod = { path = "../../crates/sf-mod" }
 # The package archive's limits and name checks (`src/package`, `docs/MODS.md` 8): the same
@@ -83,3 +86,7 @@ rfd = "0.18"
 [dev-dependencies]
 # The full-campaign proof (src/campaign/proof.rs) walks the packed mod headless with the game's own walker.
 sf-walk = { path = "../../crates/sf-walk" }
+# The packed-movie test (`assets/art.rs`) encodes one real H.264 picture with the same encoder
+# family the renderer's decoder pairs with, so the first-frame path is proven on a genuine stream
+# without committing a movie (EDT-10).
+openh264 = "0.9"

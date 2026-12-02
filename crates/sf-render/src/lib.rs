@@ -48,6 +48,7 @@ pub mod clouds;
 pub mod collapse;
 pub mod cooked_mesh;
 pub mod curated;
+pub mod cutout;
 pub mod cutscene;
 pub mod cutscene_camera;
 pub mod devtweak;
@@ -57,6 +58,7 @@ pub mod error;
 pub mod face_head;
 pub mod face_morph;
 pub mod figure_anim;
+pub mod figure_colour;
 pub mod figure_model;
 pub mod figure_motion;
 pub mod fluid;
@@ -128,9 +130,9 @@ pub use cutscene::CutsceneCue;
 pub use error::{err, path_err, Error, ErrorKind, RenderError, R};
 pub use figure_anim::{
     blend_seconds, clip_for_cast, clip_for_job, clip_time, ease_heading, heading_of_direction,
-    idle_special_sound, idle_variant, is_civilian, job_loop_sound, low_life_walk, nothing_clip,
-    ranged_release_sound, CastChain, ClipClock, ClipKind, Crossfade, Grip, JobLoopSound,
-    MovieChoice, MovieSeeds,
+    idle_special_sound, idle_variant, is_civilian, job_loop_sound, job_work_sound, low_life_walk,
+    nothing_clip, ranged_release_sound, smith_work_sound, CastChain, ClipClock, ClipKind,
+    Crossfade, Grip, JobLoopSound, MovieChoice, MovieSeeds, WorkJobSound,
 };
 pub use figure_model::{rest_point, BoneLookup, FigureModel, RestPose};
 pub use font::{BarRow, FontTable, Glyph, InkBox, TextMetrics};

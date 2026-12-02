@@ -64,16 +64,14 @@ impl SeedProblem {
     pub fn message(self) -> &'static str {
         match self {
             SeedProblem::Border => {
-                "the game floods no cell within 5 of the edge, so it drops this body (MAP-01-10, 0x00752650)"
+                "the game floods no cell within 5 of the edge, so it drops this body"
             }
-            SeedProblem::Void => {
-                "the seed is the void, which the water flood refuses (MAP-01-10, 0x00752650)"
-            }
+            SeedProblem::Void => "the seed is the void, which the water flood refuses",
             SeedProblem::InWater => {
-                "the seed already lies under water, which the water flood refuses (MAP-01-10, 0x00752650)"
+                "the seed already lies under water, which the water flood refuses"
             }
             SeedProblem::OnObject => {
-                "an object or building stands on the seed, so the game drops this body (MAP-01-10, 0x00752650)"
+                "an object or building stands on the seed, so the game drops this body"
             }
         }
     }
@@ -507,15 +505,27 @@ mod tests {
         );
     }
 
+    /// Replaces `every_refusal_names_its_rule` (edkit26): the messages named the engine address,
+    /// which user-facing text must not do. Each refusal still says why, in words of its own.
     #[test]
-    fn every_refusal_names_its_rule() {
-        for problem in [
+    fn every_refusal_says_why_without_an_engine_reference() {
+        let all = [
             SeedProblem::Border,
             SeedProblem::Void,
             SeedProblem::InWater,
             SeedProblem::OnObject,
-        ] {
-            assert!(problem.message().contains("0x00752650"), "{problem:?}");
+        ];
+        for (index, problem) in all.iter().enumerate() {
+            let message = problem.message();
+            assert!(
+                !message.contains("0x") && !message.contains("MAP-01"),
+                "{message}"
+            );
+            assert!(
+                message.contains("seed") || message.contains("edge"),
+                "{message}"
+            );
+            assert!(all[..index].iter().all(|other| other.message() != message));
         }
     }
 

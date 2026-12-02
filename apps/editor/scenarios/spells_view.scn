@@ -5,7 +5,8 @@
 # the game folder (the list, the level rows and the inspector draw from them).
 #
 # Run: cargo xtask slot -- cargo xtask editor-scenarios --only spells_view --profile dev
-# Reference: golden/spells_view/ (PENDING until somebody looks at the capture).
+# Reference: golden/spells_view/ (approved; a capture a later change moves keeps a pending sidecar
+# until somebody has looked at it).
 
 set window 1280 800
 set timeout 180s

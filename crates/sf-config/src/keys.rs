@@ -796,6 +796,14 @@ section_keys!(
     Render,
     [
         (
+            CLOTH_SIMPLIFY_SCREEN_SHARE,
+            "cloth_simplify_screen_share",
+            F32,
+            0.028,
+            Presentation,
+            "Cloth physics: a figure lower on screen than this share of the screen's height moves its cloth with the body (plain skinning); the cloth runs again above it. The switch has a margin of a tenth either way (0.028: below 54 and above 66 pixels at 2160) and blends over a quarter second. 0: every cloth figure on screen runs full cloth."
+        ),
+        (
             TONE_SATURATION,
             "tone_saturation",
             F32,
@@ -1221,6 +1229,14 @@ section_keys!(
             2.0,
             Presentation,
             "The brightest the ground's light map may read in the Modern light."
+        ),
+        (
+            GROUND_TONE,
+            "ground_tone",
+            Int,
+            1,
+            Presentation,
+            "A correction of the Modern light's ground: 0 off, 1 (the default) bright ground rolls off below white instead of clipping, 2 also holds flat sunlit ground to the original's brightness at that hour."
         ),
         (
             SHADOW_STRENGTH,

@@ -40,6 +40,15 @@ pub fn bytes_read() -> u64 {
     BYTES_READ.load(Ordering::Relaxed)
 }
 
+type ReadHook = fn(&str, usize, std::time::Duration);
+static READ_HOOK: std::sync::OnceLock<ReadHook> = std::sync::OnceLock::new();
+
+/// Report every verified entry read to `hook`: its name, its size and the time it took. A
+/// measurement (the memory attribution build, mem27); set once, unset in a normal run.
+pub fn set_read_hook(hook: ReadHook) {
+    let _ = READ_HOOK.set(hook);
+}
+
 /// Count a completed read of `bytes` (memory images transfer nothing and do not call this).
 fn note_read(bytes: u64) {
     BYTES_READ.fetch_add(bytes, Ordering::Relaxed);
@@ -184,6 +193,34 @@ impl Archive {
         self.read_entry(entry)
     }
 
+    /// The first `len` bytes (or all, if it has fewer) of the **stored** entry `name`, for a
+    /// caller that reads a file's header only (PERF-01-109). `None` for a missing or a
+    /// compressed entry. The bytes are **not** verified: the entry's crc32 covers the whole of
+    /// it, so whoever uses the entry reads it whole with [`Archive::read`].
+    pub fn read_prefix(&self, name: &str, len: usize) -> Option<Vec<u8>> {
+        let entry = self.entry(name)?;
+        if entry.compression != Compression::Stored {
+            return None;
+        }
+        let len = len.min(usize::try_from(entry.stored_size).ok()?);
+        match &self.source {
+            Source::Memory(bytes) => {
+                let start = usize::try_from(entry.payload_offset).ok()?;
+                bytes
+                    .get(start..start.checked_add(len)?)
+                    .map(<[u8]>::to_vec)
+            }
+            Source::File(path) => {
+                let mut file = std::fs::File::open(path).ok()?;
+                file.seek(SeekFrom::Start(entry.payload_offset)).ok()?;
+                let mut out = vec![0u8; len];
+                file.read_exact(&mut out).ok()?;
+                note_read(len as u64);
+                Some(out)
+            }
+        }
+    }
+
     /// A reader over this archive with **one** file handle of its own: a caller that reads many
     /// entries (a folder's textures, a loader's batch) pays one open, and a seek between two
     /// entries of the same folder is cheap. The handle belongs to the [`EntryReader`], so any
@@ -263,6 +300,9 @@ impl Archive {
         entry: &ArchiveEntry,
         reader: Option<&mut std::fs::File>,
     ) -> Result<Vec<u8>, PackError> {
+        let began = READ_HOOK
+            .get()
+            .map(|hook| (hook, std::time::Instant::now()));
         let stored = match reader {
             Some(file) => read_payload(file, entry)?,
             None => self.read_stored(entry)?,
@@ -291,6 +331,9 @@ impl Archive {
                 "entry '{}': hash {hash:#010x}, stored {:#010x}",
                 entry.name, entry.crc32
             )));
+        }
+        if let Some((hook, began)) = began {
+            hook(&entry.name, original.len(), began.elapsed());
         }
         Ok(original)
     }
@@ -595,6 +638,22 @@ mod tests {
         assert!(matches!(archive.read("nope"), Err(PackError::Missing(_))));
         assert!(archive.contains("b/second.txt"));
         assert!(!archive.contains(""));
+    }
+
+    #[test]
+    fn a_stored_entrys_prefix_is_its_first_bytes_and_a_compressed_one_gives_none() {
+        let payload: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+        let mut writer = PackWriter::new();
+        writer.add(EntryInput::stored("t/a.ktx2", payload.clone()));
+        writer.add(EntryInput::new("t/b.txt", vec![3u8; 4096]));
+        let archive = Archive::open_bytes(writer.finish().unwrap()).unwrap();
+        assert_eq!(
+            archive.read_prefix("t/a.ktx2", 100).unwrap(),
+            payload[..100]
+        );
+        assert_eq!(archive.read_prefix("t/a.ktx2", 1 << 20).unwrap(), payload);
+        assert!(archive.read_prefix("t/b.txt", 100).is_none());
+        assert!(archive.read_prefix("t/none", 100).is_none());
     }
 
     #[test]

@@ -10,7 +10,7 @@ set covers ui
 set window 1280 720
 set mp_controls on
 set mp_name host
-set mp_port 25419
+set mp_port 25439
 set mp_map The_Pit
 set timeout 300s
 

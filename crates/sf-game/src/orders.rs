@@ -118,8 +118,12 @@ pub enum Order {
     AttackBuilding { building: u16, all: bool },
     /// Attack a monument or bindstone (target kind 3; 0x006FAF7A arms job 8): the figure walks
     /// to a standing place beside the stone and its blows drain the slot's power
-    /// (0x006B7D70 -> 0x00754CB0, RTS-01-48).
-    AttackMonument { object: u16 },
+    /// (0x006B7D70 -> 0x00754CB0, RTS-01-48). `all` is command `0xFB8`'s third byte, the
+    /// attack-anything modifier: the engine's player click never sets it for a stone (no
+    /// `...AttackMonumentAll` cursor, RTS-01-122), but a script's `AttackTarget{FriendlyFire =
+    /// TRUE}` does (0x006F85B2's third argument, SCRIPT-02-37) and then the relation test
+    /// 0x0069B5E0 is skipped - the only engine path onto a friendly stone.
+    AttackMonument { object: u16, all: bool },
     /// Talk to a figure (INPUT-01-05); the merchant is the same walk.
     Talk { npc: u16 },
     /// Talk to a scripted map object (INPUT-01-07, target kind 3): the same job 110.
@@ -190,12 +194,20 @@ impl World {
             }
         }
         // Target kind 3: the relation test 0x0069B5E0 - a monument of the figure's own side is
-        // no target, a stone another side holds is (`World::monument_attack_order_valid`).
-        if let Order::AttackMonument { object } = order {
-            if !self.monument_attack_order_valid(index, object) {
+        // no target, a stone another side holds is (`World::monument_attack_order_valid`). The
+        // `all` byte skips it, as it skips the figure and building arms.
+        if let Order::AttackMonument { object, all } = order {
+            if !self.monument_attack_order_valid(index, object, all) {
                 return false;
             }
         }
+        self.place_order(index, order, mode)
+    }
+
+    /// [World::issue]'s body once the target validators have run: the job record, the queue and
+    /// the aggro. The battle check's stone action enters here directly, without the attack
+    /// command's validator ([World::order_attack_monument_auto]).
+    fn place_order(&mut self, index: u16, order: Order, mode: OrderMode) -> bool {
         let from = self.figure(index).map_or(Cell::default(), |f| f.cell);
         let record = self.order_record(order, from, index);
         let issued = match mode {
@@ -343,15 +355,18 @@ impl World {
                 action_sub: 1,
                 ..JobRecord::default()
             },
-            Order::AttackBuilding { building, .. } => {
+            Order::AttackBuilding { building, all } => {
                 // INPUT-01-04 (kind 2): next.job = 141, walk_to = the building's access cell,
                 // action 10000 (the blow, even for a figure with a bow). The access cell is a
                 // free standing cell beside the footprint, chosen at order time; the traced
-                // orders wrote a different one each time (T-001 ticks 8567, 8863).
+                // orders wrote a different one each time (T-001 ticks 8567, 8863). The order's
+                // `all` byte rides the record as `ATTACK_ANYTHING`, so the blow applies it to the
+                // listed deviation's owner test (RTS-01-121, `World::own_building`).
                 let at = self.building_access(building, from).unwrap_or_default();
                 JobRecord {
                     id: JobId::WALK_TO_ATTACK_BUILDING,
-                    flags: job_flags::MANUAL_JOB_CHANGE,
+                    flags: job_flags::MANUAL_JOB_CHANGE
+                        | if all { job_flags::ATTACK_ANYTHING } else { 0 },
                     walking_mode: 1,
                     target: JobTarget {
                         kind: 2,
@@ -365,9 +380,10 @@ impl World {
                     ..JobRecord::default()
                 }
             }
-            Order::AttackMonument { object } => {
-                // Target kind 3 (0x006FAF7A arms job 8 for such a record): job 8 walks to a
-                // standing place beside the stone, then the blow (action 10000) lands there.
+            Order::AttackMonument { object, .. } => {
+                // Target kind 3 (0x006FAF7A arms job 8 for such a record): job 8 walks to a free
+                // slot of the stone (RTS-01-110), then the blow (action 10000) lands there. The
+                // validator refused an order with no free slot, so the pick answers a cell here.
                 let at = self.monument_attack_spot(index, object).unwrap_or(from);
                 JobRecord {
                     id: JobId::WALK_TO_ATTACK_MONUMENT,
@@ -507,14 +523,47 @@ impl World {
     }
 
     /// Attack a monument or bindstone now (the engine's monument-attack order, command `0xFB8`,
-    /// 0x00A3A5B0 -> 0x007568B0 -> 0x006FAF7A: a kind-3 target arms job 8; RTS-01-48).
+    /// 0x00A3A5B0 -> 0x007568B0 -> 0x006FAF7A: a kind-3 target arms job 8; RTS-01-48). The
+    /// player's click passes `all = false` (RTS-01-122); a script's `AttackTarget` passes its
+    /// `FriendlyFire` byte ([`World::order_attack_checked`]).
     pub fn order_attack_monument(&mut self, index: u16, object: u16) -> bool {
-        self.issue(index, Order::AttackMonument { object }, OrderMode::Now)
+        self.order_attack_monument_checked(index, object, false)
+    }
+
+    /// [`World::order_attack_monument`] with the attack-anything byte: `all` skips the relation
+    /// test 0x0069B5E0, so a stone of the figure's own side is a legal target (SCRIPT-02-37's
+    /// only path onto a friendly stone, RTS-01-122).
+    pub fn order_attack_monument_checked(&mut self, index: u16, object: u16, all: bool) -> bool {
+        self.issue(index, Order::AttackMonument { object, all }, OrderMode::Now)
+    }
+
+    /// The battle check's stone action (RTS-01-118): the engine's decision starts job 8 through
+    /// the job dispatcher (0x006DEB30), not through the attack command, and that dispatcher asks
+    /// 0x006BBF70 for a slot itself - it gives the figure its idle when every slot is taken. So
+    /// the attack validator's free-slot arm (0x006F85B2's kind-3 branch, RTS-01-123) is not this
+    /// path's gate: the pick already tested that the stone is held, powered and hostile
+    /// (`World::battle_pick_monument`), and the figure still wins the pick when no slot is free
+    /// (0x0075C5C1's -1 cost); ours returns `false` then, so the battle check falls through to its
+    /// stand-down (the dispatcher's generic idle, RTS-01-110). Ours, a model of the decision; no
+    /// trace holds the AI's stone action.
+    pub(crate) fn order_attack_monument_auto(&mut self, index: u16, object: u16) -> bool {
+        if self.monument_attack_spot(index, object).is_none() {
+            return false;
+        }
+        self.place_order(
+            index,
+            Order::AttackMonument { object, all: false },
+            OrderMode::Now,
+        )
     }
 
     /// Queue an attack on a monument behind the figure's current order.
     pub fn queue_attack_monument(&mut self, index: u16, object: u16) -> bool {
-        self.issue(index, Order::AttackMonument { object }, OrderMode::Queue)
+        self.issue(
+            index,
+            Order::AttackMonument { object, all: false },
+            OrderMode::Queue,
+        )
     }
 
     /// Queue a talk order behind the figure's current order.

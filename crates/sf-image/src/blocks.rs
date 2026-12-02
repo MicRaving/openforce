@@ -396,14 +396,82 @@ impl LevelBytes {
     }
 }
 
+/// A surface below this many texels decodes on the calling thread (starting threads would cost
+/// more than the decode).
+const PARALLEL_DECODE_TEXELS: usize = 256 * 256;
+
+/// The most threads one surface's decode takes: the load's other jobs run beside it.
+const DECODE_THREADS: usize = 8;
+
 /// BC4/BC5/BC7 surface -> RGBA8 (the curated KTX2 forms; a consumer that needs CPU texels).
+///
+/// A large surface is decoded on several threads, each taking whole rows of blocks (the blocks
+/// are independent, so the texels are the same as one thread's; PERF-01-83).
 fn decode_modern(format: PixelFormat, surface: &BlockSurface, rgba8: &mut [u8]) -> R<()> {
     let (w, h) = (surface.width as usize, surface.height as usize);
+    let threads = if w.saturating_mul(h) < PARALLEL_DECODE_TEXELS {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, std::num::NonZeroUsize::get)
+            .min(DECODE_THREADS)
+    };
+    decode_modern_on(format, surface, rgba8, threads)
+}
+
+/// [`decode_modern`] on `threads` threads (at least one).
+fn decode_modern_on(
+    format: PixelFormat,
+    surface: &BlockSurface,
+    rgba8: &mut [u8],
+    threads: usize,
+) -> R<()> {
+    let (w, h) = (surface.width as usize, surface.height as usize);
+    let block_rows = h.div_ceil(BLOCK_WIDTH as usize);
+    let threads = threads.clamp(1, block_rows.max(1));
+    if threads == 1 {
+        return decode_rows(format, &surface.data, w, h, rgba8);
+    }
+    let block_bytes = if format == PixelFormat::Bc4 { 8 } else { 16 };
+    // Whole block rows per thread; the last takes the remainder.
+    let per_thread = block_rows.div_ceil(threads);
+    let row_texels = per_thread.saturating_mul(BLOCK_WIDTH as usize);
+    let row_data = per_thread
+        .saturating_mul(w.div_ceil(BLOCK_WIDTH as usize))
+        .saturating_mul(block_bytes);
+    let out_bytes = row_texels.saturating_mul(w).saturating_mul(4);
+    if out_bytes == 0 || row_data == 0 {
+        return decode_rows(format, &surface.data, w, h, rgba8);
+    }
+    std::thread::scope(|scope| {
+        let mut jobs = Vec::with_capacity(threads);
+        let mut data = surface.data.as_slice();
+        let mut first = 0usize;
+        for out in rgba8.chunks_mut(out_bytes) {
+            let height = h.saturating_sub(first).min(row_texels);
+            let (mine, rest) = data.split_at(row_data.min(data.len()));
+            data = rest;
+            first = first.saturating_add(row_texels);
+            jobs.push(scope.spawn(move || decode_rows(format, mine, w, height, out)));
+        }
+        for job in jobs {
+            job.join().map_err(|_| {
+                Error::new(ErrorKind::Parse)
+                    .context("ktx2")
+                    .context("a block decode thread stopped")
+            })??;
+        }
+        Ok(())
+    })
+}
+
+/// Decode `w`x`h` texels (whole rows of blocks from `data`) into `rgba8`.
+fn decode_rows(format: PixelFormat, data: &[u8], w: usize, h: usize, rgba8: &mut [u8]) -> R<()> {
     let mut packed = vec![0u32; w.saturating_mul(h)];
     let done = match format {
-        PixelFormat::Bc4 => texture2ddecoder::decode_bc4(&surface.data, w, h, &mut packed),
-        PixelFormat::Bc5 => texture2ddecoder::decode_bc5(&surface.data, w, h, &mut packed),
-        _ => texture2ddecoder::decode_bc7(&surface.data, w, h, &mut packed),
+        PixelFormat::Bc4 => texture2ddecoder::decode_bc4(data, w, h, &mut packed),
+        PixelFormat::Bc5 => texture2ddecoder::decode_bc5(data, w, h, &mut packed),
+        _ => texture2ddecoder::decode_bc7(data, w, h, &mut packed),
     };
     done.map_err(|e| {
         Error::new(ErrorKind::Parse)
@@ -693,6 +761,38 @@ mod tests {
         let image = BlockImage::parse(&bytes).unwrap();
         assert!(image.alpha.partial && !image.alpha.opaque && !image.alpha.holes);
         assert!(image.alpha.is_translucent_sheet());
+    }
+
+    /// A threaded decode writes the same texels as a one-thread decode, whatever the surface's
+    /// size does to the split (block rows that do not divide, a width and height that are not
+    /// multiples of four).
+    #[test]
+    fn a_threaded_block_decode_equals_the_single_thread_one() {
+        let mut seed = 0x2545_f491_u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        };
+        for format in [PixelFormat::Bc4, PixelFormat::Bc5, PixelFormat::Bc7] {
+            let per_block = if format == PixelFormat::Bc4 { 8 } else { 16 };
+            for (w, h) in [(4u32, 4u32), (64, 4), (70, 66), (256, 260), (13, 301)] {
+                let blocks = (w.div_ceil(4) * h.div_ceil(4)) as usize;
+                let surface = BlockSurface {
+                    width: w,
+                    height: h,
+                    data: (0..blocks * per_block).map(|_| next()).collect(),
+                };
+                let mut one = vec![0u8; (w * h * 4) as usize];
+                decode_modern_on(format, &surface, &mut one, 1).unwrap();
+                for threads in [2, 3, 7, 64] {
+                    let mut many = vec![0u8; one.len()];
+                    decode_modern_on(format, &surface, &mut many, threads).unwrap();
+                    assert!(one == many, "{format:?} {w}x{h} on {threads} threads");
+                }
+            }
+        }
     }
 
     #[test]

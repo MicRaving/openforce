@@ -2,12 +2,15 @@
 # folder beside its exe keeps its saved characters in `<exe>\saves\char`; the Shadow of the
 # Phoenix pre-game import panel lists them, so a copy carries its avatars with it.
 #
-# Run from a copied exe whose `saves\char` holds a character save (`Grargan~PORTABLECHAR.sav` in
-# the lane's proof copy): the panel's rows name it. Proof capture:
-# target\portable-r50\proof\run\portable_characters\01_portable_import_list.png. No `capture`
-# step: the import list is built from the machine's own save folders, so this is a proof run, not
-# a golden.
+# The panel lists savegames, not the character saves under `saves\char` (SAVE-01-75): a copy
+# carries its heroes as the savegames in its `saves` folder. The suite does not run from a
+# portable copy, so it proves the panel's route over a fixture's savegame; which folders a
+# portable copy lists is `Shell::import_panel_dirs`. No `capture` step: the row is the retail
+# save the machine has.
 set covers ui
+# The panel lists savegames of level 25 and up and stays shut with none (saves26c, SAVE-01-64,
+# SAVE-01-75, UI-01-84); the install ships none, so the fixture brings a retail one.
+set save_fixture target/scenario-saves/importhero
 set window 1280 720
 set intro off
 set timeout 300

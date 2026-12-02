@@ -41,16 +41,40 @@ thread_local! {
     static STAGING: RefCell<Staging> = RefCell::new(Staging::default());
 }
 
-/// A path's comparable form: forward slashes, lowercase. The editor builds its mod paths from one
-/// folder, so the two spellings that meet here are the same file with different case or
-/// separator.
+/// A path's comparable form: forward slashes, `.`/empty parts dropped, and lower case where the
+/// file system is case-insensitive (Windows). The editor builds its mod paths from one folder, so
+/// the spellings that meet here are the same file with a different separator - or, on Windows, a
+/// different case. On a case-sensitive file system `A.lua` and `a.lua` are two files and must stay
+/// two entries. A bare project name's folder is `.` and keys as the empty string.
 fn key(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/").to_lowercase()
+    let text = path.to_string_lossy().replace('\\', "/");
+    let text = if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    };
+    let mut out = String::new();
+    if text.starts_with('/') {
+        out.push('/');
+    }
+    out.push_str(
+        &text
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect::<Vec<_>>()
+            .join("/"),
+    );
+    out
 }
 
 fn inside(folder: &Path, path: &Path) -> bool {
     let folder = key(folder);
     let path = key(path);
+    // The project opened by a bare file name lives in the working folder (`.`, an empty key):
+    // every relative path is inside it, an absolute one is not.
+    if folder.is_empty() {
+        return !path.starts_with('/');
+    }
     path == folder || path.starts_with(&format!("{folder}/"))
 }
 
@@ -418,6 +442,47 @@ mod tests {
         assert!(!is_file(&file), "the editor sees the file gone");
         flush().unwrap();
         assert!(!file.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+        set_root(None);
+    }
+
+    /// A bare project name (`demo.sfedit`) lives in the working folder, which is `.`: every
+    /// relative path of the editor is inside it, so a write waits for Save.
+    #[test]
+    fn a_bare_project_folder_holds_every_relative_path() {
+        project(Path::new("."));
+        let file = Path::new("./data/2016.json");
+        write(file, b"x").unwrap();
+        assert!(holds(file));
+        assert!(is_pending(file));
+        assert_eq!(read(file).as_deref(), Some(&b"x"[..]));
+        discard();
+        assert!(!is_pending(file));
+        set_root(None);
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_are_two_files_off_windows() {
+        // The store keys entries by the platform's own path identity: on Windows `A.lua` and
+        // `a.lua` are one file, on Linux they are two and a Save must write both.
+        let dir = temp("case");
+        project(&dir);
+        let lower = dir.join("script/p1/same.lua");
+        let upper = dir.join("script/p1/Same.lua");
+        write(&lower, b"lower").unwrap();
+        write(&upper, b"upper").unwrap();
+        if cfg!(windows) {
+            assert_eq!(pending_count(), 1, "one file on a case-insensitive disk");
+        } else {
+            assert_eq!(pending_count(), 2, "two files on a case-sensitive disk");
+        }
+        flush().unwrap();
+        if cfg!(windows) {
+            assert_eq!(std::fs::read(&lower).unwrap(), b"upper", "the same file");
+        } else {
+            assert_eq!(std::fs::read(&lower).unwrap(), b"lower");
+            assert_eq!(std::fs::read(&upper).unwrap(), b"upper");
+        }
         let _ = std::fs::remove_dir_all(&dir);
         set_root(None);
     }

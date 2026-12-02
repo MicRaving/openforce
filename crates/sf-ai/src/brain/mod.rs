@@ -27,6 +27,12 @@ use sf_game::ai::FreeGameRaid;
 use sf_game::buildings::engine_distance;
 use sf_game::Cell;
 
+/// The length of one tactical step: how far the army's march orders reach ahead of its middle
+/// before it regroups, and how far the avatar's flee and exploring steps go before the seat
+/// decides again (ours, AI-02). Not a limit of the sim's walk, which takes any distance
+/// (PATH-01-12).
+pub(crate) const STEP: u16 = 14;
+
 /// The per-step random source: seeded at every step from the sim's one stream (so a match's
 /// seed decides it and a replay repeats it), then a splitmix sequence for the step's draws.
 #[derive(Clone, Debug)]
@@ -146,6 +152,10 @@ pub struct Brain {
     /// difficulty's [`crate::difficulty::Defence`] preset keeps for the alarm. Empty when no
     /// raider stands inside the alarm and for a Light seat, which keeps no guard.
     pub guard: Vec<u16>,
+    /// The body of the army as the last army step saw it, `(figure, cell)`: the walking soldiers
+    /// the home guard and the mustering pick choose from. For reports only: not saved, nothing in
+    /// the seat reads it.
+    pub army_seen: Vec<(u16, Cell)>,
     /// The scout and where it goes.
     pub scout: Option<(u16, Cell)>,
     /// Candidate enemy bases: the map's seats (shown to every player in the lobby) not yet
@@ -256,6 +266,7 @@ impl Brain {
             last_wave: None,
             wave: Vec::new(),
             guard: Vec::new(),
+            army_seen: Vec::new(),
             scout: None,
             targets: enemy_seats,
             last: BTreeMap::new(),
@@ -302,14 +313,6 @@ impl Brain {
         self.last
             .get(&figure)
             .is_some_and(|(c, t)| c == cmd && now.saturating_sub(*t) < ticks)
-    }
-
-    /// Whether the figure's last order was a walk to (near) `to`.
-    pub(crate) fn walked_to(&self, figure: u16, to: Cell) -> bool {
-        self.last.get(&figure).is_some_and(|(c, _)| match c {
-            Command::Walk { to: t, .. } | Command::GroupWalk { to: t, .. } => dist(*t, to) <= 4,
-            _ => false,
-        })
     }
 
     /// One decision step.

@@ -52,8 +52,13 @@ const SIM_HZ: f64 = 10.0;
 const FALL_WINDOW: f32 = 6.0;
 /// The settle hold ends here; from here the debris sinks into the ground (the fade).
 const SINK_START: f32 = 8.0;
-/// Sink speed, world units per second.
+/// The least sink speed, world units per second (DESTRUCT-01-SINK).
 const SINK_RATE: f32 = 0.7;
+/// Every piece is under the ground this long before the debris goes (rend27: a fixed speed left
+/// the tall pieces standing out of the ground when the debris was removed).
+const SUNK_BEFORE_DONE: f32 = 1.0;
+/// How far under the ground the highest point ends.
+const SUNK_MARGIN: f32 = 0.1;
 /// The debris goes (fall window + hold + the sink to under the ground).
 const DONE_TIME: f32 = 12.5;
 /// Collapses at once at most (DESTRUCT-01: reduce the spawn past 16).
@@ -105,6 +110,8 @@ struct Instance {
     solver: solver::Solver,
     /// The sink offset of the last write, so a settled collapse stops writing vertices.
     last_sink: f32,
+    /// The sink speed, fixed when the sink begins from the pile's highest point.
+    sink_rate: Option<f32>,
     /// The solver time of the last pose (a frame between two substeps poses nothing new).
     posed_time: f32,
     /// Poses written so far (the scene's own copy of the mesh is refreshed every few).
@@ -463,7 +470,7 @@ impl CollapseFx {
                 if let Some(n) = scene.nodes.get_mut(node) {
                     n.label = format!("collapse {}", spawn.id);
                 }
-                if let Some(m) = scene.meshes.get_mut(mesh) {
+                if let Some(m) = scene.meshes.get_mut(mesh).map(std::sync::Arc::make_mut) {
                     m.vertices.clone_from(&bind);
                 }
                 (mesh, node)
@@ -544,6 +551,7 @@ impl CollapseFx {
             base_inv,
             solver,
             last_sink: 0.0,
+            sink_rate: None,
             posed_time: -1.0,
             poses: 0,
             rest_posed: false,
@@ -581,7 +589,7 @@ impl CollapseFx {
                                     name: String::new(),
                                     width: 1,
                                     height: 1,
-                                    pixels: TexturePixels::Rgba8(vec![255; 4]),
+                                    pixels: TexturePixels::rgba(vec![255; 4]),
                                     verdicts: None,
                                 });
                                 textures.push(data);
@@ -666,8 +674,17 @@ impl CollapseFx {
                     instance.solver.freeze_all();
                 }
             }
+            if sinking && instance.sink_rate.is_none() {
+                if let Some(Some(kind)) = self.kinds.get(&instance.kind) {
+                    // The pile where it rests: the speed that takes its highest point under.
+                    let (template, piece_verts) = (kind.template.clone(), kind.piece_verts.clone());
+                    pose_instance(instance, &template, &piece_verts, 0.0, true);
+                    instance.sink_rate =
+                        Some(sink_speed(pile_height(instance, &template, heights)));
+                }
+            }
             let sink = if sinking {
-                (elapsed - SINK_START) * SINK_RATE
+                (elapsed - SINK_START) * instance.sink_rate.unwrap_or(SINK_RATE)
             } else {
                 0.0
             };
@@ -696,7 +713,11 @@ impl CollapseFx {
             // last one of a settled pile; the renderer gets every pose through the update.
             instance.poses += 1;
             if instance.poses % 8 == 1 || instance.solver.settled() {
-                if let Some(m) = scene.meshes.get_mut(instance.mesh) {
+                if let Some(m) = scene
+                    .meshes
+                    .get_mut(instance.mesh)
+                    .map(std::sync::Arc::make_mut)
+                {
                     m.vertices.clone_from(&posed);
                 }
             }
@@ -728,6 +749,30 @@ impl CollapseFx {
         }
         out
     }
+}
+
+/// How far the posed pile's highest point stands over the terrain under it, world units.
+fn pile_height(
+    instance: &Instance,
+    template: &pieces::TemplatePieces,
+    heights: &HeightGrid,
+) -> f32 {
+    instance
+        .current
+        .iter()
+        .zip(&template.vertex_piece)
+        .filter(|(_, p)| **p != pieces::GUARD_PIECE)
+        .map(|(v, _)| {
+            let p = instance.base.transform_point(Vec3::from_array(v.position));
+            p.y - heights.world_height(p.x, p.z)
+        })
+        .fold(0.0, f32::max)
+}
+
+/// The sink speed of a pile `height` tall: under the ground [`SUNK_BEFORE_DONE`] seconds before
+/// the debris goes, never slower than [`SINK_RATE`].
+fn sink_speed(height: f32) -> f32 {
+    SINK_RATE.max((height + SUNK_MARGIN) / (DONE_TIME - SUNK_BEFORE_DONE - SINK_START))
 }
 
 /// Pose one instance's vertex buffer: per piece `base^-1 * T(pos - sink) * R * base * T(-c)`

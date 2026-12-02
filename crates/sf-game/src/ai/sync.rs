@@ -15,12 +15,17 @@
 //! whether it is state (hashed here) or not (named with its reason) - the rule of
 //! `crates/sf-game/src/sync.rs`.
 //!
-//! Two sums the AI's record slot reads have no stored counterpart here: the battle object's two
-//! candidate arrays (`0x006CAB0A`) and the influence layer (`0x0071CB70`). Our candidates are
-//! collected per battle check (`crates/sf-game/src/battle.rs`, the three arms of
-//! `0x0075E491`) and our influence peak is counted per attack from the figure table
-//! (`ai/attack_target.rs`, `0x0077AD60`), so both are functions of the figure table, which the
-//! figures part already hashes; nothing derived is written twice (MP-01-24).
+//! Two sums the AI's record slot reads need no stored counterpart here: the battle object's two
+//! per-figure vectors (`0x006CAB0A`, `+0x4F04` friends and `+0xACD0` enemies) and the influence
+//! layer (`0x0071CB70`). The engine *does* store the vectors - chunk `0x39` writes them for every
+//! live figure (`0x006CAFB6`) - but the battle check rebuilds them at every check (AI-01-41's
+//! reset and the collectors), so they are a function of the figure table. Our candidates are
+//! collected per battle check too (`crates/sf-game/src/battle.rs`, the three arms of
+//! `0x0075E491`, `World::battle_enemy_list`) and our influence peak is counted per attack from the
+//! figure table (`ai/attack_target.rs`, `0x0077AD60`), so both are derived and nothing is written
+//! twice (MP-01-24). The influence layer itself is not saved: its cells are raised and lowered by
+//! figure placement and movement (`0x0071AE80`/`0x0071A850`), so a load that re-places figures
+//! rebuilds it.
 
 use std::collections::BTreeSet;
 

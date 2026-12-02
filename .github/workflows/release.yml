@@ -21,7 +21,7 @@ jobs:
     name: windows (zip)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -29,8 +29,13 @@ jobs:
         # .cargo/config.toml points LIBOPUS_LIB_DIR at a prebuilt libopus in target/opus-lib, which
         # exists only on the developer's machine; here audiopus_sys builds libopus with CMake
         # (CMAKE_POLICY_VERSION_MINIMUM stays set by the same file for CMake 4).
+        # The edit is the build's own: git is told to leave the file out of the dirty check, so
+        # `apps/openforce/build.rs` stamps the released game with the tag's clean commit, not
+        # `<commit>+dirty`.
         shell: pwsh
-        run: (Get-Content .cargo/config.toml) | Where-Object { $_ -notmatch '^LIBOPUS_LIB_DIR' } | Set-Content .cargo/config.toml
+        run: |
+          (Get-Content .cargo/config.toml) | Where-Object { $_ -notmatch '^LIBOPUS_LIB_DIR' } | Set-Content .cargo/config.toml
+          git update-index --assume-unchanged .cargo/config.toml
 
       - name: Build the game and the setup programme
         run: cargo build --release --locked -p openforce -p openforce-setup -p editor -p sfkit
@@ -63,9 +68,12 @@ jobs:
           # The texture upscaler (Real-ESRGAN, BSD-3-Clause): `cargo xtask package` runs the same
           # fetch, so the pinned URL and hash live in one place (xtask/src/package.rs).
           cargo run -p xtask --release -- package "$dist" --esrgan-only
+          # The restored-content mod (ten switches), as `mods-included/restored-content/` beside the
+          # programs (never in the player's mods folder; the setup's Mods page copies them).
+          cargo run -p xtask --release -- package "$dist" --mods-only
           Compress-Archive -Path "$dist/*" -DestinationPath "openforce-$env:GITHUB_REF_NAME-windows-x86_64.zip"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: windows
           path: openforce-*-windows-x86_64.zip
@@ -95,11 +103,16 @@ jobs:
           rm -rf /host-free/dotnet/* /host-free/android/* /host-free/ghc/* /host-free/toolcache/* || true
           df -h / || true
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Use the bundled libopus build
         # See the windows job: the prebuilt libopus of .cargo/config.toml is not in this checkout.
-        run: sed -i '/^LIBOPUS_LIB_DIR/d' .cargo/config.toml
+        # Left out of the dirty check, as in the windows job (the flatpak builds a copy of this
+        # tree, .git and its index included).
+        run: |
+          sed -i '/^LIBOPUS_LIB_DIR/d' .cargo/config.toml
+          git config --global --add safe.directory "$PWD"
+          git update-index --assume-unchanged .cargo/config.toml
 
       - name: Vendor the cargo sources for the sandboxed build
         # Flatpak builds offline, so every crate is fetched here and pinned by checksum. The
@@ -119,7 +132,7 @@ jobs:
           manifest-path: packaging/flatpak/com.openforce.OpenForce.yaml
           cache-key: flatpak-${{ hashFiles('Cargo.lock') }}
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: linux-flatpak
           path: openforce-*-linux-x86_64.flatpak
@@ -129,7 +142,7 @@ jobs:
     name: macos (universal dmg)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
@@ -137,7 +150,9 @@ jobs:
 
       - name: Use the bundled libopus build
         # See the windows job: the prebuilt libopus of .cargo/config.toml is not in this checkout.
-        run: sed -i '' '/^LIBOPUS_LIB_DIR/d' .cargo/config.toml
+        run: |
+          sed -i '' '/^LIBOPUS_LIB_DIR/d' .cargo/config.toml
+          git update-index --assume-unchanged .cargo/config.toml
 
       - name: Build both architectures
         run: |
@@ -152,7 +167,7 @@ jobs:
           hdiutil create -volname "OpenForce" -srcfolder dist/OpenForce.app \
             -ov -format UDZO "openforce-${GITHUB_REF_NAME}-macos-universal.dmg"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: macos
           path: openforce-*-macos-universal.dmg
@@ -163,9 +178,9 @@ jobs:
     needs: [windows, linux-flatpak, macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: dist
           merge-multiple: true
@@ -185,7 +200,7 @@ jobs:
       - name: List what will be attached
         run: ls -l dist
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: OpenForce ${{ github.ref_name }}

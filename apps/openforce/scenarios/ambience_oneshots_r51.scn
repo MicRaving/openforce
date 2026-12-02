@@ -1,10 +1,11 @@
 # ambience_oneshots_r51: the environment collection's one-shots over three minutes on Liannon
-# (SOUND-01-9, the engine's tick since round 25: SOUND-01-26). Every 0.1 s the node
-# picks one of the category's rows with the engine's LCG and rolls the row's probability against
-# the node's terrain share (`tile_share`); the log prints the category (Liannon is `desert`, 28
-# rows), how many rows that leaves (the two loops excluded), the node's share in percent and every
-# onset as `[world tick, cue]` - the cadence and the cue names are the evidence. Printed, not
-# asserted, except that the tick must produce onsets at all: a silent one would be the bug.
+# (SOUND-01-9, the engine's tick since round 25: SOUND-01-26; one block per landscape since round
+# 26: SOUND-01-42). Every 0.1 s each block picks one of the category's rows with the
+# engine's LCG and rolls the row's probability against the block's terrain share; the log prints
+# the category (Liannon is `desert`, 28 rows), how many rows that leaves (the two loops excluded),
+# the blocks that roll, the category's share in percent and every onset as `[world tick, cue]` -
+# the cadence and the cue names are the evidence. Printed, not asserted, except that the tick
+# must produce onsets at all: a silent one would be the bug.
 set covers audio
 set window 1280 720
 set autostart on
@@ -17,6 +18,7 @@ wait 5s
 print sound.ambience_category
 print sound.ambience_rows
 print sound.ambience_sources
+print sound.ambience_nodes
 print sound.ambience_share
 print sound.ambience_weights
 expect sound.ambience_sources > 0

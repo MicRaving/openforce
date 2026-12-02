@@ -1,0 +1,49 @@
+# rend27_rings (lane rend27; RENDER-01-81, UI-01-299): at 3840x2160 on Greyfell, a
+# selected building's ring and a hovered monument's are the engine's level torus in the scene
+# (hidden by the body's depth), and the sun box follows the standard camera's zoom. Run once as
+# is and once with OPENFORCE_SHADOW_ZOOM=0 (the box before) for the still pair; with
+# OPENFORCE_PROFILE=1 OPENFORCE_GPU_PROFILE=1 the stderr lines give the frame's passes.
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 3840 2160
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait 20s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+weather clear
+hour 10
+setup select_hero
+setup hero_at 190 297
+setup building 4 194 300 complete
+wait 2s
+key space
+pan_to building 4
+wheel 20
+wait 4s
+setup select_building 4
+wait 4s
+print camera
+print rts.building_ring
+capture 01_building_ring_close
+wait 20s
+wheel -4
+wait 4s
+capture 02_building_ring_wide
+wait 20s
+setup reveal all
+setup hero_at 367 239
+key space
+wait 3s
+wheel 20
+wait 4s
+move cell 366 236
+wait 3s
+print rts.hover_rings
+capture 03_monument_hover
+wait 20s
+print render.shadow_motion

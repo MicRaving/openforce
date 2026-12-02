@@ -197,6 +197,55 @@ fn a_fresh_save_loads_back_into_an_equal_world() {
     assert_eq!(parsed.dump_names(), vec!["000_Greyfell.sav", "DB.sav"]);
 }
 
+/// WORLD-01-6 / CORE-01-14: the bindstone option word is chunk 9's (bytes 11..15):
+/// a world with the bullets on saves it, loads it back and resaves the same bytes, and the same
+/// save with the word cleared - what every earlier build wrote - loads with them off.
+#[test]
+fn the_bindstone_option_word_saves_and_loads_in_the_clock_chunk() {
+    let Some((env, doc)) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let (mut world, hero) = fresh_world(&env, &doc);
+    let spec = spec(hero);
+    let build = |world: &World| {
+        let inputs = FreshInputs {
+            world,
+            doc: &doc,
+            database: Some(&env.database),
+            spec: &spec,
+        };
+        build_save(&inputs, &Overrides::default()).unwrap()
+    };
+    let word = |bytes: &[u8]| {
+        let file = sf_save::SaveFile::parse(bytes).unwrap();
+        let dump = file.dump("000_Greyfell.sav").unwrap();
+        let clock = dump.chunk(0x09, 0).unwrap();
+        sf_game::savegame::read_clock_option(&clock.payload)
+    };
+    let dir = std::env::temp_dir().join(format!("sf-gamesave-option-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let corpus = env.corpus.clone();
+    let read_map = move |path: &str| std::fs::read(corpus.join(path.replace('\\', "/"))).ok();
+    let ctx = context(&env, &read_map);
+    for on in [false, true] {
+        world.set_monument_bullets(on);
+        let bytes = build(&world);
+        assert_eq!(word(&bytes), u32::from(on));
+        let file = dir.join(format!("Grarg~OPTION{}.sav", u8::from(on)));
+        std::fs::write(&file, &bytes).unwrap();
+        let (loaded, session) = sf_gamesave::load_file(&file, &ctx).unwrap();
+        assert_eq!(loaded.monument_bullets(), on);
+        let again = session.save(&loaded).unwrap();
+        assert_eq!(again, bytes, "an unchanged resave keeps every byte");
+        // The session's own writer carries a change of the word too.
+        let mut flipped = loaded;
+        flipped.set_monument_bullets(!on);
+        assert_eq!(word(&session.save(&flipped).unwrap()), u32::from(!on));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// CAM-01-10: the fresh writer carries the host's live camera in dump chunk `0xFA1`, the loader
 /// hands the same block back, and a writer without a camera keeps the retail start save's block —
 /// a save from before the live view was written loads as it did.
@@ -819,4 +868,92 @@ fn a_sown_field_and_its_work_mark_survive_a_fresh_save() {
     // The reloaded world writes the same file (the field list was not rewritten).
     let again = session.save(&loaded).unwrap();
     assert_eq!(again, bytes, "the reloaded world resaves byte-identically");
+}
+
+/// PATH-01-14: the coarse node graph updated in place comes back from a save file, through the
+/// app's RTS apply, and from a map's dump, with its own node numbers, list orders and freed
+/// nodes - although the image stores only their differences from a build of the saved cells.
+#[test]
+fn the_node_graph_comes_back_from_a_save_and_a_map_dump() {
+    use sf_game::map::cell_flags as cf;
+    let Some((env, doc)) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let (mut world, hero) = fresh_world(&env, &doc);
+    let rts = std::sync::Arc::new(sf_game::rts::RtsCatalog::from_database(&env.database));
+    let footprints = std::sync::Arc::new(env.catalog.clone());
+    world.init_rts(&doc, Some(rts.clone()), Some(footprints.clone()));
+    // Twelve blocks of a building's size on open ground, then four torn down.
+    let mut placed = Vec::new();
+    for k in 0..4000u32 {
+        if placed.len() == 12 {
+            break;
+        }
+        let lo = Cell::new(40 + (k * 37 % 400) as u16, 60 + (k * 53 % 400) as u16);
+        let cells: Vec<Cell> = (0..36)
+            .map(|i| Cell::new(lo.x + i % 6, lo.y + i / 6))
+            .collect();
+        let open =
+            |c: &Cell| world.grid.passable(*c) && !world.figures().any(|(_, f)| f.cell == *c);
+        if !cells.iter().all(open) {
+            continue;
+        }
+        let old: Vec<_> = cells
+            .iter()
+            .map(|&c| (c, world.grid.cell(c).copied().unwrap()))
+            .collect();
+        for &(c, state) in &old {
+            world
+                .grid
+                .set_dynamic(c, state.flags | cf::BLOCKED, 0, state.path_bits);
+        }
+        world.tick += 700;
+        world.blocking_changed(lo, Cell::new(lo.x + 5, lo.y + 5));
+        placed.push((lo, old));
+    }
+    for (lo, old) in placed.iter().take(4) {
+        for &(c, state) in old {
+            world.grid.set_dynamic(c, state.flags, state.sector, 0);
+        }
+        world.tick += 10;
+        world.blocking_changed(*lo, Cell::new(lo.x + 5, lo.y + 5));
+    }
+    assert!(!world.quads.free_nodes().is_empty(), "nodes were freed");
+    assert_ne!(world.quads, sf_game::quad::QuadTree::build(&world.grid));
+
+    let spec = spec(hero);
+    let inputs = FreshInputs {
+        world: &world,
+        doc: &doc,
+        database: Some(&env.database),
+        spec: &spec,
+    };
+    let bytes = build_save(&inputs, &Overrides::default()).unwrap();
+    let corpus = env.corpus.clone();
+    let read_map = move |path: &str| std::fs::read(corpus.join(path.replace('\\', "/"))).ok();
+    let ctx = context(&env, &read_map);
+    let (mut loaded, session) = sf_gamesave::load(&bytes, &ctx).unwrap();
+    assert!(loaded.quads == world.quads, "after the load");
+    loaded.init_rts(&doc, Some(rts.clone()), Some(footprints.clone()));
+    session.apply_rts(&mut loaded).unwrap();
+    assert!(loaded.quads == world.quads, "after the RTS chunks");
+
+    let dump = sf_gamesave::platform::capture(sf_gamesave::platform::Capture {
+        world: &world,
+        doc: &doc,
+        database: Some(&env.database),
+        player: "Grarg",
+        map_path: &spec.map_path,
+        platform: 0,
+        avatar: Some(hero),
+        scripts: None,
+        fog: None,
+    })
+    .unwrap();
+    let (mut visited, _) = fresh_world(&env, &doc);
+    visited.init_rts(&doc, Some(rts), Some(footprints));
+    let problems = sf_gamesave::platform::apply(&mut visited, &dump).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(visited.quads == world.quads, "after the map's dump");
 }

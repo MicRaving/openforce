@@ -199,6 +199,15 @@ pub mod job_flags {
     /// WAR, CHECK_BATTLE, 0x0800, 0x1000, 0x2000), so the flag survives the switch from the pending
     /// record to the running job. On 0x0800 it was cleared there and the rule never ran.
     pub const SCRIPT_GOTO: u16 = 0x0200;
+    /// Ours (not read): command `0xFB8`'s third byte - the attack-anything byte - carried on the
+    /// kind-2 job record from the order to its blow. The engine needs no such byte at the blow
+    /// (its kind-2 swing 0x006E0B00 has no owner test, RTS-01-121), but ours keeps the listed
+    /// deviation for **unforced** orders only: `building_swing` lets an own or allied building
+    /// take the blow only while this bit is set (PARITY "Own buildings", owner 2026-11-30). It
+    /// rides the job's flags word, so a save writes it with the job (SAVE-01's figure record).
+    /// Nothing else sets it: `World::issue` copies it from the pending record alone, so an AI or
+    /// script order without the byte and a fight the figure picks itself never carry it.
+    pub const ATTACK_ANYTHING: u16 = 0x0008;
 }
 
 #[cfg(test)]

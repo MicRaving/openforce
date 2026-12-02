@@ -713,21 +713,24 @@ fn add_triangle(scene: &mut Scene, material: usize, second: bool) -> usize {
         })
         .collect();
     let indices = if second { vec![0, 1, 2] } else { vec![0, 2, 1] };
-    scene.meshes.push(Mesh {
-        name: if second {
-            "place: blocking triangle b".to_string()
-        } else {
-            "place: blocking triangle a".to_string()
-        },
-        vertices,
-        indices,
-        submeshes: vec![SubMeshRange {
-            first_index: 0,
-            index_count: 3,
-            material,
-        }],
-        skin: None,
-    });
+    scene.meshes.push(
+        Mesh {
+            name: if second {
+                "place: blocking triangle b".to_string()
+            } else {
+                "place: blocking triangle a".to_string()
+            },
+            vertices,
+            indices,
+            submeshes: vec![SubMeshRange {
+                first_index: 0,
+                index_count: 3,
+                material,
+            }],
+            skin: None,
+        }
+        .into(),
+    );
     scene.meshes.len() - 1
 }
 
@@ -1044,7 +1047,7 @@ fn refresh_objects(
                     _ => None,
                 };
                 if let Some(mesh) = combined {
-                    scene.meshes.push(mesh);
+                    scene.meshes.push(mesh.into());
                     body_mesh = scene.meshes.len() - 1;
                 }
             }
@@ -1085,11 +1088,11 @@ fn drawable_meshes(
                     scene.materials.push(material);
                 }
                 for mesh in &preview.scene.meshes {
-                    let mut mesh = mesh.clone();
+                    let mut mesh = sf_render::scene::Mesh::clone(mesh);
                     for submesh in &mut mesh.submeshes {
                         submesh.material = submesh.material.saturating_add(base_material);
                     }
-                    scene.meshes.push(mesh);
+                    scene.meshes.push(mesh.into());
                 }
                 Some((base_mesh + body, preview.decal.map(|d| base_mesh + d)))
             });
@@ -1196,17 +1199,20 @@ fn add_ring(scene: &mut Scene, material: usize) -> usize {
         let next = u32::try_from(((segment + 1) % SEGMENTS) * 2).unwrap_or(0);
         indices.extend_from_slice(&[at, next, at + 1, next, next + 1, at + 1]);
     }
-    scene.meshes.push(Mesh {
-        name: "place: ring".to_string(),
-        vertices,
-        indices,
-        submeshes: vec![SubMeshRange {
-            first_index: 0,
-            index_count: SEGMENTS * 6,
-            material,
-        }],
-        skin: None,
-    });
+    scene.meshes.push(
+        Mesh {
+            name: "place: ring".to_string(),
+            vertices,
+            indices,
+            submeshes: vec![SubMeshRange {
+                first_index: 0,
+                index_count: SEGMENTS * 6,
+                material,
+            }],
+            skin: None,
+        }
+        .into(),
+    );
     scene.meshes.len() - 1
 }
 
@@ -1231,17 +1237,20 @@ fn add_column(scene: &mut Scene, material: usize) -> usize {
         let (a, b) = (side * 2, ((side + 1) % 4) * 2);
         indices.extend_from_slice(&[a, b, a + 1, b, b + 1, a + 1]);
     }
-    scene.meshes.push(Mesh {
-        name: "place: marker".to_string(),
-        vertices,
-        indices,
-        submeshes: vec![SubMeshRange {
-            first_index: 0,
-            index_count: 24,
-            material,
-        }],
-        skin: None,
-    });
+    scene.meshes.push(
+        Mesh {
+            name: "place: marker".to_string(),
+            vertices,
+            indices,
+            submeshes: vec![SubMeshRange {
+                first_index: 0,
+                index_count: 24,
+                material,
+            }],
+            skin: None,
+        }
+        .into(),
+    );
     scene.meshes.len() - 1
 }
 
@@ -1259,7 +1268,7 @@ fn owner_ring(scene: &mut Scene, materials: &Materials, owner: u8) -> usize {
         return at;
     }
     let mesh = add_ring(scene, material);
-    if let Some(slot) = scene.meshes.get_mut(mesh) {
+    if let Some(slot) = scene.meshes.get_mut(mesh).map(std::sync::Arc::make_mut) {
         slot.name = name;
     }
     mesh
@@ -1284,7 +1293,7 @@ fn append_figure(scene: &mut Scene, model: &sf_render::FigureModel, posed: Vec<V
     for submesh in &mut mesh.submeshes {
         submesh.material = submesh.material.saturating_add(base_material);
     }
-    scene.meshes.push(mesh);
+    scene.meshes.push(mesh.into());
     scene.meshes.len() - 1
 }
 

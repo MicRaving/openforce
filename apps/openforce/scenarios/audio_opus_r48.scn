@@ -1,8 +1,11 @@
+# requires sound :: the forked music and speech loaders record their loads only with sound on
 # requires gamedata:audio :: the converted Opus audio comes from the setup programme (OPENFORCE_GAMEDATA), loose `audio/` or the installer's packed `audio.ofpak`; without it the game plays the original MP3s and opus_loads stays 0
 # audio_opus_r48: speech and music play from the setup's converted Ogg Opus files when
 # <gamedata>/audio exists (OPENFORCE_GAMEDATA), else from the original MP3s. The start cutscene
 # speaks (mono speech, 32 kbps Opus) and the map's music track streams (320 kbps Opus, capped at
-# the source); `sound.sources` lists `kind:name:format` per decoded cue and the counters prove it.
+# the source); `sound.sources` lists `kind:name:format` per decoded cue - the music and cutscene
+# speech threads' loads included - and the counters prove it. Against an install with the
+# converted audio: `cargo xtask scenarios --packed --install <dir> --only audio_opus_r48`.
 set covers audio
 set window 1280 720
 set autostart on

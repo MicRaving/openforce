@@ -8,8 +8,9 @@
 //!   is chosen by the campaign index at `AppMenu + 0x49C`: 0 `ui_mainmenu_bg_loading_sf1`,
 //!   1 `..._sf1addon01`, 2 `..._sf1addon02`; the picture fills the screen like the menu's.
 //! * The status line is the label `<Ctrl>lbSplash`, font index 7 (the *neg* face: black ink),
-//!   left aligned at x = 308.0 (`0x439A0000`) and y = 761.0 (`0x443E4000` is the other float it
-//!   is given), so at the bottom edge of the canvas: the original clips it there.
+//!   left aligned at x = 308.0 (`0x439A0000`) with its **baseline** at 761.0 (`0x443E4000`,
+//!   passed to the label's baseline setter `0x00929E30`): the whole line, descenders included,
+//!   lies inside the 768 canvas.
 //! * The strings are literals of the executable, written to that label as the start proceeds
 //!   (`CAppMenu::StartGame`, `0x00599040`; new game: `0x005855A0`): "Initializing Platform",
 //!   "Presetting Inventory", "Presetting Inventory - Starterkit" (the starter kit is read),
@@ -18,8 +19,7 @@
 //! # What is draft
 //!
 //! The "LOADING..." caption (top right in the original's screenshot) is part of the picture's
-//! art (checked on the captures of all three pictures' sf1 variant), so nothing draws it. The
-//! label's height and its clipping at the canvas bottom are not read from the code.
+//! art (checked on the captures of all three pictures' sf1 variant), so nothing draws it.
 //!
 //! # A mod's own loading screen (DOC-05)
 //!
@@ -37,8 +37,13 @@ use crate::skin::Skin;
 use crate::viewport::{CANVAS_HEIGHT, CANVAS_WIDTH};
 use crate::widget::{Align, Image, Label, Screen, Widget};
 
-/// Position of the status label (`0x0058E440`).
+/// The status label's x and **baseline** (`0x0058E440`; the label's baseline setter `0x00929E30`,
+/// reached through the base class's slot `0x2C` = `0x00911A00`, which scales 761 to the display
+/// height, moves the rectangle up by the face's ascent).
 pub const STATUS_POS: (i32, i32) = (308, 761);
+/// The label's rectangle starts this far above the baseline (the 16 px line every other
+/// baseline-placed label uses, `freegame.rs` `BASELINE_UP`; the rectangle is ours).
+const STATUS_BASELINE_UP: i32 = 13;
 /// The status label's font index: the black face.
 pub const STATUS_FONT: u8 = 7;
 
@@ -115,7 +120,12 @@ pub fn build_with_backdrop(
     }
     screen.push(Widget::Label(Label {
         name: "lbSplash".to_string(),
-        rect: Rect::new(STATUS_POS.0, STATUS_POS.1, CANVAS_WIDTH - 308, 12),
+        rect: Rect::new(
+            STATUS_POS.0,
+            STATUS_POS.1 - STATUS_BASELINE_UP,
+            CANVAS_WIDTH - 308,
+            16,
+        ),
         text: status.to_string(),
         font: STATUS_FONT,
         align: Align::Left,

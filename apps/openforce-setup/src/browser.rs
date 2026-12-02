@@ -25,6 +25,7 @@ use sf_mod::compat::{Kind as ModKind, Verdict};
 
 use crate::hdassets;
 use crate::icons::{self, Icon};
+use crate::included::{self, Included, State as IncludedState};
 use crate::modconv::{self, Built, Source};
 use crate::modinfo::{self, FileConflict, Info, Stale};
 use crate::mods::{self, Library, ModRow};
@@ -191,6 +192,10 @@ enum ConvMsg {
 #[derive(Default)]
 pub struct Extras {
     library: Option<Library>,
+    /// The mods that ship with the program, with what Add would do for each (modship27).
+    included: Vec<(Included, IncludedState)>,
+    /// The included mod whose Update the player pressed once: asked again before it replaces.
+    confirm_update: Option<String>,
     loaded_for: String,
     problems: Vec<String>,
     conflicts: Vec<String>,
@@ -814,6 +819,13 @@ impl Extras {
         // The details are read on a worker: a package is opened, a database may be parsed.
         let rows = library.rows.clone();
         self.library = Some(library);
+        self.included = included::find(&root, sf_install::exe_dir().as_deref())
+            .into_iter()
+            .map(|item| {
+                let state = included::state(&root, &item);
+                (item, state)
+            })
+            .collect();
         self.loaded_for = location.to_string();
         let (tx, rx) = channel();
         self.info_rx = Some(rx);
@@ -1109,6 +1121,7 @@ impl Extras {
             self.compute_conflicts(&root);
         }
         ui.add_space(2.0);
+        self.included_ui(ui, location);
         self.queue_ui(ui);
         let mut action: Option<(usize, RowAction)> = None;
         let rows: Vec<ModRow> = self
@@ -1147,6 +1160,92 @@ impl Extras {
             self.conflict_view(ui);
         }
         self.workshop_ui(ui, location, busy);
+    }
+
+    /// The "Included with OpenForce" group: the mods that come with the program, switched off
+    /// until the player adds and ticks them. Add copies one into the mods folder; a newer
+    /// included version offers Update (asked once more first).
+    fn included_ui(&mut self, ui: &mut egui::Ui, location: &str) {
+        if self.included.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Included with OpenForce").strong());
+        ui.label(
+            egui::RichText::new(
+                "These come with the program and are not switched on. Add copies one into your \
+                 mods folder (listed below, switched off); tick it there to play with it.",
+            )
+            .small()
+            .weak(),
+        );
+        let mut pressed: Option<(Included, bool)> = None;
+        let items = self.included.clone();
+        for (item, state) in &items {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_max_width((ui.available_width() - 150.0).max(240.0));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new(&item.name).strong());
+                        ui.label(egui::RichText::new(&item.version).weak());
+                    });
+                    ui.label(egui::RichText::new(&item.description).small());
+                });
+                match state {
+                    IncludedState::NotAdded => {
+                        if ui
+                            .button("Add")
+                            .on_hover_text("Copy it into your mods folder, switched off")
+                            .clicked()
+                        {
+                            pressed = Some((item.clone(), true));
+                        }
+                    }
+                    IncludedState::Added { .. } => {
+                        ui.label(egui::RichText::new("Added").weak());
+                    }
+                    IncludedState::Newer { installed } => {
+                        if self.confirm_update.as_deref() == Some(item.id.as_str()) {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Replace your copy ({installed}) with {}? Its place and \
+                                         switch stay.",
+                                        item.version
+                                    ))
+                                    .small(),
+                                );
+                                ui.horizontal(|ui| {
+                                    if ui.button("Update").clicked() {
+                                        pressed = Some((item.clone(), true));
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        self.confirm_update = None;
+                                    }
+                                });
+                            });
+                        } else if ui
+                            .button("Update")
+                            .on_hover_text(
+                                "A newer version is included than the one in your mods folder",
+                            )
+                            .clicked()
+                        {
+                            self.confirm_update = Some(item.id.clone());
+                        }
+                    }
+                }
+            });
+        }
+        if let Some((item, _)) = pressed {
+            let root = PathBuf::from(location.trim());
+            self.confirm_update = None;
+            self.mods_line = match included::add(&root, &item) {
+                Ok(said) => said,
+                Err(e) => format!("could not add \"{}\": {e}", item.id),
+            };
+            self.reload_library(location);
+        }
     }
 
     fn compute_conflicts(&mut self, root: &Path) {

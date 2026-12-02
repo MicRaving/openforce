@@ -50,6 +50,14 @@ pub struct CellState {
     pub tile: u8,
 }
 
+impl CellState {
+    /// All eight neighbours can be stepped to: what the footprint test asks of every cell of a
+    /// building site (0x006D7D30, RTS-01-129).
+    pub fn open_all_round(&self) -> bool {
+        self.path_bits == 0xFF
+    }
+}
+
 /// One tile-table entry (14 bytes, chunk 3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TileEntry {

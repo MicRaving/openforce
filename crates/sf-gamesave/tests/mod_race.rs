@@ -127,7 +127,7 @@ fn a_mod_races_building_and_workers_save_and_load_back() {
         sf_game::rts::catalog::RaceDef {
             race: 8,
             headquarters: (hq, hq, hq),
-            monument: 0x400,
+            monument: 0x1000,
             rune_race: 8,
             engine_race: 0,
         },

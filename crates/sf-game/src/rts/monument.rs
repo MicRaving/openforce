@@ -346,6 +346,29 @@ pub fn race_place(kind: u16) -> Option<u8> {
     window_type(kind).filter(|t| *t < 6).map(|t| t * 16 + 1)
 }
 
+/// A figure that can still hold a slot: a used record that has not died.
+fn is_alive(f: &Figure) -> bool {
+    !f.is_free() && !f.has_flag(figure_flags::DEAD)
+}
+
+/// Whether the figure's current or next job targets the object `object` (target kind 3).
+fn on_object(f: &Figure, object: u16) -> bool {
+    [&f.job, &f.next_job]
+        .iter()
+        .any(|job| job.target.kind == 3 && job.target.index == object)
+}
+
+/// Whether the figure holds slot `cell` of the special `object`: a job on it walks to the cell,
+/// or the figure stands on the cell with such a job.
+fn holds_slot(f: &Figure, object: u16, cell: Cell) -> bool {
+    is_alive(f)
+        && [&f.job, &f.next_job].iter().any(|job| {
+            job.target.kind == 3
+                && job.target.index == object
+                && (job.walk_to == (cell.x, cell.y) || f.cell == cell)
+        })
+}
+
 /// The rune-board place of hero slot `slot` (0..=4): the hero monument's type 6 times 16, plus
 /// 1, plus the slot - the byte the hero monument's button binds (0x00A4EDD0).
 pub fn hero_place(slot: u8) -> u8 {
@@ -436,17 +459,38 @@ impl World {
     /// derives the word from the figures' own job records: a living figure whose target is this
     /// special (kind 3) holds the slot it walks to or stands on.
     pub(crate) fn slot_held_by_other(&self, cell: Cell, object: u16, except: u16) -> bool {
-        self.figures().any(|(i, f)| {
-            let holds = |job: &JobRecord| {
-                job.target.kind == 3
-                    && job.target.index == object
-                    && (job.walk_to == (cell.x, cell.y) || f.cell == cell)
-            };
-            i != except
-                && !f.is_free()
-                && !f.has_flag(figure_flags::DEAD)
-                && (holds(&f.job) || holds(&f.next_job))
-        })
+        self.figures()
+            .any(|(i, f)| i != except && holds_slot(f, object, cell))
+    }
+
+    /// The occupant word a save writes into slot `cell` of the special `object`
+    /// (SAVE-01-61). The engine holds the word from the claim (0x006DEB30) until the
+    /// claiming job's teardown zeroes it (0x00755490), so a `saved` word whose figure still has a
+    /// job on this special stays; otherwise the word is the first figure holding the cell by
+    /// [`World::slot_held_by_other`]'s rule, and 0 for a free cell.
+    pub fn slot_occupant(&self, object: u16, cell: Cell, saved: u16) -> u16 {
+        let still_there = self
+            .figure(saved)
+            .is_some_and(|f| saved != 0 && is_alive(f) && on_object(f, object));
+        if still_there {
+            return saved;
+        }
+        self.figures()
+            .find(|(_, f)| holds_slot(f, object, cell))
+            .map_or(0, |(i, _)| i)
+    }
+
+    /// The figures the special's record queues (the record's `m` u16 words, SAVE-01-61): the
+    /// engine appends a figure when a dispatcher sends it to the special (0x006EFE10,
+    /// 0x006F0C40, 0x006F1EF0 and the slot claim 0x006DEB30 all call 0x00754BE0) and the job
+    /// teardown removes it (0x00754D20). Ours derives the set from the current job records, in
+    /// figure order; the order the engine queued them in is not kept (nothing in the engine
+    /// reads the list but its writer and the teardown).
+    pub fn slot_queue(&self, object: u16) -> Vec<u16> {
+        self.figures()
+            .filter(|(_, f)| is_alive(f) && f.job.target.kind == 3 && f.job.target.index == object)
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// The cells a figure approaches the monument on: its slot cells (the footprint's thinned
@@ -1234,6 +1278,26 @@ impl World {
         f
     }
 
+    /// A worker of `player` already out in the world, idle, on the free standing cell nearest
+    /// `near`: the figure a monument's production makes, with no monument, queue, cost or cap. A
+    /// fixture for a two-peer test (NET-01-34); every peer that calls it on the same
+    /// world gets the same worker. `None` when there is no free cell or figure slot.
+    pub fn place_free_worker(&mut self, player: u16, race: u8, near: Cell) -> Option<u16> {
+        let creo = self.rune_creature(player, race);
+        let race = self.race_of_creature(creo, race);
+        let cell = self.free_standing_near(near, 1, self.rules.bind_search_radius)?;
+        let mut figure = self.worker_figure(creo, player, race);
+        // The production's figure waits inside (reserved, no cell); out here it keeps the
+        // civilian's idle job 1 it waits with.
+        figure.flags &= !figure_flags::RESERVED_ONLY;
+        figure.cell = cell;
+        let slot = self.free_slot()?;
+        self.insert(slot, figure);
+        let bit = if side_of_race(race) == 0 { 1 } else { 2 };
+        *self.rts.banks.entry(player).or_default() |= bit;
+        Some(slot)
+    }
+
     /// A new army unit: the unit table's figure (equipment, armour) with the level and
     /// attributes of the creature the production carries (the race's worker rune creature for
     /// the units whose 2024 `CreoID` is 0: the client sends the rune's figure template with the
@@ -1768,7 +1832,18 @@ impl World {
             }
         }
         self.rts.bound_places.remove(&object);
+        // The reset's first step (0x006BDBC0) cancels the slot's whole queue and clears the work
+        // flag of every production building its army units had told to work (RTS-01-20, RC). The
+        // queue is read **before** it is cancelled: `cancel_production` pops it as it clears the
+        // running entry's own work, so the entries still queued would be gone by then.
+        let queued = self
+            .rts
+            .monuments
+            .get(&object)
+            .map(|m| (m.kind, m.queue.iter().copied().collect::<Vec<_>>()))
+            .unwrap_or_default();
         while self.cancel_production(player, object) {}
+        self.clear_slot_work_flags(player, queued.0, &queued.1);
         if let Some(m) = self.rts.monuments.get_mut(&object) {
             m.owner = 0;
             m.exit = None;
@@ -1842,9 +1917,9 @@ impl World {
     /// engine's estimate, the first on a tie). The dispatcher 0x006DEB30 takes that slot for the
     /// figure (0x00755700 writes the occupant, x-data `0x2E` keeps its index) and walks it there,
     /// so a squad ordered onto one stone spreads over its slots instead of stacking on one.
-    /// Ours: when every slot is taken the figure falls back to a standing place in the rings
-    /// 1..=3, so a player's order is never swallowed (the engine's dispatcher gives the figure
-    /// its generic idle instead).
+    /// With every slot taken the answer is `None`: the engine's dispatcher gives the figure its
+    /// generic idle instead of a standing place beside the stone (RTS-01-110), so the attack does
+    /// not start.
     pub fn monument_attack_spot(&self, index: u16, object: u16) -> Option<Cell> {
         let m = self.rts.monuments.get(&object)?;
         let own = self.figure(index)?.cell;
@@ -1854,8 +1929,6 @@ impl World {
             .filter(|&c| self.grid.sector(c) == sector)
             .filter(|&c| !self.slot_held_by_other(c, object, index))
             .min_by_key(|&c| engine_distance(c, own))
-            .or_else(|| self.standing_place_from(index, m.cell, 1, 3, true))
-            .or_else(|| Some(self.stand_near(index, m.cell)))
     }
 
     /// `0xFBE`: the player binds a rune-board place to a special it holds (0x00755ED0 ->
@@ -1877,6 +1950,98 @@ impl World {
         }
         held.push(place);
         true
+    }
+
+    /// `0xFBF`: the player gives a rune-board place up without the request passing through a
+    /// special's capacity (0x006BB200 -> 0x006B9570, 0x006BBA20 with no kill flag, RTS-01-44).
+    ///
+    /// The test is the engine's: the player must hold a special of kind `0x301` or
+    /// `0x303..=0x309` whose byte list (`bound_places`) holds `place` (0x006B9570 walks the
+    /// player's specials and tests 0x00755520); a place nobody holds changes nothing. Then
+    /// 0x006BBA20 runs, without the kill flag: every special of the player drops `place` from its
+    /// list (0x00754D90), **its own production queue is cleaned** and its claim record's stop
+    /// runs (0x006BDBC0 - the reset's first step, RTS-01-111), and event `0x11` goes out with the
+    /// player and the place. No figure dies and no rune power is given back, so this is not a
+    /// release (0xFCA) and not a claim of a new place.
+    ///
+    /// `true` when a special held the place (the engine's two routines ran).
+    pub fn unbind_monument_place(&mut self, player: u16, place: u8) -> bool {
+        if player == 0 {
+            return false;
+        }
+        // The holders, in the engine's special order, each one's own queue cleaned while visited.
+        let holders: Vec<u16> = self
+            .rts
+            .monuments
+            .iter()
+            .filter(|(object, m)| {
+                m.owner == player
+                    && is_special_kind(self.engine_monument(m.kind))
+                    && self
+                        .rts
+                        .bound_places
+                        .get(object)
+                        .is_some_and(|held| held.contains(&place))
+            })
+            .map(|(object, _)| *object)
+            .collect();
+        if holders.is_empty() {
+            return false;
+        }
+        // 0x006BDBC0 for each holder: the queue goes, the claim record stops. The production
+        // refunds are the release's (`cancel_production`), which this pass does not run: the
+        // engine's 0x006F0EF0 mode 3 removes the queued productions outright.
+        for object in holders {
+            self.clean_slot_queue(player, object);
+        }
+        // 0x00754D90 for the place on every special of the player.
+        self.unbind_place(player, place);
+        self.rts
+            .events
+            .push(RtsEvent::PlaceUnbound { player, place });
+        true
+    }
+
+    /// 0x006BDBC0's first step on one special: every queued production is cancelled the way the
+    /// engine's queue walk does (0x006F0EF0 with its drop mode then 0x006FF4DA / 0x006FDC0F,
+    /// RTS-01-111): the goods go back (0x00702823), a running worker's power is refunded, and the
+    /// waiting figure is **dropped from its slot** - it is not left behind reserved. The claim
+    /// record then stops (0x00754E80 / 0x006DCAA0 / 0x00755810 in 0x006BDBC0's tail), which stops
+    /// the claim effect at the slot's cell. A special without a queue or another owner's slot is
+    /// left as it is.
+    ///
+    /// This is [`World::cancel_production`] applied to the whole queue, which is what the engine's
+    /// cancel-per-entry amounts to when no entry is in progress: each entry's refunds and its
+    /// figure's removal, then the record's stop.
+    fn clean_slot_queue(&mut self, player: u16, object: u16) {
+        let Some(m) = self.rts.monuments.get(&object) else {
+            return;
+        };
+        if m.owner != player {
+            return;
+        }
+        // `cancel_production` pops from the back and stops the running entry's work itself, so the
+        // queue is drained in the engine's order (last queued first, as its own `remove` deletes
+        // from the back) and every waiting figure is dropped with its goods and power.
+        while self.cancel_production(player, object) {}
+        let cell = self
+            .rts
+            .monuments
+            .get(&object)
+            .map_or(Cell::default(), |m| m.cell);
+        self.stop_claim_effect(cell);
+    }
+
+    /// 0x006BDBC0's work-flag pass, on the productions a reset removes: every army unit still
+    /// queued in the slot had set the work flag of its production buildings (0x007028E5,
+    /// RTS-01-20), and the clean-up clears it (0x00702A12) for each one it removes. The unit in
+    /// progress went through [`World::cancel_production`] already, which ends its work itself; the
+    /// reset passes the queue as it stood before the cancels.
+    fn clear_slot_work_flags(&mut self, player: u16, kind: u16, queued: &[Production]) {
+        let fallback = self.race_of_kind(kind);
+        for p in queued {
+            self.end_unit_work(player, *p, fallback);
+        }
     }
 
     /// How many specials the player holds that hold `place` (0x006BDE30 over the player's
@@ -2006,7 +2171,130 @@ mod tests {
         assert_eq!((m.power, m.power_max), (750, 750));
     }
 
-    /// RTS-01-45 (owner 2026-11-25): the units a monument produces while its rally flag stands on
+    /// RTS-01-136: a release's queue clean-up clears the work flag of the buildings the queued
+    /// army units had told to work (0x006BDBC0 -> 0x00702A12), so a slot released while a unit
+    /// was still queued leaves no building working for it.
+    #[test]
+    fn a_release_clears_the_work_flag_its_queued_unit_set() {
+        let mut w = take_world();
+        // The flag pass reads the slot's own race (0x006BDBC0 -> 0x00702A12 -> 0x006687E0's
+        // argument): the human monument 0x303 gives race 1, and a human smith (0x22,
+        // Work::Produce(0)) takes the wood category a human unit's cost sets.
+        let race = w.race_of_kind(0x303);
+        assert_ne!(race, 5, "the orc branch is not what this checks");
+        let mut cat = crate::rts::RtsCatalog::default();
+        cat.buildings.insert(
+            0x22,
+            crate::rts::BuildingDef {
+                id: 0x22,
+                race,
+                life: 100,
+                ..crate::rts::BuildingDef::default()
+            },
+        );
+        cat.army.insert(
+            0x0222,
+            crate::rts::catalog::ArmyUnitDef {
+                unit_id: 0x0222,
+                creo_id: 0,
+                cost: vec![(crate::rts::good::WOOD, 1)],
+                requires: Vec::new(),
+                ..crate::rts::catalog::ArmyUnitDef::default()
+            },
+        );
+        w.rts.catalog = Some(std::sync::Arc::new(cat));
+        w.rts.records.insert(
+            40,
+            crate::rts::construction::BuildingRecord {
+                owner: 2,
+                race,
+                kind: 0x22,
+                health: 100,
+                ..crate::rts::construction::BuildingRecord::default()
+            },
+        );
+        w.set_work_flags(2, race, &[(crate::rts::good::WOOD, 1)], true);
+        assert!(w.building_data(40).has_work, "the smith works");
+        // The unit is only queued, never started: its work flag is the queue's, not a running
+        // production's.
+        let figure = w.free_slot().unwrap();
+        w.rts
+            .monuments
+            .get_mut(&7)
+            .unwrap()
+            .queue
+            .push_back(Production {
+                figure,
+                item: ProductionItem::Unit(0x0222),
+                creo: 0,
+                tag: 0,
+            });
+        assert!(w.release_monument(2, 7));
+        assert!(
+            !w.building_data(40).has_work,
+            "the clean-up cleared the flag its queued unit set"
+        );
+    }
+
+    /// RTS-01-137/-111: the unbind's clean-up drains the slot's queue the engine's way - every
+    /// waiting figure is dropped from its slot (0x006F0EF0 / 0x006FF4DA), not left reserved, and
+    /// its goods come back.
+    #[test]
+    fn the_unbinds_queue_cleanup_drops_the_waiting_figures() {
+        let mut w = take_world();
+        let human = race_place(0x303).unwrap();
+        if let Some(m) = w.rts.monuments.get_mut(&7) {
+            m.capacity = 1;
+        }
+        assert!(w.bind_monument_place(2, 7, human));
+        // Two waiting productions, as the queue command leaves them: a reserved figure apiece.
+        let mut waiting = Vec::new();
+        for _ in 0..2 {
+            let slot = w.free_slot().unwrap();
+            if let Some(f) = w.figure_mut(slot) {
+                f.owner = 2;
+                f.flags |= figure_flags::RESERVED_ONLY;
+                f.cell = Cell::default();
+            }
+            waiting.push(slot);
+            w.rts
+                .monuments
+                .get_mut(&7)
+                .unwrap()
+                .queue
+                .push_back(Production {
+                    figure: slot,
+                    item: ProductionItem::Worker,
+                    creo: 137,
+                    tag: 0,
+                });
+        }
+        let queued: Vec<u16> = w
+            .rts
+            .monuments
+            .get(&7)
+            .map(|m| m.queue.iter().map(|p| p.figure).collect())
+            .unwrap_or_default();
+        assert_eq!(queued, waiting);
+        assert!(w.unbind_monument_place(2, human));
+        assert!(
+            w.rts.monuments.get(&7).is_some_and(|m| m.queue.is_empty()),
+            "the queue is drained"
+        );
+        for slot in &waiting {
+            assert!(
+                w.figure(*slot).is_none_or(|f| f.is_free()),
+                "a waiting figure is dropped from its slot, not left behind reserved"
+            );
+        }
+        assert!(
+            !w.figures().any(|(i, f)| waiting.contains(&i)
+                && !f.is_free()
+                && f.has_flag(figure_flags::RESERVED_ONLY)),
+            "no reserved figure of the slot is left in the world"
+        );
+    }
+
     /// a figure take the follower behaviour toward it; a worker, a monument without a flag and a
     /// flag whose figure died leave the figure free.
     #[test]
@@ -2494,6 +2782,14 @@ mod tests {
         let a = w.spawn_figure(0, Cell::new(9, 12), 1).unwrap();
         let b = w.spawn_figure(0, Cell::new(8, 10), 1).unwrap();
         let c = w.spawn_figure(0, Cell::new(8, 8), 1).unwrap();
+        // The attack validator's shared preamble needs a weapon band (0x006B3050, RTS-01-123);
+        // unit 0's block carries none, so the fixture gives each attacker one.
+        for slot in [a, b, c] {
+            if let Some(f) = w.figure_mut(slot) {
+                f.melee.min_range = 1;
+                f.melee.max_range = 1;
+            }
+        }
         let first = w.monument_attack_spot(a, 7).unwrap();
         assert!(w.order_attack_monument(a, 7));
         let second = w.monument_attack_spot(b, 7).unwrap();
@@ -2591,6 +2887,62 @@ mod tests {
             }],
             "place 0x11 lives on at monument 9"
         );
+    }
+
+    /// RTS-01-44's `0xFBF` (0x006BB200 -> 0x006B9570, 0x006BBA20 with no kill flag): the player
+    /// takes a place off its board. The test is that one of the player's specials holds the place
+    /// in its list; then every special of the player drops the place, **no figure dies** (that is
+    /// the release's kill flag), event `0x11` goes out once, and no rune power is given back. A
+    /// place nobody holds changes nothing.
+    #[test]
+    fn the_capacity_free_unbind_drops_the_place_without_a_kill() {
+        let mut w = take_world();
+        let human = race_place(0x303).unwrap();
+        if let Some(m) = w.rts.monuments.get_mut(&7) {
+            m.capacity = 2;
+        }
+        assert!(w.bind_monument_place(2, 7, human));
+        assert!(w.bind_monument_place(2, 7, 0x11), "two places on one slot");
+        // A figure of the place is untouched by this unbind (only the release kills).
+        let worker = w.spawn_figure(0, Cell::new(4, 20), 2).unwrap();
+        if let Some(f) = w.figure_mut(worker) {
+            f.stats.life.base = 100;
+            f.board_place = human;
+        }
+        w.rts.events.clear();
+        assert!(w.unbind_monument_place(2, human));
+        assert!(
+            !w.rts
+                .bound_places
+                .get(&7)
+                .is_some_and(|held| held.contains(&human)),
+            "the place is off the special's list"
+        );
+        assert!(
+            w.rts
+                .bound_places
+                .get(&7)
+                .is_some_and(|held| held.contains(&0x11)),
+            "the other place stays"
+        );
+        assert!(
+            w.figure(worker)
+                .is_some_and(|f| !f.has_flag(figure_flags::DEAD)),
+            "an unbind kills nobody"
+        );
+        assert_eq!(
+            w.rts.events,
+            vec![RtsEvent::PlaceUnbound {
+                player: 2,
+                place: human
+            }],
+            "event 0x11, and no slot reset (the slot is not released)"
+        );
+        // A place nobody of the player holds changes nothing and raises no event.
+        w.rts.events.clear();
+        assert!(!w.unbind_monument_place(2, 0x22));
+        assert!(!w.unbind_monument_place(3, 0x11), "another player's place");
+        assert!(w.rts.events.is_empty());
     }
 
     /// RTS-01-44 (owner's 11-17 row, the confirm text 0x11A8): giving up a monument kills the

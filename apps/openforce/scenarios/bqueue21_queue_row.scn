@@ -147,8 +147,11 @@ capture 09_site_cancelled
 # plan queued on Eloni waits there while the player is on Liannon (where the queue is empty and
 # the minimap has no plan mark) and is back, with its ghost, when the player returns. The
 # hero's walk to the portal is ordered first: with plans waiting a right click in the world takes
-# a plan back (RTS-01-104), so the order goes before the plan.
-setup hero_at 335 48
+# a plan back (RTS-01-104), so the order goes before the plan. The hero stands 30 cells off, on a
+# cell of the portal's walk sector (20): (335,48) has no sector, and a walk needs the target in
+# the walker's sector (PATH-01-12, 0x00722180), so the order ended in "no way". A nearer cell
+# lets the hero arrive while the view is still on its way to the monument to queue the plans.
+setup hero_at 338 62
 wait 1s
 setup select_hero
 key space

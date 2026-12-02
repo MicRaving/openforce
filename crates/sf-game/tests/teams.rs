@@ -172,6 +172,41 @@ fn the_save_round_trips_the_clan_map() {
             "owner {owner}'s team byte survives the save"
         );
     }
+    // The body colour reads the same byte (RTS-01-139), so a load does not change a figure's
+    // look: owner 1's team 1 is variant 1 (`_warm`) before and after.
+    assert_eq!(
+        loaded.body_colour(1),
+        1,
+        "the loaded record's clan byte still picks the body variant"
+    );
+}
+
+/// The body-mesh variant is the player record's clan byte (RTS-01-133/139, 0x0086DFD0): owner 0
+/// and owners from 200 answer 0; a seat no lobby wrote is the engine's zeroed record, team 0; a
+/// byte past 3 has no registered mesh and the library falls back to 0.
+#[test]
+fn the_body_colour_is_the_players_clan_byte() {
+    let mut w = team_world(&[(1, 0), (2, 1), (3, 2), (4, 3)]);
+    for (owner, colour) in [(1u16, 0u8), (2, 1), (3, 2), (4, 3)] {
+        assert_eq!(w.body_colour(owner), colour, "owner {owner}'s colour");
+        assert_eq!(w.player_clan_byte(owner), colour, "the record byte");
+    }
+    assert_eq!(
+        w.body_colour(5),
+        0,
+        "a seat no lobby wrote keeps the zeroed record's team 0"
+    );
+    assert_eq!(w.body_colour(0), 0, "owner 0 draws variant 0");
+    assert_eq!(w.body_colour(200), 0, "owner 200 draws variant 0");
+    assert_eq!(w.body_colour(u16::MAX), 0, "any owner above 199 draws 0");
+    w.set_clan(6, 7);
+    assert_eq!(
+        w.body_colour(6),
+        0,
+        "a clan byte past 3 has no mesh variant"
+    );
+    w.set_clan(2, 3);
+    assert_eq!(w.body_colour(2), 3, "the lobby's seat table is the source");
 }
 
 #[test]

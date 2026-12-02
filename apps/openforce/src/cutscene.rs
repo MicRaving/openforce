@@ -380,15 +380,14 @@ impl CameraDirector {
         self.camera.view()
     }
 
-    /// The dialog shot over the listener's shoulder at the talker, each end at its own figure's
-    /// head-bone height (round 25, UIG-19; the reference heights give the traced shot).
+    /// The dialog shot over the listener's shoulder at the talker: the eye from the two grounds,
+    /// the aim at the talker's head-bone height (DIALOG-01-32).
     pub fn dialog_view_sized(
         listener: [f64; 3],
         talker: [f64; 3],
-        listener_head: f64,
         talker_head: f64,
     ) -> Option<(Vec3, Vec3)> {
-        sf_render::cutscene_camera::dialog_view_sized(listener, talker, listener_head, talker_head)
+        sf_render::cutscene_camera::dialog_view_sized(listener, talker, talker_head)
     }
 }
 

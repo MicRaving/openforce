@@ -88,6 +88,32 @@ impl Shell {
         self.play_video(&stem, VideoNext::Loading);
     }
 
+    /// Convert the campaign's intro in the background from the menu's campaign click, so a first
+    /// run does not spend its ~47 s first conversion after character creation, when the movie is
+    /// already asked for (VID-1, video21). Only a window run with a movie cache converts; a
+    /// setup-converted install has nothing to do, and a save being loaded plays no intro.
+    pub(super) fn prefetch_intro(&mut self) {
+        if self.custom.is_some() || self.options.load.is_some() || self.quickstart {
+            return;
+        }
+        let (dir, stem) = match (self.intro_cache.clone(), self.game_type.intro_stem()) {
+            (Some(dir), Some(stem)) => (dir, stem),
+            _ => return,
+        };
+        if self
+            .intro_prefetch
+            .as_ref()
+            .is_some_and(|(running, _)| running == stem)
+        {
+            return;
+        }
+        self.intro_prefetch = crate::intro::Prefetch::start(&self.options.install, &dir, stem)
+            .map(|p| (stem.to_string(), p));
+        if self.intro_prefetch.is_some() {
+            self.note(format!("videos/{stem}.bik is converted in the background"));
+        }
+    }
+
     /// Play `videos\<stem>.bik` in the Video state; `next` says what follows its end. Any key
     /// or click skips it. Without the cache (headless), `--no-intro` or a missing file or
     /// ffmpeg the movie is skipped with a note and `next` runs at once.
@@ -213,6 +239,12 @@ impl Shell {
         // Back at the menu a game variant and a campaign's overrides are over: the original's
         // data, saves and layers return before the menu and its music are built (MOD-02-33).
         self.leave_variant();
+        if std::mem::take(&mut self.menu_art_released) {
+            // The screens a game let go are built again by a new warm worker, off this thread,
+            // as at the start (`Shell::release_menu_art`).
+            self.warmer = None;
+            self.warm_step = 0;
+        }
         if self.menu.is_none() {
             let Some(boot) = self.boot.as_ref() else {
                 return Err(err(ErrorKind::Schema, "the menu opens after boot"));
@@ -225,10 +257,10 @@ impl Shell {
                 &MainMenuOptions {
                     // The build stamp: the owner matches a running game to the tree it came
                     // from (the commit hash of the build).
-                    version_label: Some(format!(
-                        "openforce {} ({})",
+                    version_label: Some(crate::scenario::screenpin::version_label(
+                        crate::scenario::screenpin::pinned(),
                         env!("CARGO_PKG_VERSION"),
-                        env!("OPENFORCE_GIT")
+                        env!("OPENFORCE_GIT"),
                     )),
                     // r70: Quickload under the engine's buttons; `sync_quickload_button` hides
                     // it while there is no save.

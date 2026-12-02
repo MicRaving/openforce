@@ -211,7 +211,7 @@ pub fn classic_sky_atlas(textures: [Option<&TextureData>; 3]) -> Option<TextureD
         name: "classic_sky_atlas".to_string(),
         width: CLASSIC_SKY_TILE * tiles.len() as u32,
         height: CLASSIC_SKY_TILE,
-        pixels: TexturePixels::Rgba8(out),
+        pixels: TexturePixels::rgba(out),
         verdicts: None,
     })
 }
@@ -244,7 +244,7 @@ pub fn lake_frame_atlas(frames: &[Option<TextureData>]) -> Option<TextureData> {
         name: "lake_frame_atlas".to_string(),
         width: atlas as u32,
         height: atlas as u32,
-        pixels: TexturePixels::Rgba8(out),
+        pixels: TexturePixels::rgba(out),
         verdicts: None,
     })
 }
@@ -278,7 +278,7 @@ pub fn pack_cloud_layers(layers: [Option<&TextureData>; 3]) -> Option<TextureDat
         name: "sky_layers_packed".to_string(),
         width,
         height,
-        pixels: TexturePixels::Rgba8(out),
+        pixels: TexturePixels::rgba(out),
         verdicts: None,
     })
 }
@@ -374,6 +374,63 @@ pub struct Lake {
     pub kind: LakeKind,
 }
 
+/// The engine's per-part bump window (`SetEffect`'s second argument, 10 s) and the 15-bit LCG
+/// its next window is drawn with (RENDER-01-58, 0x0088DC60 / 0x0088DAA0).
+pub const LAKE_WINDOW: f32 = 10.0;
+
+/// One lake part's bump animation window (RENDER-01-58): the engine gives each mesh part a
+/// 10 s window that a per-lake 15-bit LCG seeds, and the part's bump animation only advances
+/// inside it (`0x0088E250` re-seeds an expired part's window and redraws the part in the new
+/// one). `phase` is where this part's first window starts and `pause` the length of the pause
+/// between two windows, both in seconds.
+///
+/// Ours: the engine's window is redrawn every time it expires, from a stream of LCG values; the
+/// renderer cannot replay that stream, so one draw of the lake's own LCG seeds the first window
+/// and the pause, and every period repeats them. The seed is the lake's smallest cell, so a
+/// map's parts keep their own phases between loads and replays (the engine's initial +0x44
+/// state is not traced).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LakeAnim {
+    pub phase: f32,
+    pub pause: f32,
+}
+
+impl LakeAnim {
+    /// No window: everything that is not a lake.
+    pub const NONE: LakeAnim = LakeAnim {
+        phase: 0.0,
+        pause: 0.0,
+    };
+
+    /// The window of one lake part, from the lake's own smallest cell.
+    pub fn of(lake: &Lake) -> LakeAnim {
+        let (x, y) = lake.cells.iter().next().map_or((0, 0), |c| (c.x, c.y));
+        let seed = ((u32::from(x) << 16) | u32::from(y))
+            .wrapping_mul(0x9E37_79B1)
+            .wrapping_add(lake.level)
+            & 0x7fff;
+        let first = lake_lcg_step(seed);
+        let second = lake_lcg_step(first);
+        // `r = state / 32767` scaled by the window (0x0088DAA0).
+        let share = |state: u32| (state as f32 / 32767.0) * LAKE_WINDOW;
+        LakeAnim {
+            phase: share(first),
+            pause: share(second),
+        }
+    }
+
+    /// The pair the shader reads (`Material::lake_anim`).
+    pub fn pair(self) -> [f32; 2] {
+        [self.phase, self.pause]
+    }
+}
+
+/// One step of the lake's 15-bit LCG (`0x0088DC60`: `(0x00BC614E - state * 0x3E39B193) >> 16`,
+/// masked to 15 bits; the multiply is modulo `2^32`).
+pub fn lake_lcg_step(state: u32) -> u32 {
+    (0x00BC_614E_u32.wrapping_sub(state.wrapping_mul(0x3E39_B193)) >> 16) & 0x7fff
+}
+
 /// The lakes of a world: for each `0x28` source whose cell the world flooded, the 8-connected
 /// Water cells below its level.
 pub fn lakes(world: &World, seeds: &[sf_map::RegionSeed]) -> Vec<Lake> {
@@ -415,24 +472,31 @@ pub fn lakes(world: &World, seeds: &[sf_map::RegionSeed]) -> Vec<Lake> {
     out
 }
 
-/// The surface mesh of the water, in renderer space: submesh 0 the lakes (each covered cell,
-/// the flooded cells and the two rings around them, cut into `LAKE_SUBDIVISION`² quads at each lake's
-/// level; material 0), submesh 1 the sea (one quad around the whole map; material 1, its bounds:
-/// the renderer draws the sea as its own camera-following grid, `crate::fluid`). The UVs are the
-/// cell coordinates.
+/// The surface mesh of the water, in renderer space: one submesh per lake part (each covered
+/// cell, the flooded cells and the two rings around them, cut into `LAKE_SUBDIVISION`² quads at
+/// each lake's level; RENDER-01-58's per-part bump windows, `crate::water::LakeAnim`), then the
+/// sea (one quad around the whole map; the renderer draws the sea as its own camera-following
+/// grid, `crate::fluid`), then every lake again as its second, darker pass (RENDER-01-58): the
+/// same index range with the part's second material. The UVs are the cell coordinates. The
+/// submeshes' material slots are the order [`add_water`] pushes the materials in.
 pub fn water_mesh(lakes: &[Lake], side: u16) -> Mesh {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
+    let mut parts: Vec<(usize, usize)> = Vec::new();
     for lake in lakes.iter().filter(|l| l.kind.is_water()) {
+        let first = indices.len();
         push_lake_surface(lake, side, &mut vertices, &mut indices);
+        if indices.len() > first {
+            parts.push((first, indices.len() - first));
+        }
     }
-    let lake_indices = indices.len();
     // The sea: one quad around the whole map, at the fluid's sea plane (the same height the
     // sea's vertex stage draws, `crate::fluid::sea_level`: the mesh's own y is not read there,
     // but the scene geometry and the shaders should agree).
     let size = f32::from(side) * CELL_SIZE;
     let far = size * SEA_REACH;
     let h = crate::fluid::sea_level();
+    let sea_first = indices.len();
     let base = vertices.len() as u32;
     for (x, z) in [
         (-far, -far),
@@ -447,19 +511,30 @@ pub fn water_mesh(lakes: &[Lake], side: u16) -> Mesh {
         });
     }
     indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
-    let mut submeshes = Vec::new();
-    if lake_indices > 0 {
+    let sea_count = indices.len() - sea_first;
+    // The materials, in the order `add_water` pushes them: every part's first pass, the sea,
+    // then every part's second pass.
+    let mut submeshes = Vec::with_capacity(parts.len() * 2 + 1);
+    for (i, (first, count)) in parts.iter().enumerate() {
         submeshes.push(SubMeshRange {
-            first_index: 0,
-            index_count: lake_indices,
-            material: 0,
+            first_index: *first,
+            index_count: *count,
+            material: i,
         });
     }
+    let sea_material = parts.len();
     submeshes.push(SubMeshRange {
-        first_index: lake_indices,
-        index_count: indices.len() - lake_indices,
-        material: 1,
+        first_index: sea_first,
+        index_count: sea_count,
+        material: sea_material,
     });
+    for (i, (first, count)) in parts.iter().enumerate() {
+        submeshes.push(SubMeshRange {
+            first_index: *first,
+            index_count: *count,
+            material: sea_material + 1 + i,
+        });
+    }
     Mesh {
         name: "water".to_string(),
         submeshes,
@@ -556,16 +631,20 @@ fn lava_material(texture: Option<usize>) -> Material {
     }
 }
 
-/// The material of a water body: its colour (the script's bytes) and the water shading.
-fn water_material(body: WaterBody) -> Material {
+/// The material of a water body: its colour (the script's bytes) and the water shading. A lake
+/// part carries its own bump window ([`LakeAnim`]); the second pass is the same material with the
+/// `LakeSecond` body (RENDER-01-58).
+fn water_material(body: WaterBody, lake_anim: LakeAnim) -> Material {
     let (name, colour) = match body {
         WaterBody::Sea => ("sea", OCEAN_COLOUR),
         WaterBody::Lake => ("lake", WATER_COLOUR),
+        WaterBody::LakeSecond => ("lake_second", WATER_COLOUR),
     };
     Material {
         blend: Blend::Alpha,
         depth_write: false,
         shading: Shading::Water(body),
+        lake_anim: lake_anim.pair(),
         ..Material::flat(Some(name.to_string()), colour.map(|c| f32::from(c) / 255.0))
     }
 }
@@ -588,13 +667,29 @@ pub(crate) fn add_water(
     if let Some(art) = art {
         scene.environment = Some(environment(art));
     }
+    // The materials in the mesh's submesh order ([`water_mesh`]): every lake part's first
+    // pass, then the sea, then every part's second (darker) pass (RENDER-01-58).
+    let anims: Vec<LakeAnim> = lakes
+        .iter()
+        .filter(|l| l.kind.is_water())
+        .map(LakeAnim::of)
+        .collect();
     let first = scene.materials.len();
-    scene.materials.push(water_material(WaterBody::Lake));
-    scene.materials.push(water_material(WaterBody::Sea));
+    for anim in &anims {
+        scene.materials.push(water_material(WaterBody::Lake, *anim));
+    }
+    scene
+        .materials
+        .push(water_material(WaterBody::Sea, LakeAnim::NONE));
+    for anim in &anims {
+        scene
+            .materials
+            .push(water_material(WaterBody::LakeSecond, *anim));
+    }
     for sm in &mut mesh.submeshes {
         sm.material += first;
     }
-    scene.meshes.push(mesh);
+    scene.meshes.push(mesh.into());
     scene.push_node(Node {
         mesh: scene.meshes.len() - 1,
         transform: Mat4::IDENTITY,
@@ -619,7 +714,7 @@ pub(crate) fn add_water(
         for sm in &mut lava.submeshes {
             sm.material = material;
         }
-        scene.meshes.push(lava);
+        scene.meshes.push(lava.into());
         scene.push_node(Node {
             mesh: scene.meshes.len() - 1,
             transform: Mat4::IDENTITY,
@@ -649,7 +744,7 @@ mod tests {
             name: name.to_string(),
             width,
             height,
-            pixels: TexturePixels::Rgba8(px),
+            pixels: TexturePixels::rgba(px),
             verdicts: None,
         }
     }
@@ -729,15 +824,21 @@ mod tests {
             kind: LakeKind::Water,
         };
         let mesh = water_mesh(&[lake], 16);
-        // 25 cells (the cell and two rings) of n x n quads and the sea quad, in two submeshes.
+        // 25 cells (the cell and two rings) of n x n quads and the sea quad, in three
+        // submeshes: the lake's first pass, the sea and the lake's second (darker) pass, which
+        // draws the same index range again (RENDER-01-58).
         let n = usize::from(crate::fluid::LAKE_SUBDIVISION);
         let cells = 25;
         let lake_vertices = cells * (n + 1) * (n + 1);
         assert_eq!(mesh.vertices.len(), lake_vertices + 4);
         assert_eq!(mesh.indices.len(), cells * n * n * 6 + 6);
-        assert_eq!(mesh.submeshes.len(), 2);
+        assert_eq!(mesh.submeshes.len(), 3);
         assert_eq!(mesh.submeshes[0].index_count, cells * n * n * 6);
         assert_eq!(mesh.submeshes[1].material, 1);
+        assert_eq!(mesh.submeshes[1].index_count, 6);
+        assert_eq!(mesh.submeshes[2].material, 2);
+        assert_eq!(mesh.submeshes[2].first_index, 0);
+        assert_eq!(mesh.submeshes[2].index_count, cells * n * n * 6);
         assert!(mesh.vertices[..lake_vertices]
             .iter()
             .all(|v| (v.position[1] - 1.5).abs() < 1e-6));
@@ -773,5 +874,35 @@ mod tests {
         let d = LAKE_LAYERS[0].speed * LAYER_SPEED_UNIT * 10.0;
         assert!(u.abs() < 1e-4 || (u - 1.0).abs() < 1e-4, "{u}");
         assert!((v - (1.0 - d)).abs() < 1e-4, "{v}");
+    }
+
+    /// RENDER-01-58: each lake part's bump window comes from the lake's own 15-bit LCG, so two
+    /// parts of one map (and the same part in two loads) keep their own phases; the values stay
+    /// inside the 10 s window, and the LCG's constants are the engine's.
+    #[test]
+    fn each_lake_part_draws_its_own_bump_window() {
+        let lake = |cell: (u16, u16), level: u32| Lake {
+            level,
+            cells: [Cell::new(cell.0, cell.1)].into_iter().collect(),
+            kind: LakeKind::Water,
+        };
+        let a = LakeAnim::of(&lake((5, 5), 150));
+        let b = LakeAnim::of(&lake((40, 90), 150));
+        assert!(a.phase >= 0.0 && a.phase <= LAKE_WINDOW, "{a:?}");
+        assert!(a.pause >= 0.0 && a.pause <= LAKE_WINDOW, "{a:?}");
+        assert!(b.phase >= 0.0 && b.phase <= LAKE_WINDOW, "{b:?}");
+        assert_ne!(a, b, "two parts of a map share one window");
+        assert_eq!(
+            a,
+            LakeAnim::of(&lake((5, 5), 150)),
+            "the window is not stable"
+        );
+        // The step matches the listing: (0x00BC614E - state * 0x3E39B193) >> 16, 15 bits.
+        assert_eq!(
+            lake_lcg_step(0x1234),
+            (0x00BC_614E_u32.wrapping_sub(0x1234u32.wrapping_mul(0x3E39_B193)) >> 16) & 0x7fff
+        );
+        assert_eq!(lake_lcg_step(0), 0x00BC_614E_u32 >> 16);
+        assert!(lake_lcg_step(0x7fff) < 0x8000);
     }
 }

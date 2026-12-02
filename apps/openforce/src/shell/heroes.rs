@@ -354,6 +354,7 @@ mod tests {
             equipment: Vec::new(),
             damaged: None,
             tuning: None,
+            path: String::new(),
         }
     }
 

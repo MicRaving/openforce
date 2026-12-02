@@ -428,10 +428,10 @@ pub fn scan_files(
     // the same text, so the loose roots are enough and need no archive index.
     if asset.category == Category::Sounds {
         for root in &roots {
-            let path = root.join("DrwSound.lua");
-            if !path.is_file() {
+            // A retail tree may spell it `DrwSound.lua`, the corpus `drwsound.lua`.
+            let Some(path) = sf_io::casefs::resolve(root, "DrwSound.lua") else {
                 continue;
-            }
+            };
             let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };

@@ -31,7 +31,9 @@ use serde_json::Value;
 use sf_data::fields::Kind;
 
 use crate::campaign::data::{CampaignData, PLATFORMS, PORTALS, QUESTS, TEXT};
-use crate::dbedit::model::{default_value, validate_value, DocEdits, FieldEdits};
+use crate::dbedit::model::{
+    default_value, validate_value, validate_value_in, DocEdits, FieldEdits,
+};
 
 /// A text edit: one text id's content in one language.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,8 +87,12 @@ pub fn text_edit_rows(data: &CampaignData, edit: &TextEdit) -> Result<Vec<FieldE
         .texts
         .get(&edit.text_id)
         .ok_or_else(|| format!("text id {} is not in the text table", edit.text_id))?;
-    let content = validate_value(Kind::Str(512), &Value::String(edit.text.clone()))
-        .map_err(|e| format!("the text: {e}"))?;
+    let content = validate_value_in(
+        Kind::Str(512),
+        &Value::String(edit.text.clone()),
+        edit.language,
+    )
+    .map_err(|e| format!("the text: {e}"))?;
     let mut out = Vec::with_capacity(rows.len());
     let mut found = false;
     for row in rows {
@@ -103,15 +109,19 @@ pub fn text_edit_rows(data: &CampaignData, edit: &TextEdit) -> Result<Vec<FieldE
         );
         fields.insert(
             "Tag".to_string(),
-            validate_value(Kind::Str(50), &Value::String(row.tag.clone()))
+            validate_value_in(Kind::Str(50), &Value::String(row.tag.clone()), row.language)
                 .map_err(|e| format!("Tag: {e}"))?,
         );
         let text = if row.language == edit.language {
             found = true;
             content.clone()
         } else {
-            validate_value(Kind::Str(512), &Value::String(row.content.clone()))
-                .map_err(|e| format!("String: {e}"))?
+            validate_value_in(
+                Kind::Str(512),
+                &Value::String(row.content.clone()),
+                row.language,
+            )
+            .map_err(|e| format!("String: {e}"))?
         };
         fields.insert("String".to_string(), text);
         out.push(fields);
@@ -208,10 +218,18 @@ impl NewText {
                 self.language
             ));
         }
-        validate_value(Kind::Str(50), &Value::String(self.tag.clone()))
-            .map_err(|e| format!("Tag: {e}"))?;
-        validate_value(Kind::Str(512), &Value::String(self.text.clone()))
-            .map_err(|e| format!("String: {e}"))?;
+        validate_value_in(
+            Kind::Str(50),
+            &Value::String(self.tag.clone()),
+            self.language,
+        )
+        .map_err(|e| format!("Tag: {e}"))?;
+        validate_value_in(
+            Kind::Str(512),
+            &Value::String(self.text.clone()),
+            self.language,
+        )
+        .map_err(|e| format!("String: {e}"))?;
         Ok(())
     }
 
@@ -228,13 +246,29 @@ impl NewText {
         if self.text_id == 0 {
             return Err("text id 0 is not a row".to_string());
         }
-        let tag = validate_value(Kind::Str(50), &Value::String(self.tag.clone()))
-            .map_err(|e| format!("Tag: {e}"))?;
-        let text = validate_value(Kind::Str(512), &Value::String(self.text.clone()))
-            .map_err(|e| format!("String: {e}"))?;
+        let tag = validate_value_in(
+            Kind::Str(50),
+            &Value::String(self.tag.clone()),
+            self.language,
+        )
+        .map_err(|e| format!("Tag: {e}"))?;
+        let text = validate_value_in(
+            Kind::Str(512),
+            &Value::String(self.text.clone()),
+            self.language,
+        )
+        .map_err(|e| format!("String: {e}"))?;
         let languages = data.languages();
         let mut out = Vec::with_capacity(languages.len());
         for language in languages {
+            // A column whose code page lacks a letter of the text gets no row (the game falls
+            // back to another language there) instead of wrong letters.
+            if [&self.tag, &self.text]
+                .iter()
+                .any(|words| sf_data::language::encode_text(words, language).is_none())
+            {
+                continue;
+            }
             let mut row = FieldEdits::new();
             row.insert(
                 "Language".to_string(),
@@ -402,8 +436,8 @@ impl ChainAdd {
     /// this slice, so it says so instead of writing bytes.
     pub fn unwritten(&self) -> Vec<String> {
         vec![format!(
-            "the map {} needs a chunk-0x23 portal record for portal {} at the cell a player walks to; \
-             the two data rows below only make the destination known (CAMPAIGN-01-01)",
+            "the map {} needs a portal record for portal {} at the cell a player walks to; \
+             the two data rows below only make the destination known",
             self.from_platform, self.portal_id
         )]
     }
@@ -433,7 +467,7 @@ impl ChainAdd {
         }
         if !data.platforms.contains_key(&self.from_platform) {
             return Err(format!(
-                "platform {} is not a map table 2052 names",
+                "platform {} is not a map the campaign's map table names",
                 self.from_platform
             ));
         }
@@ -627,7 +661,7 @@ impl QuestRow {
     /// row of the text table 2016.
     pub fn check_edit(&self, data: &CampaignData) -> Result<(), String> {
         let current = QuestRow::of(data, self.id)
-            .ok_or_else(|| format!("quest {} is not in table 2061", self.id))?;
+            .ok_or_else(|| format!("quest {} is not in the quest table", self.id))?;
         self.check_parent(data)?;
         self.check_text(data, "title", self.title, Some(current.title), &[])?;
         self.check_text(data, "detail", self.detail, Some(current.detail), &[])
@@ -659,7 +693,7 @@ impl QuestRow {
         }
         if self.parent != 0 && !data.quests.contains_key(&self.parent) {
             return Err(format!(
-                "parent {} is not a quest table 2061 names",
+                "parent {} is not a quest the quest table names",
                 self.parent
             ));
         }
@@ -699,7 +733,7 @@ impl QuestRow {
             return Ok(());
         }
         Err(format!(
-            "{name} text id {value} is not in the text table (2016); add the text row first"
+            "{name} text id {value} is not in the text table; add the text row first"
         ))
     }
 
@@ -789,7 +823,7 @@ impl QuestRemoval {
     /// Whether the row may go: it exists and no quest is a step of it.
     pub fn check(&self, data: &CampaignData) -> Result<(), String> {
         if !data.quests.contains_key(&self.id) {
-            return Err(format!("quest {} is not in table 2061", self.id));
+            return Err(format!("quest {} is not in the quest table", self.id));
         }
         let children = self.children(data);
         if !children.is_empty() {
@@ -824,7 +858,7 @@ pub fn write_quest_edits(edits: &DocEdits, mod_dir: &Path) -> Result<PathBuf, St
     if edits.rows.keys().any(|(chunk, _)| *chunk != QUESTS)
         || edits.row_sets.keys().any(|(chunk, _)| *chunk != QUESTS)
     {
-        return Err("a quest edit must only touch table 2061".to_string());
+        return Err("a quest edit must only touch the quest table".to_string());
     }
     write_merged(edits, QUESTS, mod_dir)
 }
@@ -1145,7 +1179,7 @@ mod tests {
         let chain = Chain::build(&after, "Campaign");
         assert!(chain.index_of(90).is_some());
         assert_eq!(chain.maps.len(), 3);
-        assert!(add.unwritten().iter().any(|n| n.contains("chunk-0x23")));
+        assert!(add.unwritten().iter().any(|n| n.contains("portal record")));
     }
 
     #[test]

@@ -183,10 +183,11 @@ fn header(ui: &mut egui::Ui, project: &Project, view: &View<'_>) {
     );
 }
 
-/// The folder line under the name.
+/// The folder line under the name, with the checkout left out of a folder under it so the line
+/// reads the same in every worktree (`crate::ui::paths::display`).
 fn folder_line(view: &View<'_>) -> String {
     match view.dir {
-        Some(dir) => dir.display().to_string(),
+        Some(dir) => crate::ui::paths::display(dir),
         None => "no folder yet: the first Save asks for it".to_string(),
     }
 }

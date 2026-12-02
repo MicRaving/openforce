@@ -436,24 +436,28 @@ fn identity(
     let theme = style::theme(ui.ctx());
     let mut edited = false;
     let current = looks.look(faction.race);
-    ui.label(
-        egui::RichText::new("Colour and crest")
-            .strong()
-            .size(style::HEADING)
-            .color(theme.text),
-    );
-    ui.label(
-        egui::RichText::new(
-            "The mark the faction shows in this editor (list, header, wizard). The engine has no \
-             per-race colour or crest column: this is the project's presentation, saved with it.",
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new("Colour and crest")
+                .strong()
+                .size(style::HEADING)
+                .color(theme.text),
+        );
+        ui.label(
+            egui::RichText::new("for this editor only, saved with your project")
+                .small()
+                .color(theme.mute),
         )
-        .small()
-        .color(theme.mute),
-    );
-    ui.add_space(style::SPACE_2);
+        .on_hover_text(
+            "The mark the faction shows in this editor (list, header, wizard). The game has no \
+             setting for a faction's colour or crest.",
+        );
+    });
+    ui.add_space(style::SPACE_1);
+    // The mark beside its two rows of choices, so the name rows start high enough to be seen.
     ui.horizontal(|ui| {
         // The mark: the crest glyph on the faction's colour.
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::hover());
         let colour =
             egui::Color32::from_rgb(current.colour[0], current.colour[1], current.colour[2]);
         ui.painter().rect_filled(rect, 8.0, colour);
@@ -464,32 +468,38 @@ fn identity(
             egui::FontId::proportional(30.0),
             theme.on_accent,
         );
+        response.on_hover_text(format!(
+            "{} ({})",
+            current.crest.label(),
+            hex(current.colour)
+        ));
         ui.add_space(style::SPACE_2);
         ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new(&faction.name)
-                    .strong()
-                    .size(style::TITLE)
-                    .color(theme.text),
-            );
-            ui.label(
-                egui::RichText::new(format!(
-                    "race {} · {} ({})",
-                    faction.race,
-                    current.crest.label(),
-                    hex(current.colour)
-                ))
-                .small()
-                .color(theme.mute),
-            );
+            edited |= choices(ui, faction, looks, state, notice, current);
         });
     });
-    ui.add_space(style::SPACE_2);
-    ui.horizontal_wrapped(|ui| {
+    if let Some(error) = looks.error.as_ref() {
+        ui.colored_label(theme.error, error.as_str());
+    }
+    edited
+}
+
+/// The swatches with the colour field, and the crests with the reset.
+fn choices(
+    ui: &mut egui::Ui,
+    faction: &Faction,
+    looks: &mut Looks,
+    state: &mut LookState,
+    notice: &mut Option<(bool, String)>,
+    current: Look,
+) -> bool {
+    let theme = style::theme(ui.ctx());
+    let mut edited = false;
+    ui.horizontal(|ui| {
         for (name, colour) in PALETTE {
             let selected = current.colour == colour;
             let (rect, response) =
-                ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
             let fill = egui::Color32::from_rgb(colour[0], colour[1], colour[2]);
             ui.painter().rect_filled(rect, 5.0, fill);
             let stroke = if selected {
@@ -505,10 +515,7 @@ fn identity(
                 edited = true;
             }
         }
-    });
-    ui.add_space(style::SPACE_1);
-    ui.horizontal(|ui| {
-        ui.label("Colour");
+        ui.add_space(style::SPACE_2);
         let mut text = state
             .colour_text
             .clone()
@@ -544,7 +551,8 @@ fn identity(
             }
             state.colour_text = None;
         }
-        ui.separator();
+    });
+    ui.horizontal(|ui| {
         ui.label("Crest");
         for crest in Crest::ALL {
             let selected = current.crest == crest;
@@ -590,8 +598,6 @@ fn identity(
                 edited = true;
             }
         }
-    });
-    ui.horizontal(|ui| {
         let has_own = looks.stored(faction.race).is_some();
         if widgets::button(
             ui,
@@ -610,11 +616,29 @@ fn identity(
         {
             edited = true;
         }
-        if let Some(error) = looks.error.as_ref() {
-            ui.colored_label(theme.error, error.as_str());
-        }
     });
     edited
+}
+
+/// How many of a text row's uses its card heading names.
+const HEADING_ROLES: usize = 2;
+
+/// A name card's heading: what reads the row. A row that dozens of items share names the first
+/// uses and counts the rest (all of them are in the tooltip).
+fn role_heading(roles: &[String]) -> String {
+    if roles.len() <= HEADING_ROLES {
+        return roles.join(", ");
+    }
+    let first: Vec<&str> = roles
+        .iter()
+        .take(HEADING_ROLES)
+        .map(String::as_str)
+        .collect();
+    format!(
+        "{} and {} more",
+        first.join(", "),
+        roles.len() - HEADING_ROLES
+    )
 }
 
 /// The names: one card per referenced text id, one field per language the database carries.
@@ -687,7 +711,7 @@ fn names(
             .copied()
             .filter(|language| !present.contains(language))
             .collect();
-        let heading = text.roles.join(", ");
+        let heading = role_heading(&text.roles);
         let filled: Vec<u8> = state
             .filled
             .get(&text.id)
@@ -706,7 +730,10 @@ fn names(
             .inner_margin(egui::Margin::same(8))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(&heading).strong().color(theme.text));
+                    let label = ui.label(egui::RichText::new(&heading).strong().color(theme.text));
+                    if text.roles.len() > HEADING_ROLES {
+                        label.on_hover_text(text.roles.join(", "));
+                    }
                     badge(ui, BadgeTone::Neutral, &format!("text {}", text.id));
                     if !missing.is_empty() {
                         badge(ui, BadgeTone::Warn, &format!("{} missing", missing.len()));
@@ -730,8 +757,8 @@ fn names(
                     .clicked()
                     {
                         match fill_missing(doc, faction, text.id, &missing) {
-                            Ok(()) => {
-                                state.filled.insert(text.id, missing.clone());
+                            Ok(filled) => {
+                                state.filled.insert(text.id, filled);
                                 edited = true;
                             }
                             Err(e) => *notice = Some((true, e)),
@@ -880,21 +907,22 @@ pub fn fill_all_missing(
         if missing.is_empty() {
             continue;
         }
-        fill_missing(doc, faction, text.id, &missing)?;
-        written.push((text.id, missing));
+        let filled = fill_missing(doc, faction, text.id, &missing)?;
+        written.push((text.id, filled));
     }
     Ok(written)
 }
 
-/// Write the English words into every language the row lacks (one History step).
+/// Write the English words into every language the row lacks (one History step); returns the
+/// languages written. A language whose code page lacks a letter of the words stays missing.
 fn fill_missing(
     doc: &mut TableDoc,
     faction: &Faction,
     id: u16,
     missing: &[u8],
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
     if missing.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let rows = doc.text_languages(id);
     let english = rows
@@ -907,6 +935,16 @@ fn fill_missing(
         return Err(format!(
             "text {id} has no words to fill the {} missing language(s) from",
             missing.len()
+        ));
+    }
+    let missing: Vec<u8> = missing
+        .iter()
+        .copied()
+        .filter(|language| sf_data::language::encode_text(&english, *language).is_some())
+        .collect();
+    if missing.is_empty() {
+        return Err(format!(
+            "'{english}' has letters the missing languages cannot store; type their names"
         ));
     }
     as_step(
@@ -922,13 +960,14 @@ fn fill_missing(
                 .join(", ")
         ),
         |doc| -> Result<(), crate::dbedit::model::EditError> {
-            for language in missing {
+            for language in &missing {
                 doc.set_text_in(id, *language, &english)?;
             }
             Ok(())
         },
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(missing)
 }
 
 /// The icon and portrait rows the two look checks own: what each plan draws and whether a unit's
@@ -943,8 +982,8 @@ fn icons(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction, state: &mut LookS
     );
     ui.label(
         egui::RichText::new(
-            "A plan's 2012 MeshName is its icon; a unit's portrait is rendered from its \
-             equipment or its creature's head (EDITOR-DATA-6, EDITOR-CATALOG-07).",
+            "A plan item has its own icon; a unit's portrait is drawn from its equipment \
+             or its creature's head.",
         )
         .small()
         .color(theme.mute),
@@ -991,7 +1030,7 @@ fn icons(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction, state: &mut LookS
                     .fill(theme.bg3)
                     .stroke(egui::Stroke::new(1.0, theme.line_strong)),
                 )
-                .on_hover_text("open the plan item's 2012 icon row in Game data")
+                .on_hover_text("open the plan item's icon row in Game data")
                 .clicked()
             {
                 state.open_row = Some((ITEM_UI, i64::from(plan.item)));
@@ -1035,7 +1074,7 @@ fn icons(ui: &mut egui::Ui, doc: &TableDoc, faction: &Faction, state: &mut LookS
                         .fill(theme.bg3)
                         .stroke(egui::Stroke::new(1.0, theme.line_strong)),
                     )
-                    .on_hover_text("open the unit's 2024 row in Game data")
+                    .on_hover_text("open the unit's row in Game data")
                     .clicked()
                 {
                     state.open_row = Some((super::model::UNITS, i64::from(unit.id)));
@@ -1200,6 +1239,7 @@ mod tests {
             name_text: 0,
             source_race: None,
             ai: None,
+            ai_error: None,
             rune_race: 0,
             headquarters: None,
             monument: None,

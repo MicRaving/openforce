@@ -96,9 +96,10 @@ impl World {
             .unwrap_or(0)
     }
 
-    /// After a load: each hunter's prey from its job target (the save's hunter map is not read,
-    /// draft); a corpse's meat left comes from its x-data key `0x32` (SAVE-01-T54) and only a
-    /// corpse the save did not key starts from its unit's full amount.
+    /// After a load: each hunter's prey from its job target, for the hunters the save did not key
+    /// (the save's prey map, extras version 25, was applied before this and wins); a corpse's
+    /// meat left comes from its x-data key `0x32` (SAVE-01-T54) and only a corpse the save did
+    /// not key starts from its unit's full amount.
     pub fn adopt_loaded_hunters(&mut self) {
         let found: Vec<(u16, u16)> = self
             .figures()
@@ -108,7 +109,7 @@ impl World {
             .map(|(i, f)| (i, f.job.target.index))
             .collect();
         for (hunter, prey) in found {
-            self.rts.hunts.insert(hunter, prey);
+            self.rts.hunts.entry(hunter).or_insert(prey);
         }
     }
 

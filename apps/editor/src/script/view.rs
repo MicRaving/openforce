@@ -1506,8 +1506,10 @@ fn inspector_pane(ui: &mut Ui, state: &mut ScriptEditState) {
             }
             if let Some(path) = state.buffer.path() {
                 ui.add_space(style::SPACE_2);
+                // The mod's copy lies under this checkout's run folder: drawn relative, the line
+                // is the same words in every worktree (crate::ui::paths::display).
                 ui.label(
-                    RichText::new(path.display().to_string())
+                    RichText::new(crate::ui::paths::display(path))
                         .small()
                         .monospace()
                         .color(EMBER_FORGE.mute),

@@ -1,0 +1,31 @@
+# rts26_team_notice (FREEGAME-01-11): the line "A team has been defeated" is drawn whole in
+# the fallen team's colour, in the engine's four slot colours (blue, red, yellow, green), with no
+# name after it. The line itself comes from a lobby's game (rule: sf-ui `endgame` tests); here
+# `setup notice` puts the engine's string on the message row, so the window shows the drawing.
+set covers ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 300
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+
+setup notice %c0804ABA team has been defeated%d
+wait 3f
+capture 01_blue
+setup notice %cFF0000A team has been defeated%d
+wait 3f
+capture 02_red
+setup notice %cF0FF00A team has been defeated%d
+wait 3f
+capture 03_yellow
+setup notice %c0BE800A team has been defeated%d
+wait 3f
+capture 04_green
+setup notice Your team has been defeated
+wait 3f
+capture 05_own_team_plain

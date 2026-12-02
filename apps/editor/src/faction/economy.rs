@@ -129,8 +129,8 @@ pub fn show(
             });
             ui.label(
                 egui::RichText::new(
-                    "The cap is an engine constant read from the standing headquarters \
-                     (0x00727880, RTS-01-05); no faction row stores it.",
+                    "The cap is a constant of the game, read from the standing headquarters; \
+                     no faction row stores it.",
                 )
                 .small()
                 .color(theme.mute),
@@ -145,7 +145,7 @@ pub fn show(
                         ui.label(egui::RichText::new(&monument.name).color(theme.text));
                         ui.label(
                             egui::RichText::new(format!(
-                                "{} outline row(s)",
+                                "{} ground outline(s)",
                                 monument.outline_rows
                             ))
                             .small()
@@ -157,8 +157,7 @@ pub fn show(
                             None,
                             "Open object row",
                             true,
-                            "the 2050 object row whose special kind raises the worker \
-                             (RACE-NEW)",
+                            "the object that raises the faction's workers",
                         )
                         .clicked()
                         {
@@ -194,12 +193,9 @@ pub fn show(
                     &format!("{}", faction.worker_runes.len()),
                 );
                 ui.label(
-                    egui::RichText::new(format!(
-                        "rune race {} (item-table numbering)",
-                        faction.rune_race
-                    ))
-                    .small()
-                    .color(theme.mute),
+                    egui::RichText::new(format!("rune race {}", faction.rune_race))
+                        .small()
+                        .color(theme.mute),
                 );
             });
             egui::ScrollArea::vertical()
@@ -247,7 +243,7 @@ pub fn show(
                         None,
                         "Open rune row",
                         true,
-                        "the 2003 worker rune (ItemType1 2) the monument offers",
+                        "the worker rune item the monument offers",
                     )
                     .clicked()
                     {
@@ -260,7 +256,7 @@ pub fn show(
                             None,
                             "Open icon row",
                             true,
-                            "the 2012 icon row (MeshName) the rune button draws",
+                            "the icon the rune button draws",
                         )
                         .clicked()
                     {
@@ -271,7 +267,7 @@ pub fn show(
             if faction.worker_runes.is_empty() {
                 ui.label(
                     egui::RichText::new(
-                        "No worker rune: a race without one cannot raise a worker (RTS-01-05).",
+                        "No worker rune: a race without one cannot raise a worker.",
                     )
                     .small()
                     .color(theme.error),
@@ -280,7 +276,7 @@ pub fn show(
 
             ui.add_space(style::SPACE_3);
             ui.label(
-                egui::RichText::new("Start resources (engine)")
+                egui::RichText::new("Start resources (fixed by the game)")
                     .strong()
                     .color(theme.text),
             );
@@ -292,7 +288,7 @@ pub fn show(
                 &power,
                 &unchanged(&power),
                 None,
-                "a new game's (current, maximum) rune power; 0x006A1820",
+                "a new game's (current, maximum) rune power",
             );
             let worker = sf_game::rts::monument::WORKER_POWER.to_string();
             widgets::property_value(
@@ -301,7 +297,7 @@ pub fn show(
                 &worker,
                 &unchanged(&worker),
                 Some("worker_rune"),
-                "what one worker costs the monument's power (0x006BEC60)",
+                "what one worker costs the monument's power",
             );
             let unit = sf_game::rts::monument::POWER_UNIT.to_string();
             widgets::property_value(
@@ -310,7 +306,7 @@ pub fn show(
                 &unit,
                 &unchanged(&unit),
                 Some("unit.cost"),
-                "what one army unit costs (0x006BEC60)",
+                "what one army unit costs",
             );
             let queue = sf_game::rts::monument::MAX_QUEUE.to_string();
             widgets::property_value(
@@ -319,7 +315,7 @@ pub fn show(
                 &queue,
                 &unchanged(&queue),
                 None,
-                "the monument's production slots (0x006B9380)",
+                "the monument's production slots",
             );
             let caps = sf_game::rts::monument::ARMY_CAP;
             let army = format!(
@@ -333,12 +329,12 @@ pub fn show(
                 &army,
                 &unchanged(&army),
                 None,
-                "the army level table's caps (0x0066EB10, RTS-01-05)",
+                "the army level table's caps",
             );
             ui.label(
                 egui::RichText::new(
-                    "These are engine constants for every race: a faction row cannot change \
-                     them. The goods below are 2044 rows shared by all races (RTS-01-03).",
+                    "These are constants of the game for every race: a faction row cannot \
+                     change them. The goods below are rows shared by all races.",
                 )
                 .small()
                 .color(theme.mute),
@@ -346,7 +342,7 @@ pub fn show(
 
             ui.add_space(style::SPACE_3);
             ui.label(
-                egui::RichText::new("Goods the kit spends (2031 / 2028)")
+                egui::RichText::new("Goods the kit spends (building and unit costs)")
                     .strong()
                     .color(theme.text),
             );
@@ -363,20 +359,16 @@ pub fn show(
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new("Good").small().color(theme.mute));
+                        ui.label(egui::RichText::new("Buildings").small().color(theme.mute));
                         ui.label(
-                            egui::RichText::new("Buildings (2031)")
-                                .small()
-                                .color(theme.mute),
-                        );
-                        ui.label(
-                            egui::RichText::new("Roster units (2028)")
+                            egui::RichText::new("Roster units")
                                 .small()
                                 .color(theme.mute),
                         );
                         ui.end_row();
                         for resource in &faction.resources {
                             ui.label(&resource.name).on_hover_text(format!(
-                                "2044 good {} — global data, not copied per faction",
+                                "good {} · global data, not copied per faction",
                                 resource.good
                             ));
                             ui.label(resource.building_amount.to_string());

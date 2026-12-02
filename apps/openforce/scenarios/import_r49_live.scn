@@ -1,7 +1,12 @@
-# import_r49_live (ui-r49, J5): the Shadow of the Phoenix pre-game screen's import panel, live
-# (borderless, the monitor's resolution; each state held 20 s or more to judge it). The engine's
-# own panel `<>m_pCntImportChar` (`CUiMenuPreLoad` Init 0x009FAE50): the border, the list of the
-# base campaign's saved avatars, the detail rows and the mod-check line.
+# import_r49_live (ui-r49, J5; saves26c): the Shadow of the Phoenix pre-game screen's import panel,
+# live (borderless, the monitor's resolution; each state held 20 s or more to judge it). The
+# engine's own panel `<>m_pCntImportChar` (`CUiMenuPreLoad` Init 0x009FAE50): the border, the list
+# of the base campaign's saved avatars, the detail rows and the mod-check line.
+#
+# saves26c: a list with no save of level 25 in the two folder passes (`save\`, `save\campaign2\`)
+# never opens the panel. 0x00A09870 answers 0 and `FUN_00a0acb0` puts UI string 0x1CC2 in a
+# confirm box; the panel switch 0x00A08A50 then leaves for the load list. The capture is that
+# notice; its Back (a notice centres its only button) closes it.
 set covers ui
 set windowmode borderless
 set intro off
@@ -14,14 +19,15 @@ click button StartCampaign(ShadowOfThePhoenix)
 wait_until phase == PreGame within 90s
 wait 25s
 
-# The import panel: hold it long enough to read the list and the details.
+# The import panel: the empty list's notice.
 click button ImportCharacter
-wait_until pregame.import == true within 10s
+wait_until pregame.confirm == true within 10s
+expect pregame.import == false
 wait 25s
-capture import_panel_live
+capture import_empty_notice
 wait 20s
 
-# Back closes the panel; the pre-game screen is still up.
-click button Back
+# The notice's Back: the centred button of a notice box.
+click left canvas 512 425
 wait 20s
-capture import_closed_live
+capture import_after_notice

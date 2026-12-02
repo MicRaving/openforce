@@ -18,7 +18,7 @@ use super::ui::{OverlayMode, TerrainEditor, ViewMode, WaterBodyInfo};
 use super::water;
 use crate::ui::icons::Icon;
 use crate::ui::style;
-use crate::ui::widgets::{self, ButtonKind, ListRow, PropertyField, PropertyState};
+use crate::ui::widgets::{self, ButtonKind, ComboWidth, ListRow, PropertyField, PropertyState};
 
 /// One field row of the kit: the label column, then `add`'s widget filling the value column.
 fn field<R: Default>(
@@ -104,7 +104,7 @@ impl TerrainEditor {
             ),
         );
         let Some(table) = self.tile_table.clone() else {
-            ui.label("the map carries no tile table (chunk 3)");
+            ui.label("the map carries no tile table");
             return;
         };
         let defined = (0..=254u8).filter(|&t| table.is_defined(t)).count();
@@ -151,7 +151,7 @@ impl TerrainEditor {
         if picks.is_empty() {
             ui.label(
                 egui::RichText::new(
-                    "This map's tile table names no ground to paint (no chunk 3 entry carries a \
+                    "This map's tile table names no ground to paint (no entry carries a \
                      texture slot).",
                 )
                 .small()
@@ -514,11 +514,12 @@ impl TerrainEditor {
         let mut pick = self.climate;
         let current = self.climate.label();
         field(ui, "Weather", "The weather type the viewport draws", |ui| {
-            egui::ComboBox::from_id_salt("terrain-climate")
-                .selected_text(current.as_str())
-                .width(ui.available_width())
-                .truncate()
-                .show_ui(ui, |ui| {
+            widgets::combo(
+                ui,
+                "terrain-climate",
+                current.as_str(),
+                ComboWidth::Fill,
+                |ui| {
                     ui.selectable_value(
                         &mut pick,
                         climate::ClimateChoice::Map,
@@ -531,9 +532,8 @@ impl TerrainEditor {
                             format!("{byte}  {name}"),
                         );
                     }
-                })
-                .response
-                .on_hover_text(current.as_str());
+                },
+            );
         });
         if pick != self.climate {
             if let Err(e) = self.set_climate_type(pick) {
@@ -556,9 +556,9 @@ impl TerrainEditor {
         );
         ui.label(
             egui::RichText::new(
-                "The viewport draws the type's shipped sky, fog and light (script/WeatherN.lua, \
-                 RENDER-03-14) at the map's time of day; Save writes the byte when the map's \
-                 settings chunk carries one.",
+                "The viewport draws the type's shipped sky, fog and light \
+                 (script/WeatherN.lua) at the map's time of day; Save writes the weather byte \
+                 when the map carries one.",
             )
             .small()
             .weak(),
@@ -573,12 +573,12 @@ impl TerrainEditor {
         };
         let has = map.stored_minimap().is_some();
         let text = if has {
-            "The map carries the 128x128 overview (chunk 0x35). Regenerate builds a new one from \
-             the tiles and the map's ground colours; Save writes it **only after** the button, so \
-             an edit never replaces the map's own picture."
+            "The map carries the 128x128 overview. Regenerate builds a new one from the tiles \
+             and the map's ground colours; Save writes it **only after** the button, so an \
+             edit never replaces the map's own picture."
         } else {
-            "The map carries no overview (chunk 0x35): the game draws such a minimap flat blue. \
-             Regenerate builds one from the tiles; Save then adds the chunk."
+            "The map carries no overview: the game draws such a minimap flat blue. Regenerate \
+             builds one from the tiles; Save then adds it."
         };
         ui.label(egui::RichText::new(text).small().weak());
         ui.horizontal_wrapped(|ui| {
@@ -1154,14 +1154,6 @@ pub fn tool_options(ui: &mut egui::Ui, state: &mut TerrainEditor) -> bool {
     state.refresh_tile_names();
     if state.tool_released {
         ui.label(
-            egui::RichText::new(
-                "Select: click a placed element, Shift+click adds, drag a selected one to move it, \
-                 Del deletes",
-            )
-            .small()
-            .weak(),
-        );
-        ui.label(
             egui::RichText::new("Pick a tool in the strip to paint the ground")
                 .small()
                 .color(ui.visuals().weak_text_color()),
@@ -1219,8 +1211,7 @@ fn measure_tools(ui: &mut egui::Ui, state: &mut TerrainEditor) {
     }
     ui.label(
         egui::RichText::new(
-            "The count is the walk grid's: one cell's eight neighbours are one step each \
-             (MAP-01-08)",
+            "The count is the walk grid's: one cell's eight neighbours are one step each",
         )
         .small()
         .weak(),

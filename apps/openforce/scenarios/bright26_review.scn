@@ -1,0 +1,119 @@
+# bright26_review (lane bright26; RENDER-01-74..3): the ground's brightness on the spot of
+# the owner's ground_bugs2.png / original_upscaledground.png (Greyfell, hero_at 386 236), borderless,
+# live (not paused), each state held 22 s or more, ending in handover.
+#
+# The states, in order, and what to look for:
+#   1  11:00 MODERN, ground tone off   - the shipped look.
+#   2  11:00 MODERN, roll-off          - the bright cobbles and paving keep their detail below white.
+#   3  11:00 MODERN, match             - roll-off, and sunlit ground no brighter than the original's.
+#   4  11:00 ORIGINAL (Simple lighting) - the original's rule: 2 x ground x light on the bytes.
+#   5..12 ORIGINAL, then MODERN (tone off), at dawn 5:00, noon 12:00, dusk 19:00, night 23:00.
+# The Modern light's moving cloud shade (ours) changes the sunlit ground while it passes.
+#
+# One command (the pack folder holds patches/hrt-x2-ground.ofpak; it is only read):
+#   $env:OPENFORCE_LIGHTING="new"; $env:OPENFORCE_GAMEDATA="<game folder>"; $env:OPENFORCE_HANDOVER="play"; target\review\openforce-bright26.exe run --scenario bright26_review
+set retired a review for the eye, and it needs an HD pack, which the fixtures do not carry
+set hdtextures on
+set covers render
+set map map/campaign/000_Greyfell.map
+set windowmode borderless
+set window 2560 1440
+set autostart on
+# No map scripts: the story's cutscenes would cut into the states.
+set scripts off
+set wallclock on
+set speed 12
+set timeout 1800
+
+wait 60s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+weather clear
+hour 11
+setup hero_at 386 236
+view 541.5,58,322,542.5,54,332
+wait 40s
+# 1  11:00 Modern, ground tone off
+groundtone off
+wait 25s
+capture modern_h11
+print render.ground.light
+wait 4s
+# 2  11:00 Modern, roll-off
+groundtone rolloff
+wait 25s
+capture modern_h11_rolloff
+print render.ground.light
+wait 4s
+# 3  11:00 Modern, match
+groundtone match
+wait 25s
+capture modern_h11_match
+print render.ground.light
+wait 4s
+# 4  11:00 Original light
+groundtone off
+classic light
+wait 25s
+capture original_h11
+print render.ground.light
+wait 4s
+# Original light, 5:00
+hour 5
+classic light
+wait 25s
+capture original_h5
+print render.ground.light
+wait 4s
+# Modern, 5:00
+classic off
+wait 25s
+capture modern_h5
+print render.ground.light
+wait 4s
+# Original light, 12:00
+hour 12
+classic light
+wait 25s
+capture original_h12
+print render.ground.light
+wait 4s
+# Modern, 12:00
+classic off
+wait 25s
+capture modern_h12
+print render.ground.light
+wait 4s
+# Original light, 19:00
+hour 19
+classic light
+wait 25s
+capture original_h19
+print render.ground.light
+wait 4s
+# Modern, 19:00
+classic off
+wait 25s
+capture modern_h19
+print render.ground.light
+wait 4s
+# Original light, 23:00
+hour 23
+classic light
+wait 25s
+capture original_h23
+print render.ground.light
+wait 4s
+# Modern, 23:00
+classic off
+wait 25s
+capture modern_h23
+print render.ground.light
+wait 4s
+
+classic off
+hour 11
+view off
+wait 2s
+handover

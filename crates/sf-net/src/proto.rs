@@ -29,7 +29,16 @@ pub const MAGIC: u64 = 0x4F46_4D50_3136_3631; // "OFMP1661"
 /// install's `data/gamedata.cff` and `data/jobdata.des` (NET-01-01, the engine's three checks
 /// beside the map's at `0x00612250` / `0x005F9FD0`).
 /// Version 7 adds the attack order's two modifier bytes (INPUT-01-39).
-pub const PROTOCOL_VERSION: u16 = 7;
+/// Version 8 adds the monument order's attack-anything byte (RTS-01-122's script arm) and the chat
+/// line's recipient byte (MP-01-30).
+/// Version 9 adds the capacity-free monument-place unbind command (0xFBF, RTS-01-44).
+/// Version 10 adds the lobby's difficulty to the `Announce`, so a browser can show a game's
+/// level of difficulty and apply the engine's "Extreme is not listed" rule (UI-01-292).
+pub const PROTOCOL_VERSION: u16 = 10;
+
+/// A chat line's recipient byte for every player (the engine's 0xFF, NET-01-20). Any other value
+/// is an alliance: the players whose alliance byte equals it.
+pub const CHAT_ALL: u8 = 0xFF;
 
 /// The most bytes one datagram's payload may carry (the save transfer's chunks stay well
 /// under it in v1.1; a command datagram holds a tick's commands of one player).
@@ -168,6 +177,8 @@ pub enum Message {
         seats_total: u8,
         players: Vec<String>,
         password: bool,
+        /// The host's difficulty index (0 less, 1 normal, 2 more, 3 extreme), version 10.
+        difficulty: u8,
     },
     /// A client's join request: its identity checks and the shown name (`Net.Name`).
     Hello {
@@ -208,9 +219,11 @@ pub enum Message {
         version: u32,
         setup: Vec<u8>,
     },
-    /// One player's chat line (the lobby and the game).
+    /// One player's chat line (the lobby and the game): who said it, whom it is for
+    /// ([`CHAT_ALL`] or an alliance byte) and the line.
     Chat {
         player: u8,
+        to: u8,
         text: String,
     },
     /// The host starts the game: the seed and the tick the session begins at (0 for a fresh
@@ -467,6 +480,7 @@ pub fn encode_message(message: &Message) -> Result<Vec<u8>, Error> {
             seats_total,
             players,
             password,
+            difficulty,
         } => {
             put_u64(&mut payload, *magic);
             put_u16(&mut payload, *version);
@@ -479,6 +493,11 @@ pub fn encode_message(message: &Message) -> Result<Vec<u8>, Error> {
                 put_text(&mut payload, player)?;
             }
             payload.push(u8::from(*password));
+            // Version 10 (UI-01-292): the level of difficulty (0..=3, the screen's four).
+            if *difficulty > 3 {
+                return Err(limit("difficulty"));
+            }
+            payload.push(*difficulty);
         }
         Message::Hello {
             version,
@@ -533,8 +552,9 @@ pub fn encode_message(message: &Message) -> Result<Vec<u8>, Error> {
             put_u32(&mut payload, *version);
             payload.extend_from_slice(setup.as_slice());
         }
-        Message::Chat { player, text } => {
+        Message::Chat { player, to, text } => {
             payload.push(*player);
+            payload.push(*to);
             put_text(&mut payload, text)?;
         }
         Message::Start { seed, start_tick } => {
@@ -725,6 +745,18 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
             if password > 1 {
                 return Err(bad(kind, "password flag"));
             }
+            // Version 10's difficulty. A version-9 host's answer has no byte behind the password
+            // flag; it is read as the engine's default (1, "normal"), so an older game on the LAN
+            // is still listed rather than refused as a short datagram.
+            let difficulty = if cur.rest().is_empty() {
+                1
+            } else {
+                let d = cur.u8()?;
+                if d > 3 {
+                    return Err(bad(kind, "difficulty"));
+                }
+                d
+            };
             Message::Announce {
                 magic,
                 version,
@@ -734,6 +766,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
                 seats_total,
                 players,
                 password: password == 1,
+                difficulty,
             }
         }
         KIND_HELLO => Message::Hello {
@@ -790,6 +823,7 @@ pub fn decode(bytes: &[u8]) -> Result<Message, DecodeError> {
         },
         KIND_CHAT => Message::Chat {
             player: cur.u8()?,
+            to: cur.u8()?,
             text: cur.text(kind, MAX_TEXT)?,
         },
         KIND_START => Message::Start {
@@ -1134,10 +1168,16 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) {
             put_u16(out, *figure);
             put_u16(out, *object);
         }
-        Command::AttackMonument { figure, object } => {
+        Command::AttackMonument {
+            figure,
+            object,
+            all,
+        } => {
             put_u16(out, 15);
             put_u16(out, *figure);
             put_u16(out, *object);
+            // Version 8: the monument order's attack-anything byte (RTS-01-122).
+            out.push(u8::from(*all));
         }
         Command::Gather { figure, object } => {
             put_u16(out, 16);
@@ -1589,6 +1629,11 @@ pub fn encode_command(command: &Command, out: &mut Vec<u8>) {
             put_u16(out, *owner);
             out.push(*build);
         }
+        Command::UnbindMonumentPlace { player, place } => {
+            put_u16(out, 71);
+            put_u16(out, *player);
+            out.push(*place);
+        }
     }
 }
 
@@ -1667,6 +1712,7 @@ pub(crate) fn decode_command(cur: &mut Cursor<'_>, kind: u8) -> Result<Command, 
         15 => Command::AttackMonument {
             figure: cur.u16()?,
             object: cur.u16()?,
+            all: flag(cur.u8()?, kind)?,
         },
         16 => Command::Gather {
             figure: cur.u16()?,
@@ -1940,6 +1986,10 @@ pub(crate) fn decode_command(cur: &mut Cursor<'_>, kind: u8) -> Result<Command, 
             owner: cur.u16()?,
             build: cur.u8()?,
         },
+        71 => Command::UnbindMonumentPlace {
+            player: cur.u16()?,
+            place: cur.u8()?,
+        },
         _ => return Err(bad(kind, "command tag")),
     };
     Ok(command)
@@ -1967,9 +2017,11 @@ fn encode_order(order: &Order, out: &mut Vec<u8>) {
             put_u16(out, *building);
             out.push(u8::from(*all));
         }
-        Order::AttackMonument { object } => {
+        Order::AttackMonument { object, all } => {
             out.push(4);
             put_u16(out, *object);
+            // Version 8: the order's attack-anything byte, the same flag the figure arm carries.
+            out.push(u8::from(*all));
         }
         Order::Talk { npc } => {
             out.push(5);
@@ -2012,7 +2064,10 @@ fn decode_order(cur: &mut Cursor<'_>, kind: u8) -> Result<Order, DecodeError> {
             building: cur.u16()?,
             all: flag(cur.u8()?, kind)?,
         },
-        4 => Order::AttackMonument { object: cur.u16()? },
+        4 => Order::AttackMonument {
+            object: cur.u16()?,
+            all: flag(cur.u8()?, kind)?,
+        },
         5 => Order::Talk { npc: cur.u16()? },
         6 => Order::TalkObject { object: cur.u16()? },
         7 => Order::Cast {

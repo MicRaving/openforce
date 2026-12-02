@@ -439,13 +439,10 @@ impl GameUi {
                 if !shown && self.asked.get(&TAG_DIALOG_HERO) != Some(&want) {
                     let view =
                         bust.framing(hero_size.0 as f32 / hero_size.1.max(1) as f32, DETAIL_VIEW);
-                    let square = bust
-                        .clone()
-                        .with_view(
-                            sf_ui::hud::DIALOG_PORTRAIT_RIGHT.2,
-                            sf_ui::hud::DIALOG_PORTRAIT_RIGHT.3,
-                        )
-                        .at_the_screens_angle();
+                    let square = bust.clone().with_view(
+                        sf_ui::hud::DIALOG_PORTRAIT_RIGHT.2,
+                        sf_ui::hud::DIALOG_PORTRAIT_RIGHT.3,
+                    );
                     self.bust_worker
                         .submit(TAG_DIALOG_HERO, (0, step, 0), square, hero_size, view);
                     self.asked.insert(TAG_DIALOG_HERO, want);
@@ -459,13 +456,10 @@ impl GameUi {
                 let want = (0, step, size);
                 if !shown && self.asked.get(&TAG_NPC) != Some(&want) {
                     let view = bust.framing(size.0 as f32 / size.1.max(1) as f32, DETAIL_VIEW);
-                    let square = bust
-                        .clone()
-                        .with_view(
-                            sf_ui::hud::DIALOG_PORTRAIT_LEFT.2,
-                            sf_ui::hud::DIALOG_PORTRAIT_LEFT.3,
-                        )
-                        .at_the_screens_angle();
+                    let square = bust.clone().with_view(
+                        sf_ui::hud::DIALOG_PORTRAIT_LEFT.2,
+                        sf_ui::hud::DIALOG_PORTRAIT_LEFT.3,
+                    );
                     self.bust_worker
                         .submit(TAG_NPC, (0, step, 0), square, size, view);
                     self.asked.insert(TAG_NPC, want);

@@ -60,7 +60,33 @@ const CHAT_FIELD: (i32, i32) = (266, 572);
 /// About how many characters fit a 260 px summary line and a 190 px chat line (the label
 /// font's average advance is near 7 px; long lines are wrapped at spaces).
 const SUMMARY_CHARS: usize = 36;
+/// The lobby summary's first line and how many it holds above [`CHAT_FIELD`].
+const LOBBY_SUMMARY_TOP: i32 = 390;
+const LOBBY_SUMMARY_LINES: usize = 9;
 const CHAT_CHARS: usize = 27;
+
+/// The LAN browser page (`cntLANClient`, UI-01-292): the client frame
+/// `ui_bgr_multiplayer_client_border` (902 x 547) at the host page's setting (50, 162) and,
+/// inside it, the engine's six columns of `sgLANClient` as (x, width) in canvas pixels. The
+/// column x are the grid's own (the array the screen's builder passes to each cell); they sit
+/// `BROWSER_X` inside the frame.
+const BROWSER_FRAME: (i32, i32) = (50, 162);
+const BROWSER_X: i32 = 8;
+const BROWSER_WIDTH: u32 = 878;
+const BROWSER_COLUMNS: [(i32, u32); 6] = [
+    (8, 287),
+    (295, 287),
+    (582, 76),
+    (658, 76),
+    (734, 76),
+    (810, 76),
+];
+/// The header's baseline, the first row's top and the rows that fit above the note.
+const BROWSER_HEADER: i32 = 214;
+const BROWSER_TOP: i32 = 230;
+const BROWSER_ROWS: usize = 14;
+/// The plain-words note's first baseline (below the result lines; the buttons are at y = 630).
+const BROWSER_NOTE: i32 = 572;
 
 /// The top of seat `i`'s grid row of `n`: a drop-down high each, 31 px apart, tighter for many
 /// seats (the grid ends at the lower frame, y = 363).
@@ -103,23 +129,62 @@ const AVATAR_PICTURES: u32 = 10;
 /// (ours: the page's rectangles are not read).
 const HERO_GRID: (u32, u32, u32, usize, i32) = (78, 79, 14, 5, 120);
 
+/// A bracketed IPv6 address with its port longer than a line, cut after a `:` into pieces that
+/// fit (OURS: unbroken it ran out of the lobby's panel); any other word stays whole.
+fn address_pieces(word: &str, width: usize) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = word;
+    while word.starts_with('[') && rest.chars().count() > width {
+        let cut = rest
+            .char_indices()
+            .take(width)
+            .filter(|(_, c)| *c == ':')
+            .last()
+            .map(|(i, _)| i + 1);
+        let Some(cut) = cut else {
+            break;
+        };
+        let (head, tail) = rest.split_at(cut);
+        pieces.push(head);
+        rest = tail;
+    }
+    pieces.push(rest);
+    pieces
+}
+
 /// Break `text` into lines of at most about `width` characters at spaces (its own line
-/// breaks kept; a word longer than a line - a join code - stands alone on its line).
+/// breaks kept; a word longer than a line - a join code - stands alone on its line, an IPv6
+/// address longer than a line is cut after its colons).
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     for paragraph in text.lines() {
         let mut line = String::new();
         for word in paragraph.split(' ') {
-            if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
-                out.push(std::mem::take(&mut line));
+            for (n, piece) in address_pieces(word, width).into_iter().enumerate() {
+                // A continuation piece never joins the line before it with a space.
+                if !line.is_empty()
+                    && (n > 0 || line.chars().count() + 1 + piece.chars().count() > width)
+                {
+                    out.push(std::mem::take(&mut line));
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(piece);
             }
-            if !line.is_empty() {
-                line.push(' ');
-            }
-            line.push_str(word);
         }
         out.push(line);
     }
+    out
+}
+
+/// `text` cut to at most `chars` characters (a long player name in a browser cell).
+fn clip_chars(text: &str, chars: usize) -> String {
+    if text.chars().count() <= chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(chars.saturating_sub(3)).collect();
+    out.push_str("...");
     out
 }
 
@@ -132,6 +197,8 @@ pub struct SeatInfo {
     pub race: u8,
     /// The marker's map cell.
     pub cell: (u16, u16),
+    /// Whether the label names one race (`false`: `race` is the human fallback).
+    pub one_race: bool,
 }
 
 /// One map of the list.
@@ -305,7 +372,7 @@ impl Field {
     }
 }
 
-/// A game the LAN search found (the host's `Announce`).
+/// A game the LAN search found (the host's `Announce`), one row of the browser (UI-01-292).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FoundGame {
     pub name: String,
@@ -313,6 +380,14 @@ pub struct FoundGame {
     pub seats_used: u8,
     pub seats_total: u8,
     pub password: bool,
+    /// The host's difficulty index (0 less, 1 normal, 2 more, 3 extreme): shown beside the map
+    /// in the free game (`0x009902B0`'s three texts).
+    pub difficulty: u8,
+    /// The probe's round trip to this host, in milliseconds (the Ping column).
+    pub ping_ms: u32,
+    /// The host speaks this build's protocol. A game of another version is listed with the
+    /// Status mark instead of a join (the engine's Status is its version check, UI-01-292).
+    pub compatible: bool,
     /// `host:port`, what Join takes.
     pub addr: String,
 }
@@ -406,8 +481,11 @@ pub enum FreeGameAction {
     Refresh,
     /// A click into a text field.
     Focus(Field),
-    /// A click on found game `n`: its address goes into the address field.
+    /// A click on found game `n`: its address goes into the address field; a second click on
+    /// the picked row joins it (the engine's double click, UI-01-292).
     PickGame(usize),
+    /// Open or close the LAN browser page (`cntLANClient`, UI-01-292).
+    Browse,
     /// The joiner's Ready button (OURS: the engine's `cbStatus` box).
     Ready,
     /// The lobby's Copy-code button.
@@ -423,6 +501,8 @@ enum Page {
     Stage,
     /// `cntChooseChar`: the hero choice the stage's "predefined Avatar" button opens.
     Hero,
+    /// `cntLANClient`: the LAN browser (UI-01-292), the setup page's "Browse games".
+    Browser,
 }
 
 /// The texts of the screen, resolved once.
@@ -475,6 +555,18 @@ struct Texts {
     chat: String,
     /// The creation screen's button caption (`0x1975`, the pre-load screen's "New Character").
     new_character: String,
+    /// The LAN browser's column headers (UI-01-292): "Game" 0x19A2, "Map" 0x19A3, "Player"
+    /// 0x19A4, "Ping" 0x19A5, "Status" 0x1C31.
+    browse_heads: [String; 5],
+    /// The lock glyph 0x8D of a password game's cell (the engine's grid column 5).
+    lock: String,
+    /// The Status cell's two looks (OURS: the engine's is a mark, its preset pictures unread).
+    status: [String; 2],
+    /// The setup page's "Browse games" (OURS: the engine's pre-main choice walks these pages).
+    browse: String,
+    /// The plain words about the original's internet service (OURS, owner decision: the
+    /// service is gone and the screen says so).
+    browse_note: String,
 }
 
 struct Art {
@@ -528,6 +620,8 @@ pub struct FreeGamePanel {
     focus: Option<Field>,
     /// The LAN search's games.
     found: Vec<FoundGame>,
+    /// The browser's picked row (the engine's selection; a second click joins it).
+    picked: Option<usize>,
     /// A line about the network on the setup page (a search's result, a join's refusal, the
     /// first-run firewall notice).
     net_notice: Option<String>,
@@ -670,6 +764,14 @@ impl FreeGamePanel {
             copy_code: "Copy code".to_string(),
             chat: "Chat".to_string(),
             new_character: s(0x1975),
+            browse_heads: [s(0x19A2), s(0x19A3), s(0x19A4), s(0x19A5), s(0x1C31)],
+            lock: "\u{8D}".to_string(),
+            status: ["OK".to_string(), "differs".to_string()],
+            browse: "Browse games".to_string(),
+            browse_note: "The original's internet service is gone. This page lists the games on \
+                          your local network; a game over the internet joins with the host's join \
+                          code typed in the field, not from a list."
+                .to_string(),
         };
         let mut panel = Self {
             art,
@@ -687,6 +789,7 @@ impl FreeGamePanel {
             fields: Default::default(),
             focus: None,
             found: Vec::new(),
+            picked: None,
             net_notice: None,
             difficulty: 1,
             open: None,
@@ -911,11 +1014,24 @@ impl FreeGamePanel {
     /// The LAN search's games.
     pub fn set_found(&mut self, found: Vec<FoundGame>) {
         self.found = found;
+        if self.picked.is_some_and(|n| n >= self.found.len()) {
+            self.picked = None;
+        }
         self.rebuild();
     }
 
     pub fn found(&self) -> &[FoundGame] {
         &self.found
+    }
+
+    /// The browser's picked row (the `mp.picked` probe and the screen's selection).
+    pub fn picked(&self) -> Option<usize> {
+        self.picked
+    }
+
+    /// Whether the LAN browser page is shown (`mp.page`).
+    pub fn browsing(&self) -> bool {
+        self.page == Page::Browser
     }
 
     /// The setup page's network line.
@@ -1063,11 +1179,26 @@ impl FreeGamePanel {
         }
     }
 
-    /// Up/Down move the map selection on the setup page.
+    /// Up/Down move the map selection on the setup page, the picked game on the browser.
     pub fn step_selection(&mut self, delta: i32) {
-        if self.page == Page::Setup && !self.maps.is_empty() {
-            let at = (self.selected as i32 + delta).clamp(0, self.maps.len() as i32 - 1);
-            self.select_map(at as usize);
+        match self.page {
+            Page::Setup if !self.maps.is_empty() => {
+                let at = (self.selected as i32 + delta).clamp(0, self.maps.len() as i32 - 1);
+                self.select_map(at as usize);
+            }
+            Page::Browser if !self.found.is_empty() => {
+                let last = self.found.len() - 1;
+                let at = match self.picked {
+                    Some(n) => (n as i32 + delta).clamp(0, last as i32) as usize,
+                    None => 0,
+                };
+                self.picked = Some(at);
+                if let Some(game) = self.found.get(at) {
+                    self.fields[Field::Address.index()] = game.addr.clone();
+                }
+                self.rebuild();
+            }
+            _ => {}
         }
     }
 
@@ -1085,6 +1216,7 @@ impl FreeGamePanel {
             Page::Stage => FreeGameAction::Cancel,
             Page::Hero => FreeGameAction::ChooseHero,
             Page::Setup => FreeGameAction::Back,
+            Page::Browser => FreeGameAction::Browse,
         })
     }
 
@@ -1110,6 +1242,7 @@ impl FreeGamePanel {
             Page::Setup => FreeGameAction::Accept,
             Page::Stage => FreeGameAction::Start,
             Page::Hero => return None,
+            Page::Browser => FreeGameAction::Join,
         })
     }
 
@@ -1124,6 +1257,7 @@ impl FreeGamePanel {
         }
         let multiplayer = self.net != NetMode::Single;
         match action {
+            FreeGameAction::Back if self.page == Page::Browser => self.page = Page::Setup,
             FreeGameAction::Back => event = Some(FreeGameEvent::Back),
             FreeGameAction::Accept => {
                 if !self.maps.is_empty() {
@@ -1142,6 +1276,19 @@ impl FreeGamePanel {
             }
             FreeGameAction::Pick(which, n) => event = self.pick(which, n),
             FreeGameAction::Start => event = self.setup().map(FreeGameEvent::Start),
+            FreeGameAction::Browse if multiplayer => {
+                self.picked = None;
+                self.page = if self.page == Page::Browser {
+                    Page::Setup
+                } else {
+                    Page::Browser
+                };
+            }
+            FreeGameAction::Browse => {}
+            FreeGameAction::Host if self.page == Page::Browser => {
+                // Create game: the map list's page hosts it (the engine's pre-main choice).
+                self.page = Page::Setup;
+            }
             FreeGameAction::Host if multiplayer && !self.maps.is_empty() => {
                 event = Some(FreeGameEvent::Host {
                     password: self.field(Field::Password).to_string(),
@@ -1165,8 +1312,22 @@ impl FreeGamePanel {
             FreeGameAction::Host | FreeGameAction::Join | FreeGameAction::Refresh => {}
             FreeGameAction::Focus(field) => self.focus = Some(field),
             FreeGameAction::PickGame(n) => {
+                let second = self.picked == Some(n);
                 if let Some(game) = self.found.get(n) {
                     self.fields[Field::Address.index()] = game.addr.clone();
+                    self.picked = Some(n);
+                    if second && game.compatible {
+                        // A second click joins (the engine's double click, UI-01-292); the first
+                        // only picks the row and fills the address.
+                        return self.act(FreeGameAction::Join);
+                    }
+                    if second {
+                        self.net_notice = Some(
+                            "that game runs a different version of OpenForce: both sides need the \
+                             same one"
+                                .to_string(),
+                        );
+                    }
                 }
             }
             FreeGameAction::Ready => event = Some(FreeGameEvent::Ready),
@@ -1432,8 +1593,8 @@ impl FreeGamePanel {
     fn interactive(&self) -> Vec<(Combo, ComboBox, Skin, String)> {
         let mut out = Vec::new();
         match self.page {
-            // The hero-choice page has no drop-downs.
-            Page::Hero => {}
+            // The hero-choice page and the browser have no drop-downs.
+            Page::Hero | Page::Browser => {}
             Page::Setup => {
                 // `cbDifficulty` (90, 601, 149, 29): less, normal, more (`0x1BC6..0x1BC8`) and
                 // our Extreme; the engine selects entry 1 first.
@@ -1650,6 +1811,7 @@ impl FreeGamePanel {
             Page::Setup => self.build_setup(&mut w),
             Page::Stage => self.build_stage(&mut w),
             Page::Hero => self.build_hero(&mut w),
+            Page::Browser => self.build_browser(&mut w),
         }
         // An open list draws over everything and takes the clicks first.
         self.push_lists(&mut w);
@@ -1970,6 +2132,12 @@ impl FreeGamePanel {
                 self.texts.refresh.clone(),
                 FreeGameAction::Refresh,
             ),
+            (
+                823,
+                "btBrowse_LANClient",
+                self.texts.browse.clone(),
+                FreeGameAction::Browse,
+            ),
         ] {
             self.button(
                 w,
@@ -1985,6 +2153,185 @@ impl FreeGamePanel {
             self.found_games(w);
         }
         self.nav(w, true);
+    }
+
+    /// The LAN browser page (`cntLANClient`, UI-01-292): the client frame, the engine's six
+    /// columns (Game, Map, Player, Ping, Status, the password lock), the search's rows, the
+    /// address field for a direct join and the Join / Create game / Refresh buttons. The
+    /// internet half of the original's screen has no service any more: the note says so in
+    /// plain words and the join code goes into the address field.
+    fn build_browser(&mut self, w: &mut Vec<Widget<FreeGameAction>>) {
+        let frame = self.art.settings_border.clone();
+        Self::image(w, "imgBorderClient_LANClient", BROWSER_FRAME, &frame);
+        Self::label(
+            w,
+            "lbHeader_LANClient",
+            BROWSER_FRAME.0 + 16,
+            BROWSER_FRAME.1 + 28,
+            700,
+            "Games on your local network".to_string(),
+            Align::Left,
+            GOLD,
+        );
+        // The direct-join field and the lobby password (the client page's own two boxes).
+        self.text_field(w, Field::Address, "Game_LANClient", (351, 67), true);
+        self.text_field(w, Field::Password, "Password_LANClient", (351, 112), true);
+        Self::label(
+            w,
+            "lbSubHeaderGame_LANClient",
+            147,
+            90,
+            200,
+            self.texts.join_at.clone(),
+            Align::Right,
+            WHITE,
+        );
+        Self::label(
+            w,
+            "lbSubHeaderPassword_LANClient",
+            147,
+            134,
+            200,
+            self.texts.password.clone(),
+            Align::Right,
+            WHITE,
+        );
+        // The engine's five column headers (`0x19A2`, `0x19A3`, `0x19A4`, `0x19A5`, `0x1C31`);
+        // the password column has none.
+        for (i, (x, width)) in BROWSER_COLUMNS.iter().take(5).enumerate() {
+            let Some(head) = self.texts.browse_heads.get(i) else {
+                break;
+            };
+            Self::label(
+                w,
+                &format!("lbBrowserHead{i}"),
+                BROWSER_FRAME.0 + BROWSER_X + *x,
+                BROWSER_HEADER,
+                *width - 4,
+                head.clone(),
+                Align::Left,
+                GOLD,
+            );
+        }
+        let clear = Arc::clone(&self.art.clear);
+        let found = self.found.clone();
+        let picked = self.picked;
+        for (i, game) in found.iter().take(BROWSER_ROWS).enumerate() {
+            let y = BROWSER_TOP + i as i32 * ROW_H;
+            let ink = if picked == Some(i) { GOLD } else { WHITE };
+            let level = self
+                .texts
+                .levels
+                .get(usize::from(game.difficulty))
+                .cloned()
+                .unwrap_or_default();
+            let cells = [
+                clip_chars(&game.name, 36),
+                clip_chars(&format!("{} - {level}", game.map_stem), 36),
+                format!("{}/{}", game.seats_used, game.seats_total),
+                format!("{} ms", game.ping_ms),
+                self.texts.status[if game.compatible { 0 } else { 1 }].clone(),
+                if game.password {
+                    self.texts.lock.clone()
+                } else {
+                    String::new()
+                },
+            ];
+            for (col, cell) in cells.iter().enumerate() {
+                let Some(&(x, width)) = BROWSER_COLUMNS.get(col) else {
+                    break;
+                };
+                let colour = match col {
+                    4 if !game.compatible => GREY,
+                    _ => ink,
+                };
+                Self::label(
+                    w,
+                    &format!("lbBrowser{col}_{i}"),
+                    BROWSER_FRAME.0 + BROWSER_X + x,
+                    y + 15,
+                    width - 4,
+                    cell.clone(),
+                    Align::Left,
+                    colour,
+                );
+            }
+            self.button(
+                w,
+                &format!("btBrowser{i}"),
+                Rect::new(BROWSER_FRAME.0 + BROWSER_X, y, BROWSER_WIDTH, ROW_H as u32),
+                &clear,
+                "",
+                FreeGameAction::PickGame(i),
+                true,
+            );
+        }
+        let mut bottom = BROWSER_TOP + found.len().min(BROWSER_ROWS) as i32 * ROW_H + 8;
+        if let Some(notice) = self.net_notice.clone() {
+            for (n, line) in wrap(&notice, 96).into_iter().take(3).enumerate() {
+                Self::label(
+                    w,
+                    &format!("lbBrowserNotice{n}"),
+                    BROWSER_FRAME.0 + BROWSER_X + BROWSER_X,
+                    bottom + 15,
+                    860,
+                    line,
+                    Align::Left,
+                    GREY,
+                );
+                bottom += 20;
+            }
+        }
+        for (n, line) in wrap(&self.texts.browse_note, 96)
+            .into_iter()
+            .take(2)
+            .enumerate()
+        {
+            Self::label(
+                w,
+                &format!("lbBrowserNote{n}"),
+                BROWSER_FRAME.0 + BROWSER_X + BROWSER_X,
+                BROWSER_NOTE + n as i32 * 20 + 15,
+                860,
+                line,
+                Align::Left,
+                GREY,
+            );
+        }
+        // The page's buttons: Join the picked game, Create game (the map page), Refresh, and the
+        // frame's own Back (the pre-main choice's, which returns to the setup page).
+        let gold = Arc::clone(&self.art.gold);
+        for (x, name, caption, action) in [
+            (
+                211,
+                "btJoin_LANClientPage",
+                self.texts.join.clone(),
+                FreeGameAction::Join,
+            ),
+            (
+                415,
+                "btCreateGame_LANClientPage",
+                self.texts.create.clone(),
+                FreeGameAction::Host,
+            ),
+            (
+                619,
+                "btRefresh_LANClientPage",
+                self.texts.refresh.clone(),
+                FreeGameAction::Refresh,
+            ),
+        ] {
+            self.button(
+                w,
+                name,
+                Rect::new(x, 630, 154, 32),
+                &gold,
+                caption,
+                action,
+                true,
+            );
+        }
+        self.nav(w, false);
     }
 
     /// The setup page's network lines (OURS, MP-01-19): the LAN search's games as rows a
@@ -2346,7 +2693,7 @@ impl FreeGamePanel {
             if let Some(notice) = &lobby.notice {
                 lines.extend(wrap(notice, SUMMARY_CHARS));
             }
-            lines.truncate(10);
+            lines.truncate(LOBBY_SUMMARY_LINES);
             summary = lines.join("\n");
             let mut chat: Vec<String> = lobby
                 .chat
@@ -2401,7 +2748,14 @@ impl FreeGamePanel {
                 );
             }
         }
-        Self::lines(w, "lbSummary", (470, 420), 260, &summary, WHITE);
+        // The lobby's lines start at the lower frame's top so that they end above the chat
+        // field under them.
+        let top = if self.lobby.is_some() {
+            LOBBY_SUMMARY_TOP
+        } else {
+            420
+        };
+        Self::lines(w, "lbSummary", (470, top), 260, &summary, WHITE);
         if let Some(tex) = &map.preview {
             let skin =
                 Skin::from_texture(&map.stem, Arc::clone(tex), STAGE_SHOT_SIZE, STAGE_SHOT_SIZE);
@@ -2662,6 +3016,7 @@ mod tree_proof {
                             label: format!("Humans {}", s + 1),
                             race: 1,
                             cell: (10 + s as u16, 20),
+                            one_race: true,
                         })
                         .collect(),
                     preview: preview.clone(),
@@ -2721,6 +3076,9 @@ mod tree_proof {
                 seats_used: 1,
                 seats_total: 3,
                 password: i == 1,
+                difficulty: u8::try_from(i).unwrap_or(1),
+                ping_ms: 4 + 4 * u32::try_from(i).unwrap_or(1),
+                compatible: i != 2,
                 addr: format!("192.168.0.{}:7777", 10 + i),
             })
             .collect()
@@ -2751,6 +3109,16 @@ mod tree_proof {
         p.set_field(Field::Password, "secret");
         p.act(FreeGameAction::Focus(Field::Password));
         out.push(("setup, LAN with found games and fields".to_string(), p));
+        // The LAN browser (`cntLANClient`, UI-01-292): the six columns, a picked password game
+        // of another version and the plain words about the original's internet service.
+        let mut p = panel(loader, strings, true);
+        p.act(FreeGameAction::Pick(Combo::Network, 1));
+        p.set_found(found());
+        p.set_net_notice(Some("3 game(s) found on UDP 25433".into()));
+        p.set_field(Field::Password, "secret");
+        p.act(FreeGameAction::Browse);
+        p.act(FreeGameAction::PickGame(0));
+        out.push(("browser, LAN games found".to_string(), p));
         let mut p = panel(loader, strings, true);
         p.act(FreeGameAction::Accept);
         out.push(("stage".to_string(), p));
@@ -2856,6 +3224,70 @@ mod tree_proof {
             let legacy = p.legacy_screen();
             assert_same_hits(&format!("free game {what}"), p.tree(), &legacy);
         }
+    }
+
+    /// UI-01-292: the LAN browser's grid has the engine's six columns, the map's difficulty and
+    /// the ping; a first click picks a row and fills the address, a second joins it, a game of
+    /// another protocol version is marked and not joined, and the page keeps the plain words
+    /// about the original's internet service.
+    #[test]
+    fn the_browser_lists_the_engine_columns_and_a_second_click_joins() {
+        let Some((mut loader, strings)) = setup() else {
+            return;
+        };
+        let mut p = panel(&mut loader, &strings, true);
+        p.act(FreeGameAction::Pick(Combo::Network, 1));
+        p.set_found(found());
+        p.act(FreeGameAction::Browse);
+        assert!(p.browsing(), "the browse button opens the client page");
+        let text = |p: &FreeGamePanel, name: &str| {
+            p.tree()
+                .find(name)
+                .and_then(|node| node.text())
+                .unwrap_or("")
+                .to_string()
+        };
+        for (i, head) in p.texts.browse_heads.iter().enumerate() {
+            assert_eq!(&text(&p, &format!("lbBrowserHead{i}")), head);
+        }
+        // Row 0: name, map with its difficulty text, players, ping, status, no lock.
+        assert_eq!(text(&p, "lbBrowser0_0"), "Game 0");
+        assert_eq!(
+            text(&p, "lbBrowser1_0"),
+            format!("Test_Map_00 - {}", p.texts.levels[0])
+        );
+        assert_eq!(text(&p, "lbBrowser2_0"), "1/3");
+        assert_eq!(text(&p, "lbBrowser3_0"), "4 ms");
+        assert_eq!(text(&p, "lbBrowser4_0"), p.texts.status[0]);
+        assert_eq!(text(&p, "lbBrowser5_0"), "");
+        // Row 1 has a password: the lock glyph's cell is not empty.
+        assert_eq!(text(&p, "lbBrowser5_1"), p.texts.lock);
+        // Row 2 speaks another version: marked, not joined.
+        assert_eq!(text(&p, "lbBrowser4_2"), p.texts.status[1]);
+        // A click picks the row and fills the address; a second click joins it.
+        assert_eq!(p.act(FreeGameAction::PickGame(0)), None);
+        assert_eq!(p.picked(), Some(0));
+        assert_eq!(p.field(Field::Address), "192.168.0.10:7777");
+        assert_eq!(
+            p.act(FreeGameAction::PickGame(0)),
+            Some(FreeGameEvent::Join {
+                target: "192.168.0.10:7777".to_string(),
+                password: String::new(),
+            })
+        );
+        // The other-version row only says why it cannot be joined.
+        p.act(FreeGameAction::PickGame(2));
+        assert_eq!(
+            p.act(FreeGameAction::PickGame(2)),
+            None,
+            "a game of another version is not joined"
+        );
+        assert_eq!(p.field(Field::Address), "192.168.0.12:7777");
+        assert!(p.net_notice().is_some(), "the page says why");
+        // The plain words are on the page, and Browse goes back to the setup page.
+        assert!(p.tree().find("lbBrowserNote0").is_some());
+        p.act(FreeGameAction::Browse);
+        assert!(!p.browsing());
     }
 
     /// NET-04: the imported characters are chosen beside the predefined heroes - the same page,

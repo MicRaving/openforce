@@ -310,6 +310,95 @@ mod tests {
         assert!(movie_origin(std::path::Path::new("D:/nope.intro")).is_none());
     }
 
+    /// A packed `videos.ofpak` with a converted pair whose video stream is a genuine H.264
+    /// picture, encoded here with openh264 (the decoder's own family). The test follows the hub's
+    /// exact path: `movie_origin` -> the origin's `read` -> `first_frame`, so the movie tile's
+    /// first-frame route is proven on a real stream without committing one (EDT-10).
+    #[test]
+    fn a_packed_movie_pair_decodes_its_first_frame() {
+        use openh264::encoder::Encoder;
+        use openh264::formats::YUVBuffer;
+
+        let (width, height) = (64usize, 64usize);
+        // A bright grey picture (Y = 200, U = V = 128): a frame that decoded to black would pass
+        // a mere "a frame came back" check, so the pixels are asserted too.
+        let mut planes = vec![128u8; 3 * width * height / 2];
+        planes[..width * height].fill(200);
+        let yuv = YUVBuffer::from_vec(planes, width, height);
+        let mut encoder = Encoder::new().expect("an H.264 encoder");
+        let stream = encoder.encode(&yuv).expect("the picture encodes").to_vec();
+        assert!(!stream.is_empty(), "the encoder produced a stream");
+
+        let dir = std::env::temp_dir().join(format!("sfedit-art-movie-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pack = dir.join("videos.ofpak");
+        let mut writer = sf_pack::PackWriter::new();
+        writer.add(sf_pack::EntryInput::new("videos/intro.h264", stream));
+        writer.add(sf_pack::EntryInput::new("videos/intro.opus", vec![0u8; 8]));
+        std::fs::write(&pack, writer.finish().unwrap()).unwrap();
+
+        let origin = movie_origin(&pack).expect("a pack origin");
+        let read = movie_stream(&origin, "intro").expect("the packed stream");
+        let frame = first_frame(&read).expect("the first frame");
+        assert!(frame.width <= TILE_SIDE && frame.height <= TILE_SIDE);
+        assert_eq!(frame.rgba.len(), frame.width * frame.height * 4);
+        let mean = frame
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]))
+            .sum::<u32>()
+            / u32::try_from(frame.rgba.len() / 4).unwrap_or(1);
+        assert!(mean > 30, "the first frame came back dark: mean {mean}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Writes the committed movie tile fixture of `assettile26_movie.scn`: one 128 x 72 H.264
+    /// picture of our own (colour bars over a dark ground), no game data in it. Run by hand when
+    /// the fixture should change:
+    /// `cargo test -p editor --bin editor write_movie_tile_fixture -- --ignored`.
+    #[test]
+    #[ignore = "by hand: writes the committed fixture (under a second)"]
+    fn write_movie_tile_fixture() {
+        use openh264::encoder::Encoder;
+        use openh264::formats::YUVBuffer;
+
+        let (width, height) = (128usize, 72usize);
+        // Four vertical bars of distinct chroma and brightness above a dark strip.
+        let bars: [(u8, u8, u8); 4] = [
+            (180, 90, 200),
+            (150, 60, 90),
+            (110, 200, 100),
+            (200, 128, 128),
+        ];
+        let bar = |x: usize| bars[(x * 4 / width).min(3)];
+        let mut planes = vec![0u8; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                planes[y * width + x] = if y < 56 { bar(x).0 } else { 40 };
+            }
+        }
+        for channel in 0..2 {
+            for y in 0..height / 2 {
+                for x in 0..width / 2 {
+                    let (_, u, v) = bar(x * 2);
+                    let colour = if y * 2 < 56 { [u, v][channel] } else { 128 };
+                    planes.push(colour);
+                }
+            }
+        }
+        let yuv = YUVBuffer::from_vec(planes, width, height);
+        let mut encoder = Encoder::new().expect("an H.264 encoder");
+        let stream = encoder.encode(&yuv).expect("the picture encodes").to_vec();
+        let frame = first_frame(&stream).expect("the stream decodes");
+        assert!(frame.width <= TILE_SIDE);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios/fixtures/movie/videos");
+        std::fs::create_dir_all(&dir).expect("folder");
+        std::fs::write(dir.join("tile_fixture.h264"), &stream).expect("written");
+    }
     /// The thread decodes a synthetic sound and answers with its key.
     #[test]
     fn the_thread_answers_with_the_key_it_was_given() {

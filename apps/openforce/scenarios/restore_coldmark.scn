@@ -1,0 +1,42 @@
+# restore_coldmark: Skarvig's Coldmark answer on the Southern Windwalls (RESTORE-02-3,
+# RESTORE-02-22). Quest 139 is begun by the platform's own script on a fresh map
+# (script/P10/n0.lua:10-19); the restored-content layer `coldmark-lore` raises the player flag
+# `Q139ColdmarkInfoGiven` from that, and Skarvig's answer-2 offer gains "Was ist die Kaltmark?"
+# (answer 22, the gate at script/P10/n2177.lua:101-105). Headless proof of both sides:
+# `sf-scriptapi` `restore_addons::the_coldmark_layer_puts_skarvigs_answer_in_his_offer`.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore26
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set map map/campaign/008_southern_windwalls.map
+set config apps/openforce/scenarios/fixtures/restore26_layers.cfg.txt
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 300s
+expect map.platform == 10
+wait 2s
+expect tuning.mods.0 == "restored-content"
+# Quest 139 (kDbQuestStateActive = 3) is begun by n0.lua's first one-time event.
+wait_until script.quest.139 == 3 within 90s
+# The layer's poller (UpdateInterval 10) raises the player flag from it.
+wait 8s
+
+# Skarvig Ironbeard, npc 2177, stands at (334,485). The hero is placed beside him and talks; the
+# begin line and the first answer are forced, so the offer appears at answer 2.
+setup peace
+setup reveal all
+setup hero_at 334 488
+wait 1s
+let s = nearest npc 2177
+expect npcs.2177.live == true
+setup hero_beside figure $s at 1
+wait 1s
+key space
+rclick figure $s
+wait_until ui.dialog == true within 30s
+capture coldmark_begin
+wait_until ui.answers.len >= 1 within 180s
+expect ui.answers contains "What is the Coldmark?"
+capture coldmark_answer_offered
+print ui

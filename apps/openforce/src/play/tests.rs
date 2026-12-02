@@ -581,7 +581,7 @@ fn the_hovered_figure_is_the_live_one_under_the_cursor() {
     };
     // The figure's ring is the scene's (UI-01-299), level on the figure's own
     // drawn point - the same point its floor ring (`Aura2`) is placed from.
-    assert_eq!(marks.figures.len(), 1);
+    assert_eq!(marks.rings.len(), 1);
     assert!(marks.circles.is_empty());
     let (x, y, ground) = {
         let figure = game.figure(2).expect("figure 2");
@@ -2485,11 +2485,16 @@ fn ctrl_click_selects_every_available_worker_of_the_race() {
     let live = build_live_scene(&world, Some(1)).unwrap();
     let mut game = Game::new(world, live, 1, false);
 
-    // A plain pick adds only the first available worker.
+    // A plain pick takes only the first available worker; the hero's selection is replaced
+    // (0x00A29340 asks for plain workers of the race), a worker selection is extended.
+    game.select_many(vec![1]);
     game.select_next_worker(1);
-    assert_eq!(game.selection().len(), 1, "a plain click adds one");
+    assert_eq!(game.selection(), [2], "the hero gives way to the worker");
+    game.select_next_worker(1);
+    assert_eq!(game.selection(), [2, 3], "a further click adds one");
 
-    // Ctrl + a click takes them all.
+    // Ctrl + a click takes them all, and drops what was selected.
+    game.select_many(vec![1]);
     game.select_all_workers(1);
     assert_eq!(
         game.selection().len(),

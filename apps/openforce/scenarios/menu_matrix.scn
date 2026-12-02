@@ -12,6 +12,9 @@
 # screen 4.7 s; every other transition measured under 0.1 s. The 900 s budget covers a first play
 # of videos\credits.bik, which is converted before its first picture (~300 s of ffmpeg here).
 set covers ui
+# The panel lists savegames of level 25 and up and stays shut with none (saves26c, SAVE-01-64,
+# SAVE-01-75, UI-01-84); the install ships none, so the fixture brings a retail one.
+set save_fixture target/scenario-saves/importhero
 set window 1280 720
 set intro on
 set timeout 900

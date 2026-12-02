@@ -1025,6 +1025,55 @@ fn the_bindstone_bind_burst_resolves_and_draws() {
     assert_eq!(out.lights.len(), 1, "one light");
 }
 
+/// RENDER-01-77..79: the scripts' `shadow=1` objects cast (gate doors, arrows) and a
+/// spell's billboards do not; the two building slots the pass also plays resolve - `Build`
+/// draws, and `BuildingFireSound` draws nothing and loops `object_house_burn`.
+#[test]
+fn the_cast_shadow_flag_and_the_build_and_burn_sound_slots() {
+    let Some(art) = art() else { return };
+    let lib = library(&art);
+    let floor = |_: f32, _: f32| 0.0;
+    let casts = |name: &str| {
+        let o = lib.named(name).unwrap_or_else(|| panic!("{name} resolves"));
+        let mut out = Emitted::default();
+        evaluate(
+            &lib,
+            &instance(o, Placement::Point(Frame::at([100.0, 100.0, 5.0])), 0.0),
+            1.0,
+            &floor,
+            &mut out,
+        );
+        (!out.shadow_draws.is_empty(), out.draws.len())
+    };
+    for name in [
+        "ElfGateClose",
+        "DarkElfGateOpen",
+        "IndoorGateClose",
+        "Arrow",
+        "AriaFountain",
+    ] {
+        assert!(casts(name).0, "{name} casts");
+    }
+    // `object_effect_register.lua` wraps these again with `EffectSound` under the same name; the
+    // wrapper is a new object without `shadow`.
+    for name in ["GateLargeClose", "StoneGateSmallOpen", "FenceClose"] {
+        assert!(!casts(name).0, "{name} casts nothing");
+    }
+    for name in ["BuildingFire", "PlasmaSmoke", "Destroy", "Build"] {
+        assert!(!casts(name).0, "{name} casts nothing");
+    }
+    assert!(casts("Build").1 > 0, "the construction dust draws");
+    let burn = lib.named("BuildingFireSound").expect("registered");
+    assert_eq!(casts("BuildingFireSound").1, 0, "NoEffect draws nothing");
+    // The cue hangs on the wrapper `EffectSound` saves.
+    let cues = lib.object_sounds(burn);
+    assert!(
+        cues.iter()
+            .any(|c| c.name == "object_house_burn" && c.looped),
+        "{cues:?}"
+    );
+}
+
 /// vis-gate-r48: the town gate's door leaves in the gate's own frame (the frame the portal's
 /// script effect is laid on: the object's anchor, turned by its angle, `effects_view::cell_frame`).
 /// `GateLargeClose` at its end (shut): the two leaves meet at the arch's centre line, side by side

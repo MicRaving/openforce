@@ -36,8 +36,8 @@ pub const TILE: usize = 16;
 /// the new HUD and water views); 40 MB left headroom until round 68 (39.85 MB after the save
 /// scenarios' own-save references, harness-r68); round 70's golden pass started references for the 88
 /// scenarios that had none (they had never been approved), taking the set to 61.9 MB, so the budget
-/// is 72 MB: room for a round's new scenarios without another raise.
-pub const BUDGET_BYTES: u64 = 72 * 1024 * 1024;
+/// is 128 MB: the reviewed baseline of 0.2.1 (golden26) gives most captures a reference.
+pub const BUDGET_BYTES: u64 = 128 * 1024 * 1024;
 
 /// An 8-bit RGB picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -867,6 +867,71 @@ pub fn approve(
     Ok((written, pending))
 }
 
+/// Approve only the captures named by `keys` of `run_dir` as `scenario`'s references: the listed
+/// ones are written (their stored picture replaced), every other reference stays as it is, and
+/// a listed capture's `pending` mark is dropped (the decision to approve it is the list's).
+/// Returns the keys written and the keys the run has no capture for.
+pub fn approve_listed(
+    golden: &Path,
+    scenario: &str,
+    run_dir: &Path,
+    keys: &[String],
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let captures = run_captures(run_dir);
+    let (mut written, mut missing) = (Vec::new(), Vec::new());
+    for key in keys {
+        let Some((_, path)) = captures.iter().find(|(k, _)| k == key) else {
+            missing.push(key.clone());
+            continue;
+        };
+        let img = load_png(path)?;
+        save_png(&reference_path(golden, scenario, key), &to_reference(&img))?;
+        drop_pending(&sidecar_path(golden, scenario, key))?;
+        written.push(key.clone());
+    }
+    Ok((written, missing))
+}
+
+/// Remove the `pending` entry of a sidecar; a sidecar left empty is deleted.
+fn drop_pending(path: &Path) -> Result<(), String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let mut value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some(object) = value.as_object_mut() else {
+        return Ok(());
+    };
+    if object.remove("pending").is_none() {
+        return Ok(());
+    }
+    if object.is_empty() {
+        std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))
+    } else {
+        let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+        std::fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// The captures a `--list` file names, by scenario: lines `scenario,capture` (a header line
+/// `scenario,capture,...` and further columns are allowed, blank lines are skipped).
+pub fn parse_approve_list(text: &str) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for line in text.lines() {
+        let mut cols = line.split(',').map(|c| c.trim().trim_matches('"'));
+        let (Some(scenario), Some(key)) = (cols.next(), cols.next()) else {
+            continue;
+        };
+        if scenario.is_empty() || key.is_empty() || (scenario == "scenario" && key == "capture") {
+            continue;
+        }
+        out.entry(scenario.to_string())
+            .or_default()
+            .push(key.to_string());
+    }
+    out
+}
+
 /// The bytes of all references under `golden`.
 pub fn total_bytes(golden: &Path) -> u64 {
     fn walk(dir: &Path) -> u64 {
@@ -1055,6 +1120,39 @@ mod tests {
         }
         let keys: Vec<String> = run_captures(&dir).into_iter().map(|(k, _)| k).collect();
         assert_eq!(keys, vec!["menu".to_string(), "menu#2".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_listed_approval_writes_only_the_listed_captures() {
+        let dir = std::env::temp_dir().join(format!("golden-list-{}", std::process::id()));
+        let (run, gold) = (dir.join("run"), dir.join("gold"));
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(gold.join("s")).unwrap();
+        for (f, c) in [("01_a.png", 10u8), ("02_b.png", 200), ("03_c.png", 90)] {
+            save_png(&run.join(f), &flat(8, 8, [c, c, c])).unwrap();
+        }
+        // `b` keeps its old reference; `c` is pending with a second field; `a` is pending alone.
+        let old = to_reference(&flat(8, 8, [250, 0, 0]));
+        save_png(&gold.join("s").join("b.png"), &old).unwrap();
+        std::fs::write(gold.join("s").join("a.json"), r#"{"pending": "why"}"#).unwrap();
+        std::fs::write(
+            gold.join("s").join("c.json"),
+            r#"{"pending": "why", "reason": "kept"}"#,
+        )
+        .unwrap();
+        let keys = vec!["a".to_string(), "c".to_string(), "zz".to_string()];
+        let (written, missing) = approve_listed(&gold, "s", &run, &keys).unwrap();
+        assert_eq!(written, vec!["a".to_string(), "c".to_string()]);
+        assert_eq!(missing, vec!["zz".to_string()]);
+        assert_eq!(load_png(&gold.join("s").join("b.png")).unwrap(), old);
+        assert!(gold.join("s").join("a.png").is_file());
+        assert!(!gold.join("s").join("a.json").exists());
+        let c = std::fs::read_to_string(gold.join("s").join("c.json")).unwrap();
+        assert!(c.contains("kept") && !c.contains("pending"), "{c}");
+        let list = parse_approve_list("scenario,capture,verdict\ns,a,ok\n\"s\",\"b#2\"\nt,x\n");
+        assert_eq!(list["s"], vec!["a".to_string(), "b#2".to_string()]);
+        assert_eq!(list["t"], vec!["x".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

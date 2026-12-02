@@ -1,0 +1,25 @@
+# apps/editor/scenarios/assettile26_movie.scn - the Assets hub's movie tile (EDT-10, assettile26).
+#
+# A movie tile draws the movie's own first picture. The lane's install holds only the original
+# `.bik` movies, which the editor cannot decode, so the curated game folder of this run is a fixture
+# of ours: `videos/tile_fixture.h264`, one synthetic H.264 picture (four colour bars over a dark
+# strip), written by the ignored test `assets::art::tests::write_movie_tile_fixture`. The tile must
+# show the bars.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only assettile26_movie --profile dev
+# Reference: golden/assettile26_movie/ (PENDING until somebody looks at the capture).
+
+set window 1280 800
+set timeout 300s
+set gamedata apps/editor/scenarios/fixtures/movie
+
+newproject:Movie Tile,@work/project,blank
+assets:page=browse
+assets:kind=videos
+assets:source=all
+assets:search=tile_fixture
+wait 8s
+capture movie_tile
+expect tab == Assets
+expect assets.shown == 1
+expect assets.movietiles == 1

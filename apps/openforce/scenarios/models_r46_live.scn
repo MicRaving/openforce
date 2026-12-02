@@ -4,6 +4,8 @@
 # folder whose models_hd holds the conversion (sfkit hdmesh --category figure|building|nature).
 # The switch is on by default (r46); `set hdmodels on` keeps this file honest on an old settings
 # file.
+#
+# requires gamedata:models_hd :: the review shows the refined meshes, so it needs the curated folder (OPENFORCE_GAMEDATA or the setup's output); without them there is no state to judge and the run is SKIPped
 set covers render
 set windowmode borderless
 set hdtextures on

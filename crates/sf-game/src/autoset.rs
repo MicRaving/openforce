@@ -13,9 +13,9 @@
 //!   `target - current` times; a line it does not have is learned and then raised to the target.
 //!
 //! The `build` is the session's creation-kit index (the GameInfo byte at `+0x220` that
-//! `0x00576760` writes from the pre-load screen's choice and `0x00576550` saves); OpenForce does
-//! not model the creation kit yet, so the shell passes [`CAMPAIGN_BUILD`] - the campaign avatar's
-//! build, the only one whose ability plan the shipped data fills (open, FIG-STAT-T10's note).
+//! `0x00576760` writes from the pre-load screen's choice and `0x00576550` saves): the picked
+//! predefined hero's place in its list, 0 for a created hero (UI-01-305). The plans of all six builds are written
+//! by the engine's startup code (the image file alone holds build 0; UI-01-313).
 
 #[path = "autoset_tables.rs"]
 mod tables;
@@ -198,8 +198,11 @@ mod tests {
         }
     }
 
+    /// All six builds have a plan for the levels 1..=49: the engine's startup code writes them
+    /// (round 26, ui28). It replaces `the_plan_is_the_black_mages_and_only_build_zero_has_one`,
+    /// retired because it asserted the incomplete read of the image file.
     #[test]
-    fn the_plan_is_the_black_mages_and_only_build_zero_has_one() {
+    fn every_build_has_a_plan_for_every_level() {
         assert_eq!(ability_plan(0, 1), &[(7, 0, 1), (7, 1, 1)]);
         assert_eq!(
             ability_plan(0, 2),
@@ -209,10 +212,17 @@ mod tests {
             ability_plan(0, 4).iter().find(|s| s.0 == 7).copied(),
             Some((7, 0, 2))
         );
-        assert!(
-            ability_plan(1, 10).is_empty(),
-            "the shipped data fills build 0 only"
-        );
+        assert_eq!(ability_plan(1, 1), &[(2, 0, 1), (2, 1, 1)]);
+        assert_eq!(ability_plan(2, 1), &[(3, 0, 1), (3, 1, 1)]);
+        for build in 0..6u8 {
+            for level in 1..=49u8 {
+                let plan = ability_plan(build, level);
+                assert!(!plan.is_empty(), "build {build}, level {level}");
+                assert!(plan
+                    .iter()
+                    .all(|&(school, spec, to)| (1..=7).contains(&school) && spec <= 4 && to > 0));
+            }
+        }
         assert!(ability_plan(0, 50).is_empty(), "past the filled levels");
     }
 }

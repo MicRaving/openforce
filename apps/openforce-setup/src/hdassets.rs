@@ -142,6 +142,15 @@ pub fn flatten_images(src: &Path, dst: &Path) -> R<Vec<String>> {
         if !has_extension(&path, &IMAGE_EXTENSIONS) {
             continue;
         }
+        // A set's alternative art (its `Optional` folder) is not part of the set.
+        let alternative = path.strip_prefix(src).is_ok_and(|relative| {
+            relative
+                .components()
+                .any(|c| c.as_os_str().eq_ignore_ascii_case("optional"))
+        });
+        if alternative {
+            continue;
+        }
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_ascii_lowercase())

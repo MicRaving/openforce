@@ -98,9 +98,25 @@ fn building_within(world: &mut World, kind: u8, near: Cell, reach: Option<(Cell,
             u32::from(*n),
         );
     }
-    // The free site nearest `near` by the engine's distance (scan order breaks ties): a site a
-    // figure stands on no longer refuses a placement (RTS-01-91), so the first free cell of a
-    // square scan is not the nearest one.
+    let Some(at) = nearest_site(world, kind, near, reach, 0) else {
+        panic!("no site for building {kind} near {near:?}");
+    };
+    let b = world.place_building(1, kind, at, 0, &[]).unwrap();
+    world.complete_building(b);
+    b
+}
+
+/// The free site nearest `near` by the engine's distance (scan order breaks ties), within 30
+/// cells of it, within `reach.1` of `reach.0` and at least `apart` from it: a site a figure
+/// stands on does not refuse a placement (RTS-01-91), so the first free cell of a square scan
+/// is not the nearest one.
+fn nearest_site(
+    world: &World,
+    kind: u8,
+    near: Cell,
+    reach: Option<(Cell, u16)>,
+    apart: u16,
+) -> Option<Cell> {
     let mut best: Option<(u16, Cell)> = None;
     for dy in 0..=60u16 {
         for dx in 0..=60u16 {
@@ -111,7 +127,10 @@ fn building_within(world: &mut World, kind: u8, near: Cell, reach: Option<(Cell,
             let at = Cell::new(x, y);
             let d = engine_distance(near, at);
             if best.is_some_and(|(b, _)| b <= d)
-                || reach.is_some_and(|(home, r)| engine_distance(home, at) > r)
+                || reach.is_some_and(|(home, r)| {
+                    let from = engine_distance(home, at);
+                    from > r || from < apart
+                })
                 || !world.site_free(kind, at, 0)
             {
                 continue;
@@ -119,12 +138,7 @@ fn building_within(world: &mut World, kind: u8, near: Cell, reach: Option<(Cell,
             best = Some((d, at));
         }
     }
-    let Some((_, at)) = best else {
-        panic!("no site for building {kind} near {near:?}");
-    };
-    let b = world.place_building(1, kind, at, 0, &[]).unwrap();
-    world.complete_building(b);
-    b
+    best.map(|(_, at)| at)
 }
 
 /// A food store of `kind` within 25 of `home`.
@@ -281,17 +295,28 @@ fn an_elves_gatherer_takes_the_fruit_to_the_food_store() {
     for &w in &ws {
         world.figure_mut(w).unwrap().race = 3;
     }
-    let bush = world
+    let mut bushes: Vec<Cell> = world
         .rts
         .objects
         .resources
         .values()
         .filter(|o| (0x80..0x100).contains(&o.kind))
-        .min_by_key(|o| engine_distance(o.cell, MONUMENT))
         .map(|o| o.cell)
-        .unwrap();
+        .collect();
+    bushes.sort_by_key(|&c| engine_distance(c, MONUMENT));
     // The bushes' own cells are crowded, so the store (the big footprint) goes first and the
-    // collector takes the site nearest the bush within the store's 25.
+    // collector takes the site nearest the bush within the store's 25. Both need open ground
+    // all round (RTS-01-129): the nearest bush with such ground for the two is taken
+    // (the 12 cells keep the second site clear of the first, which is not placed yet).
+    let bush = bushes
+        .into_iter()
+        .find(|b| {
+            nearest_site(&world, 0x1A, Cell::new(b.x + 12, b.y + 8), None, 0).is_some_and(|store| {
+                let near = Cell::new(b.x + 6, b.y);
+                nearest_site(&world, 0x21, near, Some((store, 25)), 12).is_some()
+            })
+        })
+        .expect("a bush with open ground for the store and the collector");
     let store = building(&mut world, 0x1A, Cell::new(bush.x + 12, bush.y + 8));
     let store_at = world.rts.records[&store].cell;
     let collector = building_within(

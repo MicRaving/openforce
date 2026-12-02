@@ -32,10 +32,23 @@ pub(super) struct Built {
     pub(super) lost_state: Vec<String>,
 }
 
-/// The hud job's result (campload-r46): the built UI and its own ms.
-pub(super) type HudJob = (Option<GameUi>, f64);
+/// The in-game menu being sampled on a thread of its own ([`build_game_ui`]): the dialog comes
+/// back when it is done.
+type MenuWarm = std::thread::JoinHandle<sf_ui::OptionsWindow>;
+/// The hud job's result (campload-r46): the built UI, the dialog's prewarm still running and the
+/// job's own ms.
+pub(super) type HudJob = (Option<GameUi>, Option<MenuWarm>, f64);
 /// The effects view built beside the scene build (`None`: reused, or no art).
 type EffectsJob = Option<Result<crate::effects_view::EffectsView, String>>;
+/// What the build's own thread hands out of the scope its side jobs run in: the HUD job, the
+/// scene, the effects view, the map's script host and the computer players' names.
+type Loaded = (
+    HudJob,
+    sf_render::LiveScene,
+    EffectsJob,
+    Option<sf_scriptapi::ScriptApi>,
+    std::collections::BTreeMap<u16, String>,
+);
 
 /// The phases of one build: the timer as the build progresses.
 pub(super) struct PhaseTimer {
@@ -57,6 +70,8 @@ impl PhaseTimer {
     pub(super) fn done(&mut self, name: &str) {
         let ms = self.since.elapsed().as_secs_f64() * 1000.0;
         self.since = Instant::now();
+        #[cfg(feature = "mem-count")]
+        crate::mem_probe::mark(&format!("phase {name}"));
         self.phases
             .push((name.to_string(), (ms * 10.0).round() / 10.0));
     }
@@ -407,6 +422,8 @@ pub(super) fn cloak_freeze_layer(
 /// The HUD and dialog UI over the install's art; a failure is logged and the game runs
 /// without it. A free function (campload-r46): the load builds it on its own thread, beside
 /// the scene build, so it takes exactly what it reads and never the shell.
+// What the job reads, one input each: a struct would only relabel them.
+#[allow(clippy::too_many_arguments)]
 fn build_game_ui(
     boot: &Boot,
     install: &Path,
@@ -415,51 +432,147 @@ fn build_game_ui(
     abilities: Vec<[u8; 3]>,
     name: String,
     spells: &[u16],
-) -> Option<GameUi> {
-    let mut loader = ui_loader(install, corpus);
-    let built = Hud::build(&mut loader, &boot.strings).and_then(|mut hud| {
-        // A mod's HUD layout (M-E8), registered by the UI loader from the mod set.
-        if let Some(layout) = sf_ui::mod_layout::registered("hud") {
-            let report = hud.apply_layout(&layout);
-            for name in report.unknown.iter().chain(report.refused.iter()) {
-                eprintln!("spellforce: mod ui layout hud: no movable control '{name}'");
-            }
-        }
-        let fonts = FontSet::load(&mut loader, CANVAS_HEIGHT, FONTS)?;
-        let meshes = boot
-            .catalogs
-            .spells
-            .as_ref()
-            .map(|catalog| ingame::hero_spell_meshes(catalog, spells))
-            .unwrap_or_default();
-        hud.set_spell_icons(&mut loader, &meshes);
-        if let Some(catalog) = boot.catalogs.spells.as_ref() {
-            let lines: Vec<(u16, String)> = catalog
-                .lines()
-                .map(|l| (l.id, l.ui_handle.clone()))
-                .collect();
-            hud.set_line_icons(&mut loader, &lines);
-        }
-        if let (Some(db), Some(catalog)) = (
-            boot.catalogs.database.as_deref(),
-            boot.catalogs.spells.as_ref(),
-        ) {
-            let tips = ingame::spell_tips(
-                db,
+    prewarm: Option<(u32, u32)>,
+    sheets: sf_ui::SheetCache,
+) -> Option<(GameUi, Option<MenuWarm>)> {
+    // The HD sheets the windows draw are decoded once each, by whichever of the HUD's threads
+    // asks first, and taken from the running game's HUD where it still holds them
+    // (PERF-01-84).
+    let mut loader = ui_loader(install, corpus).with_sheet_cache(sheets.clone());
+    let mut lap = crate::perf_probe::Laps::new("hud build");
+    // The character, trade, options and inventory windows are the HUD's longest steps and read
+    // nothing the others make: they load on two threads of their own beside the rest
+    // (PERF-01-84), over one art source and the same sheet cache.
+    let art = super::shared_art(install, corpus);
+    // (A loader is made on the thread that uses it: it is not `Send`.)
+    let side = (std::sync::Arc::clone(&art), sheets.clone());
+    let side_loader = move || {
+        super::side_loader(std::sync::Arc::clone(&side.0), install).with_sheet_cache(side.1.clone())
+    };
+    let (char_loader, options_loader) = (side_loader.clone(), side_loader);
+    std::thread::scope(|scope| {
+        let characters = scope.spawn(move || {
+            let mut loader = char_loader();
+            let mut lap = crate::perf_probe::Laps::new("hud build, windows thread");
+            let window = CharWindow::build(
+                &mut loader,
+                boot.catalogs.database.as_deref(),
                 &boot.strings,
-                catalog,
-                spells,
-                sf_data::language::text_language(),
-            );
-            hud.set_spell_tips(&tips);
-            hud.set_quick_spells(&mut loader, &meshes, &tips);
-        } else {
-            hud.set_quick_spells(&mut loader, &meshes, &[]);
-        }
-        Ok((hud, fonts))
-    });
-    match built {
-        Ok((hud, fonts)) => {
+                FONTS,
+            )
+            .map_err(|e| eprintln!("spellforce: note: no inventory window: {e}"))
+            .ok();
+            lap.done("character window");
+            // The merchant window (ITEM-01-8).
+            let trade = sf_ui::TradeWindow::build(
+                &mut loader,
+                sf_ui::TradeTexts::from_strings(&boot.strings),
+            )
+            .map_err(|e| eprintln!("spellforce: note: no merchant window: {e}"))
+            .ok();
+            lap.done("trade window");
+            (window, trade)
+        });
+        let options = scope.spawn(move || {
+            let mut loader = options_loader();
+            let mut lap = crate::perf_probe::Laps::new("hud build, options thread");
+            // The game menu and the options (UI-01-26).
+            let window = sf_ui::OptionsWindow::new(
+                &mut loader,
+                &boot.strings,
+                super::settings::pregame_background(boot.addons),
+            )
+            .map_err(|e| eprintln!("spellforce: note: no options dialog: {e}"))
+            .ok()
+            .map(|mut window| {
+                window.set_mods_button(super::mods::install_offers_mod_options(install));
+                window
+            });
+            lap.done("options window");
+            // The dialog's big skins are sampled for this window size before the first open
+            // (menuperf-r59), on a thread of its own that starts as soon as the dialog exists:
+            // the load joins it just before the game takes the UI, so nothing of the HUD build
+            // waits for it (PERF-01-85). The grids are keyed by the art's name and
+            // size, not by the loader.
+            let fonts = prewarm.map(|(w, h)| {
+                (
+                    FontSet::load(&mut loader, CANVAS_HEIGHT, FONTS),
+                    FontSet::load(&mut loader, h, HUD_FONTS),
+                    (w, h),
+                )
+            });
+            let (window, warm) = match (window, fonts) {
+                (Some(mut window), Some((Ok(layout), Ok(glyphs), (w, h)))) => {
+                    let job = std::thread::spawn(move || {
+                        let mut lap = crate::perf_probe::Laps::new("hud build, options thread");
+                        if let Ok(mut scratch) = sf_render::hud::Surface::new(w, h) {
+                            window.prewarm(&mut scratch, &layout, &glyphs);
+                        }
+                        lap.done("menu prewarm");
+                        window
+                    });
+                    (None, Some(job))
+                }
+                (window, _) => (window, None),
+            };
+            let panel = InventoryPanel::build(&mut loader)
+                .map_err(|e| eprintln!("spellforce: note: no inventory panel: {e}"))
+                .ok();
+            lap.done("inventory panel");
+            (window, warm, panel)
+        });
+        let built = Hud::build(&mut loader, &boot.strings).and_then(|mut hud| {
+            // A mod's HUD layout (M-E8), registered by the UI loader from the mod set.
+            if let Some(layout) = sf_ui::mod_layout::registered("hud") {
+                let report = hud.apply_layout(&layout);
+                for name in report.unknown.iter().chain(report.refused.iter()) {
+                    eprintln!("spellforce: mod ui layout hud: no movable control '{name}'");
+                }
+            }
+            lap.done("hud");
+            let fonts = FontSet::load(&mut loader, CANVAS_HEIGHT, FONTS)?;
+            lap.done("fonts");
+            let meshes = boot
+                .catalogs
+                .spells
+                .as_ref()
+                .map(|catalog| ingame::hero_spell_meshes(catalog, spells))
+                .unwrap_or_default();
+            hud.set_spell_icons(&mut loader, &meshes);
+            if let Some(catalog) = boot.catalogs.spells.as_ref() {
+                let lines: Vec<(u16, String)> = catalog
+                    .lines()
+                    .map(|l| (l.id, l.ui_handle.clone()))
+                    .collect();
+                hud.set_line_icons(&mut loader, &lines);
+            }
+            if let (Some(db), Some(catalog)) = (
+                boot.catalogs.database.as_deref(),
+                boot.catalogs.spells.as_ref(),
+            ) {
+                let tips = ingame::spell_tips(
+                    db,
+                    &boot.strings,
+                    catalog,
+                    spells,
+                    sf_data::language::text_language(),
+                );
+                hud.set_spell_tips(&tips);
+                hud.set_quick_spells(&mut loader, &meshes, &tips);
+            } else {
+                hud.set_quick_spells(&mut loader, &meshes, &[]);
+            }
+            lap.done("spell icons and tips");
+            Ok((hud, fonts))
+        });
+        let (hud, fonts) = match built {
+            Ok(built) => built,
+            Err(e) => {
+                eprintln!("spellforce: note: no HUD: {e}");
+                return None;
+            }
+        };
+        {
             let texts = boot
                 .catalogs
                 .database
@@ -489,10 +602,13 @@ fn build_game_ui(
                 );
             }
             ui.set_monument_art(monument_art);
+            lap.done("texts and monument art");
             ui.set_build_menu_art(sf_ui::BuildMenuArt::load(&mut loader));
             // The game's cursor: the shipped `cursor/` art and the engine's hotspot table
             // (UI-01-35); missing art leaves the OS cursor in place.
+            lap.done("build menu art");
             ui.set_cursor_art(sf_ui::CursorArt::load(&mut loader));
+            lap.done("cursor art");
             // The bind-point travel window (CUiTravel, CAMPAIGN-01-14) and its two strings
             // from the install's text table (0x11D1 / 0x1139).
             let (ok, cancel) = boot.catalogs.database.as_deref().map_or_else(
@@ -507,23 +623,11 @@ fn build_game_ui(
                 },
             );
             ui.set_travel_art(sf_ui::TravelArt::load(&mut loader), ok, cancel);
-            // The game menu and the options (UI-01-26).
-            ui.set_options_window(
-                sf_ui::OptionsWindow::new(
-                    &mut loader,
-                    &boot.strings,
-                    super::settings::pregame_background(boot.addons),
-                )
-                .map_err(|e| eprintln!("spellforce: note: no options dialog: {e}"))
-                .ok()
-                .map(|mut window| {
-                    window.set_mods_button(super::mods::install_offers_mod_options(install));
-                    window
-                }),
-            );
-            let panel = InventoryPanel::build(&mut loader)
-                .map_err(|e| eprintln!("spellforce: note: no inventory panel: {e}"))
-                .ok();
+            lap.done("travel art");
+            // A window thread that stopped (a panic) leaves the game without its HUD, as any
+            // other failed HUD step does.
+            let (options_window, menu_warm, panel) = options.join().ok()?;
+            ui.set_options_window(options_window);
             let names = boot
                 .catalogs
                 .database
@@ -537,23 +641,11 @@ fn build_game_ui(
             if let Some(db) = boot.catalogs.database.as_deref() {
                 ui.set_unit_names(ingame::unit_names(db, sf_data::language::text_language()));
             }
-            let window = CharWindow::build(
-                &mut loader,
-                boot.catalogs.database.as_deref(),
-                &boot.strings,
-                FONTS,
-            )
-            .map_err(|e| eprintln!("spellforce: note: no inventory window: {e}"))
-            .ok();
+            lap.done("names");
+            let (window, trade) = characters.join().ok()?;
+            lap.done("wait for the windows threads");
             // The merchant window (ITEM-01-8) and the set descriptions of the item tooltips.
-            ui.set_trade_window(
-                sf_ui::TradeWindow::build(
-                    &mut loader,
-                    sf_ui::TradeTexts::from_strings(&boot.strings),
-                )
-                .map_err(|e| eprintln!("spellforce: note: no merchant window: {e}"))
-                .ok(),
-            );
+            ui.set_trade_window(trade);
             if let Some(db) = boot.catalogs.database.as_deref() {
                 ui.set_set_texts(ingame::set_texts(db, sf_data::language::text_language()));
             }
@@ -570,6 +662,7 @@ fn build_game_ui(
                 QuestTexts::from_strings(&boot.strings),
                 notice,
             );
+            lap.done("set texts and questbook");
             ui.set_minimap(minimap);
             if let Some(db) = boot.catalogs.database.as_deref() {
                 ui.set_character_data(
@@ -602,7 +695,7 @@ fn build_game_ui(
             // a corpus and never saw it).
             let install_owned = install.to_path_buf();
             // The art source the font loads share (B3).
-            let font_art = super::shared_art(install, corpus);
+            let font_art = std::sync::Arc::clone(&art);
             if let Some(catalog) = boot.catalogs.spells.as_ref() {
                 // The icon of each spell item, for the command row when the memory changes.
                 let meshes = catalog
@@ -612,7 +705,7 @@ fn build_game_ui(
                         Some((item, mesh))
                     })
                     .collect();
-                let source = super::shared_art(install, corpus);
+                let source = std::sync::Arc::clone(&art);
                 ui.set_spell_art(
                     std::sync::Arc::new(move || {
                         AssetLoader::new(super::SharedArt(std::sync::Arc::clone(&source)))
@@ -629,13 +722,18 @@ fn build_game_ui(
                     super::font_loader(std::sync::Arc::clone(&font_art), &install_owned);
                 FontSet::load(&mut loader, height, HUD_FONTS).ok()
             }));
-            Some(ui)
+            lap.done("tables");
+            if crate::perf_probe::profiling() {
+                let (read, decode, check, texels) = sf_ui::hd_sheet_cost();
+                let (served, refused) = sf_ui::hd_sheet_counts();
+                eprintln!(
+                    "profile: HD UI sheets so far: {served} served, {refused} refused, {:.0} Mtexel, read {read:.0} ms, decode {decode:.0} ms, coverage check {check:.0} ms",
+                    texels
+                );
+            }
+            Some((ui, menu_warm))
         }
-        Err(e) => {
-            eprintln!("spellforce: note: no HUD: {e}");
-            None
-        }
-    }
+    })
 }
 impl Shell {
     pub(super) fn start_loading(&mut self) {
@@ -644,6 +742,9 @@ impl Shell {
         self.prologue_hand_over();
         self.free_outcome = None;
         self.free_armed = false;
+        self.free_teams_out = 0;
+        self.free_fell.clear();
+        self.free_fell_started = false;
         self.loading_shown = false;
         // A new load is a new map's scene, never the one still uploading for the map just left
         // (PERF-01-SCENE-47). Left set, it gated this load's worker off (`loading_step` returns
@@ -745,8 +846,16 @@ impl Shell {
     /// mods' `sfsf/screens.json`, merged in load order, looked up by the map's stem
     /// (`sf_mod::screens::lookup`, SFSF's own name rule). `None`: no mod names this map, and the
     /// slot's campaign picture stands.
-    pub(super) fn mod_loading_screen(&self) -> Option<String> {
-        let map = self.options.map.as_ref()?;
+    ///
+    /// The map is the one this load will build: a prepared map change's destination, else the
+    /// start [`Shell::map_path`] resolves - which includes the campaign slot's own map when the
+    /// menu started a campaign and `options.map` is still unset at the moment the screen is
+    /// built.
+    pub(crate) fn mod_loading_screen(&self) -> Option<String> {
+        let map = match &self.travel {
+            Some(travel) => travel.map.clone(),
+            None => self.map_path(),
+        };
         let stem = map.file_stem()?.to_string_lossy().to_string();
         let set = sf_mod::ModSet::resolve(&sf_mod::mods_root(&self.options.install));
         let entries = match set.sfsf_screens() {
@@ -809,6 +918,31 @@ impl Shell {
         worker
     }
 
+    /// The HUD's sheet cache for a build with the current art: kept across loads while the
+    /// layers, the HD setting and the mod set are the same, so a quickload or a map change takes
+    /// the sheets the running game's HUD still holds. A change of any of them starts an empty
+    /// one.
+    pub(super) fn ui_sheet_cache(&self) -> sf_ui::SheetCache {
+        let set = sf_mod::ModSet::resolve(&sf_mod::mods_root(&self.options.install));
+        let key = format!(
+            "{}|{}|{:?}|{:?}|{}|{set:?}",
+            sf_assets::gamedata::layers_generation(),
+            super::hdtextures::enabled(self.settings()),
+            self.options.install,
+            self.options.corpus,
+            sf_data::language::text_language(),
+        );
+        let Ok(mut held) = self.ui_sheets.lock() else {
+            return sf_ui::SheetCache::default();
+        };
+        if held.as_ref().is_none_or(|(k, _)| *k != key) {
+            *held = Some((key, sf_ui::SheetCache::default()));
+        }
+        held.as_ref()
+            .map(|(_, cache)| cache.clone())
+            .unwrap_or_default()
+    }
+
     /// Start building the game on a worker thread. The shell's boot data moves to the worker
     /// and comes back with the result; nothing else of the shell is touched meanwhile.
     pub(super) fn spawn_load(&mut self) {
@@ -835,6 +969,7 @@ impl Shell {
         // The window's size at the click: the worker paints the HUD once at it while the scene
         // uploads (PERF-01-FIRST-61).
         let viewport = self.last_viewport;
+        let ui_sheets = self.ui_sheets.clone();
         // The player's settings go with the job: a fresh `Shell` holds the shipped defaults, and
         // the worker reads the HD textures and HD models switches while it opens the art. With the
         // defaults it built the art HD-on while the window then applied the file's HD-off, so the
@@ -871,6 +1006,7 @@ impl Shell {
                 worker.mp_resume_me = mp_resume_me;
                 worker.mp_cards = mp_cards;
                 worker.last_viewport = viewport;
+                worker.ui_sheets = ui_sheets;
                 let built = worker.build_game(load.as_deref());
                 let Some(boot) = worker.boot.take() else {
                     return;
@@ -1144,6 +1280,12 @@ impl Shell {
                     }
                     lost_state.extend(overlay.lost);
                     applied = overlay.applied;
+                    // A kept map entered again: the engine tops its deposits up and lets cut
+                    // trees grow back, for a map change only, never a savegame's load
+                    // (0x005B8D60 -> 0x006BC680, RTS-01-16). Before the avatar arrives.
+                    if applied.is_some() {
+                        world.return_to_map();
+                    }
                     let hero = world
                         .give_player_carry(travel.carry, travel.arrival)
                         .ok_or_else(|| {
@@ -1487,6 +1629,9 @@ impl Shell {
                 }
             }
         };
+        // The rest of the build reads the save's dumps again (the HUD's hero name, the camera,
+        // the seats): they are kept until it ends (PERF-01-98).
+        let _dumps = session.as_ref().map(|s| s.source().memo_dumps());
         // A new campaign got the loot tables from the world builder; a loaded world gets them
         // here (the save holds the purses and corpses, not the tables).
         phases.done(if load.is_some() { "save" } else { "map build" });
@@ -1611,6 +1756,7 @@ impl Shell {
         // on this thread: the scripts' api holds Rc-shared runtime state (not Send) and the
         // effects read the art, which is not shared across threads either.
         let corpus = self.options.corpus.clone();
+        let sheets = self.ui_sheet_cache();
         // The hud job's inputs, taken before the scene build starts; the install is lent, not
         // moved (the scripts build still reads it on this thread).
         let install_ref = &install;
@@ -1657,8 +1803,8 @@ impl Shell {
             None
         };
         let effects_started = Instant::now();
-        let ((mut ui, hud_ms), live, built_effects) =
-            std::thread::scope(|scope| -> R<(HudJob, sf_render::LiveScene, EffectsJob)> {
+        let ((mut ui, menu_warm, hud_ms), live, built_effects, script, avatar_names) =
+            std::thread::scope(|scope| -> R<Loaded> {
                 let effects_job = if reuse.is_none() {
                     art.as_ref().map(|a| {
                         let reader = a.clone();
@@ -1672,7 +1818,7 @@ impl Shell {
                 let hud = {
                     scope.spawn(move || {
                         let began = Instant::now();
-                        let mut ui = build_game_ui(
+                        let built = build_game_ui(
                             boot,
                             install_ref,
                             corpus.as_deref(),
@@ -1680,7 +1826,15 @@ impl Shell {
                             abilities,
                             job_name,
                             &bar,
+                            std::env::var_os("OPENFORCE_NO_HUD_WARM")
+                                .is_none()
+                                .then_some(warm_viewport),
+                            sheets,
                         );
+                        let (mut ui, menu_warm) = match built {
+                            Some((ui, warm)) => (Some(ui), warm),
+                            None => (None, None),
+                        };
                         // The first HUD paint reads the dialog skins, builds the fonts and
                         // decodes the icons: 4-6 s at 4K, the owner's freeze in the first in-game
                         // seconds. Done here, beside the 15 s scene build that follows the HUD
@@ -1694,9 +1848,8 @@ impl Shell {
                                     sf_game::MapGrid::flat(16),
                                     sf_game::JobTable::from_millis(&[]),
                                 );
-                                // The in-game menu's dialog (4 s at 4K) is sampled after the
-                                // scene build, beside the scripts (perf3-r68): here it outlasted
-                                // the build and held the load's end.
+                                // The in-game menu's dialog (3 s at 4K) is sampled by the
+                                // HUD's options thread (PERF-01-85), not here.
                                 ui.defer_menu_prewarm(warm_viewport);
                                 let _ = ui.hud_layer(warm_viewport, &scratch, 0);
                                 if crate::perf_probe::profiling() {
@@ -1709,7 +1862,7 @@ impl Shell {
                                 }
                             }
                         }
-                        (ui, began.elapsed().as_secs_f64() * 1000.0)
+                        (ui, menu_warm, began.elapsed().as_secs_f64() * 1000.0)
                     })
                 };
                 let live = build_live_scene_with(&world, Some(hero), live_art.as_ref())?;
@@ -1722,12 +1875,331 @@ impl Shell {
                         self.note(note.clone());
                     }
                 }
+                // The names the HUD gives the computer players, read before the scripts run.
+                let avatar_names = super::freegame::computer_avatar_names(&world, boot);
+                // A save restores the scripts as the engine does (SCRIPT-01-T2): the machines come from
+                // the save's state-machine table and no nXXXX.lua runs. A save whose chunks cannot be
+                // read, or a new game, loads the map's scripts afresh over the figures.
+                let script_platform = script_platform_of(
+                    game_type_of_world(self.game_type, &world),
+                    world.platform,
+                    self.tutorial && load.is_none(),
+                );
+                let mut script_lap = crate::perf_probe::Laps::new("scripts");
+                let script = if self.options.no_scripts || script_platform.is_none() {
+                    None
+                } else {
+                    // The map's own platform (table 2052): Greyfell 63, Liannon 1, the tutorial 78
+                    // (CAMPAIGN-01-03; the tutorial's scripts are `script/P78`). A map the table does
+                    // not know runs the convention's platform (a free game's map runs none).
+                    let platform = script_platform.unwrap_or(GREYFELL_PLATFORM);
+                    // A custom campaign's own files shadow the install's scripts and kits (MOD-02-20).
+                    // A campaign payload is a folder (the overlay) or one `.ofpak` (mounted right after the
+                    // mods, which is where the overlay sits: the later mount wins).
+                    let payload = self.custom.as_ref().map(|c| c.payload_root.clone());
+                    let pack_payload = payload.clone().filter(|p| sf_mod::is_pack_path(p));
+                    let overlay = payload.as_deref().filter(|p| !sf_mod::is_pack_path(p));
+                    // The mod set's script folders and packages sit between the paks and the campaign
+                    // payload, in load order (docs/MODS.md 4).
+                    let mod_set = sf_mod::ModSet::resolve(&sf_mod::mods_root(&install));
+                    let mount_mods = |vfs: &mut sf_io::vfs::Vfs| {
+                        for note in mod_set.mount_scripts(vfs) {
+                            eprintln!("{note}");
+                        }
+                        if let Some(pack) = pack_payload.as_deref() {
+                            if let Err(e) = sf_mod::mount_payload(vfs, pack) {
+                                eprintln!(
+                                    "spellforce: note: the campaign pack {} is not mounted: {e}",
+                                    pack.display()
+                                );
+                            }
+                        }
+                    };
+                    match sf_scriptapi::ScriptApi::new_mounted(
+                        &install,
+                        &mount_mods,
+                        overlay,
+                        platform,
+                    ) {
+                        Ok(mut api) => {
+                            script_lap.done("new host (mounts and platform scripts)");
+                            // The mod layers (RESTORE-01, docs/MODS.md 4a): the add-on definitions of
+                            // this platform whose option the player switched on (default off). An empty
+                            // list, the plain game, changes nothing. The id is the layer's position in
+                            // the platform's list in key order (a toggle moves no other layer's id), so a
+                            // save's machine names the same definition when it comes back.
+                            let settings = &self.settings;
+                            let layers = mod_set.addon_layers(platform, &|id, key| {
+                                let value = settings.int("Mods", &format!("{id}.{key}"), i32::MIN);
+                                (value != i32::MIN).then_some(value)
+                            });
+                            let addons: Vec<(u32, String)> = layers
+                                .into_iter()
+                                .filter(|layer| layer.enabled)
+                                .map(|layer| (layer.id, layer.key))
+                                .collect();
+                            if !addons.is_empty() {
+                                let names: Vec<&str> =
+                                    addons.iter().map(|(_, key)| key.as_str()).collect();
+                                eprintln!(
+                                    "spellforce: mod add-on scripts on platform {platform}: {}",
+                                    names.join(", ")
+                                );
+                            }
+                            api.set_addon_scripts(addons);
+                            // The mods' event scripts (`docs/spec/EVENTS-01.md` §4.9): the manifest
+                            // `scripts` of this platform, in load order. A key the install itself
+                            // serves is skipped - the mounted copy already runs at the platform load,
+                            // and a second run would register its handlers twice.
+                            let event_scripts: Vec<String> = mod_set
+                                .event_scripts(platform)
+                                .into_iter()
+                                .filter(|key| !api.base_script_exists(key))
+                                .collect();
+                            if !event_scripts.is_empty() {
+                                eprintln!(
+                                    "spellforce: mod event scripts on platform {platform}: {}",
+                                    event_scripts.join(", ")
+                                );
+                            }
+                            api.set_event_scripts(event_scripts);
+                            // The avatar's cutscene lines are timed from the same bank its voice plays
+                            // from (CUTSCENE-01-05).
+                            // The build's own look decides (new game: the creation choice; load: the
+                            // save's flag), never the previous game's `self.hero_look` (audit r63 A).
+                            if look.female {
+                                if let Ok(clock) =
+                                    sf_scriptapi::cutscene::InstallSpeech::open(&install, true)
+                                {
+                                    api.set_speech_clock(Box::new(clock));
+                                }
+                            }
+                            // A revisit restores the map host's machines and its own run state from the
+                            // platform dump, over the live player database (CAMPAIGN-01-09): no nXXXX.lua
+                            // runs, as on a load. The dump's variables and quest book are the player's
+                            // and come from the carried state; only the host's run-state row is the
+                            // map's.
+                            // The map's npc table (SCRIPT-01-45), for the spawns below and the check of a
+                            // restored machine table. The art load has the document; without art it is
+                            // read here.
+                            let table = match doc.as_ref() {
+                                Some(d) => sf_scriptapi::loader::npc_placements_of(d),
+                                None => sf_map::MapDocument::load(&map)
+                                    .map(|d| sf_scriptapi::loader::npc_placements_of(&d))
+                                    .unwrap_or_default(),
+                            };
+                            // A restored table that lacks machines of the map's scripted npcs was made by
+                            // a host that started the map half (r67): the machines the platform's first
+                            // load builds are taken from a scratch host that loads it afresh, and only
+                            // the missing ones are added (SCRIPT-01-45).
+                            let scripted = api.script_npcs();
+                            let objects = sf_scriptapi::loader::object_scripts_of(&world);
+                            let complete =
+                                |chunks: &mut sf_gamesave::scripts::ScriptChunks| -> usize {
+                                    let missing = sf_scriptapi::persist::missing_npc_machines(
+                                        &chunks.machines,
+                                        &scripted,
+                                        &table,
+                                    );
+                                    if missing.is_empty() {
+                                        return 0;
+                                    }
+                                    let Ok(mut scratch) = sf_scriptapi::ScriptApi::new_mounted(
+                                        &install,
+                                        &mount_mods,
+                                        overlay,
+                                        platform,
+                                    ) else {
+                                        return 0;
+                                    };
+                                    let figures: Vec<sf_scriptapi::loader::FigureScript> = table
+                                        .iter()
+                                        .map(|p| sf_scriptapi::loader::FigureScript {
+                                            npc_id: p.npc_id,
+                                            x: u32::from(p.cell.x),
+                                            y: u32::from(p.cell.y),
+                                        })
+                                        .collect();
+                                    scratch.load_with(&figures, &objects);
+                                    match scratch.export_chunks() {
+                                        Ok(fresh) => sf_scriptapi::persist::graft_machines(
+                                            &mut chunks.machines,
+                                            &fresh.machines,
+                                            &missing,
+                                        ),
+                                        Err(_) => 0,
+                                    }
+                                };
+                            let mut grafted = 0;
+                            let mut restored = false;
+                            // The state the map's world came back with, as `restore_scripts` takes it: the
+                            // world and its scripts come from the same dump or save, so a world that was
+                            // restored never gets the map's init scripts run over it (REVISIT-005; the
+                            // engine runs no nXXXX.lua on a dump or a load, SCRIPT-01-02). `None` is a map
+                            // that never had state: a first visit, a new game, a save with no table.
+                            let player_state = self.travel.as_ref().and_then(|t| t.script.as_ref());
+                            let saved: Option<Result<sf_gamesave::scripts::ScriptChunks, String>> =
+                                if let Some(dump) = applied.as_ref() {
+                                    let merged = match player_state {
+                                        Some(player) => dump
+                                            .script_chunks(player, sf_scriptapi::persist::PUMP_VAR),
+                                        None => dump.scripts.as_deref().cloned(),
+                                    };
+                                    Some(
+                                        merged
+                                            .ok_or_else(|| {
+                                                "the dump holds no script state".to_string()
+                                            })
+                                            .map(|mut chunks| {
+                                                grafted += complete(&mut chunks);
+                                                chunks
+                                            }),
+                                    )
+                                } else if self.travel.is_some() {
+                                    None
+                                } else {
+                                    session.as_ref().filter(|s| s.has_script_state()).map(|s| {
+                                        s.script_chunks().map_err(|e| e.to_string()).map(
+                                            |mut chunks| {
+                                                grafted += complete(&mut chunks);
+                                                chunks
+                                            },
+                                        )
+                                    })
+                                };
+                            // A map change carries the player database's script variables and quest book
+                            // into the new platform before its scripts run (CAMPAIGN-01-12), as a load
+                            // finds them already in the database.
+                            if saved.is_none() {
+                                if let Some(state) = player_state {
+                                    api.import_player_state(state);
+                                }
+                            }
+                            let empty_state = player_state
+                                .cloned()
+                                .unwrap_or_else(|| api.export_player_state());
+                            match restore_scripts(&mut api, saved, &empty_state) {
+                                ScriptRestore::Restored => {
+                                    restored = true;
+                                    if let Some(dump) = applied.as_ref() {
+                                        // A map change into a visited platform sets the platform-loaded
+                                        // flag as a first visit does; a savegame load does not
+                                        // (SAVE-01-R1), so this is the travel branch only.
+                                        api.platform_entered();
+                                        self.note(format!(
+                                            "scripts: {} machines restored from the map's dump",
+                                            dump.scripts
+                                                .as_ref()
+                                                .map_or(0, |s| s.machines.entries.len())
+                                        ));
+                                    }
+                                }
+                                ScriptRestore::Empty(why) => {
+                                    restored = true;
+                                    lost_state.push(format!(
+                                        "{}: the saved script state was not restored ({why}); the map's scripts do not run",
+                                        map.display()
+                                    ));
+                                }
+                                ScriptRestore::Fresh => {}
+                            }
+                            if grafted > 0 {
+                                self.note(format!(
+                                    "scripts: {grafted} machines the restored table lacked were added from the map's first load"
+                                ));
+                            }
+                            script_lap.done("restore");
+                            if !restored {
+                                // The figures and the map objects that carry a script id of their own
+                                // (the tutorial's chain is an object's script, SCRIPT-01-04).
+                                api.load_with(
+                                    &sf_scriptapi::loader::figures_of(&world),
+                                    &sf_scriptapi::loader::object_scripts_of(&world),
+                                );
+                                // A free game's creep camps (FREEGAME-01-02): a fresh single-player map
+                                // runs the coop spawn once (0x008CEC50); a save brings its spawn
+                                // machines back with the others.
+                                if game_type_of_world(self.game_type, &world) == GameType::FreeGame
+                                {
+                                    self.start_coop_spawns(&mut api, &map, self.coop_skill());
+                                }
+                            }
+                            // A restored platform ran no map script, but a mod's event scripts are code:
+                            // they register again on every load (`EVENTS-01` §4.6). A fresh load already
+                            // ran them at the end of `load_with`, so this is a no-op there.
+                            api.run_event_scripts();
+                            // The mod add-on definition files are code too (`RESTORE-01-2`): a restored
+                            // platform ran no `load_with`, so they run here, after the save's machines
+                            // (a machine the restored table already holds is not built a second time; a
+                            // layer switched on since the save is). Also a no-op after a fresh load.
+                            api.run_addon_scripts();
+                            // The map's npc table, which the engine's spawns resolve their own unit, cell
+                            // and clan against (SCRIPT-01-45): a load or a revisit has no live figure for
+                            // the npcs the scripts vanished before (Liannon's portal troops), so their
+                            // spawns need it from the map. The art load has the document; without art it
+                            // is read here.
+                            script_lap.done("load/addon scripts");
+                            api.seed_npc_table(&table);
+                            // The mods' event state (EVENTS-01 4.6, section 0xF043): read once the scripts
+                            // have registered their handlers. A save without the section keeps the empty
+                            // state (a mod-free save).
+                            if let Some(s) = session.as_ref() {
+                                match sf_gamesave::modstate::mod_state_of(s.source()) {
+                                    Ok(Some(state)) => {
+                                        if let Err(e) = api.import_mod_state(&state) {
+                                            self.note(format!(
+                                                "note: the mods' event state is not restored: {e}"
+                                            ));
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => self.note(format!(
+                                        "note: the mods' event state is not read: {e}"
+                                    )),
+                                }
+                            }
+                            // A scripted map object whose machine waits on a dialog begin is one the avatar
+                            // can talk to (the record's flag byte 8, INPUT-01-07): mark them for the
+                            // right-click pick and the talk order.
+                            let marked = world.map_objects.mark_dialogs(&dialog_wait_ids(&api));
+                            if marked > 0 {
+                                self.note(format!("scripts: {marked} map objects carry a dialog"));
+                            }
+                            // A map script that raised inside its `CreateStateMachine` is logged, not a
+                            // load failure (SCRIPT-02-02); name it so a silent chain has a cause.
+                            for w in api.warnings() {
+                                self.note(format!(
+                                    "script warning: {} (platform {}): {}",
+                                    w.file, w.platform, w.message
+                                ));
+                                crate::ledger::script_warning(&w.file, w.platform, &w.message, 0);
+                            }
+                            // A script that failed while the platform loaded says where, in which NPC's
+                            // machine, and its traceback (crate::console, owner item round 70).
+                            for message in api.take_faults() {
+                                crate::console::write(&message.text);
+                                crate::ledger::lua_fault(&message.text, message.repeat, 0);
+                            }
+                            Some(api)
+                        }
+                        Err(e) => {
+                            self.note(format!("note: no scripts: {e}"));
+                            None
+                        }
+                    }
+                };
+                script_lap.done("rest");
+                phases.done("scripts");
+                // The HUD job ends here, not at the scene build: its thread reads nothing
+                // of the world, so the scripts above run beside its last steps
+                // (PERF-01-87).
                 // A job that stopped (a panic) fails the load, as the inline code would have.
                 let ui = hud
                     .join()
                     .map_err(|_| err(ErrorKind::Internal, "the hud build stopped"))?;
                 let fx = effects_job.and_then(|job| job.join().ok());
-                Ok((ui, live, fx))
+                phases.done("hud wait");
+                Ok((ui, live, fx, script, avatar_names))
             })?;
         phases.record("hud", hud_ms);
         if let Some(ui) = ui.as_mut() {
@@ -1739,7 +2211,7 @@ impl Shell {
                 block_name
             });
             // A free game's computer players: each avatar under its player's name (freegame-r68).
-            ui.set_avatar_names(super::freegame::computer_avatar_names(&world, boot));
+            ui.set_avatar_names(avatar_names);
             // The bust rasterises the model's textures on the CPU: a streaming load answers them
             // shape-only (PERF-01-RAM), so it reads real files for this one call.
             let streaming = art.as_ref().is_some_and(sf_render::Art::streaming);
@@ -1751,325 +2223,6 @@ impl Shell {
                 a.set_streaming(streaming);
             }
         }
-        // The in-game menu's prewarm the HUD job left out, on a thread of its own while this one
-        // runs the scripts (perf3-r68); the UI comes back before the game takes it.
-        let menu_warm = if std::env::var_os("OPENFORCE_NO_HUD_WARM").is_some() {
-            None
-        } else {
-            ui.take()
-        }
-        .map(|mut ui| {
-            std::thread::spawn(move || {
-                let began = Instant::now();
-                ui.prewarm_menu_now(warm_viewport);
-                if crate::perf_probe::profiling() {
-                    eprintln!(
-                        "profile: in-game menu prewarmed beside the scripts in {:.1} ms",
-                        began.elapsed().as_secs_f64() * 1000.0
-                    );
-                }
-                ui
-            })
-        });
-        // A save restores the scripts as the engine does (SCRIPT-01-T2): the machines come from
-        // the save's state-machine table and no nXXXX.lua runs. A save whose chunks cannot be
-        // read, or a new game, loads the map's scripts afresh over the figures.
-        let script_platform = script_platform_of(
-            game_type_of_world(self.game_type, &world),
-            world.platform,
-            self.tutorial && load.is_none(),
-        );
-        let script = if self.options.no_scripts || script_platform.is_none() {
-            None
-        } else {
-            // The map's own platform (table 2052): Greyfell 63, Liannon 1, the tutorial 78
-            // (CAMPAIGN-01-03; the tutorial's scripts are `script/P78`). A map the table does
-            // not know runs the convention's platform (a free game's map runs none).
-            let platform = script_platform.unwrap_or(GREYFELL_PLATFORM);
-            // A custom campaign's own files shadow the install's scripts and kits (MOD-02-20).
-            // A campaign payload is a folder (the overlay) or one `.ofpak` (mounted right after the
-            // mods, which is where the overlay sits: the later mount wins).
-            let payload = self.custom.as_ref().map(|c| c.payload_root.clone());
-            let pack_payload = payload.clone().filter(|p| sf_mod::is_pack_path(p));
-            let overlay = payload.as_deref().filter(|p| !sf_mod::is_pack_path(p));
-            // The mod set's script folders and packages sit between the paks and the campaign
-            // payload, in load order (docs/MODS.md 4).
-            let mod_set = sf_mod::ModSet::resolve(&sf_mod::mods_root(&install));
-            let mount_mods = |vfs: &mut sf_io::vfs::Vfs| {
-                for note in mod_set.mount_scripts(vfs) {
-                    eprintln!("{note}");
-                }
-                if let Some(pack) = pack_payload.as_deref() {
-                    if let Err(e) = sf_mod::mount_payload(vfs, pack) {
-                        eprintln!(
-                            "spellforce: note: the campaign pack {} is not mounted: {e}",
-                            pack.display()
-                        );
-                    }
-                }
-            };
-            match sf_scriptapi::ScriptApi::new_mounted(&install, &mount_mods, overlay, platform) {
-                Ok(mut api) => {
-                    // The mod layers (RESTORE-01, docs/MODS.md 4a): the add-on definitions of
-                    // this platform whose option the player switched on (default off). An empty
-                    // list, the plain game, changes nothing. The id is the layer's position in
-                    // the platform's list in key order (a toggle moves no other layer's id), so a
-                    // save's machine names the same definition when it comes back.
-                    let settings = &self.settings;
-                    let layers = mod_set.addon_layers(platform, &|id, key| {
-                        let value = settings.int("Mods", &format!("{id}.{key}"), i32::MIN);
-                        (value != i32::MIN).then_some(value)
-                    });
-                    let addons: Vec<(u32, String)> = layers
-                        .into_iter()
-                        .filter(|layer| layer.enabled)
-                        .map(|layer| (layer.id, layer.key))
-                        .collect();
-                    if !addons.is_empty() {
-                        let names: Vec<&str> = addons.iter().map(|(_, key)| key.as_str()).collect();
-                        eprintln!(
-                            "spellforce: mod add-on scripts on platform {platform}: {}",
-                            names.join(", ")
-                        );
-                    }
-                    api.set_addon_scripts(addons);
-                    // The mods' event scripts (`docs/spec/EVENTS-01.md` §4.9): the manifest
-                    // `scripts` of this platform, in load order. A key the install itself
-                    // serves is skipped - the mounted copy already runs at the platform load,
-                    // and a second run would register its handlers twice.
-                    let event_scripts: Vec<String> = mod_set
-                        .event_scripts(platform)
-                        .into_iter()
-                        .filter(|key| !api.base_script_exists(key))
-                        .collect();
-                    if !event_scripts.is_empty() {
-                        eprintln!(
-                            "spellforce: mod event scripts on platform {platform}: {}",
-                            event_scripts.join(", ")
-                        );
-                    }
-                    api.set_event_scripts(event_scripts);
-                    // The avatar's cutscene lines are timed from the same bank its voice plays
-                    // from (CUTSCENE-01-05).
-                    // The build's own look decides (new game: the creation choice; load: the
-                    // save's flag), never the previous game's `self.hero_look` (audit r63 A).
-                    if look.female {
-                        if let Ok(clock) =
-                            sf_scriptapi::cutscene::InstallSpeech::open(&install, true)
-                        {
-                            api.set_speech_clock(Box::new(clock));
-                        }
-                    }
-                    // A revisit restores the map host's machines and its own run state from the
-                    // platform dump, over the live player database (CAMPAIGN-01-09): no nXXXX.lua
-                    // runs, as on a load. The dump's variables and quest book are the player's
-                    // and come from the carried state; only the host's run-state row is the
-                    // map's.
-                    // The map's npc table (SCRIPT-01-45), for the spawns below and the check of a
-                    // restored machine table. The art load has the document; without art it is
-                    // read here.
-                    let table = match doc.as_ref() {
-                        Some(d) => sf_scriptapi::loader::npc_placements_of(d),
-                        None => sf_map::MapDocument::load(&map)
-                            .map(|d| sf_scriptapi::loader::npc_placements_of(&d))
-                            .unwrap_or_default(),
-                    };
-                    // A restored table that lacks machines of the map's scripted npcs was made by
-                    // a host that started the map half (r67): the machines the platform's first
-                    // load builds are taken from a scratch host that loads it afresh, and only
-                    // the missing ones are added (SCRIPT-01-45).
-                    let scripted = api.script_npcs();
-                    let objects = sf_scriptapi::loader::object_scripts_of(&world);
-                    let complete = |chunks: &mut sf_gamesave::scripts::ScriptChunks| -> usize {
-                        let missing = sf_scriptapi::persist::missing_npc_machines(
-                            &chunks.machines,
-                            &scripted,
-                            &table,
-                        );
-                        if missing.is_empty() {
-                            return 0;
-                        }
-                        let Ok(mut scratch) = sf_scriptapi::ScriptApi::new_mounted(
-                            &install,
-                            &mount_mods,
-                            overlay,
-                            platform,
-                        ) else {
-                            return 0;
-                        };
-                        let figures: Vec<sf_scriptapi::loader::FigureScript> = table
-                            .iter()
-                            .map(|p| sf_scriptapi::loader::FigureScript {
-                                npc_id: p.npc_id,
-                                x: u32::from(p.cell.x),
-                                y: u32::from(p.cell.y),
-                            })
-                            .collect();
-                        scratch.load_with(&figures, &objects);
-                        match scratch.export_chunks() {
-                            Ok(fresh) => sf_scriptapi::persist::graft_machines(
-                                &mut chunks.machines,
-                                &fresh.machines,
-                                &missing,
-                            ),
-                            Err(_) => 0,
-                        }
-                    };
-                    let mut grafted = 0;
-                    let mut restored = false;
-                    // The state the map's world came back with, as `restore_scripts` takes it: the
-                    // world and its scripts come from the same dump or save, so a world that was
-                    // restored never gets the map's init scripts run over it (REVISIT-005; the
-                    // engine runs no nXXXX.lua on a dump or a load, SCRIPT-01-02). `None` is a map
-                    // that never had state: a first visit, a new game, a save with no table.
-                    let player_state = self.travel.as_ref().and_then(|t| t.script.as_ref());
-                    let saved: Option<Result<sf_gamesave::scripts::ScriptChunks, String>> =
-                        if let Some(dump) = applied.as_ref() {
-                            let merged = match player_state {
-                                Some(player) => {
-                                    dump.script_chunks(player, sf_scriptapi::persist::PUMP_VAR)
-                                }
-                                None => dump.scripts.clone(),
-                            };
-                            Some(
-                                merged
-                                    .ok_or_else(|| "the dump holds no script state".to_string())
-                                    .map(|mut chunks| {
-                                        grafted += complete(&mut chunks);
-                                        chunks
-                                    }),
-                            )
-                        } else if self.travel.is_some() {
-                            None
-                        } else {
-                            session.as_ref().filter(|s| s.has_script_state()).map(|s| {
-                                s.script_chunks()
-                                    .map_err(|e| e.to_string())
-                                    .map(|mut chunks| {
-                                        grafted += complete(&mut chunks);
-                                        chunks
-                                    })
-                            })
-                        };
-                    // A map change carries the player database's script variables and quest book
-                    // into the new platform before its scripts run (CAMPAIGN-01-12), as a load
-                    // finds them already in the database.
-                    if saved.is_none() {
-                        if let Some(state) = player_state {
-                            api.import_player_state(state);
-                        }
-                    }
-                    let empty_state = player_state
-                        .cloned()
-                        .unwrap_or_else(|| api.export_player_state());
-                    match restore_scripts(&mut api, saved, &empty_state) {
-                        ScriptRestore::Restored => {
-                            restored = true;
-                            if let Some(dump) = applied.as_ref() {
-                                // A map change into a visited platform sets the platform-loaded
-                                // flag as a first visit does; a savegame load does not
-                                // (SAVE-01-R1), so this is the travel branch only.
-                                api.platform_entered();
-                                self.note(format!(
-                                    "scripts: {} machines restored from the map's dump",
-                                    dump.scripts
-                                        .as_ref()
-                                        .map_or(0, |s| s.machines.entries.len())
-                                ));
-                            }
-                        }
-                        ScriptRestore::Empty(why) => {
-                            restored = true;
-                            lost_state.push(format!(
-                                "{}: the saved script state was not restored ({why}); the map's scripts do not run",
-                                map.display()
-                            ));
-                        }
-                        ScriptRestore::Fresh => {}
-                    }
-                    if grafted > 0 {
-                        self.note(format!(
-                            "scripts: {grafted} machines the restored table lacked were added from the map's first load"
-                        ));
-                    }
-                    if !restored {
-                        // The figures and the map objects that carry a script id of their own
-                        // (the tutorial's chain is an object's script, SCRIPT-01-04).
-                        api.load_with(
-                            &sf_scriptapi::loader::figures_of(&world),
-                            &sf_scriptapi::loader::object_scripts_of(&world),
-                        );
-                        // A free game's creep camps (FREEGAME-01-02): a fresh single-player map
-                        // runs the coop spawn once (0x008CEC50); a save brings its spawn
-                        // machines back with the others.
-                        if game_type_of_world(self.game_type, &world) == GameType::FreeGame {
-                            self.start_coop_spawns(&mut api, &map, self.coop_skill());
-                        }
-                    }
-                    // A restored platform ran no map script, but a mod's event scripts are code:
-                    // they register again on every load (`EVENTS-01` §4.6). A fresh load already
-                    // ran them at the end of `load_with`, so this is a no-op there.
-                    api.run_event_scripts();
-                    // The mod add-on definition files are code too (`RESTORE-01-2`): a restored
-                    // platform ran no `load_with`, so they run here, after the save's machines
-                    // (a machine the restored table already holds is not built a second time; a
-                    // layer switched on since the save is). Also a no-op after a fresh load.
-                    api.run_addon_scripts();
-                    // The map's npc table, which the engine's spawns resolve their own unit, cell
-                    // and clan against (SCRIPT-01-45): a load or a revisit has no live figure for
-                    // the npcs the scripts vanished before (Liannon's portal troops), so their
-                    // spawns need it from the map. The art load has the document; without art it
-                    // is read here.
-                    api.seed_npc_table(&table);
-                    // The mods' event state (EVENTS-01 4.6, section 0xF043): read once the scripts
-                    // have registered their handlers. A save without the section keeps the empty
-                    // state (a mod-free save).
-                    if let Some(s) = session.as_ref() {
-                        match sf_gamesave::modstate::mod_state_of(s.source()) {
-                            Ok(Some(state)) => {
-                                if let Err(e) = api.import_mod_state(&state) {
-                                    self.note(format!(
-                                        "note: the mods' event state is not restored: {e}"
-                                    ));
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(e) => {
-                                self.note(format!("note: the mods' event state is not read: {e}"))
-                            }
-                        }
-                    }
-                    // A scripted map object whose machine waits on a dialog begin is one the avatar
-                    // can talk to (the record's flag byte 8, INPUT-01-07): mark them for the
-                    // right-click pick and the talk order.
-                    let marked = world.map_objects.mark_dialogs(&dialog_wait_ids(&api));
-                    if marked > 0 {
-                        self.note(format!("scripts: {marked} map objects carry a dialog"));
-                    }
-                    // A map script that raised inside its `CreateStateMachine` is logged, not a
-                    // load failure (SCRIPT-02-02); name it so a silent chain has a cause.
-                    for w in api.warnings() {
-                        self.note(format!(
-                            "script warning: {} (platform {}): {}",
-                            w.file, w.platform, w.message
-                        ));
-                        crate::ledger::script_warning(&w.file, w.platform, &w.message, 0);
-                    }
-                    // A script that failed while the platform loaded says where, in which NPC's
-                    // machine, and its traceback (crate::console, owner item round 70).
-                    for message in api.take_faults() {
-                        crate::console::write(&message.text);
-                        crate::ledger::lua_fault(&message.text, message.repeat, 0);
-                    }
-                    Some(api)
-                }
-                Err(e) => {
-                    self.note(format!("note: no scripts: {e}"));
-                    None
-                }
-            }
-        };
-        phases.done("scripts");
         // The models of the units the scripts can spawn (their spawn actions' unit lists), read
         // with their textures' pixels behind the loading screen (perf-r68, the owner's call): a
         // cutscene's spawns then only attach them, and no frame shows a placeholder texture. A
@@ -2088,7 +2241,7 @@ impl Shell {
                 });
             let streaming = art.streaming();
             art.set_streaming(false);
-            let (models, bytes) = live.preload_models(art, look, &figures);
+            let (models, bytes) = live.preload_models(art, look, &world, &figures);
             art.set_streaming(streaming);
             if crate::perf_probe::profiling() {
                 eprintln!(
@@ -2121,7 +2274,7 @@ impl Shell {
             if !figures.is_empty() {
                 let streaming = art.streaming();
                 art.set_streaming(false);
-                let (models, bytes) = live.preload_models(art, look, &figures);
+                let (models, bytes) = live.preload_models(art, look, &world, &figures);
                 art.set_streaming(streaming);
                 if crate::perf_probe::profiling() {
                     eprintln!(
@@ -2142,7 +2295,9 @@ impl Shell {
             // each figure parsed its model's files again, 2.2 s of the load's critical path).
             let mut recipes: Vec<sf_render::Recipe> = Vec::new();
             for (_, figure) in world.figures().filter(|(_, f)| !f.is_free()) {
-                if let Some(recipe) = art.dress(figure, look) {
+                if let Some(recipe) =
+                    art.dress_colour(figure, look, world.body_colour(figure.owner))
+                {
                     if !recipes.contains(&recipe) {
                         recipes.push(recipe);
                     }
@@ -2203,7 +2358,9 @@ impl Shell {
         // The window's first scene, snapshotted before the game takes the live scene
         // (campload-r46): the clone is the hand-over's cost, paid here on the loading thread
         // instead of on the window thread at the install.
+        let mut install_lap = crate::perf_probe::Laps::new("scene install");
         let mut game = Game::new(world, live, hero, self.options.border_scroll);
+        install_lap.done("game");
         // The camera the save's map dump recorded (chunk 0xFA1, CAM-01-10): the view the player
         // left. A save from before the live view was written carries the default block; a dump
         // without the chunk, or with one of the engine's other camera modes, keeps the new
@@ -2255,6 +2412,7 @@ impl Shell {
             game.restore_control_groups(lists);
         }
         game.set_map(map.clone());
+        install_lap.done("computers and saved seats");
         // The map's terrain category and its one-shot row count (the world-ambience placement,
         // SOUND-01-9), and its wind loop.
         let ambience = self.map_ambience(doc.as_ref(), game.world_ref());
@@ -2272,13 +2430,19 @@ impl Shell {
                 .unwrap_or_default(),
             ambience
                 .as_ref()
+                .map(|a| a.nodes.clone())
+                .unwrap_or_default(),
+            ambience
+                .as_ref()
                 .map(|a| a.sounds.clone())
                 .unwrap_or_default(),
         );
+        install_lap.done("ambience");
         game.set_campaign(true);
         game.set_platform_titles(&boot.catalogs.campaign);
         game.set_dev_maps(self.dev_map_picks(&boot.catalogs.campaign));
         self.load_bind_labels(&mut game, boot);
+        install_lap.done("bind labels and titles");
         // Figures the scripts spawn later are dressed from the same art (SCRIPT-01-T4).
         game.attach_art(art, look);
         game.attach_effects(effects);
@@ -2288,13 +2452,15 @@ impl Shell {
         if let Some(script) = script {
             game.attach_script(script);
         }
-        let ui = match menu_warm {
-            Some(job) => Some(
-                job.join()
-                    .map_err(|_| err(ErrorKind::Internal, "the menu prewarm stopped"))?,
-            ),
-            None => ui,
-        };
+        // The in-game menu's dialog comes back from its prewarm thread, if the load has not
+        // outlasted it already.
+        if let (Some(ui), Some(job)) = (ui.as_mut(), menu_warm) {
+            let window = job
+                .join()
+                .map_err(|_| err(ErrorKind::Internal, "the menu prewarm stopped"))?;
+            ui.set_options_window(Some(window));
+        }
+        install_lap.done("menu prewarm join");
         if let Some(ui) = ui {
             game.attach_ui(ui);
             game.set_chests(chests);
@@ -2307,16 +2473,21 @@ impl Shell {
         // not carry it yet, so the avatar takes the place on every map start and load, as at a
         // fresh start. Selected *after* the art and the HUD are attached: the detail view's bust
         // is built from the scene's nodes at the selection change.
+        install_lap.done("attach art, effects, ui");
         game.select(Some(hero));
         game.refresh_view();
+        install_lap.done("select and refresh view");
         game.warm_first_buildings();
+        install_lap.done("warm first buildings");
         if std::env::var_os("OPENFORCE_NO_SYNC_WARM").is_none() {
             game.warm_first_sync();
         }
         // The window's first scene, snapshotted after the buildings and the first sync grew
         // it (hitch-final): what they added reaches the GPU with the first upload, behind the
         // loading screen, not as a 250-300 ms frame a few ticks into the game.
+        install_lap.done("warm first sync");
         let scene = game.first_scene();
+        install_lap.done("first scene");
         // The decoded textures the models shared while the load ran (up to 256 MiB) are a second
         // copy of what the scene owns: dropped now. A model the game loads later reads its files.
         if let Some(art) = game.figure_art() {
@@ -2325,6 +2496,7 @@ impl Shell {
         if std::env::var_os("OPENFORCE_NO_HUD_WARM").is_none() {
             game.warm_hud(self.last_viewport);
         }
+        install_lap.done("forget textures, warm hud");
         phases.done("scene install");
         let PhaseTimer { phases, .. } = phases;
         self.note(format!(
@@ -2371,6 +2543,14 @@ impl Shell {
             ..
         } = built;
         self.hero_name = hero_name;
+        // A loaded save brings its own kit words (UI-01-305); a new game and a map
+        // change keep the session's.
+        if let Some(path) = load {
+            self.hero_kit = saving::saved_game_kit(path).unwrap_or_default();
+        }
+        if let Some(ui) = game.ui_mut() {
+            ui.set_autoset_build(self.hero_kit.kit);
+        }
         // The player database's hero name (SAVE-01-T17): the next map change carries it in the
         // player carry, so the name the player typed survives the travel (pt-bow3 Y6).
         game.world_for_script()
@@ -2423,7 +2603,10 @@ impl Shell {
                 .free_start
                 .as_ref()
                 .is_some_and(|s| s.mp.is_some() && self.game_type == GameType::FreeGame);
-        if game.world_ref().is_campaign_platform() && !lobby_game {
+        // So does a versus map played alone (RESTORE-02-33), fresh or loaded from
+        // its save: no campaign map lies in `map\lan`, and only a free game's world is flagged.
+        let versus_game = game.world_ref().is_free_game() && saves::is_versus_map(game.map_path());
+        if game.world_ref().is_campaign_platform() && !lobby_game && !versus_game {
             game.world_for_script().set_free_game(false);
         }
         // The game's clock starts when it becomes the running one: the time the loader spent
@@ -2461,6 +2644,10 @@ impl Shell {
         // FREEGAME-01-03: the world's session kind decides (a free game's savegame picked from
         // the campaign's list is a free game).
         self.game_type = game_type_of_world(self.game_type, game.world_ref());
+        let only = creation::autoset_only(self.hero_kit, self.game_type, self.tutorial);
+        if let Some(ui) = game.ui_mut() {
+            ui.set_autoset_only(only);
+        }
         self.game = Some(Box::new(game));
         self.restore_current_fog();
         self.restore_current_plans(traveling);
@@ -2531,10 +2718,11 @@ impl Shell {
             let world = game.world_for_script();
             world.set_auto_attack(0, hero);
             world.set_avatar_chase(false);
-            // WORLD-01-6 / MP-01-28: a network session sets the session word (CAppSession::StartPlatform
-            // 0x005BB650 -> 0x006AD540), which turns the bindstone bullet on; single player keeps it off.
-            world.set_monument_bullets(true);
         }
+        // WORLD-01-6 / MP-01-28: every platform start writes the session word
+        // (CAppSession::StartPlatform 0x005BB650 -> 0x006AD540), over what a save carried: a
+        // network session turns the bindstone bullet on, single player turns it off.
+        game.world_for_script().set_monument_bullets(networked);
         game.apply_settings(&self.settings, &self.tuning_rules);
         game.world_for_script()
             .set_order_stagger(stagger || draining);
@@ -2729,6 +2917,8 @@ impl Shell {
     /// Esc: back to the main menu; the game is dropped.
     pub(super) fn leave_game(&mut self) {
         self.game = None;
+        // A menu return ends any checkpoint load that was pending (mpresume26).
+        self.abandon_mp_resume();
         self.pending_scene = Some(Scene::empty());
         // The map's scene wait belongs to the game being left (PERF-01-SCENE-47): the menu's next
         // load starts clean (its own `start_loading` clears these too).
@@ -2821,6 +3011,10 @@ impl Shell {
 
     pub(super) fn loading_failed(&mut self, e: &sf_render::Error) {
         self.note(format!("loading failed: {e}"));
+        // A checkpoint that did not load leaves no session to resume (mpresume26): its state is
+        // cleared here, or the next load of any kind would take the session's hero and camera
+        // path and `attach_mp_session` would hand the old session to the new game.
+        self.abandon_mp_resume();
         self.travel_bar = None;
         self.frozen_frame = None;
         self.cloak = None;
@@ -2858,13 +3052,15 @@ mod revisit_tests {
             map_path: "map\\Campaign\\001_liannon.map".into(),
             // No engine chunks: `platform::apply` refuses it by name.
             chunks: Vec::new(),
-            scripts: scripts.then(|| sf_gamesave::scripts::ScriptChunks {
-                machines: sf_save::gdstates::GdStateMachineTable {
-                    version: sf_save::gdstates::GD_STATE_MACHINES_VERSION,
-                    entries: Vec::new(),
-                },
-                vars: sf_save::scriptvars::ScriptVarTable::decode(&[0, 0, 0, 0]).unwrap(),
-                quests: sf_gamesave::scripts::QuestBook::default(),
+            scripts: scripts.then(|| {
+                std::sync::Arc::new(sf_gamesave::scripts::ScriptChunks {
+                    machines: sf_save::gdstates::GdStateMachineTable {
+                        version: sf_save::gdstates::GD_STATE_MACHINES_VERSION,
+                        entries: Vec::new(),
+                    },
+                    vars: sf_save::scriptvars::ScriptVarTable::decode(&[0, 0, 0, 0]).unwrap(),
+                    quests: sf_gamesave::scripts::QuestBook::default(),
+                })
             }),
             fog: None,
             chests: Vec::new(),

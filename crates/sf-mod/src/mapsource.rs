@@ -92,7 +92,8 @@ impl MapSources {
     pub fn contains(&self, rel: &str) -> bool {
         let rel = slashes(rel);
         self.roots.iter().any(|r| {
-            r.dir.join(&rel).is_file() || r.pack.as_ref().is_some_and(|p| p.contains(&rel))
+            sf_io::casefs::resolve(&r.dir, &rel).is_some_and(|p| p.is_file())
+                || r.pack.as_ref().is_some_and(|p| p.contains(&rel))
         })
     }
 
@@ -100,9 +101,10 @@ impl MapSources {
     pub fn read(&self, rel: &str) -> Option<Vec<u8>> {
         let rel = slashes(rel);
         for root in &self.roots {
-            let loose = root.dir.join(&rel);
-            if loose.is_file() {
-                return std::fs::read(loose).ok();
+            // The table's spelling is not the tree's (`map/Campaign/...` vs `map/campaign/...`):
+            // a loose file is found ignoring case, as Windows does.
+            if let Some(bytes) = sf_io::casefs::read(&root.dir, &rel) {
+                return Some(bytes);
             }
             if let Some(bytes) = root.pack.as_ref().and_then(|p| p.read(&rel).ok()) {
                 return Some(bytes);
@@ -116,8 +118,7 @@ impl MapSources {
     pub fn find(&self, rel: &str) -> Option<PathBuf> {
         let rel = slashes(rel);
         for root in &self.roots {
-            let loose = root.dir.join(&rel);
-            if loose.is_file() {
+            if let Some(loose) = sf_io::casefs::resolve(&root.dir, &rel).filter(|p| p.is_file()) {
                 return Some(loose);
             }
             if let Some(path) = root.pack.as_ref().and_then(|p| self.unpack(p, &rel, &rel)) {

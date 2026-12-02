@@ -29,6 +29,7 @@ use super::{
 };
 use crate::cinematic::edit::{self, CinematicEdit};
 use crate::ui::history::{Hook, Owner};
+use crate::ui::widgets::{self, ComboWidth};
 
 /// The width of the grab zone at a resizable block's right edge, in pixels.
 pub(super) const EDGE: f32 = 6.0;
@@ -1813,9 +1814,13 @@ fn palette_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
 fn kind_row(ui: &mut egui::Ui, state: &mut CinematicState, kind: &'static Kind) {
     let armed = state.author.armed == Some(Armed::Kind(kind.name));
     ui.horizontal(|ui| {
-        let (swatch, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(swatch, 2.0, track_colour(palette::home(kind)));
+        widgets::swatch(
+            ui,
+            egui::vec2(8.0, 14.0),
+            track_colour(palette::home(kind)),
+            None,
+            "",
+        );
         let text = if armed {
             RichText::new(kind.label).strong().color(SELECTED)
         } else {
@@ -1944,10 +1949,12 @@ fn trigger_box(ui: &mut egui::Ui, state: &mut CinematicState) {
             let shown = palette::trigger(&current).map_or("When the map starts", |kind| kind.label);
             let mut picked: Option<&'static Kind> = None;
             let mut none = false;
-            egui::ComboBox::from_id_salt("cin_trigger_kind")
-                .selected_text(shown)
-                .width(220.0)
-                .show_ui(ui, |ui| {
+            widgets::combo(
+                ui,
+                "cin_trigger_kind",
+                shown,
+                ComboWidth::Fixed(220.0),
+                |ui| {
                     if ui
                         .selectable_label(current.is_empty(), "When the map starts")
                         .clicked()
@@ -1963,7 +1970,8 @@ fn trigger_box(ui: &mut egui::Ui, state: &mut CinematicState) {
                             picked = Some(kind);
                         }
                     }
-                });
+                },
+            );
             if none {
                 state.author.trigger_kind.clear();
                 state.author.trigger_form.clear();
@@ -2005,14 +2013,17 @@ fn trigger_box(ui: &mut egui::Ui, state: &mut CinematicState) {
                         match field.kind {
                             FieldKind::Flag => {
                                 let mut on = entry.1.eq_ignore_ascii_case("TRUE");
-                                if ui.checkbox(&mut on, "").changed() {
+                                if widgets::checkbox(ui, true, &mut on, "").changed() {
                                     entry.1 = if on { "TRUE" } else { "FALSE" }.to_string();
                                 }
                             }
                             FieldKind::Choice(options) if !options.is_empty() => {
-                                egui::ComboBox::from_id_salt(("cin_trig_choice", field.name))
-                                    .selected_text(entry.1.clone())
-                                    .show_ui(ui, |ui| {
+                                widgets::combo(
+                                    ui,
+                                    ("cin_trig_choice", field.name),
+                                    &entry.1.clone(),
+                                    ComboWidth::Auto,
+                                    |ui| {
                                         for option in options {
                                             if ui
                                                 .selectable_label(entry.1 == *option, *option)
@@ -2021,7 +2032,8 @@ fn trigger_box(ui: &mut egui::Ui, state: &mut CinematicState) {
                                                 entry.1 = (*option).to_string();
                                             }
                                         }
-                                    });
+                                    },
+                                );
                             }
                             _ => {
                                 ui.add(
@@ -2114,10 +2126,7 @@ fn new_cutscene_box(ui: &mut egui::Ui, state: &mut CinematicState) {
                     .parse::<u32>()
                     .map(|platform| title_of(state, platform))
                     .unwrap_or_else(|_| "choose a map".to_string());
-                egui::ComboBox::from_id_salt("cin_new_platform")
-                    .selected_text(shown)
-                    .width(190.0)
-                    .show_ui(ui, |ui| {
+                widgets::combo(ui, "cin_new_platform", &shown, ComboWidth::Fixed(190.0), |ui| {
                         for platform in platforms {
                             let label = title_of(state, platform);
                             if ui
@@ -2319,10 +2328,12 @@ fn settings_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
                         .trim()
                         .parse::<u32>()
                         .map_or_else(|_| "pick…".to_string(), |npc| npc_label(&names, npc));
-                    egui::ComboBox::from_id_salt(("cin_actor", field.name))
-                        .selected_text(shown)
-                        .width(130.0)
-                        .show_ui(ui, |ui| {
+                    widgets::combo(
+                        ui,
+                        ("cin_actor", field.name),
+                        &shown,
+                        ComboWidth::Fixed(130.0),
+                        |ui| {
                             if ui
                                 .selectable_label(false, name_only(&names, 0))
                                 .on_hover_text("npc id 0")
@@ -2338,7 +2349,8 @@ fn settings_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
                                     *value = npc.to_string();
                                 }
                             }
-                        });
+                        },
+                    );
                 }
                 FieldKind::Number | FieldKind::CellX | FieldKind::CellY => {
                     let response = ui.add(crate::ui::widgets::line_edit(value).desired_width(80.0));
@@ -2383,38 +2395,45 @@ fn settings_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
                         apply = true;
                     }
                     if !options.is_empty() {
-                        egui::ComboBox::from_id_salt(("cin_choice", field.name))
-                            .selected_text("pick")
-                            .show_ui(ui, |ui| {
+                        widgets::combo(
+                            ui,
+                            ("cin_choice", field.name),
+                            "pick",
+                            ComboWidth::Auto,
+                            |ui| {
                                 for option in options {
                                     if ui.selectable_label(value == option, *option).clicked() {
                                         *value = (*option).to_string();
                                     }
                                 }
-                            });
+                            },
+                        );
                     }
                 }
                 FieldKind::Flag => {
                     let mut on = value.eq_ignore_ascii_case("TRUE");
-                    if ui.checkbox(&mut on, "").changed() {
+                    if widgets::checkbox(ui, true, &mut on, "").changed() {
                         *value = if on { "TRUE" } else { "FALSE" }.to_string();
                     }
                 }
                 FieldKind::Program => {
-                    egui::ComboBox::from_id_salt("cin_program")
-                        .selected_text(if value.is_empty() {
-                            "choose a program"
+                    widgets::combo(
+                        ui,
+                        "cin_program",
+                        &if value.is_empty() {
+                            "choose a program".to_string()
                         } else {
-                            value.as_str()
-                        })
-                        .width(200.0)
-                        .show_ui(ui, |ui| {
+                            value.clone()
+                        },
+                        ComboWidth::Fixed(200.0),
+                        |ui| {
                             for (name, label) in &program_choices {
                                 if ui.selectable_label(value == name, label).clicked() {
                                     *value = name.clone();
                                 }
                             }
-                        });
+                        },
+                    );
                 }
             }
         });
@@ -2439,9 +2458,12 @@ fn settings_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
                 }
             }
             ui.label("or take it from");
-            egui::ComboBox::from_id_salt("cin_take_cell")
-                .selected_text("an actor at the playhead")
-                .show_ui(ui, |ui| {
+            widgets::combo(
+                ui,
+                "cin_take_cell",
+                "an actor at the playhead",
+                ComboWidth::Auto,
+                |ui| {
                     for npc in std::iter::once(&0u32).chain(cast.iter()) {
                         let at = state.player.stage().cell_at(*npc, playhead);
                         let label = match at {
@@ -2455,7 +2477,8 @@ fn settings_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
                             take_cell = at;
                         }
                     }
-                });
+                },
+            );
         })
         .response
         .on_hover_text(
@@ -2561,9 +2584,12 @@ fn say_extras(ui: &mut egui::Ui, state: &mut CinematicState, item: &parse::Item)
     if !languages.is_empty() {
         ui.horizontal(|ui| {
             ui.label("Language");
-            egui::ComboBox::from_id_salt("cin_say_language")
-                .selected_text(language_label(state.language))
-                .show_ui(ui, |ui| {
+            widgets::combo(
+                ui,
+                "cin_say_language",
+                &language_label(state.language),
+                ComboWidth::Auto,
+                |ui| {
                     for language in languages {
                         if ui
                             .selectable_label(language == state.language, language_label(language))
@@ -2572,7 +2598,8 @@ fn say_extras(ui: &mut egui::Ui, state: &mut CinematicState, item: &parse::Item)
                             state.language = language;
                         }
                     }
-                });
+                },
+            );
         });
     }
     let shown = match &state.data {
@@ -2688,14 +2715,16 @@ fn say_extras(ui: &mut egui::Ui, state: &mut CinematicState, item: &parse::Item)
     // A recording the mod does not have yet: imported under this line's tag (the engine plays
     // `sound/speech/<tag>.mp3`, and an avatar's sex bank first - `bank_dir` names it).
     ui.horizontal(|ui| {
-        if ui
-            .button("Import a recording…")
-            .on_hover_text(format!(
+        if widgets::browse_button(
+            ui,
+            "Import a recording…",
+            &format!(
                 "Copy an MP3 into the mod as sound/speech/<tag>.mp3 ({} is tried first for the \
                  avatar, then sound/speech); the tag below becomes its name",
                 super::super::audio::bank_dir(speaker)
-            ))
-            .clicked()
+            ),
+        )
+        .clicked()
         {
             if let Some(chosen) = crate::ui::dialog::browse(
                 crate::ui::dialog::Pick::File(crate::ui::dialog::SPEECH),
@@ -3128,7 +3157,7 @@ fn toolbar(ui: &mut egui::Ui, state: &mut CinematicState, seconds: f64) {
             }
         }
         ui.separator();
-        ui.checkbox(&mut state.author.snap, "Snap")
+        widgets::checkbox(ui, true, &mut state.author.snap, "Snap")
             .on_hover_text("Snap dragged blocks to other blocks, the playhead and whole seconds (hold Alt to drag freely)");
         ui.separator();
         ui.label("Length (s)");

@@ -43,9 +43,10 @@ use std::path::{Path, PathBuf};
 
 pub use source::{
     archive_first, base_pack_names, base_pack_path, layers, layers_generation,
-    mount_archive_folder, mount_folder_pack, mount_install_base, mount_root_pack, patch_packs,
-    set_layers, videos_pack_path, ArchiveSource, BaseMount, FileSource, LooseFolder, Sources,
-    ARCHIVE_ENV, ARCHIVE_NAME, BASE_PACK, FOLDER_PACKS, PATCH_DIR, VIDEOS_PACK,
+    mount_archive_folder, mount_folder_pack, mount_install_base, mount_install_unpatched,
+    mount_root_pack, patch_packs, set_layers, videos_pack_path, ArchiveSource, BaseMount,
+    FileSource, LooseFolder, Sources, ARCHIVE_ENV, ARCHIVE_NAME, BASE_PACK, FOLDER_PACKS,
+    PATCH_DIR, VIDEOS_PACK,
 };
 
 /// The environment variable that overrides the curated folder.

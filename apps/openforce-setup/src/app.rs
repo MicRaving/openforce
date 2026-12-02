@@ -27,6 +27,11 @@ use crate::timing::{self, StageCost, Timings};
 
 /// The width of the asset rows' head (the label), so the choices line up.
 const HEAD_WIDTH: f32 = 96.0;
+/// What the Textures row says under a ready-made set (HRT x2, measured; docs/HRT.md).
+const READY_MADE_NOTE: &str =
+    "A ready-made set (HRT) becomes one textures_hd.ofpak: its pictures first, \
+    your HD pack's only where it has none. HRT x2: about 4.9 GB on disk, \
+    half an hour to an hour to convert.";
 /// The size of one source choice in the matrix.
 const CHOICE_SIZE: [f32; 2] = [86.0, 24.0];
 
@@ -35,6 +40,8 @@ const CHOICE_SIZE: [f32; 2] = [86.0, 24.0];
 pub enum Field {
     Original,
     Location,
+    /// The folder a speech language is imported from (another installation or a disc folder).
+    SpeechSource,
     /// The file or folder of an asset row's 7z choice.
     Archive(Asset),
 }
@@ -42,7 +49,7 @@ pub enum Field {
 impl Field {
     fn kind(self) -> PickKind {
         match self {
-            Field::Original | Field::Location => PickKind::Folder,
+            Field::Original | Field::Location | Field::SpeechSource => PickKind::Folder,
             Field::Archive(_) => PickKind::FolderOrFile,
         }
     }
@@ -51,6 +58,10 @@ impl Field {
         match self {
             Field::Original => "The original SpellForce Platinum folder (it holds pak\\)",
             Field::Location => "Where to install OpenForce",
+            Field::SpeechSource => {
+                "The folder a speech language comes from: another SpellForce installation or a \
+                 disc folder (it holds sound\\)"
+            }
             Field::Archive(Asset::Textures) => {
                 "The HD textures: a .7z from Nexus Mods, a Steam Workshop .pak, a .zip, or a folder"
             }
@@ -177,37 +188,52 @@ pub struct Setup {
 struct SpeechState {
     /// The language the player picked (`None`: the detected one).
     pick: Option<&'static str>,
+    /// Where the recordings come from (`None`: the original game): another installation or a disc
+    /// folder of any of the seven languages.
+    source: String,
     /// The last detection, and the folder it was read for (the paks are only read when the
     /// folder changes, not every frame).
     found: Option<(String, crate::speech::Detection)>,
     /// The next run is the import alone (the Import speech button, `--import-speech`).
     run: bool,
+    /// A Remove waiting for its second click (the tag the player asked to remove).
+    confirm: Option<&'static str>,
 }
 
 impl SpeechState {
-    /// The language the panel shows: the player's pick, else the detected one.
+    /// The folder the import reads: the chosen source, else the original game.
+    fn effective_source(&self, original: &str) -> String {
+        if self.source.trim().is_empty() {
+            original.trim().to_string()
+        } else {
+            self.source.trim().to_string()
+        }
+    }
+
+    /// The language the panel shows: the player's pick, else the source's detected one.
     fn language(&self) -> Option<&'static str> {
         self.pick
             .or_else(|| self.found.as_ref().and_then(|(_, d)| d.tag()))
     }
 
-    /// Read the original's speech language again when the folder changed.
+    /// Read the source's speech language again when the folder changed.
     fn refresh(&mut self, original: &str) {
+        let source = self.effective_source(original);
         if self
             .found
             .as_ref()
-            .is_some_and(|(folder, _)| folder == original)
+            .is_some_and(|(folder, _)| folder == &source)
         {
             return;
         }
-        let detection = if original.trim().is_empty() {
+        let detection = if source.is_empty() {
             crate::speech::Detection::Unknown {
                 why: "no original game folder is chosen".to_string(),
             }
         } else {
-            crate::speech::detect(std::path::Path::new(original.trim()))
+            crate::speech::detect(std::path::Path::new(&source))
         };
-        self.found = Some((original.to_string(), detection));
+        self.found = Some((source, detection));
     }
 
     /// The line under the picker.
@@ -302,6 +328,12 @@ impl Setup {
             config: config_path(options),
             speech: SpeechState {
                 pick: options.plan.speech,
+                source: options
+                    .plan
+                    .speech_source
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default(),
                 run: options.plan.speech_only,
                 ..SpeechState::default()
             },
@@ -368,9 +400,17 @@ impl Setup {
         self.job.is_some()
     }
 
-    /// Whether the window should keep drawing (a run or a picker is open).
+    /// Whether the window should keep drawing (a run, a picker, a running game or a launcher
+    /// worker is open). A running game counts: the window must notice that it closed without the
+    /// mouse moving, and move the launcher's status and progress line. This is the repaint's
+    /// predicate only (`window.rs`, the one caller); no button or close gate reads it. The gates
+    /// read `Launcher::busy()`, which does not count the game.
     pub fn busy(&self) -> bool {
-        self.job.is_some() || self.picking.is_some() || self.extras.busy()
+        self.job.is_some()
+            || self.picking.is_some()
+            || self.extras.busy()
+            || self.launcher.playing.is_some()
+            || self.launcher.busy()
     }
 
     /// The plan the options make.
@@ -388,6 +428,10 @@ impl Setup {
         if self.speech.run {
             plan.speech = self.speech.language();
             plan.speech_only = true;
+            let source = self.speech.effective_source(&self.original);
+            if !source.is_empty() && source != self.original.trim() {
+                plan.speech_source = Some(PathBuf::from(source));
+            }
         }
         plan
     }
@@ -498,6 +542,52 @@ impl Setup {
         self.start();
     }
 
+    /// The panel's Remove button: ask first, one more click confirms.
+    pub fn ask_remove_speech(&mut self, tag: &'static str) {
+        if self.running() {
+            return;
+        }
+        self.speech.confirm = Some(tag);
+    }
+
+    /// The confirm click (or Cancel): a cancel leaves the folder as it is.
+    pub fn cancel_remove_speech(&mut self) {
+        self.speech.confirm = None;
+    }
+
+    /// Delete what one of the setup's imports wrote; foreign files stay and are named.
+    pub fn confirm_remove_speech(&mut self) {
+        if self.running() {
+            return;
+        }
+        let Some(tag) = self.speech.confirm.take() else {
+            return;
+        };
+        match crate::speech::remove(Path::new(self.location.trim()), tag) {
+            Ok(removed) => {
+                let mut line = format!(
+                    "removed the {} speech ({} file(s), {})",
+                    crate::speech::name_of_tag(removed.tag),
+                    removed.files,
+                    crate::launcher::size_words(removed.bytes)
+                );
+                if !removed.kept.is_empty() {
+                    line.push_str(&format!(
+                        "; kept {} file(s) that are not the import's: {}",
+                        removed.kept.len(),
+                        removed.kept.join(", ")
+                    ));
+                }
+                self.status = line.clone();
+                self.note(line);
+            }
+            Err(e) => {
+                self.status = format!("cannot remove the speech: {e}");
+                self.note(self.status.clone());
+            }
+        }
+    }
+
     /// Choose a source for a row (the window's click); the refusal is shown in the status line.
     pub fn choose(&mut self, asset: Asset, source: Source) {
         if let Err(reason) = self.sel.set(asset, source) {
@@ -531,6 +621,9 @@ impl Setup {
             if let Some(tag) = crate::speech::parse_tag(value) {
                 self.speech.pick = Some(tag);
             }
+        } else if key == "speech-source" {
+            self.speech.source = value.to_string();
+            self.speech.pick = None;
         } else if let Some(asset) = key
             .strip_prefix("archive.")
             .and_then(|k| Asset::ALL.into_iter().find(|a| a.key() == k))
@@ -606,23 +699,49 @@ impl Setup {
             self.note(line);
         }
         let settings = self.settings();
-        if !sf_install::is_install(&settings.original) {
-            self.status = format!(
-                "{} is not a SpellForce Platinum folder (no pak\\ inside)",
-                settings.original.display()
-            );
-            self.note(self.status.clone());
-            return;
-        }
-        if settings.location.as_os_str().is_empty() {
-            self.status = "choose the install location".to_string();
-            self.note(self.status.clone());
-            return;
-        }
-        if let Err(e) = crate::copy::check_location(&settings.original, &settings.location) {
-            self.status = e.to_string();
-            self.note(self.status.clone());
-            return;
+        let speech_only = settings.plan.speech_only;
+        // A speech import names its own source: the original game folder is not needed when the
+        // recordings come from another installation or a disc folder.
+        if speech_only {
+            if settings.location.as_os_str().is_empty() {
+                self.status = "choose the install location".to_string();
+                self.note(self.status.clone());
+                return;
+            }
+            if let Some(source) = settings.plan.speech_source.as_ref() {
+                if !source.is_dir() {
+                    self.status = format!("the speech source {} does not exist", source.display());
+                    self.note(self.status.clone());
+                    return;
+                }
+            } else if !sf_install::is_install(&settings.original) {
+                self.status = format!(
+                    "{} is not a SpellForce Platinum folder (no pak\\ inside); choose the \
+                     recordings' source instead",
+                    settings.original.display()
+                );
+                self.note(self.status.clone());
+                return;
+            }
+        } else {
+            if !sf_install::is_install(&settings.original) {
+                self.status = format!(
+                    "{} is not a SpellForce Platinum folder (no pak\\ inside)",
+                    settings.original.display()
+                );
+                self.note(self.status.clone());
+                return;
+            }
+            if settings.location.as_os_str().is_empty() {
+                self.status = "choose the install location".to_string();
+                self.note(self.status.clone());
+                return;
+            }
+            if let Err(e) = crate::copy::check_location(&settings.original, &settings.location) {
+                self.status = e.to_string();
+                self.note(self.status.clone());
+                return;
+            }
         }
         for (field, path) in [
             ("texture pack", &settings.plan.texture_pack),
@@ -640,7 +759,6 @@ impl Setup {
             }
         }
         self.run_plan = settings.plan.clone();
-        let speech_only = settings.plan.speech_only;
         let alone = speech_only || settings.plan.resources_only;
         self.timings = Timings::load(&settings.location);
         self.stages.clear();
@@ -721,6 +839,7 @@ impl Setup {
         let current = match field {
             Field::Original => &self.original,
             Field::Location => &self.location,
+            Field::SpeechSource => &self.speech.source,
             Field::Archive(asset) => {
                 archive = self.sel.archive_of(asset).to_string();
                 &archive
@@ -772,6 +891,11 @@ impl Setup {
                     match field {
                         Field::Original => self.original = text,
                         Field::Location => self.location = text,
+                        Field::SpeechSource => {
+                            self.speech.source = text;
+                            // A new source is a new question: its own langid decides again.
+                            self.speech.pick = None;
+                        }
                         Field::Archive(asset) => {
                             self.sel.archive.insert(asset, text);
                         }
@@ -785,7 +909,9 @@ impl Setup {
         self.sync_choices();
         self.refresh_stages();
         // The launcher: Play's game, the pending marker, the automatic apply, the workers.
-        self.launcher.poll(&PathBuf::from(self.location.trim()));
+        let running = self.running();
+        self.launcher
+            .poll(&PathBuf::from(self.location.trim()), running);
         self.say_launcher();
         if self.launcher.take_restart() {
             self.relaunch();
@@ -863,7 +989,7 @@ impl Setup {
     /// The setup was updated: start the new one and close this one.
     fn relaunch(&mut self) {
         let dir = PathBuf::from(self.location.trim());
-        let program = crate::copy::PROGRAMS
+        let program = crate::copy::programs()
             .iter()
             .find(|p| p.contains("setup"))
             .map(|p| dir.join(p))
@@ -1556,21 +1682,63 @@ impl Setup {
         }
     }
 
-    /// The speech import (SETUP-01-16): the install's language, a picker and Import speech.
+    /// The speech languages (SETUP-01-16): where the recordings come from, the language to
+    /// import, and every language already imported beside the install with its size and a
+    /// Remove button.
     fn speech(&mut self, ui: &mut egui::Ui) {
         let idle = !self.running();
         let mut import = false;
+        let mut action: Option<Field> = None;
+        let mut reset_source = false;
+        let mut ask: Option<&'static str> = None;
+        let mut confirm = false;
+        let mut cancel = false;
+        let listed = crate::speech::imported(&PathBuf::from(self.location.trim()));
         Self::full_box(ui, |ui| {
-            ui.label(egui::RichText::new("Speech language").strong());
+            ui.label(egui::RichText::new("Speech languages").strong());
             ui.label(
                 egui::RichText::new(
                     "A SpellForce install holds one language's speech: Steam replaces it when the \
-                     game's language changes. Import the current one first, into its own folder \
-                     beside the game, then switch the language for the next one.",
+                     game's language changes. Choose where the recordings come from - this \
+                     install, another SpellForce installation, or a disc folder of any language - \
+                     and import one language. Repeat it for the others; each goes into its own \
+                     folder beside the game and the game's speech language row offers it.",
                 )
                 .small()
                 .weak(),
             );
+            ui.add_space(2.0);
+            // Where the recordings come from; empty is the original game.
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Recordings from").strong());
+                let width = (ui.available_width() - 26.0 - 100.0 - 12.0).max(120.0);
+                ui.add_enabled(
+                    idle,
+                    egui::TextEdit::singleline(&mut self.speech.source)
+                        .desired_width(width)
+                        .hint_text("this original game"),
+                );
+                if icons::button(
+                    ui,
+                    Icon::Folder,
+                    idle,
+                    "Choose another installation or a disc folder",
+                )
+                .clicked()
+                {
+                    action = Some(Field::SpeechSource);
+                }
+                if ui
+                    .add_enabled(
+                        idle && !self.speech.source.trim().is_empty(),
+                        egui::Button::new("This install"),
+                    )
+                    .on_hover_text("Read the speech from the original game again")
+                    .clicked()
+                {
+                    reset_source = true;
+                }
+            });
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let language = self.speech.language();
@@ -1596,11 +1764,11 @@ impl Setup {
                             .min_size(egui::vec2(120.0, 24.0)),
                     )
                     .on_hover_text(
-                        "Converts the current speech into languages\\<tag> (Opus): the game's \
+                        "Converts the source's speech into languages\\<tag> (Opus): the game's \
                          speech language row can then play it",
                     )
                     .on_disabled_hover_text(if idle {
-                        "the install's speech language could not be read: pick one"
+                        "the source's speech language could not be read: pick one"
                     } else {
                         "an installation is running"
                     })
@@ -1608,28 +1776,86 @@ impl Setup {
                 {
                     import = true;
                 }
-                let done = crate::speech::TAGS
-                    .iter()
-                    .filter(|tag| {
-                        crate::speech::overlay_dir(Path::new(self.location.trim()), tag)
-                            .join("sound")
-                            .join("speech")
-                            .is_dir()
-                    })
-                    .map(|tag| crate::speech::name_of_tag(tag))
-                    .collect::<Vec<_>>();
                 ui.label(
-                    egui::RichText::new(if done.is_empty() {
+                    egui::RichText::new(if listed.is_empty() {
                         "no language imported yet".to_string()
                     } else {
-                        format!("imported: {}", done.join(", "))
+                        format!("{} language(s) imported", listed.len())
                     })
                     .small()
                     .weak(),
                 );
             });
             ui.label(egui::RichText::new(self.speech.describe()).small().weak());
+            // What is already imported, with its size, and a way to remove it. A folder the
+            // setup did not write is named as such and never removed; a Remove asks first.
+            if !listed.is_empty() {
+                ui.add_space(4.0);
+                ui.separator();
+                for found in &listed {
+                    ui.horizontal(|ui| {
+                        let line = format!(
+                            "{}  -  {} file(s), {}",
+                            crate::speech::name_of_tag(found.tag),
+                            found.files,
+                            crate::launcher::size_words(found.bytes)
+                        );
+                        if !found.own {
+                            ui.label(line);
+                            ui.label(egui::RichText::new("not imported by the setup").small());
+                            return;
+                        }
+                        ui.label(line);
+                        if self.speech.confirm == Some(found.tag) {
+                            if ui
+                                .add(egui::Button::new(format!(
+                                    "Remove {}? {} file(s), {}",
+                                    crate::speech::name_of_tag(found.tag),
+                                    found.files,
+                                    crate::launcher::size_words(found.bytes)
+                                )))
+                                .on_hover_text(
+                                    "Removes only the files the import wrote; anything else in \
+                                     the folder stays and is named",
+                                )
+                                .clicked()
+                            {
+                                confirm = true;
+                            }
+                            if ui.add_enabled(idle, egui::Button::new("Cancel")).clicked() {
+                                cancel = true;
+                            }
+                        } else if ui
+                            .add_enabled(idle, egui::Button::new("Remove"))
+                            .on_hover_text(format!(
+                                "Asks first; then deletes only the files the import wrote into \
+                                 languages\\{}",
+                                found.tag
+                            ))
+                            .clicked()
+                        {
+                            ask = Some(found.tag);
+                        }
+                    });
+                }
+            }
         });
+        if reset_source {
+            self.speech.source.clear();
+            self.speech.pick = None;
+        }
+        if let Some(tag) = ask {
+            self.ask_remove_speech(tag);
+        }
+        if cancel {
+            self.cancel_remove_speech();
+        }
+        if confirm {
+            self.confirm_remove_speech();
+        }
+        if let Some(field) = action {
+            self.pick(field);
+        }
         if import {
             self.start_speech();
         }
@@ -1735,6 +1961,24 @@ impl Setup {
             });
         }
         let indent = HEAD_WIDTH + 8.0;
+        if asset == Asset::Textures
+            && matches!(
+                self.sel.textures,
+                Source::Download | Source::SevenZ | Source::Workshop
+            )
+        {
+            Self::note_line(ui, indent, &(READY_MADE_NOTE.to_string(), true));
+            if !sfkit::hdcombine::leftover_overlays(Path::new(self.location.trim())).is_empty() {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    ui.checkbox(&mut self.sel.remove_hrt_patches, "Remove the old HRT packs")
+                        .on_hover_text(
+                            "patches\\hrt-x2*.ofpak win over textures_hd.ofpak. Each is removed \
+                             only after the new pack holds all of its pictures",
+                        );
+                });
+            }
+        }
         for reveal in self.sel.reveals(asset) {
             match reveal {
                 Reveal::UpscaleChoice => {
@@ -1957,7 +2201,7 @@ impl Setup {
                     };
                     if ui
                         .add_enabled(idle && !playing, egui::Button::new(label))
-                        .on_hover_text("Starts openforce.exe and stays open until it closes")
+                        .on_hover_text("Starts the game and stays open until it closes")
                         .clicked()
                     {
                         self.launcher.play(&root);
@@ -2140,6 +2384,120 @@ pub fn list_installs() {
     for entry in found {
         println!("{} ({})", entry.root.display(), entry.source.label());
     }
+}
+
+/// The install the command-line actions work on: `--location`, else the folder the setup is in
+/// (the same rule the pack stage and `--remove-patch` use).
+fn acting_location(options: &Options) -> PathBuf {
+    options
+        .location
+        .clone()
+        .or_else(sf_install::exe_dir)
+        .unwrap_or_default()
+}
+
+/// `--list-speech`: print every speech language imported beside the install, with its files and
+/// its size, so a player can see what the game's speech language row will offer.
+pub fn list_speech(options: &Options) {
+    let location = acting_location(options);
+    let found = crate::speech::imported(&location);
+    if found.is_empty() {
+        println!(
+            "no speech language is imported beside {} (--import-speech adds one)",
+            location.display()
+        );
+        return;
+    }
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    for entry in &found {
+        files = files.saturating_add(entry.files);
+        bytes = bytes.saturating_add(entry.bytes);
+        println!(
+            "{} {}: {} file(s), {} ({}){}",
+            entry.tag,
+            crate::speech::name_of_tag(entry.tag),
+            entry.files,
+            crate::launcher::size_words(entry.bytes),
+            entry.dir.display(),
+            if entry.own {
+                ""
+            } else {
+                " - not imported by the setup"
+            }
+        );
+    }
+    println!(
+        "{} language(s): {} file(s), {}",
+        found.len(),
+        files,
+        crate::launcher::size_words(bytes)
+    );
+}
+
+/// `--remove-speech TAG`: delete what the setup's own import wrote, and nothing else. Without
+/// `--yes` it refuses and names the folder and its size; a folder the setup did not write is
+/// always refused.
+pub fn remove_speech_languages(options: &Options) -> R<()> {
+    let location = acting_location(options);
+    for tag in &options.remove_speech {
+        let Some(tag) = crate::speech::parse_tag(tag) else {
+            return Err(
+                sf_core::error::Error::new(sf_core::error::ErrorKind::Schema).context(format!(
+                    "{tag}: not a speech language; the release ships {}",
+                    crate::speech::TAGS.join(", ")
+                )),
+            );
+        };
+        let dir = crate::speech::overlay_dir(&location, tag);
+        if !dir.is_dir() {
+            return Err(
+                sf_core::error::Error::new(sf_core::error::ErrorKind::Io).context(format!(
+                    "no {} speech is imported ({} does not exist)",
+                    crate::speech::name_of_tag(tag),
+                    dir.display()
+                )),
+            );
+        }
+        if !crate::speech::is_own_import(&dir) {
+            return Err(
+                sf_core::error::Error::new(sf_core::error::ErrorKind::Schema).context(format!(
+                    "{} is not an import of the setup (no {} with {:?} inside): nothing was \
+                     removed - the folder is the player's own and stays as it is",
+                    dir.display(),
+                    crate::speech::RECORD,
+                    crate::speech::RECORD_FORMAT
+                )),
+            );
+        }
+        let (files, bytes) = crate::speech::folder_size(&dir);
+        if !options.yes {
+            return Err(
+                sf_core::error::Error::new(sf_core::error::ErrorKind::Schema).context(format!(
+                    "removing the {} speech ({}) from {} needs --yes: it deletes {} file(s), {} \
+                     (and leaves anything the import did not write)",
+                    crate::speech::name_of_tag(tag),
+                    tag,
+                    dir.display(),
+                    files,
+                    crate::launcher::size_words(bytes)
+                )),
+            );
+        }
+        let removed = crate::speech::remove(&location, tag)?;
+        println!(
+            "removed {} {}: {} file(s), {} ({})",
+            removed.tag,
+            crate::speech::name_of_tag(removed.tag),
+            removed.files,
+            crate::launcher::size_words(removed.bytes),
+            removed.dir.display()
+        );
+        for name in &removed.kept {
+            println!("kept {name} (not the import's)");
+        }
+    }
+    Ok(())
 }
 
 /// `--pack-info`: the `pack-info.json` of each HD pack of the install (read from its setup
@@ -2401,6 +2759,61 @@ mod tests {
         Setup::new(&options)
     }
 
+    /// A short process the test can wait on (the game the Play button starts, stood in for).
+    fn short_child() -> std::process::Child {
+        #[cfg(windows)]
+        let mut command = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "ping -n 2 127.0.0.1 >nul"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("1");
+            c
+        };
+        command.spawn().expect("a short child process starts")
+    }
+
+    /// The window repaints only while `busy()`: a running game keeps it awake, so the window
+    /// notices the game closed without the mouse moving (the poll then clears it).
+    #[test]
+    fn a_running_game_keeps_the_window_awake_until_it_closes() {
+        let mut setup = fixture();
+        assert!(!setup.busy(), "nothing runs at the start");
+        setup.launcher.playing = Some(short_child());
+        assert!(setup.busy(), "a running game keeps the window drawing");
+        // The gates read the launcher's own `busy()` (Install now, Close, the stage buttons): a
+        // running game must not disable any of them, so that predicate stays false.
+        assert!(!setup.launcher.busy(), "a running game gates no button");
+        let started = std::time::Instant::now();
+        loop {
+            let exited = setup
+                .launcher
+                .playing
+                .as_mut()
+                .is_some_and(|c| matches!(c.try_wait(), Ok(Some(_))));
+            if exited || started.elapsed() > std::time::Duration::from_secs(20) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        setup.poll();
+        assert!(
+            setup.launcher.playing.is_none(),
+            "the poll sees the game closed"
+        );
+        assert!(!setup.launcher.busy(), "no launcher worker runs");
+        // The poll may start the browser's own workshop scan, which keeps the window awake for
+        // its own reasons; what is left must be exactly that, not the game.
+        assert_eq!(
+            setup.busy(),
+            setup.extras.busy(),
+            "only the browser's own work is left"
+        );
+    }
+
     /// Every text one frame of the window draws, after a first frame that sizes the panels.
     fn drawn_text(setup: &mut Setup) -> String {
         fn walk(shape: &egui::Shape, out: &mut String) {
@@ -2642,6 +3055,130 @@ mod tests {
         assert!(!full.speech_only);
         assert!(!full.stages().contains(&StageId::Speech));
         assert!(full.stages().starts_with(&[StageId::Install]));
+    }
+
+    /// A speech import can read another installation or a disc folder: the panel's detection,
+    /// the language and the run's plan all follow the source, not the original game.
+    #[test]
+    fn a_speech_import_follows_its_own_source() {
+        let source =
+            std::env::temp_dir().join(format!("setup-speech-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&source);
+        std::fs::create_dir_all(source.join("sound").join("speech")).unwrap();
+        std::fs::write(
+            source.join("sound").join("speech").join("langid.lua"),
+            "LangId =\n{\n\tClientLanguage = 0,\n}\n",
+        )
+        .unwrap();
+        let options = Options {
+            original: Some(PathBuf::from("C:/does/not/exist")),
+            location: Some(std::env::temp_dir().join("openforce-setup-app-source-test")),
+            plan_flags: true,
+            plan: Plan {
+                speech_only: true,
+                speech_source: Some(source.clone()),
+                ..Plan::default()
+            },
+            ..Options::default()
+        };
+        let setup = Setup::new(&options);
+        // The (missing) original says nothing; the source declares German.
+        assert_eq!(setup.speech.language(), Some("ger"));
+        assert!(
+            setup.speech.describe().contains("ClientLanguage = 0"),
+            "{}",
+            setup.speech.describe()
+        );
+        let plan = setup.plan();
+        assert_eq!(
+            plan.speech,
+            Some("ger"),
+            "the source's own language is taken"
+        );
+        assert_eq!(plan.speech_source.as_deref(), Some(source.as_path()));
+        assert_eq!(plan.stages(), vec![StageId::Speech]);
+        assert!(setup.blockers().is_empty());
+
+        // Back to this install: the source is empty and the plan names none.
+        let mut setup = setup;
+        setup.speech.source.clear();
+        setup.speech.pick = Some("eng");
+        assert_eq!(setup.plan().speech_source, None);
+
+        let _ = std::fs::remove_dir_all(&source);
+    }
+
+    /// A Remove asks first (a second click confirms, Cancel leaves the folder), only the setup's
+    /// own import can be removed, and the CLI's removal needs `--yes`.
+    #[test]
+    fn removing_an_imported_language_asks_first_and_keeps_foreign_folders() {
+        let root =
+            std::env::temp_dir().join(format!("setup-speech-confirm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let own = root.join("languages").join("ger");
+        std::fs::create_dir_all(own.join("sound").join("speech")).unwrap();
+        std::fs::write(own.join("sound").join("speech").join("a.opus"), b"x").unwrap();
+        std::fs::write(
+            own.join("speech.json"),
+            r#"{"format":"openforce.language.v1","language":"ger","outputs":["sound/speech/a.opus"]}"#,
+        )
+        .unwrap();
+        // A folder the player prepared: speech, but no `speech.json`.
+        let foreign = root.join("languages").join("pol");
+        std::fs::create_dir_all(foreign.join("sound").join("speech")).unwrap();
+        std::fs::write(foreign.join("sound").join("speech").join("a.opus"), b"x").unwrap();
+
+        let options = Options {
+            original: Some(PathBuf::from("C:/does/not/exist")),
+            location: Some(root.clone()),
+            no_settings: true,
+            ..Options::default()
+        };
+        let mut setup = Setup::new(&options);
+        setup.ask_remove_speech("ger");
+        assert_eq!(setup.speech.confirm, Some("ger"));
+        assert!(own.join("speech.json").is_file(), "asking deletes nothing");
+        setup.cancel_remove_speech();
+        assert_eq!(setup.speech.confirm, None);
+        assert!(own.exists(), "cancel leaves the folder");
+        setup.ask_remove_speech("ger");
+        setup.confirm_remove_speech();
+        assert_eq!(setup.speech.confirm, None);
+        assert!(!own.exists(), "the confirm removed the setup's import");
+
+        setup.ask_remove_speech("pol");
+        setup.confirm_remove_speech();
+        assert!(foreign.exists(), "a foreign folder is never removed");
+        assert!(
+            setup.status.contains("not an import of the setup"),
+            "{}",
+            setup.status
+        );
+
+        // The command line: the same refusal without `--yes`, the removal with it.
+        let mut cli = Options {
+            location: Some(root.clone()),
+            remove_speech: vec!["pol".to_string()],
+            ..Options::default()
+        };
+        let err = remove_speech_languages(&cli).unwrap_err().to_string();
+        assert!(err.contains("not an import of the setup"), "{err}");
+        cli.remove_speech = vec!["ger".to_string()];
+        std::fs::create_dir_all(own.join("sound").join("speech")).unwrap();
+        std::fs::write(own.join("sound").join("speech").join("a.opus"), b"x").unwrap();
+        std::fs::write(
+            own.join("speech.json"),
+            r#"{"format":"openforce.language.v1","language":"ger","outputs":["sound/speech/a.opus"]}"#,
+        )
+        .unwrap();
+        let err = remove_speech_languages(&cli).unwrap_err().to_string();
+        assert!(err.contains("needs --yes"), "{err}");
+        assert!(own.exists(), "without --yes nothing is removed");
+        cli.yes = true;
+        remove_speech_languages(&cli).unwrap();
+        assert!(!own.exists(), "--yes removes the setup's import");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The command line's flags are the rows' choices (CLI mapping, window side).

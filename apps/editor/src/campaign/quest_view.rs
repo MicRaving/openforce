@@ -462,7 +462,7 @@ fn shipped_quest(
     );
     ui.label(
         egui::RichText::new(format!(
-            "quest {id} - the game's own row in table 2061 (main quest: {})",
+            "quest {id} - the game's own row in the quest table (main quest: {})",
             if definition.main { "yes" } else { "no" }
         ))
         .small()
@@ -599,7 +599,7 @@ fn quest_list(
                     );
                     ui.label(
                         egui::RichText::new(
-                            "named by this map's scripts; their rows are table 2061's",
+                            "named by this map's scripts; their rows are the quest table's",
                         )
                         .small()
                         .weak(),

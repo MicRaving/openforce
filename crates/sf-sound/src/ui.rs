@@ -642,6 +642,20 @@ impl UiCue {
             _ => UiCue::ItemTake,
         }
     }
+
+    /// The sample a **character equip's answer** plays (`SOUND-01-37`): the engine's
+    /// `0x009786C0` tests the answer's first byte before its page switch - a first byte other
+    /// than 1 plays [`UiCue::Error`] (`kMnuSoundError`, `ui_default_error.wav`) and returns, else
+    /// the destination page's sample. The character pages are the worn slots (2..7) and the
+    /// backpack's equipment page (1), whose switch case is [`UiCue::EquipmentDrop`]
+    /// (`ui_default_drop.wav`) either way, so an accepted move is that one cue.
+    pub fn equip_answer_cue(accepted: bool) -> UiCue {
+        if accepted {
+            UiCue::EquipmentDrop
+        } else {
+            UiCue::Error
+        }
+    }
 }
 
 /// `kUiSoundFirst` (`0x0096016B..0x00960E72`).
@@ -881,5 +895,24 @@ mod tests {
         }
         assert_eq!(UiCue::take_cue(1).name(), "ui_default_take.wav");
         assert_eq!(UiCue::take_cue(8).name(), "ui_plans_scroll_take.wav");
+    }
+
+    /// A character equip's answer plays the destination's drop sample when the move went
+    /// through, and the engine's error sample when the check refused it (`0x009786C0`'s first
+    /// byte; SOUND-01-37).
+    #[test]
+    fn the_refused_equip_answers_with_the_error_sample() {
+        assert_eq!(UiCue::equip_answer_cue(true), UiCue::EquipmentDrop);
+        assert_eq!(UiCue::equip_answer_cue(true).name(), "ui_default_drop.wav");
+        assert_eq!(UiCue::equip_answer_cue(false), UiCue::Error);
+        assert_eq!(
+            UiCue::equip_answer_cue(false).name(),
+            "ui_default_error.wav"
+        );
+        assert_ne!(
+            UiCue::equip_answer_cue(true),
+            UiCue::equip_answer_cue(false),
+            "the refusal is heard, not the drop"
+        );
     }
 }

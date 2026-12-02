@@ -143,8 +143,10 @@ struct PlannedEntry {
 
 /// Where a planned entry's payload comes from.
 enum Payload {
-    /// An entry of the old archive, copied by its byte range.
+    /// An entry of an existing archive, copied by its byte range; `source` indexes the
+    /// archives the writer was given (a patch has one: the old archive).
     Kept {
+        source: usize,
         offset: u64,
         stored_size: u64,
         compression: Compression,
@@ -212,24 +214,127 @@ pub fn patch_archive(
     let target = out.unwrap_or(pack);
     let temp = temp_beside(target);
     let _ = std::fs::remove_file(&temp);
-    let written = match write_archive(pack, &prepared, &temp, progress) {
+    let sources = [pack.to_path_buf()];
+    let written = match write_archive(&sources, &prepared, &temp, progress) {
         Ok(written) => written,
         Err(e) => {
             let _ = std::fs::remove_file(&temp);
             return Err(e);
         }
     };
+    drop(archive);
+    finish(written, &temp, target, progress)
+}
+
+/// Verify the written temporary and only then rename it over `target`.
+fn finish(
+    written: Written,
+    temp: &Path,
+    target: &Path,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<PatchReport, PackError> {
     let mut report = written.report.clone();
-    if let Err(e) = verify_written(&written, &temp, &mut report, progress) {
-        let _ = std::fs::remove_file(&temp);
+    if let Err(e) = verify_written(&written, temp, &mut report, progress) {
+        let _ = std::fs::remove_file(temp);
         return Err(e);
     }
-    if let Err(e) = std::fs::rename(&temp, target) {
-        let _ = std::fs::remove_file(&temp);
+    if let Err(e) = std::fs::rename(temp, target) {
+        let _ = std::fs::remove_file(temp);
         return Err(io("replace", target, e));
     }
     report.archive_bytes = std::fs::metadata(target).map_or(report.archive_bytes, |m| m.len());
     Ok(report)
+}
+
+/// One entry of a composed archive: where its payload comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComposeEntry {
+    /// The entry `name` of the archive at `pack`, copied as it is stored (no re-encode).
+    Copy { name: String, pack: PathBuf },
+    /// A file on disk, framed as the packer frames it.
+    File(PatchFile),
+}
+
+/// Build a new archive at `out` from entries of other archives and from files: the same
+/// range copy, crc32 checks, verification and temporary-then-rename as [`patch_archive`]`.
+/// `out` may be one of the source archives; it is replaced only after the new one verified.
+/// An entry named twice, or one its archive lacks, is refused before anything is written.
+pub fn compose_archive(
+    entries: &[ComposeEntry],
+    out: &Path,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<PatchReport, PackError> {
+    let mut sources: Vec<PathBuf> = Vec::new();
+    let mut open: Vec<Archive> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut planned: Vec<PlannedEntry> = Vec::with_capacity(entries.len());
+    for item in entries {
+        let (name, payload) = match item {
+            ComposeEntry::Copy { name, pack } => {
+                let name = checked_name(name)?;
+                let source = match sources.iter().position(|s| s == pack) {
+                    Some(at) => at,
+                    None => {
+                        open.push(Archive::open(pack)?);
+                        sources.push(pack.clone());
+                        sources.len() - 1
+                    }
+                };
+                let entry = open
+                    .get(source)
+                    .and_then(|a| a.entry(&name))
+                    .ok_or_else(|| PackError::Missing(name.clone()))?;
+                if entry.stored_size > MAX_ENTRY_BYTES || entry.original_size > MAX_ENTRY_BYTES {
+                    return Err(PackError::Limit(format!(
+                        "entry '{name}' is larger than {MAX_ENTRY_BYTES} bytes"
+                    )));
+                }
+                let payload = Payload::Kept {
+                    source,
+                    offset: entry.payload_offset,
+                    stored_size: entry.stored_size,
+                    compression: entry.compression,
+                    original_size: entry.original_size,
+                    crc32: entry.crc32,
+                };
+                (name, payload)
+            }
+            ComposeEntry::File(file) => {
+                (checked_name(&file.name)?, Payload::File(file.path.clone()))
+            }
+        };
+        if !seen.insert(name.clone()) {
+            return Err(PackError::Malformed(format!("'{name}' is composed twice")));
+        }
+        planned.push(PlannedEntry {
+            name,
+            name_offset: 0,
+            name_length: 0,
+            payload,
+        });
+    }
+    let added = planned.len();
+    let (entries, pool) = lay_out(planned)?;
+    let prepared = Prepared {
+        entries,
+        pool,
+        reserved: 0,
+        removed: 0,
+        replaced: 0,
+        added,
+        missing: Vec::new(),
+    };
+    drop(open);
+    let temp = temp_beside(out);
+    let _ = std::fs::remove_file(&temp);
+    let written = match write_archive(&sources, &prepared, &temp, progress) {
+        Ok(written) => written,
+        Err(e) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e);
+        }
+    };
+    finish(written, &temp, out, progress)
 }
 
 /// Decide the final entry list, the name pool and the payload slots (no payload is read here).
@@ -285,6 +390,7 @@ fn prepare(archive: &Archive, plan: &PatchPlan) -> Result<Prepared, PackError> {
             name_offset: 0,
             name_length: 0,
             payload: Payload::Kept {
+                source: 0,
                 offset: entry.payload_offset,
                 stored_size: entry.stored_size,
                 compression: entry.compression,
@@ -321,6 +427,20 @@ fn prepare(archive: &Archive, plan: &PatchPlan) -> Result<Prepared, PackError> {
             payload: Payload::File(path.clone()),
         });
     }
+    let (entries, pool) = lay_out(entries)?;
+    Ok(Prepared {
+        entries,
+        pool,
+        reserved: archive.header().reserved,
+        removed,
+        replaced,
+        added,
+        missing,
+    })
+}
+
+/// Sort the planned entries by name, refuse too many, and give every name its pool slot.
+fn lay_out(mut entries: Vec<PlannedEntry>) -> Result<(Vec<PlannedEntry>, Vec<u8>), PackError> {
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     if entries.len() as u64 > MAX_ENTRIES {
         return Err(PackError::Limit(format!(
@@ -341,20 +461,12 @@ fn prepare(archive: &Archive, plan: &PatchPlan) -> Result<Prepared, PackError> {
         entry.name_length = length;
         pool.extend_from_slice(entry.name.as_bytes());
     }
-    Ok(Prepared {
-        entries,
-        pool,
-        reserved: archive.header().reserved,
-        removed,
-        replaced,
-        added,
-        missing,
-    })
+    Ok((entries, pool))
 }
 
 /// Write the new archive to `temp`: reserved header and index, the pool, then every payload.
 fn write_archive(
-    pack: &Path,
+    sources: &[PathBuf],
     prepared: &Prepared,
     temp: &Path,
     progress: &mut dyn FnMut(u64) -> bool,
@@ -378,7 +490,10 @@ fn write_archive(
     writer.write_all(&vec![0u8; reserved]).map_err(werr)?;
     writer.write_all(&prepared.pool).map_err(werr)?;
 
-    let mut copier = Copier::open(pack)?;
+    let mut copiers: Vec<Copier> = sources
+        .iter()
+        .map(|source| Copier::open(source))
+        .collect::<Result<_, _>>()?;
     let mut records: Vec<EntryRecord> = Vec::with_capacity(prepared.entries.len());
     let mut names: Vec<String> = Vec::with_capacity(prepared.entries.len());
     let mut at = payload_offset;
@@ -387,12 +502,16 @@ fn write_archive(
     for entry in &prepared.entries {
         match &entry.payload {
             Payload::Kept {
+                source,
                 offset,
                 stored_size,
                 compression,
                 original_size,
                 crc32,
             } => {
+                let copier = copiers.get_mut(*source).ok_or_else(|| {
+                    PackError::Malformed(format!("'{}' names no source archive", entry.name))
+                })?;
                 // A stored payload is the entry's bytes: hash it while it is copied and refuse a
                 // pack whose record no longer matches them.
                 let mut hasher = (*compression == Compression::Stored).then(Crc32::new);
@@ -910,6 +1029,37 @@ mod tests {
         assert!(archive.entries().is_empty());
         assert!(archive.read("keep/text.txt").is_err());
         assert_eq!(archive.file_len(), HEADER_SIZE as u64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_composed_archive_copies_from_two_packs_and_files_and_may_replace_a_source() {
+        let dir = scratch("compose");
+        let first = sample(&dir);
+        let mut writer = PackWriter::new();
+        writer.add(EntryInput::new("other/b.ktx2", vec![5u8; 128]));
+        let second = dir.join("second.ofpak");
+        std::fs::write(&second, writer.finish().unwrap()).unwrap();
+        std::fs::write(dir.join("f.json"), b"{}").unwrap();
+        let copy = |name: &str, pack: &PathBuf| ComposeEntry::Copy {
+            name: name.to_string(),
+            pack: pack.clone(),
+        };
+        let items = [
+            copy("keep/text.txt", &first),
+            copy("other/b.ktx2", &second),
+            ComposeEntry::File(PatchFile::new("new/f.json", dir.join("f.json"))),
+        ];
+        let twice = [copy("keep/text.txt", &first), copy("keep/text.txt", &first)];
+        assert!(compose_archive(&twice, &first, &mut |_| true).is_err());
+        assert!(compose_archive(&[copy("absent", &first)], &first, &mut |_| true).is_err());
+        let report = compose_archive(&items, &first, &mut |_| true).unwrap();
+        assert_eq!((report.entries, report.verified_entries), (3, 3));
+        let archive = Archive::open(&first).unwrap();
+        assert_eq!(archive.read("other/b.ktx2").unwrap(), vec![5u8; 128]);
+        assert_eq!(archive.read("new/f.json").unwrap(), b"{}");
+        assert!(!archive.contains("toss/one.bin"));
+        assert!(!temp_beside(&first).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

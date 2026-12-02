@@ -907,8 +907,28 @@ fn quantised_565(c: vec3<f32>) -> vec3<f32> {
 // the engine's small per-vertex tint term (not decoded; omitted, RENDER-08 §7); the alpha is
 // `(1 - 0.4 view.z) * clamp(depth, 0.4, 1)` (the c44 view term, the builder's depth clamp)
 // and the fog is the weather's.
+// The lake's second draw pass (RENDER-01-58): the same surface again with the atmosphere colour
+// halved (0x007B8C60 halves the renderer's colour word's three bytes before 0x0094E320 uploads
+// it), a darker pass over the first.
+const LAKE_SECOND_HALF: f32 = 0.5;
+// The engine's per-part bump window (`SetEffect`'s 10 s, 0x0088E250) and the pause the lake's
+// 15-bit LCG draws between two windows (0x0088DAA0). A part's bump animation advances only
+// inside its window and holds its frame during the pause.
+const LAKE_WINDOW: f32 = 10.0;
+
+// Where a lake part's bump animation stands at `t`: `anim.x` is its first window's start,
+// `anim.z` the pause after each window (RENDER-01-58).
+fn lake_bump_clock(anim: vec4<f32>, t: f32) -> f32 {
+    let pause = max(anim.z, 0.0);
+    let period = LAKE_WINDOW + pause;
+    let local = max(t - anim.x, 0.0);
+    let within = local - floor(local / period) * period;
+    return min(within, LAKE_WINDOW);
+}
+
 fn original_lake(in: WaterOut, t: f32) -> vec4<f32> {
-    let frame_index = floor(fract(t / LAKE_FRAME_PERIOD) * 64.0);
+    let second = material.shading.y > 2.5;
+    let frame_index = floor(fract(lake_bump_clock(material.shading, t) / LAKE_FRAME_PERIOD) * 64.0);
     let cell = vec2<f32>(frame_index % 8.0, floor(frame_index / 8.0));
     let tile = fract(vec2<f32>(-in.base.x, in.base.y) / LAKE_FRAME_REPEAT);
     let inset = clamp(tile, vec2<f32>(0.5 / 64.0), vec2<f32>(63.5 / 64.0));
@@ -919,7 +939,13 @@ fn original_lake(in: WaterOut, t: f32) -> vec4<f32> {
     let r = 2.0 * n * dot(n, e) / max(dot(n, n), 1e-4) - e;
     let cube = quantised_565(encode(sky_reflection(normalize(from_game(r)), 0.0)));
     let tinted = LAKE_C0 * cube;
-    let encoded = tinted * tinted;
+    var encoded = tinted * tinted;
+    // The second pass is the same shading under half the atmosphere (fog) colour: 0x007B8C60
+    // halves the renderer's colour word and 0x0094D8B0 uploads it as the body colour, so it
+    // scales the shaded surface, not the reflection the square above shapes.
+    if (second) {
+        encoded = encoded * decode(frame.fog_colour.rgb) * LAKE_SECOND_HALF;
+    }
     let depth = in.level - ground_level(in.base).x;
     let view = normalize(to_game(frame.eye.xyz) - world);
     let alpha = (1.0 - LAKE_VIEW_ALPHA * view.z) * clamp(depth, 0.4, 1.0);
@@ -1068,6 +1094,18 @@ fn far_sea(world: vec3<f32>, v: vec3<f32>, dist: f32, foot: f32) -> vec3<f32> {
 
 @fragment
 fn fs_water(in: WaterOut) -> @location(0) vec4<f32> {
+    // The lake's second pass belongs to the engine's lake shader (RENDER-01-58, Classic): the
+    // modern water is our own look and draws one pass. `OPENFORCE_WATER_DEBUG=23` turns the
+    // second pass off for the A/B that measures its share of the surface; 24 paints it flat red,
+    // which proves the pass is drawn at all.
+    if (material.shading.y > 2.5) {
+        if (i32(fluid.map.w + 0.5) == 24) {
+            return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+        }
+        if (frame.classic.x <= 0.5 || i32(fluid.map.w + 0.5) == 23) {
+            return vec4<f32>(0.0);
+        }
+    }
     let lake = in.weights.x > 0.5;
     if (frame.classic.x > 0.5) {
         if (lake) {

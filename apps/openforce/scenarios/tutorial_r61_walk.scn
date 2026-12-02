@@ -86,7 +86,8 @@ print figure.$g.cell
 setup hero_beside figure $g at 4
 setup one_hit figure $g
 key space
-wait 1s
+# The click comes at once: the goblin hunts the avatar and dies to its first blow (one_hit), which
+# can land within a second of the fixture; a corpse without loot yet is no click target.
 rclick figure $g
 wait_until figure.$g.dead == true within 120s
 wait_until script.states._NPC_3358 contains "Tutorial\u002310" within 60s

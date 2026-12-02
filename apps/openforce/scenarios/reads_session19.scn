@@ -6,7 +6,9 @@
 # lookup of the shared resolvers and the layer that answered it. The menu, the movie and the loading
 # screen are reads_menu19. This is one of the `--packed` set: its `vfs:sound` check (40 hits) is met
 # there (49 on the 0.2.0 owner pack, round 26) and not in a loose suite run, which runs with
-# `--no-audio` and reads 19 (ASSETS-04-PACK-09).
+# `--no-audio` and reads 19 (ASSETS-04-PACK-09). So the run names what it needs (the mixer): a
+# loose suite run reports it SKIP, a `--packed` run plays it.
+# requires sound :: the 40 sound-library hits are read only with the mixer on (--packed)
 # env OPENFORCE_READ_AUDIT=../../../target/scenario-runs/reads_session19.audit.txt
 set covers audio,render
 set window 1280 720

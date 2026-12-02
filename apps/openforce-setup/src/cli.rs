@@ -104,6 +104,12 @@ pub struct Options {
     pub repair_hd_list: Vec<String>,
     /// Remove an installed patch by its id (or file stem) and close (--remove-patch, repeatable).
     pub remove_patch: Vec<String>,
+    /// Print the speech languages imported beside the install and close (`--list-speech`).
+    pub list_speech: bool,
+    /// Remove imported speech languages by tag and close (`--remove-speech`, repeatable).
+    pub remove_speech: Vec<String>,
+    /// Confirm a destructive command (`--remove-speech` refuses without it).
+    pub yes: bool,
     /// Open at the Mods section (--mods).
     pub mods: bool,
     /// Open on the Downloads page (--downloads).
@@ -227,6 +233,13 @@ impl Options {
                     options.plan.speech_only = true;
                 }
                 "--import-speech" => options.plan.speech_only = true,
+                "--speech-source" => {
+                    // The recordings come from another installation or a disc folder. Naming one
+                    // asks for the import (that run alone), as naming a language does.
+                    let text = value("--speech-source")?;
+                    options.plan.speech_source = Some(PathBuf::from(text));
+                    options.plan.speech_only = true;
+                }
                 "--speech-limit" => {
                     let text = value("--speech-limit")?;
                     options.plan.speech_limit = Some(text.parse().map_err(|_| {
@@ -239,6 +252,7 @@ impl Options {
                 "--music-pack" => {
                     options.plan.music_pack = Some(PathBuf::from(value("--music-pack")?))
                 }
+                "--remove-hrt-patches" => options.plan.remove_hrt_patches = true,
                 "--hd-textures" => {
                     options.plan.hd_textures = Some(PathBuf::from(value("--hd-textures")?))
                 }
@@ -262,6 +276,9 @@ impl Options {
                 }
                 "--pack-info" => options.pack_info = true,
                 "--remove-patch" => options.remove_patch.push(value("--remove-patch")?),
+                "--list-speech" => options.list_speech = true,
+                "--remove-speech" => options.remove_speech.push(value("--remove-speech")?),
+                "--yes" => options.yes = true,
                 "--no-settings" => options.no_settings = true,
                 "--dry-run" => options.dry_run = true,
                 "--capture" => options.capture = Some(PathBuf::from(value("--capture")?)),
@@ -323,6 +340,8 @@ impl Options {
             || self.repair_hd.is_some()
             || !self.repair_hd_list.is_empty()
             || !self.remove_patch.is_empty()
+            || self.list_speech
+            || !self.remove_speech.is_empty()
             || self.inspect.is_some()
     }
 }
@@ -335,8 +354,10 @@ and updates that install from the project's releases
 USAGE:
   openforce-setup                      the setup window (with a Play button when the install is ready)
   openforce-setup --run [OPTIONS]      install without a window (progress on stderr)
-  openforce-setup --run --import-speech [--speech-language TAG]
+  openforce-setup --run --import-speech [--speech-language TAG] [--speech-source DIR]
                                        import one speech language into languages\\<tag> and close
+  openforce-setup --list-speech        print the speech languages imported beside the install and close
+  openforce-setup --remove-speech TAG  remove an imported speech language and close (needs --yes)
   openforce-setup --run --resources-only
                                        fill the editor's resources\\ folder and close
   openforce-setup --mods               the window, on the Mods page (import, enable, order)
@@ -388,6 +409,8 @@ OPTIONS:
   --figure-segments N the HD figures' detail: 3 segments per edge (default) or 4 (High: 3.5 times the
                       triangles, a 500 MB figure set; changing it converts the figures again)
   --hd-textures P     the HD textures .7z (Nexus Mods) or its folder: converted into textures_hd
+  --remove-hrt-patches after a texture set was combined into textures_hd.ofpak, remove the old
+                      patches\\hrt-x2*.ofpak (only those whose pictures the new pack holds)
   --soundtrack DIR    the soundtrack (Steam Workshop item folder): replaces the shipped music
   --no-videos         do not convert the cutscenes
   --cutscene STEM     convert only this cutscene (intro, extro2, ...; repeatable)
@@ -396,12 +419,20 @@ OPTIONS:
   --no-audio          do not convert the audio
   --no-pack           keep the data folders loose (the default packs each into an .ofpak)
   --music-pack P      high-quality audio: a music pack
-  --import-speech     import the install's current speech into <location>\\languages\\<tag> and run
-                      nothing else (repeat it for other languages after switching Steam's language)
+  --import-speech     import one speech language into <location>\\languages\\<tag> and run nothing
+                      else (repeat it for other languages, from another installation if needed)
+  --speech-source DIR the folder the speech is read from when it is not the original game: another
+                      SpellForce installation or a disc folder of any of the seven languages
+  --list-speech       print every speech language imported in <location>\\languages\\ with its size
+  --remove-speech TAG remove one imported speech language (ger, eng, fra, spa, ita, rus, pol);
+                      without --yes it refuses and names the folder and its size
+  --yes               with --remove-speech: confirm the removal (only the files the import
+                      wrote are deleted; anything else stays and is named)
   --resources-only    fill the editor's <location>\\resources\\ (Lua text and maps) and run nothing else
   --speech-language T the language the import names: ger, eng, fra, spa, ita, rus, pol, or 0..6
-                      (default: read from the install's sound\\speech\\langid.lua, else Steam's
-                      app manifest; the player picks when neither can be read)
+                      (default: read from the source's sound\\speech\\langid.lua - the original
+                      game unless --speech-source - else Steam's app manifest; the player picks
+                      when neither can be read)
   --speech-limit N    speech: import only the first N clips (a trial run)
   --asset-pack P      an OpenForce pack from Nexus Mods (a .7z, .zip, .ofpak or a folder; repeatable):
                       read by its contents, placed into the install as it is - HD textures, HD models,
@@ -450,6 +481,27 @@ mod tests {
             );
         }
         assert!(Options::parse(&args(&["--speech-language", "klingon"])).is_err());
+        // A source other than the original is that run's source, and names the import alone too.
+        let options =
+            Options::parse(&args(&["--speech-source", "D:/other-install"])).expect("parses");
+        assert_eq!(
+            options.plan.speech_source,
+            Some(PathBuf::from("D:/other-install"))
+        );
+        assert!(options.plan.speech_only);
+        // The listing and the removal are console actions of their own.
+        let options = Options::parse(&args(&["--list-speech"])).expect("parses");
+        assert!(options.list_speech && options.console());
+        let options = Options::parse(&args(&["--remove-speech", "ger", "--remove-speech", "pol"]))
+            .expect("parses");
+        assert_eq!(options.remove_speech, vec!["ger", "pol"]);
+        assert!(!options.yes, "removal asks for --yes");
+        assert!(options.console());
+        assert!(
+            Options::parse(&args(&["--remove-speech", "ger", "--yes"]))
+                .expect("parses")
+                .yes
+        );
         // A resources repair is that stage alone and nothing else.
         let options = Options::parse(&args(&["--resources-only"])).expect("parses");
         assert_eq!(options.plan.stages(), vec![crate::job::StageId::Resources]);

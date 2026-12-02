@@ -652,13 +652,11 @@ pub struct StateClips {
 pub fn state_clips_of(art: &Art, mesh: &str) -> Option<StateClips> {
     let mut candidate = mesh;
     loop {
-        if art.read(&format!("animation/{candidate}.bor")).is_some()
-            && art
-                .read(&format!("animation/{candidate}_close.bob"))
-                .is_some()
-            && art
-                .read(&format!("animation/{candidate}_open.bob"))
-                .is_some()
+        // Whether the three files ship: no byte of them is read here (PERF-01-92; a map's
+        // chests asked this by reading all three, once each).
+        if art.exists(&format!("animation/{candidate}.bor"))
+            && art.exists(&format!("animation/{candidate}_close.bob"))
+            && art.exists(&format!("animation/{candidate}_open.bob"))
         {
             return Some(StateClips {
                 mesh: mesh.to_string(),
@@ -700,8 +698,17 @@ fn mesh_list(row: &sf_lua::Value) -> Vec<String> {
 pub static LIBRARY_LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl ObjectLibrary {
-    /// Read both libraries; a script that does not run leaves its library empty.
+    /// Both libraries of the art's install, read by its first caller and copied to every later
+    /// one: a map load asked four times, each running both scripts again (250-400 ms a time;
+    /// PERF-01-100). A script that does not run leaves its library empty.
     pub fn load(art: &Art) -> ObjectLibrary {
+        art.object_library
+            .get_or_init(|| ObjectLibrary::read(art))
+            .clone()
+    }
+
+    /// [`ObjectLibrary::load`]'s reading of the two scripts.
+    fn read(art: &Art) -> ObjectLibrary {
         LIBRARY_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut objects = BTreeMap::new();
         let mut rows = BTreeSet::new();
@@ -1212,6 +1219,42 @@ fn drape_parts(base: &Mesh, parts: &[Mesh], height: GroundHeight<'_>, transform:
     mesh
 }
 
+/// Lay the draped vertices of `mesh` on the ground again, over the world rectangle `area`
+/// (`min_x, min_z, max_x, max_z`, renderer units) where the ground moved. Which pieces a decal
+/// was cut into depends only on x and z (the cells it crosses), so only the heights change.
+/// Returns the first changed vertex and the vertices from it to the last changed one.
+pub(crate) fn redrape(
+    mesh: &mut Mesh,
+    decal: &crate::scene::DrapedDecal,
+    area: [f32; 4],
+    height: &dyn Fn(f32, f32) -> f32,
+) -> Option<(usize, Vec<crate::scene::Vertex>)> {
+    let back = decal.transform.inverse_rigid();
+    let mut span: Option<(usize, usize)> = None;
+    for (i, v) in mesh
+        .vertices
+        .iter_mut()
+        .enumerate()
+        .skip(decal.first_vertex)
+    {
+        let mut p = decal
+            .transform
+            .transform_point(Vec3::from_array(v.position));
+        if p.x < area[0] || p.z < area[1] || p.x > area[2] || p.z > area[3] {
+            continue;
+        }
+        let y = height(p.x, p.z) + DECAL_LIFT;
+        if (p.y - y).abs() < 1e-4 {
+            continue;
+        }
+        p.y = y;
+        v.position = back.transform_point(p).to_array();
+        span = Some(span.map_or((i, i), |(lo, _)| (lo, i)));
+    }
+    let (lo, hi) = span?;
+    Some((lo, mesh.vertices.get(lo..=hi)?.to_vec()))
+}
+
 /// A flat decal mesh (local to `transform`, as [`drawable_of`] builds it) draped onto the ground
 /// `height` gives: the mesh of one placement, as a map's own scene lays it (RENDER-01-02). The
 /// editor uses it for objects placed live, so they lie on a slope like a rebuilt scene's.
@@ -1268,11 +1311,13 @@ impl TextureCache {
 }
 
 /// Read one library mesh (`mesh/<name>.msb`, else `skinning/b20/<name>.msb`).
-fn read_msb(art: &Art, name: &str) -> Option<MsbDocument> {
-    let bytes = art
-        .read(&format!("mesh/{name}.msb"))
-        .or_else(|| art.read(&format!("skinning/b20/{name}.msb")))?;
-    MsbDocument::parse(&bytes).ok()
+fn read_msb(art: &Art, name: &str) -> Option<std::sync::Arc<MsbDocument>> {
+    let path = format!("mesh/{name}.msb");
+    if art.exists(&path) {
+        art.msb(&path)
+    } else {
+        art.msb(&format!("skinning/b20/{name}.msb"))
+    }
 }
 
 /// Build the scene mesh of one drawable: every element mesh concatenated in renderer space;
@@ -1303,7 +1348,7 @@ fn build_object_mesh(
         allow_hd,
         used,
     )?;
-    scene.meshes.push(mesh);
+    scene.meshes.push(mesh.into());
     let index = scene.meshes.len() - 1;
     // A refined mesh also gets its shipped twin, which the frame draws beyond the HD radius
     // (ASSETS-03-11); the twin's decals are not kept (the near mesh's are). With the radius
@@ -1324,7 +1369,7 @@ fn build_object_mesh(
             false,
             None,
         ) {
-            scene.meshes.push(far);
+            scene.meshes.push(far.into());
             let far_index = scene.meshes.len() - 1;
             scene.far_meshes.insert(index, far_index);
         }
@@ -1626,7 +1671,7 @@ pub fn add_building(
                 for (sm, material) in mesh.submeshes.iter_mut().zip(materials) {
                     sm.material = material;
                 }
-                scene.meshes.push(mesh);
+                scene.meshes.push(mesh.into());
                 scene.meshes.len() - 1
             }
             None => {
@@ -1726,8 +1771,15 @@ pub fn add_building(
                     &base,
                 );
                 if !draped.indices.is_empty() {
-                    scene.meshes.push(draped);
+                    scene.meshes.push(draped.into());
                     let index = scene.meshes.len() - 1;
+                    scene.draped.insert(
+                        index,
+                        crate::scene::DrapedDecal {
+                            first_vertex: 0,
+                            transform: base,
+                        },
+                    );
                     if let Some(node) = scene.nodes.get_mut(n) {
                         node.mesh = index;
                     }
@@ -1898,9 +1950,14 @@ pub fn prepare_building(art: &Art, library: &ObjectLibrary, kind: u8) -> Prepare
     let mut built = 0usize;
     let mut preview = None;
     let mut anim_model = None;
-    match library.building_anim(kind) {
-        Some(_) => anim_model = cache.anim_model(art, library, kind),
-        None => {
+    // The body model keeps its texels: the first placement hands them to the scene.
+    if library.building_anim(kind).is_some() {
+        anim_model = cache.anim_model(art, library, kind);
+    }
+    // Everything else gives its texels up below, so it is built from the files' shapes and no
+    // texture is read twice (PERF-01-110).
+    art.streamed_for(|| {
+        if library.building_anim(kind).is_none() {
             let key = (PlacedKind::Building(kind), BuildingPart::Whole.step());
             // The preview's black-sheet verdicts are queued and dropped, as a preview's build
             // does ([`add_objects_inner`] defers them and its callers never settle).
@@ -1909,14 +1966,14 @@ pub fn prepare_building(art: &Art, library: &ObjectLibrary, kind: u8) -> Prepare
             cache.textures.sheets = Default::default();
             cache.meshes.remove(&key);
         }
-    }
-    for part in [BuildingPart::Body, BuildingPart::Decal, BuildingPart::Frame] {
-        if part == BuildingPart::Body && library.building_anim(kind).is_some() {
-            continue;
+        for part in [BuildingPart::Body, BuildingPart::Decal, BuildingPart::Frame] {
+            if part == BuildingPart::Body && library.building_anim(kind).is_some() {
+                continue;
+            }
+            let key = (PlacedKind::Building(kind), part.step());
+            let _ = cache.mesh(art, library, &mut scene, key, &mut built);
         }
-        let key = (PlacedKind::Building(kind), part.step());
-        let _ = cache.mesh(art, library, &mut scene, key, &mut built);
-    }
+    });
     // The texels are not handed over: with their pixels released (the verdicts are kept) the
     // renderer's growth takes each as a placeholder and the hand-over fills it from its file in
     // per-frame slices, as the map's own streamed load does (PERF-01-RAM). Handed over whole,
@@ -2005,6 +2062,49 @@ impl DrawableCache {
         Some(model)
     }
 
+    /// Load the body models of the animated `kinds` this cache lacks on threads of their own
+    /// (PERF-01-101): a loaded save's buildings read 17 of them one after another. They
+    /// are kept in kind order; the scene is built from them as before.
+    pub fn load_anim_models(&mut self, art: &Art, library: &ObjectLibrary, kinds: &[u8]) {
+        let mut wanted: Vec<u8> = kinds
+            .iter()
+            .copied()
+            .filter(|k| !self.anim_models.contains_key(k) && library.building_anim(*k).is_some())
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        if wanted.len() < 2 {
+            return;
+        }
+        let workers = crate::live::scene_build_threads().clamp(1, wanted.len());
+        let per_worker = wanted.len().div_ceil(workers);
+        let loaded: Vec<(u8, FigureModel)> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = wanted
+                .chunks(per_worker.max(1))
+                .map(|chunk| {
+                    let art = art.clone();
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .filter_map(|&kind| {
+                                let stems = library.building_anim(kind)?;
+                                Some((kind, FigureModel::load_object(&art, stems)?))
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            // A thread that stopped leaves its kinds to `anim_model`, which reads them.
+            jobs.into_iter()
+                .filter_map(|job| job.join().ok())
+                .flatten()
+                .collect()
+        });
+        for (kind, model) in loaded {
+            self.keep_anim_model(kind, std::sync::Arc::new(model));
+        }
+    }
+
     /// Keep a prototype built elsewhere ([`PreparedBuilding`], the warm-up's worker).
     pub fn keep_anim_model(&mut self, kind: u8, model: std::sync::Arc<FigureModel>) {
         self.anim_models.entry(kind).or_insert(model);
@@ -2037,7 +2137,8 @@ impl DrawableCache {
             .filter_map(|(name, index)| index.map(|i| (i, name)))
             .collect();
         let far = from.far_meshes;
-        let mut from_meshes: Vec<Option<Mesh>> = from.meshes.into_iter().map(Some).collect();
+        let mut from_meshes: Vec<Option<std::sync::Arc<Mesh>>> =
+            from.meshes.into_iter().map(Some).collect();
         let mut from_textures: Vec<Option<_>> = from.textures.into_iter().map(Some).collect();
         let mut texture_at: BTreeMap<usize, usize> = BTreeMap::new();
         let mut material_at: BTreeMap<usize, usize> = BTreeMap::new();
@@ -2063,7 +2164,8 @@ impl DrawableCache {
             Some(at)
         };
         let mut take = |scene: &mut Scene, cache: &mut TextureCache, index: usize| {
-            let mut mesh = from_meshes.get_mut(index)?.take()?;
+            let mesh = from_meshes.get_mut(index)?.take()?;
+            let mut mesh = std::sync::Arc::unwrap_or_clone(mesh);
             for sm in &mut mesh.submeshes {
                 sm.material = match material_at.get(&sm.material) {
                     Some(&at) => at,
@@ -2080,7 +2182,7 @@ impl DrawableCache {
                     }
                 };
             }
-            scene.meshes.push(mesh);
+            scene.meshes.push(mesh.into());
             Some(scene.meshes.len() - 1)
         };
         let mut place = |scene: &mut Scene, cache: &mut TextureCache, index: usize| {
@@ -2127,14 +2229,26 @@ impl DrawableCache {
         let Some(shared) = scene.meshes.get(body) else {
             return body;
         };
+        let first_vertex = shared.vertices.len();
         let mesh = drape_parts(
             shared,
             parts,
             &|x, z| terrain_height_at(world, x, z),
             transform,
         );
-        scene.meshes.push(mesh);
-        scene.meshes.len() - 1
+        let draped = mesh.vertices.len() > first_vertex;
+        scene.meshes.push(mesh.into());
+        let index = scene.meshes.len() - 1;
+        if draped {
+            scene.draped.insert(
+                index,
+                crate::scene::DrapedDecal {
+                    first_vertex,
+                    transform: *transform,
+                },
+            );
+        }
+        index
     }
 
     /// The scene mesh of a drawable, built on first use (`None` when nothing of it loads).
@@ -2302,7 +2416,7 @@ pub fn drawable_of(
                 animated = true;
             } else {
                 body = whole.map(|(mesh, _)| {
-                    scene.meshes.push(mesh);
+                    scene.meshes.push(mesh.into());
                     scene.meshes.len() - 1
                 });
             }
@@ -2359,7 +2473,7 @@ pub fn drawable_of(
         // has flat ground, so the decal lies at its feet.
         let draped = drape_parts(&base, &decals, &|_, _| 0.0, &Mat4::IDENTITY);
         if !draped.indices.is_empty() {
-            scene.meshes.push(draped);
+            scene.meshes.push(draped.into());
             let mesh = scene.meshes.len() - 1;
             scene.push_node(Node {
                 mesh,

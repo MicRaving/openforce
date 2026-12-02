@@ -109,6 +109,53 @@ pub struct MpOptions {
     /// machines run different files, which this machine has only one of; the tilt is the
     /// second install the way `mp.udp`'s tilt is the second build.
     pub alter: Option<String>,
+    /// The placement fixture (NET-01-34): this many workers per human seat, added by
+    /// every peer to its own world before the first tick.
+    pub workers: u8,
+    /// The same fixture's wood and stone per human seat, in both banks.
+    pub stock: u32,
+}
+
+/// The placement fixture of a two-peer scenario (NET-01-34): every peer calls it on the
+/// world it built, before the first tick, with the same `humans` (ascending) and seat table, so
+/// both worlds take the same workers and goods. Returns the workers added.
+fn seat_fixture(
+    world: &mut sf_game::World,
+    humans: &[u16],
+    seats: &[SeatByte],
+    workers: u8,
+    stock: u32,
+) -> usize {
+    let mut added = 0;
+    for &owner in humans {
+        let Some(race) = seats
+            .iter()
+            .find(|s| s.kind == 0 && u16::from(s.owner) == owner)
+            .map(|s| s.race)
+        else {
+            continue;
+        };
+        if stock > 0 {
+            for bank in 0..2 {
+                for good in [sf_game::rts::good::WOOD, sf_game::rts::good::STONE] {
+                    world.rts.stocks.get_mut(owner).add(bank, good, stock);
+                }
+            }
+        }
+        let Some(cell) = world
+            .avatar_of(owner)
+            .and_then(|slot| world.figure(slot))
+            .map(|f| f.cell)
+        else {
+            continue;
+        };
+        for _ in 0..workers {
+            if world.place_free_worker(owner, race, cell).is_some() {
+                added += 1;
+            }
+        }
+    }
+    added
 }
 
 /// Which side of the lobby this shell is.
@@ -929,7 +976,11 @@ impl LobbyNet {
                 }
                 if self.setup().is_some_and(|s| s.players.len() >= 2) {
                     if let Some(text) = self.chat_wish.take() {
-                        self.send(&Message::Chat { player: me, text });
+                        self.send(&Message::Chat {
+                            player: me,
+                            to: sf_net::proto::CHAT_ALL,
+                            text,
+                        });
                     }
                 }
                 // The lobby heartbeat (NET-01-10): a player with nothing left to say keeps its
@@ -985,6 +1036,7 @@ impl LobbyNet {
         } else if let Some(me) = self.client.player() {
             self.send(&Message::Chat {
                 player: me,
+                to: sf_net::proto::CHAT_ALL,
                 text: text.chars().take(sf_net::proto::MAX_TEXT).collect(),
             });
         }
@@ -1041,6 +1093,7 @@ impl LobbyNet {
                 .unwrap_or(u8::MAX),
             players: host.players.iter().map(|p| p.name.clone()).collect(),
             password: host.password.is_some(),
+            difficulty: host.setup.difficulty,
         }
     }
 
@@ -1109,6 +1162,25 @@ impl LobbyNet {
             (None, None) => None,
         }
     }
+}
+
+/// The join addresses the lobby screen shows, one per line: the first two that a joiner can
+/// type as they are. An IPv6 link-local address (`fe80::`, with an interface scope that means
+/// something on this machine only) is left to the log, unless nothing else exists.
+fn screen_addresses(all: &[String]) -> String {
+    let typable: Vec<&str> = all
+        .iter()
+        .map(String::as_str)
+        .filter(|a| !a.to_ascii_lowercase().starts_with("[fe80:"))
+        .collect();
+    let shown = if typable.is_empty() {
+        all.iter().map(String::as_str).collect()
+    } else {
+        typable
+    };
+    // No "or" between them: an IPv6 address fills its line by itself, and the word took one
+    // more, which cut the firewall line's port.
+    shown.into_iter().take(2).collect::<Vec<_>>().join("\n")
 }
 
 /// The `waiting for` line from a setup (the joiner's view of the host's rule,
@@ -1207,41 +1279,88 @@ fn stun_servers() -> Vec<String> {
         .collect()
 }
 
-/// Put `text` on the Windows clipboard (`clip.exe` reads its standard input).
-fn copy_to_clipboard(text: &str) -> Result<(), String> {
+/// Run `program` with `text` on its standard input (`clip`, `wl-copy`, `xclip`, `xsel` all read
+/// the selection from stdin). A program that is not installed is the error's reason.
+fn pipe_into(program: &str, args: &[&str], text: &str) -> Result<(), String> {
     use std::io::Write;
-    let mut child = std::process::Command::new("clip")
+    let mut child = std::process::Command::new(program)
+        .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| format!("the clipboard: {e}"))?;
+        .map_err(|e| format!("{program}: {e}"))?;
     if let Some(stdin) = child.stdin.as_mut() {
         stdin
             .write_all(text.as_bytes())
-            .map_err(|e| format!("the clipboard: {e}"))?;
+            .map_err(|e| format!("{program}: {e}"))?;
     }
     drop(child.stdin.take());
     child
         .wait()
-        .map_err(|e| format!("the clipboard: {e}"))
-        .map(|_| ())
+        .map_err(|e| format!("{program}: {e}"))?
+        .success()
+        .then_some(())
+        .ok_or_else(|| format!("{program} exited with an error"))
 }
 
-/// The Windows clipboard's text (PowerShell's `Get-Clipboard`; empty when there is none).
+/// The clipboard writers of this platform, in order: a Wayland or X11 session's own tool
+/// (`wl-copy`, `xclip`, `xsel`) or Windows' `clip`.
+#[cfg(windows)]
+const COPY_TOOLS: [(&str, &[&str]); 1] = [("clip", &[])];
+#[cfg(not(windows))]
+const COPY_TOOLS: [(&str, &[&str]); 3] = [
+    ("wl-copy", &[]),
+    ("xclip", &["-selection", "clipboard"]),
+    ("xsel", &["--clipboard", "--input"]),
+];
+
+/// The clipboard readers of this platform, in the same order.
+#[cfg(windows)]
+const PASTE_TOOLS: [(&str, &[&str]); 1] = [(
+    "powershell",
+    &[
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-Clipboard -Raw",
+    ],
+)];
+#[cfg(not(windows))]
+const PASTE_TOOLS: [(&str, &[&str]); 3] = [
+    ("wl-paste", &[]),
+    ("xclip", &["-selection", "clipboard", "-o"]),
+    ("xsel", &["--clipboard", "--output"]),
+];
+
+/// Put `text` on the clipboard with the first tool that takes it.
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    let mut reason = "no clipboard tool is installed".to_string();
+    for (program, args) in COPY_TOOLS {
+        match pipe_into(program, args, text) {
+            Ok(()) => return Ok(()),
+            Err(e) => reason = e,
+        }
+    }
+    Err(format!("the clipboard: {reason}"))
+}
+
+/// The clipboard's text from the first tool that answers (empty when there is none, or no tool
+/// is installed to read it).
 fn paste_from_clipboard() -> String {
-    std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-Clipboard -Raw",
-        ])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default()
+    for (program, args) in PASTE_TOOLS {
+        let Ok(out) = std::process::Command::new(program)
+            .args(args)
+            .stderr(std::process::Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if out.status.success() {
+            return String::from_utf8_lossy(&out.stdout).into_owned();
+        }
+    }
+    String::new()
 }
 
 impl Shell {
@@ -1390,8 +1509,23 @@ impl Shell {
             })
         });
         let cards = lobby.hero_cards();
+        let (workers, stock) = (self.options.mp.workers, self.options.mp.stock);
+        if workers > 0 || stock > 0 {
+            let seats = setup.as_ref().map(|s| s.slots.clone()).unwrap_or_default();
+            let added = seat_fixture(game.world_for_script(), &players, &seats, workers, stock);
+            self.note(format!(
+                "LAN: the scenario's seat fixture added {added} workers and {stock} wood and stone per seat"
+            ));
+        }
         let mut session = crate::play::mp::MpPlay::new(lobby.link, me, &players, start_tick);
         session.set_roster(names, cards, host_info);
+        // The team channel's addresses: the lobby's teams as the engine's alliance bytes.
+        session.set_alliances(
+            setup
+                .as_ref()
+                .map(|s| sf_net::lobby::team_bytes(&s.slots).into_iter().collect())
+                .unwrap_or_default(),
+        );
         session.keep_guard(lobby.port_guard);
         if let Some(child) = lobby.joiner {
             session.keep_child(child);
@@ -1509,6 +1643,24 @@ impl Shell {
         self.options.load = Some(file);
         self.lobby = None;
         self.start_loading();
+    }
+
+    /// Forget a checkpoint load that did not happen (mpresume26). A resume's state lives from
+    /// `begin_mp_resume` until `attach_mp_session` takes it; a load that fails in between must
+    /// drop all of it, or the next load - a single game's save or a new free game - takes the
+    /// session's hero and camera path (`mp_resume_me`), rebuilds the session's human records from
+    /// stale cards (`mp_cards`) and attaches the old session's socket (`mp_attach`). The bytes
+    /// written for the loader go with it (`options.load`), or the shell would try them again.
+    pub(crate) fn abandon_mp_resume(&mut self) {
+        if let Some(attach) = self.mp_attach.take() {
+            let _ = std::fs::remove_file(&attach.file);
+            if self.options.load.as_deref() == Some(attach.file.as_path()) {
+                self.options.load = None;
+            }
+            self.note("LAN: the checkpoint did not load; the session's resume is dropped");
+        }
+        self.mp_resume_me = None;
+        self.mp_cards.clear();
     }
 
     /// Whether the running game is one peer of a multiplayer session.
@@ -1691,9 +1843,7 @@ impl Shell {
     /// rule. Shown once per install (a marker beside the user's tuning file); a scenario run
     /// always shows it and writes no marker.
     fn firewall_notice(&self, port: u16) -> Option<String> {
-        let line = format!(
-            "First run: if Windows asked about the firewall, allow OpenForce (inbound UDP {port}); else no games are found."
-        );
+        let line = format!("Windows firewall: allow OpenForce (inbound UDP {port}).");
         if self.options.run_dir.is_some() {
             return Some(line);
         }
@@ -1841,16 +1991,14 @@ impl Shell {
                 // scope, both when the machine has both. Worked out once, not per frame.
                 net.host_addrs = sf_net::addrs::host_addresses(bound);
                 if !net.host_addrs.is_empty() {
-                    // The screen's summary has room for a few lines: three addresses there, all
-                    // of them in the log and in `lobby.addresses` (MP-01-23).
-                    let shown = net
-                        .host_addrs
-                        .iter()
-                        .take(3)
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" or ");
-                    net.notice = Some(format!("join at {shown}"));
+                    // The screen's summary has room for a few lines ([`screen_addresses`]);
+                    // all of them are in the log and in `lobby.addresses` (MP-01-23).
+                    let shown = crate::scenario::screenpin::shown_addresses(
+                        crate::scenario::screenpin::pinned(),
+                        &net.host_addrs,
+                        bound,
+                    );
+                    net.notice = Some(format!("join at {}", screen_addresses(&shown)));
                     self.note(format!(
                         "LAN: a joiner types {} into Join at",
                         net.host_addrs.join(" or ")
@@ -1992,8 +2140,13 @@ impl Shell {
         }
         // A host that answers on both families is one game in the list: the first address (the
         // IPv4 one, or the only one) is kept, so a click on row 0 joins the same game it names.
+        // The free-game browser lists a host only below Extreme difficulty (UI-01-292: the
+        // engine's free-game browser keeps difficulty < 3).
         let mut games: Vec<sf_ui::freegame::FoundGame> = Vec::new();
         for f in &found {
+            if f.difficulty > 2 {
+                continue;
+            }
             let same_game = games.iter().any(|g| {
                 g.name == f.name
                     && g.map_stem == f.map_stem
@@ -2007,6 +2160,9 @@ impl Shell {
                     seats_used: f.seats_used,
                     seats_total: f.seats_total,
                     password: f.password,
+                    difficulty: f.difficulty,
+                    ping_ms: f.ping_ms,
+                    compatible: f.compatible(),
                     addr: f.addr.to_string(),
                 });
             }
@@ -2268,11 +2424,16 @@ impl Shell {
                         .collect()
                 })
                 .unwrap_or_default();
+            let alliances = setup
+                .as_ref()
+                .map(|s| sf_net::lobby::team_bytes(&s.slots).into_iter().collect())
+                .unwrap_or_default();
             let parts = MpParts {
                 link: lobby.link,
                 me,
                 players,
                 names,
+                alliances,
                 cards: std::collections::BTreeMap::new(),
                 host: None,
                 guard: None,
@@ -2395,6 +2556,13 @@ pub(crate) fn probe<'a>(
     let panel = shell.free_ui.as_ref().map(|ui| &ui.panel);
     match key {
         Some("found") => return Some(json!(panel.map_or(0, |p| p.found().len()))),
+        // The LAN browser (UI-01-292): whether its page is shown and which row is picked.
+        Some("browsing") => return Some(json!(panel.is_some_and(|p| p.browsing()))),
+        Some("picked") => {
+            return Some(json!(panel
+                .and_then(|p| p.picked())
+                .map_or(-1, |n| i64::try_from(n).unwrap_or(-1))))
+        }
         Some("net") => {
             return Some(json!(match panel.map(|p| p.net_mode()) {
                 Some(NetMode::Lan) => "lan",
@@ -2548,12 +2716,42 @@ fn session_probe<'a>(
                 .join(" ")))
         }
         Some("joiner_exit") => Some(json!(mp.child_exit().unwrap_or(-99))),
-        // The in-game chat and player list (NET-02): what this peer holds and what the HUD draws.
-        Some("chat") => Some(json!(mp
-            .chat()
+        // The session players' own buildings and workers (NET-01-34): both windows
+        // print these alike when a placement crossed the session. `owner:kind:x,y` per building
+        // in index order, `owner:count` per player's live workers.
+        Some("buildings") => Some(json!(world
+            .rts
+            .records
+            .values()
+            .filter(|r| mp.players().contains(&r.owner))
+            .map(|r| format!("{}:{}:{},{}", r.owner, r.kind, r.cell.x, r.cell.y))
+            .collect::<Vec<_>>()
+            .join(" "))),
+        Some("workers") => Some(json!(mp
+            .players()
             .iter()
-            .map(|(owner, text)| format!("{owner}: {text}"))
-            .collect::<Vec<_>>())),
+            .map(|owner| {
+                let count = world
+                    .figures()
+                    .filter(|(slot, f)| f.owner == *owner && world.is_worker(*slot))
+                    .count();
+                format!("{owner}:{count}")
+            })
+            .collect::<Vec<_>>()
+            .join(" "))),
+        // The in-game chat and player list (NET-02): what this peer holds and what the HUD draws.
+        Some("chat") => {
+            let lines: Vec<String> = mp
+                .chat()
+                .iter()
+                .map(|(owner, text)| format!("{owner}: {text}"))
+                .collect();
+            match tail.as_deref() {
+                Some("len") => Some(json!(lines.len())),
+                Some(_) => None,
+                None => Some(json!(lines)),
+            }
+        }
         Some("players") => Some(json!(mp
             .roster()
             .iter()
@@ -2577,16 +2775,30 @@ fn session_probe<'a>(
             .map(|ui| ui.chat_lines().to_vec())
             .unwrap_or_default())),
         Some("hud_players") => {
-            let rows = game
+            let rows: Vec<String> = game
                 .ui()
-                .and_then(|ui| ui.player_rows().map(<[String]>::to_vec))
-                .unwrap_or_default();
+                .and_then(|ui| ui.player_rows())
+                .unwrap_or_default()
+                .iter()
+                .map(|row| format!("{}{}", row.name, row.tail("Defeated")))
+                .collect();
             match tail.as_deref() {
                 Some("len") => Some(json!(rows.len())),
                 Some(_) => None,
                 None => Some(json!(rows)),
             }
         }
+        // The colour each drawn row's name takes (`RRGGBB`, `-` for the list's own ink).
+        Some("hud_player_inks") => Some(json!(game
+            .ui()
+            .and_then(|ui| ui.player_rows())
+            .unwrap_or_default()
+            .iter()
+            .map(|row| sf_ui::alliance_colour(row.alliance).map_or_else(
+                || "-".to_string(),
+                |[r, g, b]| format!("{r:02X}{g:02X}{b:02X}")
+            ))
+            .collect::<Vec<_>>())),
         _ => None,
     }
 }
@@ -2594,9 +2806,14 @@ fn session_probe<'a>(
 /// The shown player name (`OPENFORCE_MP_NAME`, else the machine's user name).
 fn lobby_player_name() -> String {
     std::env::var("OPENFORCE_MP_NAME")
-        .or_else(|_| std::env::var("USERNAME"))
-        .or_else(|_| std::env::var("USER"))
-        .unwrap_or_else(|_| "player".to_string())
+        .unwrap_or_else(|_| {
+            crate::scenario::screenpin::machine_user(
+                crate::scenario::screenpin::pinned(),
+                std::env::var("USERNAME")
+                    .or_else(|_| std::env::var("USER"))
+                    .ok(),
+            )
+        })
         .chars()
         .take(32)
         .collect()
@@ -2627,6 +2844,54 @@ mod tests {
             players: Vec::new(),
             password: false,
             order_stagger: false,
+        }
+    }
+
+    /// NET-01-34: two peers that apply the seat fixture to the same world get the same
+    /// world - the same workers, idle and counted as workers, and the goods in both banks.
+    #[test]
+    fn the_seat_fixture_builds_the_same_world_on_both_peers() {
+        let seats: Vec<SeatByte> = [(1u8, 6u8), (2, 5)]
+            .into_iter()
+            .map(|(owner, race)| SeatByte {
+                kind: 0,
+                owner,
+                race,
+                team: 0,
+            })
+            .collect();
+        let build = || {
+            let mut world = sf_game::World::new(
+                sf_game::MapGrid::flat(64),
+                sf_game::JobTable::from_millis(&[]),
+            );
+            for (slot, owner, x) in [(1u16, 1u16, 10u16), (2, 2, 40)] {
+                world.insert(
+                    slot,
+                    sf_game::Figure {
+                        owner,
+                        cell: sf_game::Cell::new(x, 20),
+                        ..Default::default()
+                    },
+                );
+            }
+            assert_eq!(seat_fixture(&mut world, &[1, 2], &seats, 2, 500), 4);
+            world
+        };
+        let (a, b) = (build(), build());
+        assert_eq!(a.sync_hash(), b.sync_hash());
+        for owner in [1u16, 2] {
+            let workers = a
+                .figures()
+                .filter(|(slot, f)| f.owner == owner && a.is_worker(*slot))
+                .count();
+            assert_eq!(workers, 2, "owner {owner}");
+            for bank in 0..2 {
+                for good in [sf_game::rts::good::WOOD, sf_game::rts::good::STONE] {
+                    let stock = a.rts.stocks.get(owner);
+                    assert_eq!(stock.amount(bank, good), 500);
+                }
+            }
         }
     }
 

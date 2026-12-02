@@ -558,6 +558,85 @@ fn every_peer_loads_the_checkpoint_as_the_same_world() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A checkpoint that fails to load leaves no session to resume (mpresume26): the shell's
+/// `mp_resume_me` (the hero/camera path), `mp_cards` and `mp_attach` (the socket `install_game`
+/// hands to the next game) are cleared with the bytes, and the next start is an ordinary game -
+/// before the fix the next load took the checkpoint's path and the old session was attached.
+#[test]
+fn a_failed_checkpoint_load_drops_the_session_resume() {
+    let Some(mut a) = peer(1) else {
+        return;
+    };
+    step(&mut a, 8);
+    // The session the failed load would have attached: its parts, as `mp_update` takes them
+    // (a socket of this test's own, the two humans and their cards).
+    let link = sf_net::udp::UdpLink::bind("127.0.0.1:0".parse().unwrap()).expect("a socket");
+    let parts = crate::play::mp::MpParts {
+        link,
+        me: 1,
+        players: vec![1, 2],
+        names: std::collections::BTreeMap::new(),
+        alliances: std::collections::BTreeMap::new(),
+        cards: cards(),
+        host: None,
+        guard: None,
+        child: None,
+        child_exit: None,
+        go_pending: std::collections::BTreeSet::new(),
+        rejoins: 0,
+    };
+    let dir = std::env::temp_dir().join(format!("of-mp-failed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Test~MPRESUME.sav");
+    std::fs::write(&path, b"this is not a save").unwrap();
+    a.mp_resume_me = Some(1);
+    a.mp_cards = cards();
+    a.mp_attach = Some(super::MpAttach {
+        parts,
+        epoch: 1,
+        file: path.clone(),
+    });
+    a.options.load = Some(path.clone());
+    let failed = a.load_game();
+    assert!(failed.is_err(), "a broken checkpoint must not load");
+    let failed = failed.err().unwrap();
+    a.loading_failed(&failed);
+    assert!(
+        a.mp_resume_me.is_none(),
+        "the session's hero/camera path survived the failed load"
+    );
+    assert!(a.mp_attach.is_none(), "the old session stayed attached");
+    assert!(
+        a.mp_cards.is_empty(),
+        "the checkpoint's hero cards survived"
+    );
+    assert!(
+        a.options.load.is_none(),
+        "the shell would try the broken checkpoint again"
+    );
+    assert!(!path.exists(), "the checkpoint bytes were left behind");
+    // The next start is a single free game and runs no session.
+    let setup = sf_ui::FreeGameSetup {
+        map_stem: "Coop_05_light".to_string(),
+        slots: vec![
+            sf_ui::SlotKind::Human,
+            sf_ui::SlotKind::Closed,
+            sf_ui::SlotKind::Closed,
+            sf_ui::SlotKind::Closed,
+        ],
+        difficulty: 1,
+        template: String::new(),
+    };
+    a.start_free_game_with(setup, None);
+    a.load_game().expect("a single game still starts");
+    assert!(
+        !a.mp_session_running(),
+        "the failed checkpoint's session was attached to a single game"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// MP-01-30 (MP-01-21, CAM-01-10): a checkpoint is the host's save, so its camera block
 /// is the host's view - and the view is per window (MP-01-20a). A peer that loads the checkpoint
 /// keeps its own view: the default one on its own avatar, not the host's target. Before this rule

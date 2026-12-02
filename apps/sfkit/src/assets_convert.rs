@@ -424,7 +424,22 @@ pub struct Entry {
     /// with; 0 for one made before the rule or written by a pack that carried no record.
     #[serde(default)]
     pub mask_rule: u32,
+    /// The HD edge clean-up the output was made with from its source picture
+    /// ([`EDGE_RULE`], ASSETS-02-3); 0 for one made before it or re-made from its own blocks.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub edge_rule: u32,
+    /// Where the picture comes from: a ready-made set (`hrt`, `set`), the HD pack's own
+    /// (`own`); empty where no combine or texture-pack route wrote it (`crate::hdcombine`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub origin: String,
 }
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// The version of the HD copy's edge clean-up (ASSETS-02-3: only a pale halo is repainted).
+pub const EDGE_RULE: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
 pub struct Manifest {
@@ -546,8 +561,9 @@ fn encode_bc7(rgba: &[u8], w: u32, h: u32, alpha: bool) -> Vec<u8> {
 
 /// The mip chain the renderer would build, cut at the last level with a whole block. A terrain
 /// ground's picture (`curated_textures::is_ground_stem`) keeps its pixels as they are and gets a
-/// plain chain: its alpha is the ground's blend strip, not coverage.
-fn chain(stem: &str, rgba: &[u8], w: u32, h: u32) -> Vec<(u32, u32, Vec<u8>)> {
+/// plain chain: its alpha is the ground's blend strip, not coverage. An `hd` copy's edge colour was
+/// settled by [`convert_hd_rgba`]; the shipped picture's rule would repaint its dark inside texels.
+fn chain(stem: &str, hd: bool, rgba: &[u8], w: u32, h: u32) -> Vec<(u32, u32, Vec<u8>)> {
     let mut base = rgba.to_vec();
     if sf_assets::curated_textures::is_ground_stem(stem) {
         let rest = sf_render::texprep::mip_chain_plain(&base, w, h);
@@ -570,7 +586,7 @@ fn chain(stem: &str, rgba: &[u8], w: u32, h: u32) -> Vec<(u32, u32, Vec<u8>)> {
         // colour is replaced from the solid texels beside it, gated to mostly-solid holey
         // textures (ASSETS-02 r47). Effects keep everything (their sheets draw soft, like the
         // HD path's exclusion below).
-        if !stem.starts_with("effect_") {
+        if !hd && !stem.starts_with("effect_") {
             sf_render::texprep::decontaminate_cut_out_edge(&mut base, w as usize, h as usize);
         }
     }
@@ -628,7 +644,7 @@ struct Converted {
     keep: Keep,
 }
 
-/// RGBA8 -> the entry and files for `stem` (`folder` is where the outputs go).
+/// [`convert_pixels_as`] for a picture nothing has judged before: its verdicts are the copy's own.
 // Nine inputs from the two callers (the PNG and the KTX2 paths); a struct would only relabel them.
 #[allow(clippy::too_many_arguments)]
 fn convert_pixels(
@@ -641,6 +657,35 @@ fn convert_pixels(
     source_bytes: u64,
     before_gpu: u64,
     sidecars: bool,
+) -> R<Converted> {
+    convert_pixels_as(
+        key,
+        stem,
+        rgba,
+        w,
+        h,
+        source_hash,
+        source_bytes,
+        before_gpu,
+        sidecars,
+        false,
+    )
+}
+
+/// RGBA8 -> the entry and files for `stem` (`folder` is where the outputs go). `is_sheet` says
+/// the picture is a black sheet whatever the encoded copy's texels read.
+#[allow(clippy::too_many_arguments)]
+fn convert_pixels_as(
+    key: &str,
+    stem: &str,
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    source_hash: u64,
+    source_bytes: u64,
+    before_gpu: u64,
+    sidecars: bool,
+    is_sheet: bool,
 ) -> R<Converted> {
     let mut entry = Entry {
         source_hash,
@@ -661,6 +706,8 @@ fn convert_pixels(
         source: String::new(),
         shipped_hash: 0,
         mask_rule: 0,
+        edge_rule: 0,
+        origin: String::new(),
     };
     if w < 4 || h < 4 || !w.is_multiple_of(4) || !h.is_multiple_of(4) {
         entry.note = format!("{w}x{h} is not whole 4x4 blocks: the original stays");
@@ -673,7 +720,7 @@ fn convert_pixels(
     }
     entry.class = classify(stem, rgba);
     let alpha = AlphaClass::of_rgba(rgba);
-    let levels = chain(stem, rgba, w, h);
+    let levels = chain(stem, key.starts_with("hd:"), rgba, w, h);
     let has_alpha = alpha != AlphaClass::Opaque;
     let encoded: Vec<Vec<u8>> = levels
         .iter()
@@ -696,7 +743,12 @@ fn convert_pixels(
     // the renderer draws: the source's own texels differ after the BC7 encode for a faint edge,
     // and 56 of Greyfell's textures then judged differently from a non-streaming load (round 46).
     image.verdicts = Some((
-        sf_render::black_sheet::is_black_sheet_texels(&decoded.pixels, w as usize, h as usize),
+        is_sheet
+            || sf_render::black_sheet::is_black_sheet_texels(
+                &decoded.pixels,
+                w as usize,
+                h as usize,
+            ),
         sf_render::black_sheet::is_ground_decal_sheet_texels(
             &decoded.pixels,
             w as usize,
@@ -1157,7 +1209,11 @@ fn convert_hd_rgba(
     if !stem.starts_with("effect_") && !black_sheet && !terrain && !ui {
         sf_render::texprep::bleed_soft_edge_colour(&mut rgba, w as usize, h as usize);
     }
-    convert_pixels(
+    // The copy is drawn as the sheet it was made as, or as the sheet its shipped picture is: the
+    // BC7 noise under the blackened holes must not decide it (ASSETS-02-6). The 1-bit mask
+    // with black under it is only right blended.
+    let is_sheet = black_sheet || shipped_black_sheet(rules);
+    convert_pixels_as(
         &format!("hd:{stem}"),
         stem,
         &rgba,
@@ -1167,6 +1223,7 @@ fn convert_hd_rgba(
         source_bytes,
         u64::from(w) * u64::from(h) * 4 * 4 / 3,
         false,
+        is_sheet,
     )
     .map(|mut converted| {
         if !mask_note.is_empty() {
@@ -1178,6 +1235,19 @@ fn convert_hd_rgba(
         }
         converted
     })
+}
+
+/// Whether the shipped file `reference` is a black sheet (RENDER-01-07).
+fn shipped_black_sheet(reference: Option<&[u8]>) -> bool {
+    reference
+        .and_then(|r| sf_image::decode(r).ok())
+        .is_some_and(|d| {
+            sf_render::black_sheet::is_black_sheet_texels(
+                &d.pixels,
+                d.width as usize,
+                d.height as usize,
+            )
+        })
 }
 
 /// The record and files of one HD output a repair re-makes: the HD alpha/colour rules on an
@@ -1270,7 +1340,13 @@ fn convert_hd_png(stem: &str, bytes: &[u8], reference: Option<&[u8]>, tiled: boo
             sf_assets::curated_textures::is_ground_stem(stem),
         );
     }
-    convert_hd_rgba(stem, rgba, w, h, hash, bytes.len() as u64, reference)
+    convert_hd_rgba(stem, rgba, w, h, hash, bytes.len() as u64, reference).map(from_its_source)
+}
+
+/// Stamp an output made from its source picture with the edge clean-up's version.
+fn from_its_source(mut converted: Converted) -> Converted {
+    converted.entry.edge_rule = EDGE_RULE;
+    converted
 }
 
 /// Bring stale HD outputs up to date **without their PNG sources**: for each `(key, stem, tiled)`
@@ -1408,7 +1484,7 @@ fn decode_pack_image(stem: &str, bytes: &[u8]) -> R<(Vec<u8>, u32, u32)> {
 fn convert_pack_file(stem: &str, bytes: &[u8], reference: Option<&[u8]>) -> R<Converted> {
     let hash = fnv1a64(bytes);
     let (rgba, w, h) = decode_pack_image(stem, bytes)?;
-    convert_hd_rgba(stem, rgba, w, h, hash, bytes.len() as u64, reference)
+    convert_hd_rgba(stem, rgba, w, h, hash, bytes.len() as u64, reference).map(from_its_source)
 }
 
 /// Whether an install texture is current by the **setup's stage record** alone: the converter's
@@ -2836,6 +2912,10 @@ pub fn cmd_assets_convert_with(
         .get("pack_source")
         .and_then(Value::as_str)
         .map(str::to_string);
+    let pack_origin = params
+        .get("pack_origin")
+        .and_then(Value::as_str)
+        .unwrap_or(crate::hdcombine::ORIGIN_SET);
     let mut pack_written = 0usize;
     let mut pack_would_write = 0usize;
     let mut pack_skipped = 0usize;
@@ -2924,6 +3004,7 @@ pub fn cmd_assets_convert_with(
                         e.shipped_hash = *hash;
                     }
                     e.mask_rule = sf_assets::curated_textures::MASK_RULE;
+                    e.origin = pack_origin.to_string();
                 }
             }
             pack_manifest.save(&hd_dir)?;
@@ -3619,7 +3700,7 @@ mod tests {
             if w < 4 || h < 4 || w % 4 != 0 || h % 4 != 0 {
                 continue;
             }
-            let levels = chain("", &img.pixels, w, h);
+            let levels = chain("", false, &img.pixels, w, h);
             let (lw, lh, px) = &levels[0];
             let enc = encode_bc7(px, *lw, *lh, true);
             let k = Ktx2Image {
@@ -3711,7 +3792,7 @@ mod tests {
         let c = convert_pixels("k", "branch", &rgba, w, h, 7, 100, 0, false).unwrap();
         let image = Ktx2Image::parse(&c.files[0].1).unwrap();
         let decoded = image.into_block_image().decode_mip0().unwrap();
-        let prepared = &chain("", &rgba, w, h)[0].2;
+        let prepared = &chain("", false, &rgba, w, h)[0].2;
         let loss = alpha_loss(prepared, &decoded.pixels);
         assert_eq!(loss.stray, 0, "{loss:?}");
         assert_eq!(loss.lost, 0, "{loss:?}");
@@ -3835,6 +3916,30 @@ mod tests {
         clean[7] = 200; // its own band value on a drawn texel (texel 1's alpha)
         let c = convert_hd_rgba("leaf", clean, 8, 8, 7, 100, Some(&reference)).unwrap();
         assert!(c.entry.note.is_empty(), "{}", c.entry.note);
+    }
+
+    /// ASSETS-02-6: an HD copy of a shipped black sheet says it is one, whatever its own
+    /// encoded texels read.
+    #[test]
+    fn an_hd_copy_of_a_shipped_black_sheet_is_keyed_as_one() {
+        // The shipped picture: a drawn centre, a black faint edge, holes.
+        let mut source = gradient(16, 16, |_, _| 255);
+        for (i, p) in source.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            match i {
+                0..=127 => p.copy_from_slice(&[0, 0, 0, 20]),
+                128..=191 => p[3] = 0,
+                _ => {}
+            }
+        }
+        let reference = tga(&source, 16, 16);
+        // An upscale whose faint edge is bright reads as no sheet by itself.
+        let up = gradient(32, 32, |_, _| 255);
+        let key = |reference: Option<&[u8]>| {
+            let c = convert_hd_rgba("branch", up.clone(), 32, 32, 7, 100, reference).unwrap();
+            sf_image::ktx2::verdicts_of(&c.files[0].1).unwrap()
+        };
+        assert!(key(Some(&reference)).black_sheet);
+        assert!(!key(None).black_sheet);
     }
 
     /// Our rule (ASSETS-02): an HD output of the previous converter is stale only where the rule
@@ -4365,6 +4470,8 @@ mod tests {
             source: format!("texture/{stem}.dds"),
             shipped_hash: 0,
             mask_rule: sf_assets::curated_textures::MASK_RULE,
+            edge_rule: 0,
+            origin: String::new(),
         }
     }
 
@@ -5040,6 +5147,8 @@ mod tests {
                 source: String::new(),
                 shipped_hash: 0,
                 mask_rule: 0,
+                edge_rule: 0,
+                origin: String::new(),
             },
         );
         let record = serde_json::to_vec(&Manifest {

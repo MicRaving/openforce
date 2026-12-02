@@ -109,17 +109,20 @@ pub fn add(scene: &mut Scene, side: u16) {
         indices.extend_from_slice(&[base, base + 2, base + 3, base, base + 3, base + 1]);
     }
     let mesh = scene.meshes.len();
-    scene.meshes.push(Mesh {
-        name: LABEL.to_string(),
-        vertices: vertices(&[], side, &[]),
-        submeshes: vec![SubMeshRange {
-            first_index: 0,
-            index_count: indices.len(),
-            material: material_index,
-        }],
-        indices,
-        skin: None,
-    });
+    scene.meshes.push(
+        Mesh {
+            name: LABEL.to_string(),
+            vertices: vertices(&[], side, &[]),
+            submeshes: vec![SubMeshRange {
+                first_index: 0,
+                index_count: indices.len(),
+                material: material_index,
+            }],
+            indices,
+            skin: None,
+        }
+        .into(),
+    );
     scene.nodes.push(Node {
         mesh,
         transform: Mat4::IDENTITY,
@@ -148,7 +151,7 @@ pub fn sync(
         return false;
     };
     let wanted = vertices(heights, side, marks);
-    if let Some(slot) = scene.meshes.get_mut(mesh) {
+    if let Some(slot) = scene.meshes.get_mut(mesh).map(std::sync::Arc::make_mut) {
         slot.vertices.clone_from(&wanted);
     }
     renderer.update_mesh_vertices(queue, mesh, &wanted);

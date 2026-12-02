@@ -3,12 +3,24 @@
 # 3809 and greaves 3810 (chunk 2003 SetID 4) - paint their slots' ground blue under the items. The
 # level-2 points the auto-set spends come from `setup xp 30` (the campaign avatar starts at level 1);
 # the click is the player's press and release with the window's held control printed between them.
+# The button is a predefined hero's (0x009A8960, UI-01-312), so the run picks the predefined
+# fighter from the menu; that hero has no + arrows and no new-ability button.
 set covers ui
 set window 1280 720
-set autostart on
 set speed 6
-set timeout 300
+set timeout 600
 
+wait_until phase == MainMenu within 120s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 40s
+wait_until pregame.rows >= 1 within 30s
+click button PredefinedCharacter
+wait_until phase == CharCreate within 26s
+wait 1s
+click button PickPredefined(1)
+wait 5f
+click button Accept
+wait_until phase == InGame within 300s
 wait_until cutscene == true within 120s
 speed 12
 wait_until cutscene == false within 240s
@@ -30,6 +42,8 @@ expect ui.completed_set == 4
 capture uichar25_set
 click charwin page CharInfo
 wait 2s
+expect ui.auto_set.only == true
+expect ui.learn_open == false
 expect ui.auto_set.stat_points > 0
 capture uichar25_autoset
 print ui.auto_set

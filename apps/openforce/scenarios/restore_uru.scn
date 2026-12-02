@@ -1,0 +1,52 @@
+# restore_uru: Uru's Ereon answer on Kathai (RESTORE-02-2, RESTORE-02-21). The
+# restored-content layer `uru-ereon` raises `g_sP209EreonTold` once the Bone Temple's finale has
+# set `g_P213_DariusFrei`: the flag is read by Uru's answer-51 node (script/P209/n8588.lua:723)
+# and set by no file. The live answer needs the long story chain (answers 1-51), so this scenario
+# proves the layer's flag on the real Kathai map and that Uru's dialog runs; the answer itself is
+# proven headless, `sf-scriptapi` `restore_addons::the_uru_layer_puts_the_ereon_answer_in_urus_offer`
+# (the answer-51 node offers `uru209_101PC` only with the flag).
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore26
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set map map/campaign3/P209_Kathai.map
+set config apps/openforce/scenarios/fixtures/restore26_layers.cfg.txt
+set speed 4
+set timeout 900
+
+wait_until phase == InGame within 300s
+expect map.platform == 209
+wait 2s
+expect tuning.mods.0 == "restored-content"
+
+# The finale's flag, as the Bone Temple's Darius-prison event writes it; the layer raises the
+# Ereon flag once its poller sees it.
+setup flag g_P213_DariusFrei on
+wait_until script.flags.gfg_sP209EreonTold == 1 within 90s
+capture uru_flag_on
+
+# The map's opening scene plays once; Uru stands at (378,251). The hero is placed beside him and
+# talks (the begin line is live whether or not the story branch is reached). Uru's dialog is
+# enabled by the story flags the platform reads (n8588.lua:88-95: the arena started and Xalabar
+# beaten), so the scenario writes those two; the Ereon answer itself lies later in the chain.
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 4
+setup flag g_sP209ArenaStart on
+setup flag g_sP209XalabarGeschlagen on
+# The dialog toggle the platform reads (GdsDialogSystem.lua:22 reads the global flag by name).
+wait_until script.flags.gfPleaseEnableMainQuestDialog_8588 == 1 within 90s
+setup peace
+setup reveal all
+setup hero_at 378 254
+wait 1s
+let u = nearest npc 8588
+expect npcs.8588.live == true
+setup hero_beside figure $u at 1
+wait 1s
+key space
+rclick figure $u
+wait_until ui.dialog == true within 30s
+capture uru_begin
+print ui

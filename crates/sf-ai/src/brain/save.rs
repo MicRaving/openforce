@@ -711,6 +711,8 @@ fn put_brain(w: &mut Out, brain: &Brain) {
         last_wave,
         wave,
         guard,
+        // A report of the last army step, rebuilt by the next one: not saved.
+        army_seen: _,
         scout,
         targets,
         last,
@@ -1026,6 +1028,7 @@ fn get_brain(r: &mut In<'_>, version: u16) -> Result<Brain, String> {
         last_wave,
         wave,
         guard,
+        army_seen: Vec::new(),
         scout,
         targets,
         last,

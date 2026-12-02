@@ -194,20 +194,30 @@ impl World {
     /// engine's estimate), the nearest; when a second one was found, it is taken instead if half
     /// its waiting loads are fewer than the nearest's. The second is the nearest of those met
     /// farther than the nearest so far (a nearer one replaces the nearest without moving it to
-    /// second). Draft: the buildings are met in index order, the engine's area query order was
-    /// not read.
+    /// second). The buildings are met in the engine's area query order
+    /// ([`World::area_visit_key`]), so of two equally near the one met later is taken.
     pub fn store_near(&self, home: Cell, kind: u8, owner: u16) -> Option<u16> {
         // `(distance, index)` of the nearest and of the second.
         let mut best: Option<(u16, u16)> = None;
         let mut second: Option<(u16, u16)> = None;
-        for (&index, r) in &self.rts.records {
-            if r.kind != kind || r.owner != owner || !r.is_complete() || r.health == 0 {
-                continue;
-            }
-            let d = engine_distance(home, r.cell);
-            if d > STORE_RADIUS {
-                continue;
-            }
+        let mut met: Vec<((u16, u16, u16), u16)> = self
+            .rts
+            .records
+            .iter()
+            .filter(|(_, r)| {
+                r.kind == kind
+                    && r.owner == owner
+                    && r.is_complete()
+                    && r.health != 0
+                    && engine_distance(home, r.cell) <= STORE_RADIUS
+            })
+            .map(|(&index, r)| {
+                let key = self.area_visit_key(home, STORE_RADIUS, index, r.kind, r.cell, r.angle);
+                (key, engine_distance(home, r.cell))
+            })
+            .collect();
+        met.sort_unstable_by_key(|(key, _)| *key);
+        for ((_, _, index), d) in met {
             match best {
                 Some((bd, _)) if bd < d => {
                     if second.is_none_or(|(sd, _)| d <= sd) {
@@ -224,6 +234,38 @@ impl World {
             }
         }
         Some(nearest)
+    }
+
+    /// Where a building comes in the engine's area query of `radius` around `centre`
+    /// (0x00718CA0 over 0x00719230; RTS-01-132): the query walks the 8 x 8 blocks of
+    /// its square row by row, a building is listed in every block its footprint's box touches
+    /// (MAP-01-12) and is answered the first time it is met. `(block row, block column,
+    /// index)`: within a block the engine's list is in the order the buildings were added, which
+    /// ours takes to be the index order.
+    pub(crate) fn area_visit_key(
+        &self,
+        centre: Cell,
+        radius: u16,
+        index: u16,
+        kind: u8,
+        anchor: Cell,
+        angle: u16,
+    ) -> (u16, u16, u16) {
+        let (left, top) = self
+            .building_cells(kind, angle)
+            .into_iter()
+            .fold((0, 0), |(x, y): (i32, i32), (dx, dy, _)| {
+                (x.min(dx), y.min(dy))
+            });
+        let block = |at: u16, offset: i32, centre: u16| {
+            let edge = (i32::from(at) + offset).clamp(0, i32::from(u16::MAX)) as u16;
+            edge.max(centre.saturating_sub(radius)) >> 3
+        };
+        (
+            block(anchor.y, top, centre.y),
+            block(anchor.x, left, centre.x),
+            index,
+        )
     }
 
     /// Re-arm the figure's job time (0x006F0530): the job runs again after its table dwell.
@@ -676,6 +718,41 @@ mod tests {
         assert_eq!(refined_good(8, 1), Some(good::FOOD));
         assert!(takes_loads(0x34, Resource::Iron));
         assert!(!takes_loads(4, Resource::Tree));
+    }
+
+    /// RTS-01-132: of two stores equally near, the one the engine's area query meets
+    /// **later** is taken (0x006D97D0 keeps a candidate unless the best is strictly nearer), and
+    /// the query goes by 8 x 8 blocks, row by row, not by building index.
+    #[test]
+    #[allow(clippy::expect_used, clippy::indexing_slicing)]
+    fn a_tie_between_stores_goes_to_the_one_the_area_query_meets_last() {
+        use crate::figure::Cell;
+        use crate::rts::construction::BuildingRecord;
+        let mut w = World::new(
+            crate::map::MapGrid::flat(64),
+            crate::job::JobTable::from_millis(&[]),
+        );
+        let home = Cell::new(30, 30);
+        let store = |cell| BuildingRecord {
+            owner: 1,
+            kind: 8,
+            cell,
+            health: 100,
+            flags: building_flags::COMPLETE,
+            ..BuildingRecord::default()
+        };
+        // Index 1 lies south (block row 5), index 2 north (block row 2): met 2 first, then 1.
+        w.rts.records.insert(1, store(Cell::new(30, 42)));
+        w.rts.records.insert(2, store(Cell::new(30, 18)));
+        assert_eq!(w.store_near(home, 8, 1), Some(1));
+        // In one block the index order stands: the later index.
+        w.rts.records.insert(1, store(Cell::new(25, 30)));
+        w.rts.records.insert(2, store(Cell::new(35, 30)));
+        assert_eq!(w.store_near(home, 8, 1), Some(2));
+        // West is met before east within a block row, whatever the indices.
+        w.rts.records.insert(1, store(Cell::new(42, 30)));
+        w.rts.records.insert(2, store(Cell::new(18, 30)));
+        assert_eq!(w.store_near(home, 8, 1), Some(1));
     }
 
     /// econ12 (a): a store whose queue is empty pays nothing. The engine starts the work only

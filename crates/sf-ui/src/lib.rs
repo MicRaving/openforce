@@ -89,6 +89,8 @@ pub mod tooltip;
 pub mod trade;
 pub mod travel;
 pub mod tree;
+#[cfg(test)]
+mod uifix_tests;
 pub mod viewport;
 pub mod widget;
 
@@ -99,8 +101,8 @@ use sf_render::R;
 
 pub use addons::AddOns;
 pub use assets::{
-    hd_sheet_counts, hd_sheet_matches, AssetLoader, AssetSource, DirSource, HdSheets,
-    OverlaySource, Texture,
+    hd_sheet_cost, hd_sheet_counts, hd_sheet_matches, texture_candidates, AssetLoader, AssetSource,
+    DirSource, HdSheets, OverlaySource, SheetCache, Texture,
 };
 pub use buildmenu::{BuildEntry, BuildMenuArt, BuildMenuView};
 pub use bust::Bust;
@@ -119,8 +121,9 @@ pub use freegame::{
     FreeGameAction, FreeGameEvent, FreeGamePanel, FreeGameSetup, MapEntry, SeatInfo, SlotKind,
 };
 pub use hud::{
-    alert_colour, next_formation_kind, Cooldown, DotKind, FormationUi, Hud, HudAction, HudScene,
-    HudState, MapAlert, MapDot, SpellSlotState, WorkerSlot, FORMATION_CYCLE, MAP_ALERT_SECONDS,
+    alert_colour, alliance_colour, next_formation_kind, Cooldown, DotKind, FormationUi, Hud,
+    HudAction, HudScene, HudState, MapAlert, MapDot, PlayerRow, SpellSlotState, WorkerSlot,
+    ALLIANCE_COLOURS, FORMATION_CYCLE, MAP_ALERT_SECONDS,
 };
 pub use inventory::{InventoryPanel, InventoryRow, InventoryView};
 pub use keymap::{
@@ -132,7 +135,7 @@ pub use options::{
     Context as OptionsContext, OptionsEvent, OptionsPicture, OptionsWindow, Settings,
 };
 pub use paint::{Paint, TextAlign};
-pub use pregame::{ImportEntry, Pregame, PregameAction};
+pub use pregame::{ImportEntry, PreTitle, Pregame, PregameAction};
 pub use questbook::{Page, QuestEntry, QuestTexts, QuestWindow, QuestbookData, Tab, WindowClick};
 pub use save_load::{
     mod_mismatch, ListStyle, SaveLoadEvent, SaveLoadMode, SaveLoadPicture, SaveLoadWindow, SaveRow,

@@ -26,7 +26,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use sf_lua::{Lexed, Token};
 
@@ -681,14 +683,20 @@ fn decode(bytes: &[u8]) -> String {
 /// project's overlay copy when it has one.
 impl CampaignData {
     fn reward_table(&self) -> Option<Vec<u8>> {
-        let name = Path::new("GdsQuestRewards.lua");
+        let name = "script/GdsQuestRewards.lua";
         if let Some(dir) = &self.mod_dir {
-            let overlay = dir.join("script").join(name);
+            let overlay = dir.join("script").join("GdsQuestRewards.lua");
             if let Some(bytes) = crate::staged::read(&overlay) {
                 return Some(bytes);
             }
+            if let Some(bytes) = sf_io::casefs::read(dir, name) {
+                return Some(bytes);
+            }
         }
-        crate::staged::read(&self.lua_root.join("script").join(name))
+        if let Some(bytes) = sf_io::casefs::read(&self.lua_root, name) {
+            return Some(bytes);
+        }
+        crate::staged::read(&self.lua_root.join("script").join("GdsQuestRewards.lua"))
     }
 }
 

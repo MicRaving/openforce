@@ -743,70 +743,87 @@ pub fn sample_tint(keys: &[TintKey], t: f32) -> [u8; 4] {
     keys.last().map_or(first.rgba, |k| k.rgba)
 }
 
-/// Whose side a marked figure is on: the colour of its circle.
+/// Whose side a marked thing is on: the colour of its circle.
 ///
-/// The engine's rule is **one keyed colour curve per picked category** - the mouse-over object
-/// holds them at `+0x5C + category * 0x30` (0x00888EA0's draw: `LEA ECX,[EDI+0x5C]` plus the
-/// category times 0x30) and every ring of that category takes its colour from it, whatever the
-/// ring is on: a hover ring samples the curve at t = 0 (0x00888EA0 passes 0.0 to 0x00886F10), the
-/// highlight list at the entry's age (0x00888790). So the category - not the owner alone - picks
-/// the colour, and a figure, a building, a deposit and a map object of one category share it.
-///
-/// The engine's key colours are a runtime animation (a `CDrwMovieEffectAnimation`: keys at +0x14,
-/// stride 0x18, time at +0x10, count at +0x1c) that this code never read, so each category here
-/// holds a **single key**: the colour the owner's playtests saw (`kUi_csFacAllied` 0x63C6FF for
-/// allies and objects, the player's green, the hostile red). The mapping is the engine's
-/// categories of 0x009A1D80: the player's own figures 3/4 and building 1, another owner's by
-/// relation 5 (hostile) or 7/9/11, a picked map object 11 (a monument its owner's 1/5/9).
+/// The engine's rule is **one colour curve per picked category** (UI-01-294): the
+/// mouse-over object keeps thirteen curves at `+0x5C + category * 0x30`, and the constructor
+/// `0x008858A0` fills every one with constant key colours (alpha 179/255). `0x009A1D80` names a
+/// category per picked entity and the ring draw samples its curve at t = 0 (`0x00888EA0`);
+/// categories 0 and 12 are not drawn. Each variant below is one of those categories, so a figure,
+/// a building and a monument of one relation need not share a colour. The categories 2, 6, 8 and
+/// 10 are three-key pulses (0.4 s a loop) that no picked entity takes through `0x009A1D80`; the
+/// highlight list (`0x00888790`) samples them at its entry's age, and what feeds it is unread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
+    /// Category 3: the player's own figure.
     Own,
+    /// Category 1: the player's own building or monument.
+    OwnBuilding,
+    /// Category 7: another owner's figure or building that is hostile.
     Hostile,
-    Neutral,
-    /// A world object's ring (a monument, a resource deposit, a portal): the original's blue
-    /// (`kUi_csFacAllied` 0x63C6FF, the palette entry GdsDefines.lua names for "allied"; the
-    /// owner's playtest saw blue rings around monuments and resources).
+    /// Category 5: a monument whose owner is hostile.
+    HostileMonument,
+    /// Category 11: another owner's figure or building that is not hostile, and every map object
+    /// that is not a monument (a deposit, a portal, a prop, a gravestone).
     Object,
+    /// Category 9: a monument that is unowned or whose owner is not hostile.
+    Monument,
+    /// Ours: the DropPoint cells (display only).
+    Neutral,
 }
 
 impl Side {
-    /// The colour curve's keys for this category, ascending in time: one key (see [`Side`]).
+    /// The colour curve's keys for this category, ascending in time: one key each (see [`Side`]).
     pub fn keys(self) -> &'static [TintKey] {
+        macro_rules! one {
+            ($r:expr, $g:expr, $b:expr) => {
+                &[TintKey {
+                    rgba: [$r, $g, $b, 179],
+                    at: 0.0,
+                }]
+            };
+        }
         match self {
-            Side::Own => &[TintKey {
-                rgba: [120, 196, 140, 255],
-                at: 0.0,
-            }],
-            Side::Hostile => &[TintKey {
-                rgba: [212, 112, 104, 255],
-                at: 0.0,
-            }],
-            Side::Neutral => &[TintKey {
-                rgba: [206, 190, 122, 255],
-                at: 0.0,
-            }],
-            // `kUi_csFacAllied` = 0x63C6FF, muted a little to the marks' family.
-            Side::Object => &[TintKey {
-                rgba: [99, 198, 255, 255],
-                at: 0.0,
-            }],
+            Side::Own => one!(30, 255, 29),
+            Side::OwnBuilding => one!(32, 198, 32),
+            Side::Hostile => one!(255, 43, 43),
+            Side::HostileMonument => one!(196, 33, 33),
+            Side::Object => one!(40, 131, 255),
+            Side::Monument => one!(33, 103, 198),
+            Side::Neutral => one!(206, 190, 122),
         }
     }
 
     /// The ring's colour at `t` seconds into its curve (0x00886F10). The hover list asks for
     /// t = 0; a selection ring asks for its age (ours: no per-ring start time is kept, so it asks
-    /// for 0 as well - the colour is the same, UI-01-171).
+    /// for 0 as well - the categories we draw are one-key curves, so the colour is the same).
     pub fn colour_at(self, t: f32) -> [u8; 3] {
         let rgba = sample_tint(self.keys(), t);
         [rgba[0], rgba[1], rgba[2]]
     }
 
-    /// The category's colour (the curve at t = 0).
+    /// The name the scenario probes report (`rts.hover_rings`): the relation, whatever the
+    /// category of the thing (`Own`, `Hostile`, `Object`, `Neutral`).
+    pub fn relation_name(self) -> &'static str {
+        match self {
+            Side::Own | Side::OwnBuilding => "Own",
+            Side::Hostile | Side::HostileMonument => "Hostile",
+            Side::Object | Side::Monument => "Object",
+            Side::Neutral => "Neutral",
+        }
+    }
+
+    /// The colour of a filled ground cell (the placement heat map and the DropPoint cells,
+    /// ours): the muted marks family, not the engine's ring curves.
     fn colour(self) -> [u8; 3] {
-        self.colour_at(0.0)
+        match self {
+            Side::Own | Side::OwnBuilding => [120, 196, 140],
+            Side::Hostile | Side::HostileMonument => [212, 112, 104],
+            Side::Object | Side::Monument => [99, 198, 255],
+            Side::Neutral => [206, 190, 122],
+        }
     }
 }
-
 /// A ring on the ground.
 #[derive(Clone, Copy, Debug)]
 pub struct Circle {
@@ -985,21 +1002,26 @@ impl ChestMark {
     }
 }
 
-/// A figure's ring: drawn by the scene as the engine's torus ([`Marks::scene_rings`],
+/// A selection or hover ring of the mouse-over effect (a figure's, a building's, a map
+/// object's, a chest's): drawn by the scene as the engine's torus ([`Marks::scene_rings`],
 /// UI-01-299), not into the overlay.
 #[derive(Clone, Copy, Debug)]
-pub struct FigureCircle {
+pub struct SceneRing {
     pub circle: Circle,
-    /// The figure's own ground height: the torus is level at it, centred on [`Circle::at`].
+    /// The entity's own ground height: the torus is level at it, centred on [`Circle::at`].
     pub ground: f32,
+    /// How far above the ground the torus stands (`effects::ring::RING_LIFT`; a building's is
+    /// `BUILDING_RING_LIFT`).
+    pub lift: f32,
 }
 
 /// Everything to mark in one frame.
 #[derive(Clone, Debug, Default)]
 pub struct Marks {
-    /// The figures' rings (selected, hovered, in the dragged rectangle, a lootable corpse's).
-    pub figures: Vec<FigureCircle>,
-    /// The rings the overlay draws: buildings, map objects, chests, the DropPoint cells.
+    /// The mouse-over effect's rings (selected, hovered, in the dragged rectangle; figures,
+    /// buildings, map objects, chests, a lootable corpse): the scene's tori.
+    pub rings: Vec<SceneRing>,
+    /// The rings the overlay draws, draped on the ground: the DropPoint cells (ours).
     pub circles: Vec<Circle>,
     /// The placement heat map's filled footprint cells (drawn under the rings).
     pub cells: Vec<CellMark>,
@@ -1120,19 +1142,20 @@ fn hidden_by(depth: f32, at: (f32, f32), occluders: &[ScreenOccluder]) -> bool {
 }
 
 impl Marks {
-    /// The figures' rings as the scene draws them, in the category's colour and alpha.
+    /// The mouse-over rings as the scene draws them, in the category's colour and alpha.
     pub fn scene_rings(&self) -> Vec<crate::effects::GroundRing> {
-        self.figures
+        self.rings
             .iter()
             .map(|f| crate::effects::GroundRing {
                 at: [f.circle.at[0], f.circle.at[1], f.ground],
                 radius: f.circle.radius,
                 rgba: sample_tint(f.circle.side.keys(), 0.0),
+                lift: f.lift,
             })
             .collect()
     }
 
-    /// Whether the overlay has nothing to draw (the figures' rings are the scene's).
+    /// Whether the overlay has nothing to draw (the mouse-over rings are the scene's).
     pub fn is_empty(&self) -> bool {
         self.circles.is_empty()
             && self.cells.is_empty()
@@ -1539,10 +1562,14 @@ mod tests {
     #[test]
     fn a_one_key_curve_holds_its_colour_at_every_time() {
         let own = Side::Own.keys();
-        assert_eq!(own.len(), 1, "each category is a one-key curve today");
+        assert_eq!(
+            own.len(),
+            1,
+            "a category a picked entity takes is a one-key curve"
+        );
         for t in [-5.0, 0.0, 0.25, 3.0, 1_000.0] {
-            assert_eq!(sample_tint(own, t), [120, 196, 140, 255]);
-            assert_eq!(Side::Own.colour_at(t), [120, 196, 140]);
+            assert_eq!(sample_tint(own, t), [30, 255, 29, 179]);
+            assert_eq!(Side::Own.colour_at(t), [30, 255, 29]);
         }
         assert_eq!(sample_tint(&[], 1.0), [0, 0, 0, 0], "no key, no colour");
     }
@@ -1575,7 +1602,7 @@ mod tests {
     /// state.
     #[test]
     fn every_ring_of_a_category_takes_the_same_curve_colour() {
-        for side in [Side::Own, Side::Hostile, Side::Neutral, Side::Object] {
+        for side in RING_CATEGORIES {
             assert_eq!(side.colour_at(0.0), side.colour_at(8.0));
         }
         assert_ne!(
@@ -1585,6 +1612,37 @@ mod tests {
         );
     }
 
+    const RING_CATEGORIES: [Side; 6] = [
+        Side::Own,
+        Side::OwnBuilding,
+        Side::Hostile,
+        Side::HostileMonument,
+        Side::Object,
+        Side::Monument,
+    ];
+
+    /// UI-01-294: the keys the constructor `0x008858A0` writes for the categories
+    /// 3, 1, 7, 5, 11 and 9 (floats of n/255, alpha 179/255).
+    #[test]
+    fn each_ring_category_takes_the_constructors_key_colour() {
+        let want: [[u8; 3]; 6] = [
+            [30, 255, 29],
+            [32, 198, 32],
+            [255, 43, 43],
+            [196, 33, 33],
+            [40, 131, 255],
+            [33, 103, 198],
+        ];
+        for (side, rgb) in RING_CATEGORIES.into_iter().zip(want) {
+            assert_eq!(side.colour_at(0.0), rgb, "{side:?}");
+            assert_eq!(side.keys()[0].rgba[3], 179, "{side:?} alpha");
+        }
+        // The probes keep naming the relation.
+        assert_eq!(Side::HostileMonument.relation_name(), "Hostile");
+        assert_eq!(Side::Monument.relation_name(), "Object");
+        assert_eq!(Side::OwnBuilding.relation_name(), "Own");
+    }
+
     /// UI-01-299: a figure's ring is not drawn into the overlay (the draped 2-D line
     /// that dropped its points behind an estimated body outline and parted from the floor ring under
     /// it); the scene takes it as a level torus on the figure's own ground, in the category's
@@ -1592,7 +1650,7 @@ mod tests {
     #[test]
     fn a_figures_ring_is_the_scenes_not_the_overlays() {
         let marks = Marks {
-            figures: vec![FigureCircle {
+            rings: vec![SceneRing {
                 circle: Circle {
                     at: [10.0, 20.0],
                     radius: 0.5,
@@ -1600,6 +1658,7 @@ mod tests {
                     hover: false,
                 },
                 ground: 3.0,
+                lift: crate::effects::ring::RING_LIFT,
             }],
             ..Marks::default()
         };
@@ -1609,6 +1668,7 @@ mod tests {
         assert_eq!(rings[0].at, [10.0, 20.0, 3.0]);
         assert_eq!(rings[0].radius, 0.5);
         assert_eq!(rings[0].rgba, Side::Own.keys()[0].rgba);
+        assert_eq!(rings[0].lift, 0.1);
     }
 
     #[test]

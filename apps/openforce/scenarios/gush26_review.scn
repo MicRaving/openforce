@@ -1,0 +1,75 @@
+# gush26_review: the shock wave's gush for the owner's eyes (gush25, lane render26). Live,
+# borderless, real time. Greyfell's grass patch; the hero casts Shockwave (1285) around himself
+# several times in each state. Watch the grass, the bushes and the rain around the hero at each
+# strike: they bend away from the blast out to its whole 10-cell radius, and settle within 2.2 s.
+#
+#   1. rain, about 30 s, four casts;
+#   2. clear weather, about 30 s, four casts;
+#   3. the window is yours (`handover`): press the first slot of the long bottom bar to cast,
+#      turn and zoom the camera as in a game, close the window to end.
+#
+# Run it with the built copy:
+#   <the copy>.exe run --scenario gush26_review --realtime --no-audio
+set covers render
+set window 1280 720
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 900
+set hero_spells 1285
+set wallclock on
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+speed 1
+setup reveal all
+setup select_hero
+setup peace
+setup vip
+setup mana 4000
+wait 3s
+weather rain
+setup hero_at 178 300
+setup stop
+wait 8s
+key space
+wait 1s
+wheel 1
+wait 1s
+pan_to cell 180 300
+wait 3s
+
+# ---------------------------------------------------------------- 1. rain
+setup mana 4000
+click hud Command(0)
+wait 8s
+setup stop
+click hud Command(0)
+wait 8s
+setup stop
+click hud Command(0)
+wait 8s
+setup stop
+click hud Command(0)
+wait 8s
+
+# ---------------------------------------------------------------- 2. clear weather
+weather clear
+setup mana 4000
+wait 6s
+setup stop
+click hud Command(0)
+wait 8s
+setup stop
+click hud Command(0)
+wait 8s
+setup stop
+click hud Command(0)
+wait 8s
+setup stop
+click hud Command(0)
+wait 8s
+print render.gush_push
+setup mana 4000
+handover

@@ -48,7 +48,8 @@ pub fn show(
     let roster = faction.roster_units().len();
     ui.label(
         egui::RichText::new(format!(
-            "{roster} monument unit(s) · {} creature unit(s) · 2024 units, 2028 costs, 2001 buildings",
+            "{roster} monument unit(s) · {} creature unit(s) · units, their costs and \
+             training buildings",
             faction.units.len().saturating_sub(roster)
         ))
         .small()
@@ -217,7 +218,7 @@ fn details(
             Some(Icon::Database),
             "Open unit row",
             true,
-            "show this unit's 2024 row in Game data",
+            "show this unit's row in Game data",
         )
         .clicked()
         {
@@ -230,7 +231,7 @@ fn details(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.label(
-                egui::RichText::new("Training cost (2028)")
+                egui::RichText::new("Training cost")
                     .strong()
                     .color(theme.text),
             );
@@ -283,7 +284,7 @@ fn details(
                                 .speed(1.0)
                                 .prefix("× "),
                         )
-                        .on_hover_text("the 2028 Count of this good")
+                        .on_hover_text("the amount of this good")
                         .changed()
                     {
                         if let Ok(count) = u8::try_from(count) {
@@ -324,7 +325,7 @@ fn details(
                 Some(Icon::Plus),
                 "Add a cost",
                 true,
-                "append one 2028 row (0 goods, 0 count)",
+                "append one cost row (0 goods, 0 count)",
             )
             .clicked()
             {
@@ -336,11 +337,7 @@ fn details(
             }
 
             ui.add_space(style::SPACE_3);
-            ui.label(
-                egui::RichText::new("Trained at (2001)")
-                    .strong()
-                    .color(theme.text),
-            );
+            ui.label(egui::RichText::new("Trained at").strong().color(theme.text));
             let requires = requirement_rows(doc, unit.id);
             if requires.is_empty() {
                 ui.label(
@@ -403,7 +400,7 @@ fn details(
                                 .speed(1.0)
                                 .prefix("× "),
                         )
-                        .on_hover_text("the 2001 Count of this building")
+                        .on_hover_text("the count of this building")
                         .changed()
                     {
                         if let Ok(count) = u8::try_from(count) {
@@ -469,7 +466,7 @@ fn details(
                     if choices.is_empty() {
                         "this race has no building rows to name"
                     } else {
-                        "append one 2001 row naming the first building of the race"
+                        "append one training-building row naming the first building of the race"
                     },
                 )
                 .clicked()
@@ -499,19 +496,19 @@ fn details(
             let loot = doc.child_rows(UNIT_LOOT, i64::from(unit.id)).len();
             for (label, chunk, count, tip) in [
                 (
-                    "Equipment (2025)",
+                    "Equipment",
                     UNIT_EQUIPMENT,
                     equipment,
                     "the items this unit wears; edited in Game data",
                 ),
                 (
-                    "Spells (2026)",
+                    "Spells",
                     UNIT_SPELLS,
                     spells,
                     "the spells this unit knows; edited in Game data",
                 ),
                 (
-                    "Loot (2040)",
+                    "Loot",
                     UNIT_LOOT,
                     loot,
                     "what the unit drops; edited in Game data",
@@ -538,12 +535,9 @@ fn details(
             if !plans.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "Monument plan item(s) (2003): {}",
-                            plans.join(", ")
-                        ))
-                        .small()
-                        .color(theme.dim),
+                        egui::RichText::new(format!("Monument plan item(s): {}", plans.join(", ")))
+                            .small()
+                            .color(theme.dim),
                     );
                     if widgets::button(
                         ui,
@@ -551,7 +545,7 @@ fn details(
                         None,
                         "Open row",
                         true,
-                        "the plan item that puts this unit on the monument board (RTS-01-17)",
+                        "the plan item that puts this unit on the monument board",
                     )
                     .clicked()
                     {

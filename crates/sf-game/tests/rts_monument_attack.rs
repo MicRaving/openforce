@@ -69,6 +69,8 @@ fn fighter(world: &mut World, index: u16, cell: Cell, owner: u16) {
     f.stats.walk_speed.base = 100;
     f.melee.min_damage = 3;
     f.melee.max_damage = 3;
+    f.melee.min_range = 1;
+    f.melee.max_range = 1;
     f.job.id = JobId::WARRIOR_NOTHING;
     f.job.flags = job_flags::CHECK_BATTLE;
     world.insert(index, f);
@@ -143,15 +145,22 @@ fn three_blows_empty_the_stones_power_and_the_slot_is_reset() {
         .figure(9)
         .is_some_and(|f| f.job.id == JobId::WARRIOR_NOTHING)));
     assert_eq!(w.rts.monuments.get(&m).unwrap().power, 0);
+    // RTS-01-123 corrects RTS-01-48's "still a legal order": the kind-3 arm tests the slot's
+    // current power (0x00755180) before the slot pick and the relation test, so a 0-power stone
+    // refuses the order itself - no job 8, no walk. (The slot's own regrowth may have raised the
+    // current above 0 during the idle wait; set it back so the test reads the rule.)
+    if let Some(slot) = w.rts.monuments.get_mut(&m) {
+        slot.power = 0;
+    }
     assert!(
-        w.order_attack_monument(9, m),
-        "a neutral stone may be attacked again (the order has no owner test of its own)"
+        !w.order_attack_monument(9, m),
+        "a slot at 0 power refuses the order (0x00755180, RTS-01-123)"
     );
     assert!(
-        step_until(&mut w, 120, |w| w
-            .figure(9)
-            .is_some_and(|f| f.job.id == JobId::WARRIOR_NOTHING)),
-        "a slot at 0 power takes no blow and idles the attacker (0x00755180)"
+        w.figure(9)
+            .is_some_and(|f| f.job.id != JobId::WALK_TO_ATTACK_MONUMENT
+                && f.next_job.id != JobId::WALK_TO_ATTACK_MONUMENT),
+        "no job 8 is armed for an empty stone"
     );
 }
 
@@ -175,8 +184,34 @@ fn a_destroyed_bindstone_gives_no_maximum_power_back() {
     assert_eq!(slot.power_max, 60);
 }
 
-/// The reset also cancels the queue the destroyed monument held (0x006BB6E0's production cancel
-/// and its job dispatch to the waiting figures).
+/// RTS-01-122: the script arm. A script's `AttackTarget` with `FriendlyFire = TRUE` passes the
+/// attack-anything byte, so a stone the attacker's own side holds accepts the order - the one
+/// engine path onto a friendly stone (`0x006F85B2`'s kind-3 arm skips `0x0069B5E0`).
+#[test]
+fn a_friendly_fire_attack_order_takes_an_own_monument_and_drains_it() {
+    let mut w = world();
+    let m = monument(&mut w, 7, 0x303, Cell::new(20, 20), PLAYER, 9);
+    fighter(&mut w, 9, Cell::new(14, 20), PLAYER);
+    // The plain order is refused: the stone is the fighter's own side (0x0069B5E0).
+    assert!(!w.order_attack_monument(9, m));
+    assert!(w.figure(9).unwrap().next_job.id != JobId::WALK_TO_ATTACK_MONUMENT);
+    // With the attack-anything byte it is taken, and the blows land (job 8 -> job 40).
+    assert!(w.order_attack_monument_checked(9, m, true));
+    assert_eq!(
+        w.figure(9).unwrap().next_job.id,
+        JobId::WALK_TO_ATTACK_MONUMENT
+    );
+    let empty = |w: &World| w.rts.monuments.get(&m).is_some_and(|s| s.power == 0);
+    assert!(
+        step_until(&mut w, 400, empty),
+        "a friendly stone's power is drained (0x006B7D70 has no owner test)"
+    );
+    // A stone of another player's side needs no byte, as before.
+    let theirs = monument(&mut w, 8, 0x303, Cell::new(30, 30), 2, 9);
+    fighter(&mut w, 10, Cell::new(24, 30), PLAYER);
+    assert!(w.order_attack_monument(10, theirs));
+}
+
 #[test]
 fn a_destroyed_monument_loses_its_production() {
     let mut w = world();

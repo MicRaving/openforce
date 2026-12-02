@@ -19,18 +19,24 @@ mod boot_reads;
 mod campaign;
 #[path = "discovery.rs"]
 mod discovery;
+#[path = "included_guard.rs"]
+mod included_guard;
 #[path = "loadorder.rs"]
 mod loadorder;
 #[path = "original_export.rs"]
 mod original_export;
 #[path = "overlay.rs"]
 mod overlay;
+#[path = "overlay_option.rs"]
+mod overlay_option;
 #[path = "package_mods.rs"]
 mod package_mods;
 #[path = "real_mount.rs"]
 mod real_mount;
 #[path = "real_overhaul_scripts.rs"]
 mod real_overhaul_scripts;
+#[path = "restored_wares.rs"]
+mod restored_wares;
 #[path = "scripts.rs"]
 mod scripts;
 #[path = "sfsf.rs"]

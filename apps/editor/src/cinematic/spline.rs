@@ -544,7 +544,7 @@ fn calls_strict(scan: &Scan<'_>) -> Result<Vec<RawCall>, SplineError> {
                 offset: at,
                 reason: format!(
                     "the file has text that is not a `Camera:MotionSpline_*` call (`{}…`); a \
-                     chunk the engine's Lua cannot compile adds no point at all (0x007E76C0)",
+                     chunk the engine's Lua cannot compile adds no point at all",
                     found.trim_end()
                 ),
             });
@@ -709,8 +709,7 @@ pub fn parse(src: &[u8]) -> Result<Spline, SplineError> {
     }
     if spline.points.len() < MIN_POINTS {
         spline.notes.push(format!(
-            "the file has {} point(s); the engine's `CDrwSpline::IsValid` (0x8B98C0) needs at \
-             least {MIN_POINTS}",
+            "the file has {} point(s); a flight needs at least {MIN_POINTS}",
             spline.points.len()
         ));
     }
@@ -791,8 +790,8 @@ fn point_of(scan: &Scan<'_>, call: &RawCall) -> Result<Point, SplineError> {
     let broken = looks_broken(&script);
     let note = if broken {
         Some(
-            "this point's mini-program is not text the engine's Lua can compile, so the engine \
-             runs nothing for the point and the flight carries on (0x007E9DE0)"
+            "this point's mini-program is not text the engine's Lua can compile, so the \
+             engine runs nothing for the point and the flight carries on"
                 .to_string(),
         )
     } else {
@@ -2020,7 +2019,7 @@ mod tests {
     /// The corpus round trip: every shipped spline reads, writes and reads back the same model,
     /// and the established reader (`sf_script::motion_spline`) agrees point for point.
     ///
-    /// One shipped file is **not** a chunk the engine's Lua can compile (a stray `)` after a
+    /// One shipped file is **not** a piece the engine's Lua can compile (a stray `)` after a
     /// long comment), so it adds no point at all in the engine; both readers refuse it, and the
     /// test pins that file by name.
     #[test]

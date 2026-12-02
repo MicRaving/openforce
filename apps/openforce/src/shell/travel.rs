@@ -830,7 +830,7 @@ mod settle_tests {
                 id: 0x09,
                 slot: 0,
                 version: 3,
-                payload: vec![tick],
+                payload: vec![tick].into(),
             }],
             scripts: None,
             fog: None,
@@ -845,7 +845,7 @@ mod settle_tests {
         let map = Path::new("map/campaign/001_liannon.map");
         // A capture that worked is stored and says nothing.
         assert!(settle_dump(&mut dumps, "001_liannon", map, Ok(dump("001_liannon", 1))).is_none());
-        assert_eq!(dumps["001_liannon"].chunks[0].payload, vec![1]);
+        assert_eq!(dumps["001_liannon"].chunks[0].payload.as_slice(), [1]);
         // One that failed with an earlier dump in the set: the earlier dump stays and the line
         // says the map comes back older.
         let line = settle_dump(
@@ -856,7 +856,7 @@ mod settle_tests {
         )
         .unwrap();
         assert!(line.contains("earlier visit"), "{line}");
-        assert_eq!(dumps["001_liannon"].chunks[0].payload, vec![1]);
+        assert_eq!(dumps["001_liannon"].chunks[0].payload.as_slice(), [1]);
         // One that failed with no earlier dump: nothing is stored and the line says it starts
         // over (the old text "rebuilds from the map" held only for this case).
         let line = settle_dump(
@@ -870,7 +870,7 @@ mod settle_tests {
         assert!(!dumps.contains_key("002_eloni"));
         // A later capture of the same map replaces the earlier one.
         assert!(settle_dump(&mut dumps, "001_liannon", map, Ok(dump("001_liannon", 9))).is_none());
-        assert_eq!(dumps["001_liannon"].chunks[0].payload, vec![9]);
+        assert_eq!(dumps["001_liannon"].chunks[0].payload.as_slice(), [9]);
     }
 }
 

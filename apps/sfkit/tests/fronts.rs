@@ -41,7 +41,7 @@ use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,16 @@ const REFUSAL: &str = "unknown command";
 
 /// The budget one CLI invocation that is not a probe (a batch session, a bogus id) may take.
 const CLI_BUDGET: Duration = Duration::from_secs(60);
+
+/// How many times a probe may be asked before its budget is believed to be exceeded. A lane
+/// machine is shared with a dozen builds, game windows and converters, and one process can be
+/// starved for the whole of a 15 s window: on 2026-11-30 and 12-01 `render.capture` timed out on
+/// the control channel and on MCP although its handler refuses at once (the scratch map path),
+/// and the control channel could not even accept a loopback connection in the window - the same
+/// tests pass alone. A second ask in a later window separates a starved machine from a handler
+/// that does the work: the work (a conversion, a walk, a match) takes minutes and misses every
+/// attempt. The budget itself is not raised (`probe_budget`).
+const PROBE_ATTEMPTS: u32 = 2;
 
 /// A run directory with an empty corpus beside it: every corpus variable points at its `env`
 /// folder, so no probe - and no census in particular - walks a real installation.
@@ -89,20 +99,38 @@ fn probe_budget(id: &str) -> Duration {
     Duration::from_millis(sfkit::probe::PROBE_BUDGET_MS as u64)
 }
 
-/// Run a command to completion, or fail naming it after `budget`.
+/// Run a command to completion, or fail naming it after `budget` (`try_output_within` once).
+fn output_within(command: Command, what: &str, budget: Duration) -> std::process::Output {
+    match try_output_within(command, what, budget) {
+        Ok(out) => out,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// One attempt: run the command to completion, or kill it at `budget` and say how long it ran.
 ///
 /// `Command::output` has no deadline; a probe that starts doing real work would otherwise hold
 /// the whole binary. The child is killed when the budget runs out, so a regression fails here
-/// instead of leaving a converter running.
-fn output_within(mut command: Command, what: &str, budget: Duration) -> std::process::Output {
+/// instead of leaving a converter running. A probe's caller may ask again (`PROBE_ATTEMPTS`).
+fn try_output_within(
+    mut command: Command,
+    what: &str,
+    budget: Duration,
+) -> Result<std::process::Output, String> {
     let started = Instant::now();
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap_or_else(|e| panic!("{what}: spawn sfkit: {e}"));
-    let stdout = child.stdout.take().expect("child stdout");
-    let stderr = child.stderr.take().expect("child stderr");
+        .map_err(|e| format!("{what}: spawn sfkit: {e}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| format!("{what}: no child stdout"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| format!("{what}: no child stderr"))?;
     let reader = std::thread::spawn(move || {
         let mut out = Vec::new();
         let mut err = Vec::new();
@@ -116,26 +144,27 @@ fn output_within(mut command: Command, what: &str, budget: Duration) -> std::pro
         match child.try_wait() {
             Ok(Some(status)) => {
                 let (stdout, stderr) = reader.join().unwrap_or_default();
-                return std::process::Output {
+                return Ok(std::process::Output {
                     status,
                     stdout,
                     stderr,
-                };
+                });
             }
             Ok(None) => {
                 if started.elapsed() > budget {
                     let _ = child.kill();
                     let _ = child.wait();
-                    panic!(
+                    let _ = reader.join();
+                    return Err(format!(
                         "{what}: still running after {:.1} s (budget {:.1} s) - a parameterless \
                          probe must answer at once (apps/sfkit/src/probe.rs)",
                         started.elapsed().as_secs_f64(),
                         budget.as_secs_f64()
-                    );
+                    ));
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Err(e) => panic!("{what}: wait on sfkit: {e}"),
+            Err(e) => return Err(format!("{what}: wait on sfkit: {e}")),
         }
     }
 }
@@ -186,9 +215,11 @@ impl Drop for Front {
 fn every_registry_command_is_reachable_from_the_cli() {
     let root = scratch("cli");
     for id in registry_ids() {
-        let mut command = sfkit(&root);
-        command.args(["command", "call", id, "--params", probe_params(id)]);
-        let out = output_within(command, id, probe_budget(id));
+        let out = probe_with_attempts(id, || {
+            let mut command = sfkit(&root);
+            command.args(["command", "call", id, "--params", probe_params(id)]);
+            command
+        });
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&out.stdout),
@@ -199,6 +230,20 @@ fn every_registry_command_is_reachable_from_the_cli() {
             "the CLI did not reach '{id}': {text}"
         );
     }
+}
+
+/// Ask one probe on the CLI up to [`PROBE_ATTEMPTS`] times, each in its own process (a fresh
+/// spawn is the CLI's own shape of an attempt). Fails naming the command only when every attempt
+/// misses its budget; a single starved window on a lane machine is not a probe that does work.
+fn probe_with_attempts(id: &str, command: impl Fn() -> Command) -> std::process::Output {
+    let mut last = String::new();
+    for _ in 0..PROBE_ATTEMPTS {
+        match try_output_within(command(), id, probe_budget(id)) {
+            Ok(out) => return out,
+            Err(e) => last = e,
+        }
+    }
+    panic!("{last} - {PROBE_ATTEMPTS} attempts, each held to its budget")
 }
 
 #[test]
@@ -314,30 +359,40 @@ fn a_session_writes_only_under_its_run_directory() {
 /// hours). The socket is pinned to the loopback interface, so no other process on the machine -
 /// a game window, another lane - can be the peer.
 fn send_one(addr: &str, line: &str, what: &str, budget: Duration) -> String {
-    let mut stream = TcpStream::connect(addr).expect("connect to the control channel");
+    match try_send_one(addr, line, what, budget) {
+        Ok(reply) => reply,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// One connection: connect, write and read within `budget`, or say what happened. The control
+/// channel's own shape of an attempt - a starved server that does not even accept the loopback
+/// connection says so instead of failing the probe (`PROBE_ATTEMPTS` asks again).
+fn try_send_one(addr: &str, line: &str, what: &str, budget: Duration) -> Result<String, String> {
+    let mut stream = TcpStream::connect(addr).map_err(|e| format!("{what}: connect: {e}"))?;
     stream
         .set_read_timeout(Some(budget))
-        .expect("set read deadline");
+        .map_err(|e| format!("{what}: set read deadline: {e}"))?;
     stream
         .set_write_timeout(Some(budget))
-        .expect("set write deadline");
+        .map_err(|e| format!("{what}: set write deadline: {e}"))?;
     stream
         .write_all(line.as_bytes())
-        .unwrap_or_else(|e| panic!("{what}: write request: {e}"));
+        .map_err(|e| format!("{what}: write request: {e}"))?;
     stream
         .write_all(b"\n")
-        .unwrap_or_else(|e| panic!("{what}: write newline: {e}"));
+        .map_err(|e| format!("{what}: write newline: {e}"))?;
     stream
         .shutdown(Shutdown::Write)
-        .unwrap_or_else(|e| panic!("{what}: half-close: {e}"));
+        .map_err(|e| format!("{what}: half-close: {e}"))?;
     let mut reply = String::new();
-    stream.read_to_string(&mut reply).unwrap_or_else(|e| {
-        panic!(
+    stream.read_to_string(&mut reply).map_err(|e| {
+        format!(
             "{what}: read reply after {:.1} s: {e}",
             budget.as_secs_f64()
         )
-    });
-    reply
+    })?;
+    Ok(reply)
 }
 
 /// Spawn `sfkit control --port 0` and return the guard plus the address it bound.
@@ -382,7 +437,20 @@ fn every_registry_command_is_reachable_from_the_control_channel() {
             r#"{{"id":1,"command":"{id}","params":{}}}"#,
             probe_params(id)
         );
-        let reply = send_one(&addr, &request, id, probe_budget(id));
+        let mut answer = None;
+        let mut last = String::new();
+        for _ in 0..PROBE_ATTEMPTS {
+            match try_send_one(&addr, &request, id, probe_budget(id)) {
+                Ok(one) => {
+                    answer = Some(one);
+                    break;
+                }
+                Err(e) => last = e,
+            }
+        }
+        let reply = answer.unwrap_or_else(|| {
+            panic!("{last} - {PROBE_ATTEMPTS} attempts, each held to its budget")
+        });
         assert!(
             !reply.contains(REFUSAL),
             "the control channel did not reach '{id}': {reply}"
@@ -414,88 +482,121 @@ fn the_control_channel_refuses_to_bind_a_non_loopback_address() {
 
 // ---- the MCP front -------------------------------------------------------------------------
 
-/// One JSON-RPC message, answered within `budget`.
+/// A live MCP front: the child, its stdin and the replies read by one thread of their own.
 ///
-/// The reply is read on a worker thread and handed back through a channel, so a front that stops
-/// answering fails the probe by name instead of blocking the reader forever. A front that exits
-/// (a panic in the child) closes the pipe, which ends the read at once.
-fn mcp_request(
-    child: &mut Child,
-    reader: &mut BufReader<std::process::ChildStdout>,
-    message: &Value,
-    what: &str,
-    budget: Duration,
-) -> Value {
-    let stdin = child.stdin.as_mut().expect("mcp stdin");
-    writeln!(stdin, "{message}").unwrap_or_else(|e| panic!("{what}: write MCP message: {e}"));
-    stdin
-        .flush()
-        .unwrap_or_else(|e| panic!("{what}: flush MCP message: {e}"));
-    let (sender, receiver) = mpsc::channel();
-    // A reader thread per message: the reader is a `BufReader` over the child's stdout, which
-    // cannot be moved out and back, so it is borrowed for the read and the borrow ends with the
-    // join. The thread is scoped, so a timeout can return without leaking it.
-    let started = Instant::now();
-    let line = std::thread::scope(|scope| {
-        let handle = scope.spawn(|| {
-            let mut line = String::new();
-            let result = reader.read_line(&mut line);
-            let _ = sender.send((result, line));
+/// The reader is a plain (detached) thread rather than one scoped to a single request: a reply
+/// that misses its deadline must not pin the reader, and the child's pipe closes when the front
+/// is killed at the end of the test, which ends the thread. Replies are matched by `id`, so a
+/// late answer to an abandoned attempt is skipped instead of shifting every later request by one.
+struct Mcp {
+    /// The child, kept only so `Front`'s drop kills it (and closes the pipe the reader waits on).
+    _child: Front,
+    stdin: ChildStdin,
+    replies: mpsc::Receiver<String>,
+}
+
+impl Mcp {
+    fn start(root: &Path) -> Self {
+        let mut child = Front::spawn(
+            sfkit(root)
+                .args(["mcp", "--run-dir", &root.to_string_lossy()])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null()),
+        );
+        let stdin = child.child().stdin.take().expect("mcp stdin");
+        let stdout = child.child().stdout.take().expect("mcp stdout");
+        let (sender, replies) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
         });
-        match receiver.recv_timeout(budget) {
-            Ok((Ok(_), line)) => {
-                let _ = handle.join();
-                line
-            }
-            Ok((Err(e), _)) => {
-                let _ = handle.join();
-                panic!("{what}: read MCP reply: {e}")
-            }
-            Err(_) => panic!(
-                "{what}: no MCP reply after {:.1} s (budget {:.1} s) - a parameterless probe must \
-                 answer within its budget (apps/sfkit/src/probe.rs)",
-                started.elapsed().as_secs_f64(),
-                budget.as_secs_f64()
-            ),
+        Self {
+            _child: child,
+            stdin,
+            replies,
         }
-    });
-    serde_json::from_str(line.trim())
-        .unwrap_or_else(|e| panic!("reply is not JSON: {line:?} ({e})"))
+    }
+
+    /// One JSON-RPC message with a unique `id`, answered within `budget`.
+    ///
+    /// A reply to an earlier attempt whose deadline passed is skipped (the front answers in the
+    /// order it was asked); the call fails only when no reply with this id arrives in time.
+    fn request(
+        &mut self,
+        id: u64,
+        message: &Value,
+        what: &str,
+        budget: Duration,
+    ) -> Result<Value, String> {
+        writeln!(self.stdin, "{message}").map_err(|e| format!("{what}: write MCP message: {e}"))?;
+        self.stdin
+            .flush()
+            .map_err(|e| format!("{what}: flush MCP message: {e}"))?;
+        let started = Instant::now();
+        let deadline = started + budget;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(format!(
+                    "{what}: no MCP reply after {:.1} s (budget {:.1} s) - a parameterless probe \
+                     must answer within its budget (apps/sfkit/src/probe.rs)",
+                    started.elapsed().as_secs_f64(),
+                    budget.as_secs_f64()
+                ));
+            }
+            let line = match self.replies.recv_timeout(left) {
+                Ok(line) => line,
+                Err(_) => {
+                    return Err(format!(
+                        "{what}: no MCP reply after {:.1} s (budget {:.1} s) - a parameterless \
+                         probe must answer within its budget (apps/sfkit/src/probe.rs)",
+                        started.elapsed().as_secs_f64(),
+                        budget.as_secs_f64()
+                    ))
+                }
+            };
+            let reply: Value = serde_json::from_str(line.trim())
+                .map_err(|e| format!("reply is not JSON: {line:?} ({e})"))?;
+            if reply.get("id").and_then(Value::as_u64) == Some(id) {
+                return Ok(reply);
+            }
+            // A stale reply to an attempt whose deadline passed: keep waiting for this id.
+        }
+    }
 }
 
 #[test]
 fn every_registry_command_is_reachable_from_the_mcp_front() {
     let root = scratch("mcp");
-    let mut child = Front::spawn(
-        sfkit(&root)
-            .args(["mcp", "--run-dir", &root.to_string_lossy()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null()),
-    );
-    let stdout = child.child().stdout.take().expect("mcp stdout");
-    let mut reader = BufReader::new(stdout);
+    let mut mcp = Mcp::start(&root);
 
-    let init = mcp_request(
-        child.child(),
-        &mut reader,
-        &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}),
-        "initialize",
-        CLI_BUDGET,
-    );
+    let init = mcp
+        .request(
+            1,
+            &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}),
+            "initialize",
+            CLI_BUDGET,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         init.pointer("/result/serverInfo/name")
             .and_then(Value::as_str),
         Some("sfkit")
     );
 
-    let list = mcp_request(
-        child.child(),
-        &mut reader,
-        &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-        "tools/list",
-        CLI_BUDGET,
-    );
+    let list = mcp
+        .request(
+            2,
+            &serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            "tools/list",
+            CLI_BUDGET,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
     let tool_names: Vec<&str> = list
         .pointer("/result/tools")
         .and_then(Value::as_array)
@@ -507,14 +608,28 @@ fn every_registry_command_is_reachable_from_the_mcp_front() {
         assert!(tool_names.contains(&id), "MCP tools/list is missing '{id}'");
     }
 
+    // Tool calls start above the handshake's ids so a reply can be matched to its attempt.
+    let mut next_id = 100u64;
     for id in registry_ids() {
-        let reply = mcp_request(
-            child.child(),
-            &mut reader,
-            &serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":id,"arguments":serde_json::from_str::<Value>(probe_params(id)).expect("probe params are JSON")}}),
-            id,
-            probe_budget(id),
-        );
+        let arguments: Value =
+            serde_json::from_str(probe_params(id)).expect("probe params are JSON");
+        let mut answer = None;
+        let mut last = String::new();
+        for _ in 0..PROBE_ATTEMPTS {
+            let call_id = next_id;
+            next_id += 1;
+            let message = serde_json::json!({"jsonrpc":"2.0","id":call_id,"method":"tools/call","params":{"name":id,"arguments":arguments}});
+            match mcp.request(call_id, &message, id, probe_budget(id)) {
+                Ok(reply) => {
+                    answer = Some(reply);
+                    break;
+                }
+                Err(e) => last = e,
+            }
+        }
+        let reply = answer.unwrap_or_else(|| {
+            panic!("{last} - {PROBE_ATTEMPTS} attempts, each held to its budget")
+        });
         assert!(
             !reply.to_string().contains(REFUSAL),
             "the MCP front did not reach '{id}': {reply}"
@@ -526,22 +641,15 @@ fn every_registry_command_is_reachable_from_the_mcp_front() {
 #[test]
 fn a_bogus_command_is_refused_by_the_mcp_front() {
     let root = scratch("mcp-bogus");
-    let mut child = Front::spawn(
-        sfkit(&root)
-            .args(["mcp", "--run-dir", &root.to_string_lossy()])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null()),
-    );
-    let stdout = child.child().stdout.take().expect("mcp stdout");
-    let mut reader = BufReader::new(stdout);
-    let reply = mcp_request(
-        child.child(),
-        &mut reader,
-        &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"no.such.command"}}),
-        "no.such.command",
-        CLI_BUDGET,
-    );
+    let mut mcp = Mcp::start(&root);
+    let reply = mcp
+        .request(
+            1,
+            &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"no.such.command"}}),
+            "no.such.command",
+            CLI_BUDGET,
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         reply.pointer("/error/code").and_then(Value::as_i64),
         Some(-32601)

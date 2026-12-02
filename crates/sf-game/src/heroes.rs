@@ -89,6 +89,47 @@ pub fn open_hero_slots(avatar_level: u8) -> usize {
     }
 }
 
+/// `EquipMode` 1: every worn item goes back to the backpack. Every shipped hero but eleven.
+pub const RETURNS_ALL: u8 = 1;
+/// `EquipMode` 2: the items of worn slots 0, 2 and 5 are destroyed, the others go back.
+pub const KEEPS_BUILT_IN: u8 = 2;
+
+/// Whether the worn item of slot `at` goes back to the backpack when its hero's rune leaves the
+/// board (0x00631730 over the mode 0x00645730 reads): any mode other than 1 and 2 destroys all.
+pub fn worn_item_returns(equip_mode: u8, at: usize) -> bool {
+    match equip_mode {
+        RETURNS_ALL => true,
+        KEEPS_BUILT_IN => !matches!(at, 0 | 2 | 5),
+        _ => false,
+    }
+}
+
+/// The gear a new hero of one of eleven creatures is dressed in when its rune is put on the
+/// board, as `(worn slot, item)` (0x0062F290's creature switch). Their creature rows are exactly
+/// the ones whose `EquipMode` is not 1.
+pub fn built_in_gear(creo: u16) -> &'static [(usize, u16)] {
+    match creo {
+        1709 => &[(2, 4080)],
+        1710 => &[(2, 4085), (1, 4088)],
+        1727 => &[(2, 4086), (1, 4089)],
+        1728 => &[(2, 4084), (1, 4087)],
+        1729 => &[(2, 4083)],
+        1730 => &[(2, 4082)],
+        1731 => &[(2, 4081)],
+        2319 => &[(2, 4802), (1, 7068)],
+        2320 => &[(2, 4801)],
+        2321 => &[(2, 4800)],
+        2322 => &[(2, 4803), (1, 4804), (3, 4805)],
+        _ => &[],
+    }
+}
+
+/// The board place code of worker place `place` (0..=5): the window type times 16 plus 1, the
+/// byte a race monument binds (RTS-01-44; the drop handler 0x009C3E70 builds the same one).
+pub fn worker_place_code(place: u8) -> u8 {
+    place.saturating_mul(16).saturating_add(1)
+}
+
 /// The worker slot of a rune's race (`ItemType2`: 1 human, 2 elf, 3 dwarf, 4 orc, 5 troll, 6 dark
 /// elf). The board's slots run human, dwarf, elf, orc, troll, dark elf (`WorkerRace0..5`: the
 /// kit files' comment, the order of the slot art `slotRuneRace0..5`). The engine knows exactly
@@ -193,6 +234,9 @@ pub struct HeroCreature {
     pub cast_ms: u32,
     /// 2005 `Scaling`.
     pub scaling: u16,
+    /// 2005 `EquipMode`: what happens to the worn items when the hero's rune leaves the board
+    /// ([`worn_item_returns`]).
+    pub equip_mode: u8,
     /// The base words in [`RECORD_STATS`] order.
     pub bases: [u16; 14],
     /// 2006 rows `{SkillMajorID, SkillMinorID, SkillLevel}`, in table order, at most ten.
@@ -270,6 +314,7 @@ impl HeroCatalog {
                         flags: r.u8("Flags").unwrap_or(0),
                         cast_ms: r.u32("CastTime").unwrap_or(0),
                         scaling: r.u16("Scaling").unwrap_or(100),
+                        equip_mode: r.u8("EquipMode").unwrap_or(RETURNS_ALL),
                         bases,
                         ..HeroCreature::default()
                     },
@@ -423,6 +468,13 @@ pub enum RuneError {
     Empty,
     /// The backpack has no room for the hero's worn items (HERO-01-17).
     NoRoom,
+    /// The avatar does not meet the rune's requirement rows (the equip check of the drop; the
+    /// answer 0x1F4D with reason 13).
+    Requirements,
+    /// A hero place already holds a hero of the same creature.
+    AlreadyOnBoard,
+    /// A claimed monument binds the worker place (the board's message 0x1B9C).
+    Bound,
 }
 
 /// Why a summoning was refused.
@@ -691,11 +743,23 @@ impl World {
         self.heroes.records.get(&key)
     }
 
-    /// Put a rune the player carries on the board (the rune board's drop; draft for the client
-    /// rules). A hero rune goes to an open hero slot ([`open_hero_slots`]) whose hero is not
-    /// summoned, a worker rune to its race's slot; the rune leaves the rune page and its board
-    /// item (2013) takes the slot. A board item already there goes back to the rune page as its
-    /// rune. A hero rune makes the slot's hero record from its creature.
+    /// Whether one of the player's hero places already holds a hero of `creo`: the board drop's
+    /// guard (`0x00649000`, HERO-01-19 point 3), so no creature sits on two hero places.
+    pub fn hero_creature_on_board(&self, player: u16, creo: u16) -> bool {
+        self.heroes
+            .records
+            .iter()
+            .any(|((p, _), r)| *p == player && r.creo == creo)
+    }
+
+    /// Put a rune the player carries on the board (the board's drop 0x009C3E70 and the equip
+    /// command 0x0062AB90, pages 0x11..=0x17; HERO-01-19). A hero rune goes to an
+    /// open hero slot ([`open_hero_slots`]) whose hero is not summoned, a worker rune to its
+    /// race's place that no monument binds; either must pass the avatar's equip check, and no
+    /// creature may sit on two hero places. The rune leaves the rune page and its board item
+    /// (2013) takes the slot; a board item already there goes back to the rune page as its rune.
+    /// A hero rune makes the slot's hero record, spell memory and built-in gear from its
+    /// creature.
     pub fn place_rune(&mut self, player: u16, rune: u16, slot: BoardSlot) -> Result<(), RuneError> {
         let catalog = self.heroes.catalog.clone().ok_or(RuneError::NoCatalog)?;
         let item = catalog.item(rune).ok_or(RuneError::NotARune)?;
@@ -719,7 +783,20 @@ impl World {
                 {
                     return Err(RuneError::WrongSlot);
                 }
+                if self.places_holding(player, worker_place_code(i)) != 0 {
+                    return Err(RuneError::Bound);
+                }
             }
+        }
+        let level = self.avatar_level(player);
+        if let Some(rules) = self.loot.catalog.as_ref() {
+            let abilities = self.xp.abilities(player).unwrap_or(&[]);
+            if !rules.items.requirements_met(rune, level, abilities) {
+                return Err(RuneError::Requirements);
+            }
+        }
+        if matches!(slot, BoardSlot::Hero(_)) && self.hero_creature_on_board(player, item.creo) {
+            return Err(RuneError::AlreadyOnBoard);
         }
         let mut inv = self.loot.inventory(player).cloned().unwrap_or_default();
         let at = inv
@@ -756,9 +833,11 @@ impl World {
             self.heroes.equipment.insert((player, character), [0; 16]);
         }
         if let BoardSlot::Hero(i) = slot {
+            self.heroes.records.remove(&(player, i));
             if let Some(record) = catalog.record_for(board_item) {
                 self.heroes.records.insert((player, i), record);
             }
+            self.new_hero_on_place(player, i, item.creo);
         }
         self.heroes.events.push(HeroEvent::Placed {
             player,
@@ -768,10 +847,48 @@ impl World {
         Ok(())
     }
 
-    /// Put the worn set of the hero on board place `place` into `inv`. Returns the character
-    /// whose set it was (`None` when it wore nothing); the caller clears the store once the
-    /// whole change goes through. All or nothing: a backpack with no room for a piece refuses
-    /// the change ([`RuneError::NoRoom`]).
+    /// The character store of a hero just put on place `place` (0x0062F290): its spell memory
+    /// holds the creature's spells (2067), each at its place in the list as the spell item it
+    /// installs (a spell without one leaves the row empty), and one of the eleven creatures is
+    /// dressed in its [`built_in_gear`].
+    fn new_hero_on_place(&mut self, player: u16, place: u8, creo: u16) {
+        let character = place.saturating_add(1);
+        let spells = self
+            .heroes
+            .catalog
+            .as_ref()
+            .and_then(|c| c.creature(creo))
+            .map(|c| c.spells.clone())
+            .unwrap_or_default();
+        let mut memory = [0u16; crate::spellmemory::MEMORY_SLOTS];
+        for (cell, spell) in memory.iter_mut().zip(&spells) {
+            *cell = self.book_item_of_spell(*spell).unwrap_or(0);
+        }
+        if memory.iter().any(|m| *m != 0) {
+            self.heroes.memory.insert((player, character), memory);
+        } else {
+            self.heroes.memory.remove(&(player, character));
+        }
+        let gear = built_in_gear(creo);
+        if !gear.is_empty() {
+            let worn = self
+                .heroes
+                .equipment
+                .entry((player, character))
+                .or_insert([0; 16]);
+            for &(at, item) in gear {
+                if let Some(cell) = worn.get_mut(at) {
+                    *cell = item;
+                }
+            }
+        }
+    }
+
+    /// Take off the worn set of the hero on board place `place`: what its creature's `EquipMode`
+    /// returns goes into `inv`, the rest is destroyed ([`worn_item_returns`]). Returns the
+    /// character whose set it was (`None` when it wore nothing); the caller clears the store once
+    /// the whole change goes through. All or nothing: a backpack with no room for a returned
+    /// piece refuses the change ([`RuneError::NoRoom`]).
     fn release_worn(
         &self,
         inv: &mut crate::loot::Inventory,
@@ -782,24 +899,44 @@ impl World {
         let Some(worn) = self.heroes.equipment.get(&(player, character)).copied() else {
             return Ok(None);
         };
+        let mode = self
+            .heroes
+            .records
+            .get(&(player, place))
+            .and_then(|r| {
+                let catalog = self.heroes.catalog.as_ref()?;
+                catalog.creature(r.creo)
+            })
+            .map_or(RETURNS_ALL, |c| c.equip_mode);
         let mut any = false;
-        for item in worn.into_iter().filter(|i| *i != 0) {
+        for (at, item) in worn.into_iter().enumerate().filter(|(_, i)| *i != 0) {
+            any = true;
+            if !worn_item_returns(mode, at) {
+                continue;
+            }
             let page = self.page_of_item(item);
             if inv.put(item, 1, page, |i| self.page_of_item(i)).is_none() {
                 return Err(RuneError::NoRoom);
             }
-            any = true;
         }
         Ok(any.then_some(character))
     }
 
-    /// Take a board item back into the rune page as its rune (the board's pick-up). Refused while
-    /// the slot's hero is summoned (0x009C44D0: message 0x1BAA).
+    /// Take a board item back into the rune page as its rune (the board's pick-up, 0x009C44D0).
+    /// Refused while a hero place's hero is summoned (message 0x1BAA) and while a monument binds
+    /// a worker place (0x1B9C). A hero's record and spell memory go with it.
     pub fn take_rune(&mut self, player: u16, slot: BoardSlot) -> Result<u16, RuneError> {
         let catalog = self.heroes.catalog.clone().ok_or(RuneError::NoCatalog)?;
-        if let BoardSlot::Hero(i) = slot {
-            if self.summoned_hero(player, i).is_some() {
-                return Err(RuneError::HeroSummoned);
+        match slot {
+            BoardSlot::Hero(i) => {
+                if self.summoned_hero(player, i).is_some() {
+                    return Err(RuneError::HeroSummoned);
+                }
+            }
+            BoardSlot::Worker(i) => {
+                if self.places_holding(player, worker_place_code(i)) != 0 {
+                    return Err(RuneError::Bound);
+                }
             }
         }
         let mut board = self.heroes.board(player);
@@ -825,6 +962,7 @@ impl World {
         self.heroes.boards.insert(player, board);
         if let BoardSlot::Hero(i) = slot {
             self.heroes.records.remove(&(player, i));
+            self.heroes.memory.remove(&(player, i.saturating_add(1)));
             if let Some(character) = worn {
                 self.heroes.equipment.insert((player, character), [0; 16]);
             }

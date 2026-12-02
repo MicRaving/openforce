@@ -371,7 +371,7 @@ pub fn write_try_map(request: &TryRequest) -> Result<usize, String> {
         .chunks
         .iter_mut()
         .find(|chunk| chunk.base_id == 0x35)
-        .ok_or_else(|| format!("{} has no 0x35 marker chunk", request.source.display()))?;
+        .ok_or_else(|| format!("{} has no start markers", request.source.display()))?;
     // The label sits right after the marker's two cell words (MAP-01-15's record; the same
     // rewrite the game's `races789` fixture does). Every marker of the human's group takes the
     // faction's label, so any start the player picks is the faction's.
@@ -391,7 +391,7 @@ pub fn write_try_map(request: &TryRequest) -> Result<usize, String> {
     }
     if patched == 0 {
         return Err(format!(
-            "{}: none of the {} start markers was found in the 0x35 payload",
+            "{}: none of the {} start markers was found in the map's overview data",
             request.source.display(),
             markers.len()
         ));
@@ -722,12 +722,11 @@ pub fn add_buildings(
             &format!("{} not in this race", candidates.len()),
         );
         ui.label(
-            egui::RichText::new(
-                "double-click copies a row in; it requires the selected node, if any",
-            )
-            .small()
-            .color(theme.mute),
-        );
+            egui::RichText::new("double-click adds")
+                .small()
+                .color(theme.mute),
+        )
+        .on_hover_text("the copy requires the building selected in the graph, if any");
     });
     let mut pick = state.building_pick;
     library_list(ui, "faction_building_library", |ui| {

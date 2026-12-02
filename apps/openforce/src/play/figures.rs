@@ -459,7 +459,7 @@ impl Game {
     pub fn model_is_ready(&self, figure: &Figure) -> bool {
         self.figure_art
             .as_ref()
-            .is_none_or(|(art, look)| self.live.model_is_ready(art, *look, figure))
+            .is_none_or(|(art, look)| self.live.model_is_ready(art, *look, &self.world, figure))
     }
 
     /// The art this game draws its figures from, for the settings that reach the art itself (the
@@ -624,7 +624,7 @@ impl Game {
             } else {
                 *look
             };
-            let recipe = art.dress(figure, look)?;
+            let recipe = art.dress_colour(figure, look, self.world.body_colour(figure.owner))?;
             let model = sf_render::FigureModel::load(art, &recipe).ok()?;
             Some(sf_ui::Bust::from_pose(
                 &model,
@@ -692,7 +692,8 @@ impl Game {
                 }
             };
             let art = self.figure_art.as_ref().map(|(a, l)| (a, look(*l)));
-            self.live.push_figure(slot, &figure, Some(self.hero), art);
+            self.live
+                .push_figure(slot, &figure, Some(self.hero), art, &self.world);
             let before = self
                 .drawn_as
                 .insert(slot, (figure.unit_id, figure.equipment));
@@ -887,7 +888,7 @@ impl Game {
             .or_else(|| self.world.heroes.catalog.as_ref()?.record_for(item))?;
         let figure = self.world.hero_figure(player, slot, &record);
         let look = hero_look(&figure, Some(&record));
-        let recipe = art.dress(&figure, look)?;
+        let recipe = art.dress_colour(&figure, look, self.world.body_colour(figure.owner))?;
         let model = sf_render::FigureModel::load(art, &recipe).ok()?;
         Some(sf_ui::Bust::from_pose(
             &model,

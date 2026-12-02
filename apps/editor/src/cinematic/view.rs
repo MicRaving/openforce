@@ -966,8 +966,10 @@ impl CinematicState {
         Ok(())
     }
 
-    /// The path a script is read from: the mod's copy when it has one, else the install's.
+    /// The path a script is read from: the mod's copy when it has one, else the install's. The
+    /// platform folder is `p<platform>` or `P<platform>` on disk; both are found.
     fn read_path(&self, platform: u32, name: &str) -> PathBuf {
+        let relative = format!("script/p{platform}/{name}");
         if let Some(mod_dir) = self.mod_path() {
             let target = mod_dir
                 .join("script")
@@ -976,11 +978,16 @@ impl CinematicState {
             if crate::staged::is_file(&target) {
                 return target;
             }
+            if let Some(real) = sf_io::casefs::resolve(&mod_dir, &relative) {
+                return real;
+            }
         }
-        self.lua_root
-            .join("script")
-            .join(format!("p{platform}"))
-            .join(name)
+        sf_io::casefs::resolve(&self.lua_root, &relative).unwrap_or_else(|| {
+            self.lua_root
+                .join("script")
+                .join(format!("p{platform}"))
+                .join(name)
+        })
     }
 
     fn mod_path(&self) -> Option<PathBuf> {
@@ -1223,8 +1230,8 @@ pub(crate) fn cutscene_maps(
             let in_mod = data
                 .mod_dir
                 .as_ref()
-                .is_some_and(|dir| crate::platform::map_path_under(dir, &row.file).is_file());
-            let in_install = crate::platform::map_path_under(&data.install, &row.file).is_file();
+                .is_some_and(|dir| crate::platform::find_map_under(dir, &row.file).is_some());
+            let in_install = crate::platform::find_map_under(&data.install, &row.file).is_some();
             if in_mod || in_install {
                 platforms.push(*platform);
             }
@@ -1906,8 +1913,8 @@ fn spline_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
         );
         ui.label(
             RichText::new(
-                "The engine loads no points from such a file (0x007E76C0), so the flight holds \
-                 the camera where it is.",
+                "The engine loads no points from such a file, so the flight holds the camera \
+                 where it is.",
             )
             .small()
             .color(WEAK),
@@ -1917,8 +1924,7 @@ fn spline_panel(ui: &mut egui::Ui, state: &mut CinematicState) {
     if !spline.valid() {
         ui.label(
             RichText::new(format!(
-                "{} point(s): the engine needs four (`CDrwSpline::IsValid`, 0x8B98C0), so this \
-                 flight flies nothing.",
+                "{} point(s): a flight needs four, so this flight flies nothing.",
                 spline.points.len()
             ))
             .small()

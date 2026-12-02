@@ -11,6 +11,7 @@ pub(crate) mod observe;
 mod osinput;
 pub(crate) mod probe;
 pub(crate) mod remote;
+pub(crate) mod screenpin;
 mod script;
 
 use crate::args::Args;
@@ -695,6 +696,12 @@ pub fn apply(scenario: &Scenario, options: &mut ShellOptions) {
         options.hero_spells = Some(spells.clone());
     }
     options.campaign_dir = s.campaigns.clone();
+    // `set mods <dir>`: the run's mods root, before anything reads `mods.json` or a mod's
+    // `sfsf/screens.json` (`sf_mod::mods_root`). Left alone when the scenario names none, so a
+    // caller's `OPENFORCE_MODS_ROOT` (the suite's `# env` header) still stands.
+    if let Some(root) = &s.mods {
+        std::env::set_var("OPENFORCE_MODS_ROOT", root);
+    }
     if let Some(map) = &s.map {
         // A relative map path is the corpus's (`map/campaign/001_liannon.map`).
         let root = options
@@ -986,6 +993,8 @@ pub fn run_with(
     // weather pin (RENDER-03-18).
     sf_render::wind::reset();
     sf_render::devtweak::set_weather(None);
+    sf_render::cutout::set_smooth(None);
+    sf_render::cutout::set_smooth_sheets(true);
     let hour = scenario
         .settings
         .hour

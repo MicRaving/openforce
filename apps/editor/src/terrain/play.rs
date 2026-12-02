@@ -33,8 +33,14 @@
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-/// The game binaries the editor looks for beside itself, in order.
-pub const GAME_EXES: [&str; 2] = ["openforce.exe", "spellforce.exe"];
+/// The game programs the editor looks for beside itself, by stem, in order.
+pub const GAME_STEMS: [&str; 2] = ["openforce", "spellforce"];
+/// When set, the launched game's own messages (its stderr) are written into this file, so a
+/// scripted run can show that the game loaded the map (`play.report`); unset, they are dropped.
+pub const PLAY_LOG_ENV: &str = "OPENFORCE_EDITOR_PLAY_LOG";
+/// The line of the game's messages that says a map loaded: how many figures stood on it and where
+/// the hero starts (`openforce play`).
+pub const LOADED_MARK: &str = "figures placed from the map";
 /// The folder under the temp directory that holds a launch's scratch mount root.
 pub const MOUNT_ROOT_DIR: &str = "openforce-play-mounts";
 /// The file the game reads its enabled mods from (`docs/MODS.md` §3a).
@@ -73,22 +79,30 @@ pub struct Play {
 }
 
 impl Play {
+    /// The game's file name on this platform (`.exe` on Windows only), by stem.
+    pub fn game_programs() -> Vec<String> {
+        GAME_STEMS
+            .iter()
+            .map(|stem| sf_install::program_file(stem))
+            .collect()
+    }
+
     /// The game binary: beside the editor, else the build directory above it.
     pub fn game_exe() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let dir = exe.parent()?;
-        for name in GAME_EXES {
+        for name in Self::game_programs() {
             let beside = dir.join(name);
             if beside.is_file() {
                 return Some(beside);
             }
         }
-        // `target/<profile>/editor.exe` -> `target/<profile>/openforce.exe` is the same
+        // `target/<profile>/editor` -> `target/<profile>/openforce` is the same
         // directory; a `debug`/`release` editor launched from `target/` finds the game above.
         let mut up = dir.to_path_buf();
         for _ in 0..2 {
             up = up.parent()?.to_path_buf();
-            for name in GAME_EXES {
+            for name in Self::game_programs() {
                 let candidate = up.join(name);
                 if candidate.is_file() {
                     return Some(candidate);
@@ -159,8 +173,23 @@ impl Play {
         Ok(root)
     }
 
+    /// The launched game's line that says the map loaded, from the log a scripted run asked for
+    /// ([`PLAY_LOG_ENV`]); empty while there is none.
+    pub fn report() -> String {
+        let Some(path) = std::env::var_os(PLAY_LOG_ENV).filter(|v| !v.is_empty()) else {
+            return String::new();
+        };
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find(|line| line.contains(LOADED_MARK))
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
+    }
+
     /// Whether a launched game is still running (and reaps it when it has exited).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn running(&mut self) -> bool {
         let Some(child) = self.child.as_mut() else {
             return false;
@@ -198,7 +227,7 @@ impl Play {
         let exe = Self::game_exe().ok_or_else(|| {
             format!(
                 "no game binary beside the editor (looked for {})",
-                GAME_EXES.join(", ")
+                Self::game_programs().join(", ")
             )
         })?;
         // The mount root is written before the first process starts: a broken folder is refused
@@ -215,7 +244,7 @@ impl Play {
             .arg(map)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(log_target());
         if let Some(install) = install {
             command.arg("--install").arg(install);
         }
@@ -245,7 +274,7 @@ impl Play {
         let exe = Self::game_exe().ok_or_else(|| {
             format!(
                 "no game binary beside the editor (looked for {})",
-                GAME_EXES.join(", ")
+                Self::game_programs().join(", ")
             )
         })?;
         let mount_root = match self.mod_folder() {
@@ -303,7 +332,7 @@ impl Play {
         let exe = Self::game_exe().ok_or_else(|| {
             format!(
                 "no game binary beside the editor (looked for {})",
-                GAME_EXES.join(", ")
+                Self::game_programs().join(", ")
             )
         })?;
         let mount_root = match self.mod_folder() {
@@ -372,6 +401,14 @@ impl Play {
         }
         line
     }
+}
+
+/// Where a launched game's messages go: the file a scripted run named, else nowhere.
+fn log_target() -> Stdio {
+    std::env::var_os(PLAY_LOG_ENV)
+        .filter(|v| !v.is_empty())
+        .and_then(|path| std::fs::File::create(path).ok())
+        .map_or_else(Stdio::null, Stdio::from)
 }
 
 /// Quote a string for the `mods.json` a launch writes (the id is a plain name; the path is a

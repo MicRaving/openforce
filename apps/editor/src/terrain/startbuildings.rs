@@ -80,7 +80,10 @@ impl std::fmt::Display for StartBuildingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             StartBuildingError::UnknownVersion(v) => {
-                write!(f, "chunk 0xB version {v} is not 1, 2 or 3")
+                write!(
+                    f,
+                    "the starting-buildings block has version {v}, not 1, 2 or 3"
+                )
             }
             StartBuildingError::NoSuchRecord(i) => write!(f, "there is no starting building {i}"),
             StartBuildingError::OutsideMap { x, y, side } => {
@@ -527,7 +530,7 @@ impl BuildingArt {
         if mesh.indices.is_empty() {
             return None;
         }
-        scene.meshes.push(mesh);
+        scene.meshes.push(mesh.into());
         Some(scene.meshes.len() - 1)
     }
 }

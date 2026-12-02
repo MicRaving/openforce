@@ -228,6 +228,27 @@ struct Logged {
     ms: u128,
 }
 
+/// The share of the way to the wave the following camera covers in one frame.
+const FOLLOW_EASE: f32 = 0.06;
+
+/// The capture camera over a wave standing at `cells`, `ty` the ground height under it: the
+/// standard RTS distance (40 units up, 30 cells back), from the middle of the wave's box, backed
+/// off when the box is wider than 20 cells each way. `None` without members.
+fn wave_view(cells: &[[f32; 2]], ty: f32) -> Option<[f32; 6]> {
+    let first = *cells.first()?;
+    let (lo, hi) = cells.iter().fold((first, first), |(lo, hi), c| {
+        (
+            [lo[0].min(c[0]), lo[1].min(c[1])],
+            [hi[0].max(c[0]), hi[1].max(c[1])],
+        )
+    });
+    let cell = sf_render::std_camera::CELL_SIZE;
+    let (x, z) = ((lo[0] + hi[0]) / 2.0 * cell, (lo[1] + hi[1]) / 2.0 * cell);
+    let half = (hi[0] - lo[0]).max(hi[1] - lo[1]) / 2.0;
+    let back = (half / 20.0).max(1.0);
+    Some([x, ty + 40.0 * back, z - 42.0 * back, x, ty, z])
+}
+
 pub struct Driver<'a> {
     shell: &'a mut Shell,
     scenario: Scenario,
@@ -266,6 +287,8 @@ pub struct Driver<'a> {
     kept: std::collections::BTreeMap<String, serde_json::Value>,
     /// `setup peace`: keep every figure of the player's side out of fights for the rest of the run.
     peace: bool,
+    /// `view follow ai_wave`: the target height and the camera pinned for the last frame.
+    follow: Option<(f32, Option<[f32; 6]>)>,
     /// The paths a `watch` step samples every tick.
     watch_paths: Vec<String>,
     /// A live session (`openforce run --serve`): the steps come from requests, not from the file.
@@ -340,6 +363,7 @@ impl<'a> Driver<'a> {
             vars: probe::Vars::new(),
             kept: std::collections::BTreeMap::new(),
             peace: false,
+            follow: None,
             watch_paths: Vec::new(),
             remote: None,
             handed_over: false,
@@ -390,6 +414,42 @@ impl<'a> Driver<'a> {
     }
 
     /// The sim tick now (0 before the game runs).
+    /// `view follow ai_wave`: re-pin the capture camera over the campaign attack wave. The wave
+    /// walks while a state is held and the pace of a run is the machine's, so a camera on fixed
+    /// cells lost part of it (`aiwave25_review`). The view eases to its target, a wider spread
+    /// backs it off.
+    fn follow_view(&mut self) {
+        let Some((ty, last)) = self.follow else {
+            return;
+        };
+        let Some(game) = self.shell.game() else {
+            return;
+        };
+        let world = game.world_ref();
+        let cells: Vec<[f32; 2]> = world
+            .ai
+            .clans
+            .values()
+            .flat_map(|c| c.goal.groups.values())
+            .filter(|g| matches!(g.activity, sf_game::ai::Activity::Attack { .. }))
+            .flat_map(|g| g.members.iter())
+            .filter_map(|m| world.figure(*m))
+            .map(|f| [f32::from(f.cell.x), f32::from(f.cell.y)])
+            .collect();
+        let Some(wanted) = wave_view(&cells, ty) else {
+            return;
+        };
+        let view = last.map_or(wanted, |from| {
+            let mut v = from;
+            for (v, to) in v.iter_mut().zip(wanted) {
+                *v += (to - *v) * FOLLOW_EASE;
+            }
+            v
+        });
+        self.follow = Some((ty, Some(view)));
+        super::set_view(Some(view));
+    }
+
     fn tick(&self) -> u64 {
         self.shell.game().map_or(0, |g| g.tick())
     }
@@ -693,8 +753,26 @@ impl<'a> Driver<'a> {
                     step.line, look.water, look.sky, look.light
                 ));
             }
+            Op::GroundTone(tone) => {
+                sf_render::lighting::set_ground_tone(Some(*tone));
+                self.notes
+                    .push(format!("line {}: ground tone {tone:?}", step.line));
+            }
+            Op::CutoutEdge(on, sheets) => {
+                sf_render::cutout::set_smooth(*on);
+                sf_render::cutout::set_smooth_sheets(*sheets);
+            }
+            Op::ClothFull => {
+                sf_render::cloth::set_enabled(true);
+                sf_render::cloth::set_simplify_share(Some(0.0));
+                self.notes.push(format!(
+                    "line {}: cloth physics on, full at every size (PERF-01-106)",
+                    step.line
+                ));
+            }
             Op::Cloth(on) => {
                 sf_render::cloth::set_enabled(*on);
+                sf_render::cloth::set_simplify_share(None);
                 self.notes.push(format!(
                     "line {}: cloth physics {} (RENDER-10)",
                     step.line, on
@@ -777,8 +855,18 @@ impl<'a> Driver<'a> {
                 // Let the sim catch its breath before the capture, so the swell shows.
                 self.block = Some(Block::Frames(s.max(3)));
             }
-            Op::View(v) => super::set_view(Some(*v)),
-            Op::ViewOff => super::set_view(None),
+            Op::View(v) => {
+                self.follow = None;
+                super::set_view(Some(*v));
+            }
+            Op::ViewOff => {
+                self.follow = None;
+                super::set_view(None);
+            }
+            Op::ViewFollow(ty) => {
+                self.follow = Some((*ty, None));
+                self.follow_view();
+            }
             Op::Wheel(n) => self.acts.extend([Act::Wheel(*n), Act::Frames(s)]),
             Op::Tap(k) => self.acts.extend([
                 Act::Key(*k, true),
@@ -1743,6 +1831,9 @@ impl LiveApp for Driver<'_> {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+        if !self.handed_over {
+            self.follow_view();
+        }
         // A capture is pending: the HUD's bust pictures are built by a worker, so wait for the
         // step's own picture before the frame is painted (r47: the live path does not wait, and
         // two runs of one script could catch different steps).
@@ -1925,6 +2016,21 @@ fn click_acts(settle: u32, button: Btn, at: (f32, f32), target: &Target) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn the_following_camera_looks_at_the_waves_middle_and_backs_off_when_it_spreads() {
+        // A wave standing together: the standard 40 up and 30 cells back over its middle.
+        let v = wave_view(&[[200.0, 300.0], [210.0, 310.0]], 20.0).unwrap();
+        let (x, z) = (205.0 * 1.4, 305.0 * 1.4);
+        for (got, want) in v.iter().zip([x, 60.0, z - 42.0, x, 20.0, z]) {
+            assert!((got - want).abs() < 1e-3, "{v:?}");
+        }
+        // A wave strung out 80 cells: twice as far.
+        let wide = wave_view(&[[200.0, 300.0], [280.0, 300.0]], 20.0).unwrap();
+        assert!((wide[1] - 100.0).abs() < 1e-3, "{wide:?}");
+        assert!(wave_view(&[], 20.0).is_none());
+    }
 
     #[test]
     fn a_click_aims_again_just_before_the_press() {

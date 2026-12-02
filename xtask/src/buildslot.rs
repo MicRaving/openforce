@@ -19,7 +19,9 @@
 //!   `RUSTC_WRAPPER`, `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE` and `SCCACHE_BASEDIRS` (the tree's root:
 //!   without it every lane's absolute source paths make different cache keys) for the command when
 //!   they are unset; a machine without the sccache binary simply compiles without a cache (nothing
-//!   requires it).
+//!   requires it). A `RUSTC_WRAPPER` that is set but empty is the caller's opt-out and is left
+//!   alone; a sccache that does not answer (a stale server) is probed first, and that run compiles
+//!   without the cache, with a warning.
 //!
 //! `slot` also hands the command [`DEFAULT_JOBS`] build jobs (`CARGO_BUILD_JOBS`) when the caller
 //! set none, so three slots fill twelve hardware threads instead of twelve lanes oversubscribing
@@ -28,6 +30,7 @@
 //! incremental crates are the one thing sccache refuses to cache. See `docs/TESTING.md`, "Build
 //! slots" and "The shared compile cache".
 
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -210,43 +213,165 @@ fn take(home: &Path, count: usize) -> SlotGuard {
     }
 }
 
-/// The compile cache: sccache when the main checkout has it, nothing when it does not. Returns the
-/// line to print.
-fn cache_env(command: &mut Command, target: &Path, root: &Path) -> String {
+/// What the caller's `RUSTC_WRAPPER` asks for. `Unset`: the shared sccache is used when the main
+/// checkout has it. `OptOut`: the variable is set but empty, an explicit "no wrapper" (cargo reads
+/// an empty value the same way), so the slot leaves it alone. `Own`: the caller's own wrapper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    Unset,
+    OptOut,
+    Own,
+}
+
+/// The caller's choice from the value of `RUSTC_WRAPPER` (`None` when it is not set at all).
+fn caller_wrapper(value: Option<&OsStr>) -> Caller {
+    match value {
+        None => Caller::Unset,
+        Some(v) if v.is_empty() => Caller::OptOut,
+        Some(_) => Caller::Own,
+    }
+}
+
+/// The sccache settings every sccache run of this slot shares: the server a probe starts must see
+/// the same environment the builds later see.
+fn sccache_env(command: &mut Command, dir: &Path, root: &Path) {
+    if std::env::var_os("SCCACHE_DIR").is_none_or(|v| v.is_empty()) {
+        command.env("SCCACHE_DIR", dir);
+    }
+    if std::env::var_os("SCCACHE_CACHE_SIZE").is_none_or(|v| v.is_empty()) {
+        command.env("SCCACHE_CACHE_SIZE", CACHE_SIZE);
+    }
+    // Every lane's sources live under its own worktree root, so absolute source paths would
+    // make every crate a different cache key and lanes could never share an object (measured:
+    // 0.9 % hits from a second worktree). With that root as the base, paths become relative
+    // (`crates/sf-ui/src/lib.rs`) and identical in every worktree (measured: 82.4 % hits).
+    if std::env::var_os("SCCACHE_BASEDIRS").is_none_or(|v| v.is_empty()) {
+        command.env("SCCACHE_BASEDIRS", root);
+    }
+}
+
+/// The folder one probe compiles in, under the cache folder: the process and the moment, so no two
+/// probes (three build slots, or one process's two) share it.
+fn probe_folder(pid: u32, nonce: u128) -> String {
+    format!("probe-{pid}-{nonce}")
+}
+
+/// Whether sccache answers: its cache folder can be made, and a tiny compile through the wrapper
+/// succeeds. `--show-stats` is not enough: a live server whose temp folder was deleted still
+/// answers it, and fails every compile with `Failed to create temp dir` (measured 2026-11-30 on a
+/// server started with its own `TMP` that was then removed). The source is new on every probe, so
+/// the request cannot be answered from the cache without the server's temp folder. The temp folder
+/// is not created here: a probe that made it would hide the fault. `port` is the server port the
+/// probe uses (`None`: the caller's own `SCCACHE_SERVER_PORT`, as the builds see it).
+fn sccache_answers(
+    wrapper: &Path,
+    dir: &Path,
+    root: &Path,
+    tmp: &Path,
+    port: Option<&str>,
+) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("its cache folder {} cannot be made: {e}", dir.display()))?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    // Each probe has its own folder and removes only that one: the build slots share the cache
+    // folder and probe at the same time.
+    let probe_dir = dir.join(probe_folder(std::process::id(), nonce));
+    std::fs::create_dir_all(&probe_dir).map_err(|e| {
+        format!(
+            "the probe folder {} cannot be made: {e}",
+            probe_dir.display()
+        )
+    })?;
+    let name = format!("slot_probe_{nonce}");
+    let src = probe_dir.join(format!("{name}.rs"));
+    std::fs::write(&src, format!("pub fn probe() -> u64 {{ {nonce} }}\n"))
+        .map_err(|e| format!("the probe source cannot be written: {e}"))?;
+    let mut probe = Command::new(wrapper);
+    probe
+        .arg("rustc")
+        .args([
+            "--crate-name",
+            &name,
+            "--crate-type",
+            "lib",
+            "--edition=2021",
+        ])
+        .arg("--emit=dep-info,metadata,link")
+        .arg("-C")
+        .arg(format!("metadata={nonce}"))
+        .arg("-C")
+        .arg(format!("extra-filename=-{nonce}"))
+        .arg("--out-dir")
+        .arg(&probe_dir)
+        .arg(&src)
+        .env("TMP", tmp)
+        .env("TEMP", tmp);
+    if let Some(port) = port {
+        probe.env("SCCACHE_SERVER_PORT", port);
+    }
+    sccache_env(&mut probe, dir, root);
+    let out = probe.output().map_err(|e| format!("it did not start: {e}"));
+    let _ = std::fs::remove_dir_all(&probe_dir);
+    let out = out?;
+    if out.status.success() {
+        return Ok(());
+    }
+    // The line that names the error ("sccache: error: Failed to create temp dir ...") says more
+    // than the first line ("sccache: encountered fatal error").
+    let text = String::from_utf8_lossy(&out.stderr);
+    let why = text
+        .lines()
+        .find(|l| l.contains("error:"))
+        .or_else(|| text.lines().find(|l| !l.trim().is_empty()))
+        .unwrap_or("no message")
+        .trim();
+    Err(format!("a test compile exited {}: {why}", out.status))
+}
+
+/// The compile cache: sccache when the main checkout has it and the caller did not choose
+/// otherwise, nothing when it does not. Returns the line to print; a sccache that does not answer
+/// prints a warning and this run compiles without the cache.
+fn cache_env(command: &mut Command, target: &Path, root: &Path, tmp: &Path) -> String {
     let wrapper = target.join("tools").join("sccache").join("sccache.exe");
     let have_wrapper = wrapper.is_file();
-    let sccache = have_wrapper && std::env::var_os("RUSTC_WRAPPER").is_none_or(|v| v.is_empty());
+    let caller = caller_wrapper(std::env::var_os("RUSTC_WRAPPER").as_deref());
+    let dir = std::env::var_os("SCCACHE_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| target.join("sccache-cache"), PathBuf::from);
+    let mut sccache = have_wrapper && caller == Caller::Unset;
     if sccache {
-        command.env("RUSTC_WRAPPER", &wrapper);
-        if std::env::var_os("SCCACHE_DIR").is_none_or(|v| v.is_empty()) {
-            command.env("SCCACHE_DIR", target.join("sccache-cache"));
-        }
-        if std::env::var_os("SCCACHE_CACHE_SIZE").is_none_or(|v| v.is_empty()) {
-            command.env("SCCACHE_CACHE_SIZE", CACHE_SIZE);
-        }
-        // Every lane's sources live under its own worktree root, so absolute source paths would
-        // make every crate a different cache key and lanes could never share an object (measured:
-        // 0.9 % hits from a second worktree). With that root as the base, paths become relative
-        // (`crates/sf-ui/src/lib.rs`) and identical in every worktree (measured: 82.4 % hits).
-        if std::env::var_os("SCCACHE_BASEDIRS").is_none_or(|v| v.is_empty()) {
-            command.env("SCCACHE_BASEDIRS", root);
+        if let Err(why) = sccache_answers(&wrapper, &dir, root, tmp, None) {
+            println!(
+                "[slot] warning: sccache at {} did not answer ({why}); this run compiles without the shared cache. A stale server: `{} --stop-server`.",
+                wrapper.display(),
+                wrapper.display()
+            );
+            sccache = false;
         }
     }
-    let dir = std::env::var("SCCACHE_DIR")
-        .unwrap_or_else(|_| target.join("sccache-cache").display().to_string());
     if sccache {
-        format!(
-            "sccache {} -> {dir} (paths relative to {})",
+        command.env("RUSTC_WRAPPER", &wrapper);
+        sccache_env(command, &dir, root);
+        return format!(
+            "sccache {} -> {} (paths relative to {})",
             wrapper.display(),
+            dir.display(),
             root.display()
-        )
-    } else if have_wrapper {
-        "none (RUSTC_WRAPPER is set by the caller)".to_string()
-    } else {
+        );
+    }
+    if !have_wrapper {
         format!(
             "none (no {}: compiling without a shared cache)",
             wrapper.display()
         )
+    } else if caller == Caller::Own {
+        "none (RUSTC_WRAPPER is set by the caller)".to_string()
+    } else if caller == Caller::OptOut {
+        "none (RUSTC_WRAPPER is set empty: the caller opts out of the shared cache)".to_string()
+    } else {
+        "none (sccache did not answer: direct rustc for this run)".to_string()
     }
 }
 
@@ -272,11 +397,14 @@ pub fn run(root: &Path, command: &[String]) -> i32 {
 
     let mut child = Command::new(program);
     child.args(command.get(1..).unwrap_or_default());
-    let cache = cache_env(&mut child, &target, root);
     // The target directory the command will use: `CARGO_TARGET_DIR`, else this checkout's own.
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .filter(|v| !v.is_empty())
         .map_or_else(|| root.join("target"), PathBuf::from);
+    // The temp folder exists before the cache is probed: the probe then sees what the build sees.
+    let tmp = target_dir.join("tmp");
+    let tmp_made = std::fs::create_dir_all(&tmp).is_ok();
+    let cache = cache_env(&mut child, &target, root, &tmp);
     let cold = !target_dir.join(".rustc_info.json").is_file();
     let mut jobs = None;
     if std::env::var_os("CARGO_BUILD_JOBS").is_none_or(|v| v.is_empty()) {
@@ -290,8 +418,7 @@ pub fn run(root: &Path, command: &[String]) -> i32 {
     // Defender still spent ~30 % of a build at the user's TEMP, which the tree's exclusion does not
     // cover; Temp held 5.2 GB in 55k files). A directory *inside* the excluded checkout is not
     // scanned per write, and a dedicated one keeps `%TEMP%` out of the build's cost.
-    let tmp = target_dir.join("tmp");
-    if std::fs::create_dir_all(&tmp).is_ok() {
+    if tmp_made {
         child.env("TMP", &tmp);
         child.env("TEMP", &tmp);
         println!("[slot] temp: {}", tmp.display());
@@ -358,10 +485,101 @@ mod tests {
     }
 
     #[test]
+    fn two_probes_never_share_a_folder() {
+        // One probe removes its own folder at the end; with a shared one a slot's cleanup took the
+        // other slots' source away mid-compile.
+        assert_ne!(probe_folder(10, 5), probe_folder(11, 5));
+        assert_ne!(probe_folder(10, 5), probe_folder(10, 6));
+    }
+
+    #[test]
     fn slot_files_are_named_apart_from_the_gpu_slots() {
         let home = temp("names");
         assert_eq!(slot_file(&home, 2), home.join("build-slot-2.lock"));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn an_explicitly_empty_rustc_wrapper_opts_out_of_the_shared_cache() {
+        // Unset: the shared cache may be used. Set but empty: the caller's opt-out, which the slot
+        // must not undo by re-enabling sccache. Anything else: the caller's own wrapper.
+        assert_eq!(caller_wrapper(None), Caller::Unset);
+        assert_eq!(caller_wrapper(Some(OsStr::new(""))), Caller::OptOut);
+        assert_eq!(caller_wrapper(Some(OsStr::new("sccache"))), Caller::Own);
+    }
+
+    #[test]
+    fn a_sccache_that_does_not_answer_is_reported_not_run() {
+        // A wrapper that is not there (or a server that will not start) is an `Err` with the
+        // reason, so the build falls back to direct rustc instead of failing on its wrapper.
+        let home = temp("probe");
+        let missing = home.join("no-such-sccache.exe");
+        let err = sccache_answers(
+            &missing,
+            &home.join("cache"),
+            &home,
+            &home.join("tmp"),
+            None,
+        );
+        assert!(err.is_err(), "a missing wrapper does not answer");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The fault the lead measured on 2026-11-29: a live server whose temp folder was deleted still
+    /// answers `--show-stats` and fails every compile. The probe must report it. The test starts its
+    /// own server on a free port of 4250-4300 (never the shared one), stops it by that port, and
+    /// skips (printed as SKIP) when the main checkout has no sccache binary.
+    #[test]
+    fn a_live_server_whose_temp_folder_is_gone_is_reported() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap_or(Path::new("."));
+        let wrapper = sf_testkit::slots::slot_home(root)
+            .join("tools")
+            .join("sccache")
+            .join("sccache.exe");
+        if !wrapper.is_file() {
+            println!(
+                "SKIP: no sccache at {} (the live-server probe is not run)",
+                wrapper.display()
+            );
+            return;
+        }
+        let Some(port) =
+            (4250..=4300u16).find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        else {
+            println!("SKIP: no free port in 4250-4300 for a test server");
+            return;
+        };
+        let port = port.to_string();
+        let home = temp("live-server");
+        let tmp = home.join("tmp");
+        let dir = home.join("cache");
+        std::fs::create_dir_all(&tmp).unwrap_or_default();
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        // The server starts with the temp folder it will later lose, as an earlier run's did.
+        let started = Command::new(&wrapper)
+            .arg("--start-server")
+            .env("SCCACHE_SERVER_PORT", &port)
+            .env("TMP", &tmp)
+            .env("TEMP", &tmp)
+            .env("SCCACHE_DIR", &dir)
+            .status();
+        assert!(started.is_ok_and(|s| s.success()), "the test server starts");
+        let intact = sccache_answers(&wrapper, &dir, &home, &tmp, Some(&port));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let lost = sccache_answers(&wrapper, &dir, &home, &tmp, Some(&port));
+        // Stop the test server by its port, whatever the answers were.
+        let _ = Command::new(&wrapper)
+            .arg("--stop-server")
+            .env("SCCACHE_SERVER_PORT", &port)
+            .status();
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(intact.is_ok(), "a healthy server answers: {intact:?}");
+        assert!(
+            lost.is_err(),
+            "a live server whose temp folder is gone is reported"
+        );
     }
 
     #[test]

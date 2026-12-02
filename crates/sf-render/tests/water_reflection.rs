@@ -151,8 +151,10 @@ fn scene() -> Scene {
     scene.materials.push(water);
     scene.materials.push(red);
     // The lake over the field's cells (2..10)², the box standing in it towards the north.
-    scene.meshes.push(lake(2, 2, 10, 10));
-    scene.meshes.push(cube(Vec3::new(6.0, 3.4, 10.0), 1.1));
+    scene.meshes.push(lake(2, 2, 10, 10).into());
+    scene
+        .meshes
+        .push(cube(Vec3::new(6.0, 3.4, 10.0), 1.1).into());
     scene.nodes.push(Node {
         mesh: 0,
         transform: Mat4::IDENTITY,
@@ -342,9 +344,9 @@ fn a_tall_pillar_is_mirrored_over_its_whole_height_at_every_pitch() {
             "tall pillar",
             Camera::look_at(eye, aim, Vec3::Y).with_clip(0.2, 2_000.0),
         );
-        scene.meshes[1] = cube(Vec3::new(px, heights[0], pz), 0.35);
+        scene.meshes[1] = cube(Vec3::new(px, heights[0], pz), 0.35).into();
         for &h in &heights[1..] {
-            scene.meshes.push(cube(Vec3::new(px, h, pz), 0.35));
+            scene.meshes.push(cube(Vec3::new(px, h, pz), 0.35).into());
             scene.nodes.push(Node {
                 mesh: scene.meshes.len() - 1,
                 transform: Mat4::IDENTITY,
@@ -396,4 +398,56 @@ fn a_tall_pillar_is_mirrored_over_its_whole_height_at_every_pitch() {
         );
     }
     sf_render::set_mirror_half(false);
+}
+
+/// looks27b (release blocker): a lake's mirror is not replaced when the fog of war's veil is on.
+/// The veil's pass over the mirror is the sea's alone, and the mirror's depth texture stays an
+/// attachment only for a lake; with the depth made sampleable for every frame the lake in the game
+/// (a scissored mirror) lost its reflection. This frame has the veil published over the whole
+/// map, seen everywhere, so the picture is the lake's own: the box must still be mirrored in it.
+#[test]
+fn a_lake_keeps_its_mirror_under_the_veil() {
+    let scene = scene();
+    let Some(context) = GpuContext::create().unwrap() else {
+        println!("skipped: no wgpu adapter on this machine");
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+    renderer.set_clock(Some(0.0));
+    sf_render::fogveil::set_map(64, vec![0.0; 64 * 64], CELL_SIZE);
+    sf_render::fogveil::set_light(std::sync::Arc::new(vec![0xFF; 64 * 64]));
+    sf_render::fogveil::set_shown(true);
+    let render = |renderer: &mut GpuRenderer| {
+        renderer
+            .render_offscreen(
+                &context.device,
+                &context.queue,
+                &scene,
+                WIDTH,
+                HEIGHT,
+                format,
+            )
+            .unwrap()
+    };
+    renderer.set_reflection_enabled(true);
+    let _ = render(&mut renderer);
+    let on = render(&mut renderer);
+    let drawn = sf_render::fogveil::stats().drawn;
+    let used = renderer.last_stats().reflection_used;
+    renderer.set_reflection_enabled(false);
+    let off = render(&mut renderer);
+    sf_render::fogveil::clear();
+    assert!(drawn, "the veil's pass must run in this frame");
+    assert_eq!(used, 1, "the mirror pass must run");
+    let below = project(
+        &scene,
+        Mat4::reflect_y(WATER_LEVEL).transform_point(Vec3::new(6.0, 3.4, 10.0)),
+    );
+    let (best, count, colour) = red_gain(&on, &off, below, 14);
+    println!("lake mirror under the veil at {below:?}: best {best}, {count} pixels, {colour:?}");
+    assert!(
+        count >= 6 && best > 40,
+        "the lake's mirror must still show the box under the veil: {count} pixels, best {best}"
+    );
 }

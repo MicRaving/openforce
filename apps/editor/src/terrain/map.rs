@@ -696,7 +696,7 @@ impl OpenMap {
     pub fn summary(&self) -> String {
         let (lo, hi) = self.height_range();
         format!(
-            "{}  ·  {}x{} cells  ·  {} chunks  ·  heights {lo}..={hi}  ·  {} height, {} tile, {} \
+            "{}  ·  {}x{} cells  ·  {} blocks  ·  heights {lo}..={hi}  ·  {} height, {} tile, {} \
              building(s), {} water level(s), {} placement(s) changed",
             self.name(),
             self.side,

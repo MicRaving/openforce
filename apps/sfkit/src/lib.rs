@@ -26,6 +26,7 @@ pub mod face_template;
 // and its current outputs from (`docs/spec/ASSETS-04-PACK.md`).
 pub mod folder_files;
 pub mod game;
+pub mod hdcombine;
 pub mod hdmesh;
 pub mod hdrepair;
 pub mod jobs;

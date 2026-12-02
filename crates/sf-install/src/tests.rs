@@ -729,3 +729,20 @@ fn a_read_only_openforce_folder_falls_back_to_the_per_user_log_folder() {
     );
     assert_eq!(chosen, named);
 }
+
+/// The program names are the platform's: `.exe` on Windows, the bare stem elsewhere; the Windows
+/// spelling is still recognised so an install folder copied across is read.
+#[test]
+fn program_names_follow_the_platform_and_still_accept_windows_spelling() {
+    let openforce = program_file("openforce");
+    if cfg!(windows) {
+        assert_eq!(openforce, "openforce.exe");
+    } else {
+        assert_eq!(openforce, "openforce");
+    }
+    assert!(is_program_file(&openforce, "openforce"));
+    assert!(is_program_file("OPENFORCE.EXE", "openforce"));
+    assert!(is_program_file("openforce-setup.exe", "openforce-setup"));
+    assert!(!is_program_file("openforce.txt", "openforce"));
+    assert!(!is_program_file("openforce-editor.exe", "openforce"));
+}

@@ -15,9 +15,11 @@
 //!   override record (the effect's own target) widens the answer to the box that holds both
 //!   corners.
 //!
-//! Ours keeps the position rule here; the effect records themselves are
-//! [`crate::effects::VisualEffect`]s, and a record on [`crate::effects::EffectAt::Figure`] follows
-//! the figure because the drawing side resolves it every frame.
+//! `0x00729B30` copies the spawner's target block into the new record as it is - kind, id and
+//! cell words - so a record on a figure or a map object keeps the reference. Ours keeps that rule
+//! here; the effect records themselves are [`crate::effects::VisualEffect`]s, and a record on
+//! [`crate::effects::EffectAt::Figure`] or [`crate::effects::EffectAt::Object`] is resolved by the
+//! drawing side every frame.
 
 use crate::effects::{EffectAt, VisualEffect};
 use crate::figure::Cell;
@@ -25,9 +27,9 @@ use crate::spells::SpellSlot;
 use crate::world::World;
 
 impl World {
-    /// The position a slot's effects ride on (0x00729D80, the cell arm): the target's cell for a
-    /// figure (kind 1) or a map object (kind 3), the stored words for a map position (kinds 4 and
-    /// 5), and `Nothing` for a slot without a target or with a target that is gone.
+    /// What a slot's effects ride on: the target figure (kind 1) or map object (kind 3) by
+    /// reference (0x00729B30), the stored words for a map position (kinds 4 and 5) and for a
+    /// target that is gone, and `Nothing` for a slot without a target.
     ///
     /// The map object's row is the object manager's (kind 3 reads `world + 0x30` at `id * 0x13`,
     /// position at +2/+4: 0x006B9C80, 0x0071E0B0, the 16,384-row table of 0x0071CF30), which is
@@ -41,10 +43,10 @@ impl World {
                     || Self::spawner_cell(slot),
                     |_| EffectAt::Figure(slot.target.figure),
                 ),
-            3 => self
-                .map_objects
-                .object(slot.target.figure)
-                .map_or_else(|| Self::spawner_cell(slot), |o| EffectAt::Cell(o.cell)),
+            3 => self.map_objects.object(slot.target.figure).map_or_else(
+                || Self::spawner_cell(slot),
+                |_| EffectAt::Object(slot.target.figure),
+            ),
             4 | 5 => Self::spawner_cell(slot),
             _ => EffectAt::Nothing,
         }
@@ -146,11 +148,13 @@ mod tests {
         }
     }
 
-    /// Kind 3 is a map object (0x00729D80, case 3): the object manager's 19-byte row at
-    /// `world + 0x30` (+2/+4 the position, 0x006B9C80 / 0x0071E0B0, 16,384 rows of 0x0071CF30),
-    /// which is our map-object table. A target whose row is gone falls back to the record's words.
+    /// Kind 3 is a map object: the object manager's 19-byte row at `world + 0x30` (+2/+4 the
+    /// position, 0x006B9C80 / 0x0071E0B0, 16,384 rows of 0x0071CF30), which is our map-object
+    /// table. The record keeps the reference (0x00729B30 copies the target block), so it is read
+    /// where the object is **now**; this replaces the earlier test, which pinned a cell
+    /// snapshotted when the record was made. A target whose row is gone falls back to the words.
     #[test]
-    fn a_map_object_target_reads_the_object_tables_cell() {
+    fn a_map_object_target_keeps_the_object_and_follows_it() {
         let mut w = world();
         assert!(w.map_objects.place_at(
             9,
@@ -164,10 +168,16 @@ mod tests {
                 dialog: false,
             }
         ));
-        assert_eq!(
-            w.spawner_position(&slot(3, 9, 0, 0)),
-            EffectAt::Cell(Cell::new(30, 31))
-        );
+        let at = w.spawner_position(&slot(3, 9, 0, 0));
+        assert_eq!(at, EffectAt::Object(9));
+        assert_eq!(w.effect_cell(at), Some(Cell::new(30, 31)));
+        let moved = Cell::new(11, 12);
+        let mut row = w.map_objects.object(9).cloned().expect("the object");
+        w.map_objects.remove_row(9);
+        assert_eq!(w.effect_cell(at), None, "a removed object is nowhere");
+        row.cell = moved;
+        assert!(w.map_objects.place_at(9, row));
+        assert_eq!(w.effect_cell(at), Some(moved), "the record follows it");
         assert_eq!(
             w.spawner_position(&slot(3, 77, 4, 5)),
             EffectAt::Cell(Cell::new(4, 5)),

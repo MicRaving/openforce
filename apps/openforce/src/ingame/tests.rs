@@ -2526,3 +2526,38 @@ fn a_change_while_the_menu_opens_is_repainted_after_it_closes() {
         "the change made while the menu opened came back with the picture"
     );
 }
+
+/// The engine's message queue (`0x0057FCD0` shows one entry at a time, UI-01-MSGQ): the
+/// free-game trigger can post a player's and a team's line in one pass, so a queued line waits
+/// for the one on screen instead of replacing it (round 26, orders26).
+#[test]
+fn a_queued_notice_waits_for_the_one_on_screen() {
+    let Some((mut ui, _)) = verified_ui() else {
+        eprintln!("skip: no install/corpus");
+        return;
+    };
+    let mut world = World::new(MapGrid::flat(16), JobTable::from_millis(&[]));
+    world.insert(
+        1,
+        Figure {
+            owner: 1,
+            ..Default::default()
+        },
+    );
+    let mut script = None;
+    ui.set_notice("a hint");
+    ui.queue_notice("first");
+    assert_eq!(ui.notice_text(), Some("first"), "a hint gives way");
+    ui.queue_notice("second");
+    assert_eq!(ui.notice_text(), Some("first"), "the line on screen stays");
+    for _ in 0..super::NOTICE_TICKS - 1 {
+        ui.step(&mut world, &mut script, 1);
+    }
+    assert_eq!(ui.notice_text(), Some("first"), "still its own time");
+    ui.step(&mut world, &mut script, 1);
+    assert_eq!(
+        ui.notice_text(),
+        Some("second"),
+        "the queued line takes the row when the first runs out"
+    );
+}

@@ -55,6 +55,13 @@ capture gone
 speed 12
 
 # ---- Part B: an enemy clan destroys a hut of the player's ----
+# The player's squad walks off first: the second hut stands where it just fought, and its figures
+# would answer the enemy clan's attackers on their way in.
+pan_to cell 192 294
+setup select_own
+rclick cell 182 297
+wait 20s
+pan_to cell 200 288
 setup building 4 200 288 complete
 wait 10f
 # reads rts.placed.K: the player's own buildings of kind K, placed or standing (probe key)

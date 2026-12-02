@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# net26_build_join: the join side of net26_build (the host run spawns it hidden). The same fixture
+# lines as the host's; it places its own building (the orc plan 61) through its own plan row and
+# must list both buildings at the cells the host lists, with no desync up to tick 600.
+set covers ui,rts
+set retired a child scenario: the run of net26_build starts it and it cannot play alone
+set window 1280 720
+set mp_controls on
+set mp_port 25436
+set mp_workers 2
+set mp_stock 500
+set speed 6
+set timeout 600s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+click button Refresh
+wait 1s
+click button Refresh
+wait_until mp.found >= 1 within 60s
+click button PickGame(0)
+click button Focus(Password)
+text owl
+click button Join
+wait_until mp.me >= 2 within 60s
+click button Box(Team(1))
+click button Pick(Team(1),2)
+wait 2s
+click button Ready
+wait_until mp.waiting == "" within 60s
+wait_until mp.session.on == true within 240s
+expect mp.session.me == 2
+wait_until mp.session.start != "" within 60s
+print mp.session.start
+wait_until mp.session.tick >= 32 within 120s
+print mp.session.digest.32
+# The fixture: two workers each, in this window's world.
+expect mp.session.workers == "1:2 2:2"
+wait 2s
+let w = nearest worker
+click figure $w
+wait 10f
+expect figure.$w.selected == true
+click rts Place(61)
+expect rts.placing == 61
+move site 61
+wait 10f
+expect rts.preview.fits == true
+click site 61
+wait_until mp.session.buildings contains "1:88:58,352" within 120s
+wait_until mp.session.buildings contains "2:61:174,449" within 120s
+print mp.session.buildings
+wait_until mp.session.tick >= 600 within 600s
+print mp.session.digest.600
+# Still both, at the same cells, after the compared ticks.
+expect mp.session.buildings contains "1:88:58,352"
+expect mp.session.buildings contains "2:61:174,449"
+expect mp.session.desync == 0
+expect errors.total == 0
+capture net26_build

@@ -226,7 +226,8 @@ impl BannerModel {
         let skeleton = Skeleton::from_bor(&bor);
         let clip_bytes = art.read(&format!("animation/{clip}.bob"))?;
         let clip = Animation::from_bob(&sf_assets::BobDocument::parse(&clip_bytes).ok()?);
-        if clip.track_count() != skeleton.bone_count() {
+        // The engine's guard (RENDER-06-I6): no more tracks than bones.
+        if !crate::anim::clip_fits(clip.track_count(), skeleton.bone_count()) {
             return None;
         }
         let (mesh, _) = Mesh::from_msb(&doc, mesh_name.to_string(), None);

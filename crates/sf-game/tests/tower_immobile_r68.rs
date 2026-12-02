@@ -32,6 +32,8 @@ use common::{corpus_map, greyfell_grid, install_root, job_table};
 use sf_game::commands::Command;
 use sf_game::figure::figure_flags;
 use sf_game::footprint::FootprintCatalog;
+use sf_game::job::{job_flags, JobId, JobTarget};
+use sf_game::orders::{Order, OrderMode};
 use sf_game::rts::RtsCatalog;
 use sf_game::units::UnitCatalog;
 use sf_game::{BattleRules, Cell, GridPlanner, World};
@@ -139,6 +141,168 @@ fn a_players_own_figures_never_attack_its_buildings() {
         }
     }
     assert!(hit, "unowned goblins still attack the player's tower");
+}
+
+/// RTS-01-121 (owner 2026-11-30, "Allow for forced orders only"): the attack-anything byte
+/// (Alt, command `0xFB8`'s third) is the way past the listed deviation. A forced order walks a
+/// figure onto a building of its **own player** and of an **ally** (the same clan byte) and the
+/// blows take its life down, as the engine's kind-2 arm and swing do (0x006F85B2, 0x006E0B00).
+/// Without the byte the order is refused and a swing that somehow stands refuses the blow too.
+#[test]
+fn a_forced_order_damages_an_own_and_an_allied_building() {
+    let Some(mut world) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let stock = world.rts.stocks.get_mut(PLAYER);
+    for g in 0..8u8 {
+        stock.add(sf_game::rts::goods::side_of_race(1), g, 100_000);
+    }
+    // The ally's building is given from the map, so only the player's stock is needed.
+    // The player's own tower; the ally's building is the map's nearest standing neutral one,
+    // given to owner 2 (the fixture's ally) - the camp around the tower has no free footprint
+    // for a second tower.
+    let own = world.place_building(PLAYER, 13, TOWER_AT, 0, &[]).unwrap();
+    world.complete_building(own);
+    let ally = world
+        .rts
+        .records
+        .iter()
+        .filter(|(i, r)| **i != own && r.owner == 0 && r.health > 0)
+        .min_by_key(|(_, r)| sf_game::path::heuristic(r.cell, TOWER_AT))
+        .map(|(i, _)| *i)
+        .expect("a neutral map building");
+    if let Some(rec) = world.rts.records.get_mut(&ally) {
+        rec.owner = 2;
+    }
+    world.set_clan(2, 1);
+    let full = world.rts.records[&own].health;
+    let ally_full = world.rts.records[&ally].health;
+    let ally_cell = world.rts.records[&ally].cell;
+    // The player's goblin beside its own tower: a race hostile to the tower's, owned by the
+    // player. Unforced, the order is refused (the deviation).
+    let goblin = spawn_near(&mut world, GOBLIN, offset(TOWER_AT, -3, 3), PLAYER).unwrap();
+    assert!(
+        !world.order_attack_building(goblin, own),
+        "an unforced order on an own building stays refused"
+    );
+    assert!(world.issue(
+        goblin,
+        Order::AttackBuilding {
+            building: own,
+            all: true,
+        },
+        OrderMode::Now,
+    ));
+    let next = world.figure(goblin).unwrap().next_job;
+    assert_eq!(next.id, JobId::WALK_TO_ATTACK_BUILDING);
+    assert!(
+        next.flags & job_flags::ATTACK_ANYTHING != 0,
+        "the order's byte is on the record"
+    );
+    // A second goblin, forced onto the ally's building by the player's own figure.
+    let ally_attacker = spawn_near(&mut world, GOBLIN, offset(ally_cell, -3, 3), PLAYER).unwrap();
+    assert!(
+        !world.order_attack_building(ally_attacker, ally),
+        "an unforced order on an ally's building stays refused too"
+    );
+    assert!(world.issue(
+        ally_attacker,
+        Order::AttackBuilding {
+            building: ally,
+            all: true,
+        },
+        OrderMode::Now,
+    ));
+    let mut own_hit = false;
+    let mut ally_hit = false;
+    for _ in 0..900 {
+        world.step(&mut GridPlanner);
+        own_hit |= world.rts.records[&own].health < full;
+        ally_hit |= world.rts.records[&ally].health < ally_full;
+        if own_hit && ally_hit {
+            break;
+        }
+    }
+    assert!(own_hit, "the forced blows took the own tower's life");
+    assert!(ally_hit, "and the ally's");
+    // The byte never spreads: a fighter that re-picks on its own gains it from no one. The two
+    // forced attackers stand down first (their blows would keep landing on the own tower), then a
+    // third goblin of the player's stands beside it with no order and never hurts it.
+    world.order_stop(goblin);
+    world.order_stop(ally_attacker);
+    for _ in 0..10 {
+        world.step(&mut GridPlanner);
+    }
+    let idle = spawn_near(&mut world, GOBLIN, offset(TOWER_AT, 3, 3), PLAYER).unwrap();
+    let before = world.rts.records[&own].health;
+    for _ in 0..600 {
+        world.step(&mut GridPlanner);
+        let f = world.figure(idle).unwrap();
+        assert!(
+            f.job.flags & job_flags::ATTACK_ANYTHING == 0,
+            "an auto fight carries no order byte"
+        );
+    }
+    assert_eq!(
+        world.rts.records[&own].health, before,
+        "its own building took no blow"
+    );
+}
+
+/// The blow's own guard (RTS-01-121): a job 40 aimed at an own building **without** the order's
+/// byte takes no life, even though the swing job itself stands (a stray or a save from another
+/// path must not raze the side's buildings). The same job with the byte does.
+#[test]
+fn the_building_swing_without_the_byte_is_refused() {
+    let Some(mut world) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let stock = world.rts.stocks.get_mut(PLAYER);
+    for g in 0..8u8 {
+        stock.add(sf_game::rts::goods::side_of_race(1), g, 100_000);
+    }
+    let tower = world.place_building(PLAYER, 13, TOWER_AT, 0, &[]).unwrap();
+    world.complete_building(tower);
+    // The two swing fixtures: the same figure job, once without and once with the byte.
+    let _ = switch_swing(&mut world, offset(TOWER_AT, -2, 2), tower, false);
+    let full = world.rts.records[&tower].health;
+    for _ in 0..40 {
+        world.step(&mut GridPlanner);
+    }
+    assert_eq!(
+        world.rts.records[&tower].health, full,
+        "the swing without the byte takes nothing"
+    );
+    let _ = switch_swing(&mut world, offset(TOWER_AT, 2, 2), tower, true);
+    let mut hit = false;
+    for _ in 0..40 {
+        world.step(&mut GridPlanner);
+        hit |= world.rts.records[&tower].health < full;
+    }
+    assert!(hit, "the same swing with the byte lands");
+}
+
+/// Put a figure beside `cell` in job 40 aimed at `building`, with a countdown that swings at
+/// once, and set the order's byte on its job as `byte` says. The figure is a spawned goblin of
+/// the player's (armed, hostile race) so only the swing's own owner guard decides.
+fn switch_swing(world: &mut World, at: Cell, building: u16, byte: bool) -> u16 {
+    let cell = world.spawn_cell(at, &[]).expect("a free cell");
+    let slot = world.spawn_figure(GOBLIN, cell, PLAYER).expect("a goblin");
+    if let Some(f) = world.figure_mut(slot) {
+        f.job.id = JobId::HIT_TARGET;
+        f.job.flags = job_flags::CHECK_BATTLE | if byte { job_flags::ATTACK_ANYTHING } else { 0 };
+        f.job.target = JobTarget {
+            kind: 2,
+            index: building,
+            x: 0,
+            y: 0,
+        };
+        f.countdown = 6;
+        f.anim_length = 10;
+    }
+    slot
 }
 
 #[test]

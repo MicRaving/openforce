@@ -388,9 +388,14 @@ pub struct FxVertex {
     pub uv: [f32; 2],
     pub colour: [f32; 4],
     pub layer: f32,
+    /// 1 for a part the frame's fog fades (a solid effect mesh, RENDER-01-80),
+    /// else 0.
+    pub fog: f32,
 }
 
 const FX_VERTEX_BYTES: u64 = std::mem::size_of::<FxVertex>() as u64;
+/// The view-projection and the four fog rows.
+const FX_UNIFORM_BYTES: u64 = 128;
 
 thread_local! {
     /// The batch builder's shared vertex arena, kept between builds (cpuframe-r46):
@@ -409,6 +414,10 @@ pub struct EffectBatch {
     pub under_water_runs: usize,
     /// The effect lights this frame, in renderer space (the nearest few; EFFECT-01-01).
     pub lights: Vec<EffectLight>,
+    /// The triangles of the solid effect meshes whose effect casts a shadow
+    /// ([`Emitted::shadow_draws`]): drawn into the sun's shadow map only. The camera's view
+    /// does not cull them (a gate behind the eye still shades the ground in view).
+    pub casters: Vec<FxVertex>,
 }
 
 /// A light an effect puts in the scene: its centre (renderer space), its reach and its colour.
@@ -446,7 +455,7 @@ pub const MAX_EFFECT_LIGHTS: usize = 16;
 
 impl EffectBatch {
     pub fn is_empty(&self) -> bool {
-        self.vertices.is_empty()
+        self.vertices.is_empty() && self.casters.is_empty()
     }
 
     /// Build the batch of everything `emitted` holds, seen by `camera` with the viewport's
@@ -476,9 +485,25 @@ impl EffectBatch {
         let mut arena = PIECE_ARENA.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
         arena.clear();
         let mut pieces: Vec<(Blend, f32, u32, u32, bool)> = Vec::new();
+        let mut casters: Vec<FxVertex> = Vec::new();
         for e in emitted {
             let under = e.under_water;
-            for d in &e.draws {
+            for (index, d) in e.draws.iter().enumerate() {
+                if let Draw::Mesh {
+                    frame,
+                    colour,
+                    mesh,
+                } = d
+                {
+                    if colour[3] > 0.0 && e.shadow_draws.iter().any(|r| r.contains(&index)) {
+                        if let Some(m) = art.meshes.get(*mesh) {
+                            for part in m.parts.iter().filter(|p| is_solid(p.blend)) {
+                                let colour = part_colour(part, *colour);
+                                mesh_part_unlit(part, frame, false, colour, &mut casters);
+                            }
+                        }
+                    }
+                }
                 // Every adding part adds in gamma space (EFFECT-02-06): the world lights'
                 // halos (RENDER-02-18) and the bindstone are no longer special.
                 match d {
@@ -566,6 +591,7 @@ impl EffectBatch {
         });
         let mut out = EffectBatch {
             vertices: Vec::with_capacity(arena.len()),
+            casters,
             ..EffectBatch::default()
         };
         for (blend, _, start, count, under) in pieces {
@@ -773,6 +799,7 @@ fn billboard_part(
             uv,
             colour,
             layer: part.layer as f32,
+            fog: 0.0,
         });
     }
     (start, out.len() as u32 - start)
@@ -848,6 +875,11 @@ fn mesh_part(
     if decal || !is_solid(part.blend) {
         return part_range(start, out.len());
     }
+    // A solid mesh is drawn by the same element class as every other object's mesh, so it
+    // takes the frame's fog (RENDER-01-80).
+    for v in out.iter_mut().skip(start) {
+        v.fog = 1.0;
+    }
     let Some(light) = solid_light() else {
         return part_range(start, out.len());
     };
@@ -910,6 +942,7 @@ fn mesh_part_unlit(
             uv,
             colour,
             layer: part.layer as f32,
+            fog: 0.0,
         });
     }
 }
@@ -917,7 +950,15 @@ fn mesh_part_unlit(
 // ---- the GPU side -----------------------------------------------------------------------
 
 const FX_WGSL: &str = r#"
-struct Uniform { view_proj: mat4x4<f32> };
+// `eye` (xyz), the frame's fog (`COMMON_WGSL`'s `fog_colour`, `fog_a`, `fog_b`). In the shadow
+// pass `view_proj` is the sun box's matrix and the fog is unused.
+struct Uniform {
+    view_proj: mat4x4<f32>,
+    eye: vec4<f32>,
+    fog_colour: vec4<f32>,
+    fog_a: vec4<f32>,
+    fog_b: vec4<f32>,
+};
 @group(0) @binding(0) var<uniform> u: Uniform;
 @group(0) @binding(1) var layers0: texture_2d_array<f32>;
 @group(0) @binding(2) var layers1: texture_2d_array<f32>;
@@ -930,6 +971,7 @@ struct VsIn {
     @location(1) uv: vec2<f32>,
     @location(2) colour: vec4<f32>,
     @location(3) layer: f32,
+    @location(4) fog: f32,
 };
 
 struct VsOut {
@@ -937,6 +979,8 @@ struct VsOut {
     @location(0) uv: vec2<f32>,
     @location(1) colour: vec4<f32>,
     @location(2) @interpolate(flat) layer: i32,
+    @location(3) world: vec3<f32>,
+    @location(4) @interpolate(flat) fog: f32,
 };
 
 @vertex
@@ -946,6 +990,8 @@ fn vs_fx(in: VsIn) -> VsOut {
     out.uv = in.uv;
     out.colour = in.colour;
     out.layer = i32(in.layer + 0.5);
+    out.world = in.position;
+    out.fog = in.fog;
     return out;
 }
 
@@ -969,13 +1015,50 @@ fn texel(in: VsOut) -> vec4<f32> {
     return t;
 }
 
+// The world shaders' fog (`COMMON_WGSL`'s `fog_visibility` and `apply_fog` in the fog-colour
+// mode): the curve through (a, 1), (b, c), (d, e), mixed in the encoded space.
+fn fogged(colour: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    if (u.fog_colour.w < 0.5) {
+        return colour;
+    }
+    let dist = distance(world, u.eye.xyz);
+    let a = u.fog_a.x;
+    let b = u.fog_a.y;
+    let c = u.fog_a.z;
+    let d = u.fog_a.w;
+    let e = u.fog_b.x;
+    var v: f32;
+    if (dist < b) {
+        v = 1.0 + (c - 1.0) * (dist - a) / max(b - a, 0.001);
+    } else {
+        v = c + (e - c) * (dist - b) / max(d - b, 0.001);
+    }
+    v = clamp(v, 0.0, 1.0);
+    if (v >= 1.0) {
+        return colour;
+    }
+    let encoded = pow(max(colour, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    return pow(mix(u.fog_colour.rgb, encoded, v), vec3<f32>(2.2));
+}
+
 @fragment
 fn fs_fx(in: VsOut) -> @location(0) vec4<f32> {
     let c = texel(in) * in.colour;
     if (c.a <= 0.002) {
         discard;
     }
+    if (in.fog > 0.5) {
+        return vec4<f32>(fogged(c.rgb, in.world), c.a);
+    }
     return c;
+}
+
+// The sun's depth pass over the casting meshes: the object shadow pass's half-alpha test.
+@fragment
+fn fs_fx_shadow(in: VsOut) {
+    if (texel(in).a * in.colour.a < 0.5) {
+        discard;
+    }
 }
 
 fn screen_to_linear(g: vec3<f32>) -> vec3<f32> {
@@ -1160,6 +1243,13 @@ pub struct EffectRenderer {
     /// The view-projection of the last [`EffectRenderer::prepare`] (the composite's bounds).
     view_proj: std::sync::Mutex<Mat4>,
     uniform: wgpu::Buffer,
+    /// The shadow pass over the casting meshes: its pipeline, uniform (the sun box) and group.
+    shadow_pipeline: wgpu::RenderPipeline,
+    shadow_uniform: wgpu::Buffer,
+    shadow_group: wgpu::BindGroup,
+    casters: std::sync::Mutex<(wgpu::Buffer, u64, u32)>,
+    /// The frame's fog as [`EffectRenderer::prepare`] writes it: eye, colour, curve a, curve b.
+    fog: std::sync::Mutex<[[f32; 4]; 4]>,
     stream: std::sync::Mutex<(wgpu::Buffer, u64)>,
     batch: std::sync::Mutex<EffectBatch>,
     _layers: Vec<wgpu::Texture>,
@@ -1258,7 +1348,13 @@ impl EffectRenderer {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sf-render effect uniform"),
-            size: 64,
+            size: FX_UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sf-render effect shadow uniform"),
+            size: FX_UNIFORM_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1267,7 +1363,7 @@ impl EffectRenderer {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -1323,7 +1419,7 @@ impl EffectRenderer {
                 },
             ],
         });
-        let group = |views: [&wgpu::TextureView; 4], label: &str| {
+        let group = |uniform: &wgpu::Buffer, views: [&wgpu::TextureView; 4], label: &str| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &layout,
@@ -1355,8 +1451,18 @@ impl EffectRenderer {
                 ],
             })
         };
-        let bind_group = group([&v0.0, &v1.0, &v2.0, &v3.0], "sf-render effect bind group");
+        let bind_group = group(
+            &uniform,
+            [&v0.0, &v1.0, &v2.0, &v3.0],
+            "sf-render effect bind group",
+        );
+        let shadow_group = group(
+            &shadow_uniform,
+            [&v0.0, &v1.0, &v2.0, &v3.0],
+            "sf-render effect shadow bind group",
+        );
         let raw_bind_group = group(
+            &uniform,
             [&v0.1, &v1.1, &v2.1, &v3.1],
             "sf-render effect bind group (screen values)",
         );
@@ -1370,7 +1476,7 @@ impl EffectRenderer {
             immediate_size: 0,
         });
         let vertex_attributes = wgpu::vertex_attr_array![
-            0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32
+            0 => Float32x3, 1 => Float32x2, 2 => Float32x4, 3 => Float32, 4 => Float32
         ];
         let vertex_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: FX_VERTEX_BYTES,
@@ -1432,6 +1538,47 @@ impl EffectRenderer {
         }
         let add =
             (samples > 1).then(|| AddPass::new(device, &shader, &layout, &vertex_buffers, format));
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sf-render effect shadow pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_fx"),
+                compilation_options: Default::default(),
+                buffers: &vertex_buffers,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_fx_shadow"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: crate::gpu::SHADOW_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                // The object shadow pass's bias.
+                bias: wgpu::DepthBiasState {
+                    constant: 0,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let casters = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sf-render effect caster stream"),
+            size: 256 * FX_VERTEX_BYTES,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let capacity = 4096u64;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sf-render effect stream"),
@@ -1446,6 +1593,11 @@ impl EffectRenderer {
             add,
             view_proj: std::sync::Mutex::new(Mat4::IDENTITY),
             uniform,
+            shadow_pipeline,
+            shadow_uniform,
+            shadow_group,
+            casters: std::sync::Mutex::new((casters, 256, 0)),
+            fog: std::sync::Mutex::new([[0.0; 4]; 4]),
             stream: std::sync::Mutex::new((buffer, capacity)),
             batch: std::sync::Mutex::new(EffectBatch::default()),
             _layers: textures,
@@ -1467,6 +1619,65 @@ impl EffectRenderer {
             .unwrap_or_default()
     }
 
+    /// The frame's fog for the next [`EffectRenderer::prepare`]: the eye, the encoded colour
+    /// with the fog switch, and the curve's two rows (the world shaders' `Frame` fields).
+    pub fn set_fog(&self, fog: [[f32; 4]; 4]) {
+        if let Ok(mut held) = self.fog.lock() {
+            *held = fog;
+        }
+    }
+
+    /// Write the casting meshes and the sun box before the shadow passes. Returns whether
+    /// there is anything to cast.
+    pub fn prepare_shadow(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        light_vp: &Mat4,
+    ) -> bool {
+        let (Ok(batch), Ok(mut held)) = (self.batch.lock(), self.casters.lock()) else {
+            return false;
+        };
+        let count = batch.casters.len() as u64;
+        if count == 0 {
+            held.2 = 0;
+            return false;
+        }
+        if count > held.1 {
+            let capacity = count.next_power_of_two();
+            held.0 = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sf-render effect caster stream"),
+                size: capacity * FX_VERTEX_BYTES,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            held.1 = capacity;
+        }
+        queue.write_buffer(&held.0, 0, bytemuck::cast_slice(&batch.casters));
+        held.2 = count as u32;
+        queue.write_buffer(
+            &self.shadow_uniform,
+            0,
+            bytemuck::cast_slice(&light_vp.to_arrays()),
+        );
+        true
+    }
+
+    /// Draw the casting meshes into the bound shadow map. Returns the draw count.
+    pub fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>) -> u32 {
+        let Ok(held) = self.casters.lock() else {
+            return 0;
+        };
+        if held.2 == 0 {
+            return 0;
+        }
+        pass.set_pipeline(&self.shadow_pipeline);
+        pass.set_bind_group(0, &self.shadow_group, &[]);
+        pass.set_vertex_buffer(0, held.0.slice(..));
+        pass.draw(0..held.2, 0..1);
+        1
+    }
+
     /// Write the view-projection and the stream before the pass.
     pub fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, view_projection: &Mat4) {
         queue.write_buffer(
@@ -1474,6 +1685,9 @@ impl EffectRenderer {
             0,
             bytemuck::cast_slice(&view_projection.to_arrays()),
         );
+        if let Ok(fog) = self.fog.lock() {
+            queue.write_buffer(&self.uniform, 64, bytemuck::cast_slice(&*fog));
+        }
         if let Ok(mut vp) = self.view_proj.lock() {
             *vp = *view_projection;
         }
@@ -1903,6 +2117,42 @@ mod tests {
         }
     }
 
+    /// RENDER-01-79/80: a solid mesh of a casting effect goes into the caster list,
+    /// even behind the camera, and takes the fog; a mesh of an effect that casts nothing and an
+    /// adding part do not.
+    #[test]
+    fn a_solid_effect_mesh_casts_by_its_effects_flag_and_takes_the_fog() {
+        let mut art = EffectArt::default();
+        let mut solid = quad_mesh();
+        solid.parts[0].blend = Blend::Opaque;
+        art.meshes.insert("door".to_string(), solid);
+        art.meshes.insert("glow".to_string(), quad_mesh());
+        let camera =
+            Camera::look_at(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::Y).with_clip(0.4, 1000.0);
+        let one = |mesh: &'static str, at: [f32; 3], casts: bool| Emitted {
+            draws: vec![Draw::Mesh {
+                frame: Frame::at(at),
+                colour: [1.0; 4],
+                mesh,
+            }],
+            shadow_draws: std::iter::once(0..1).filter(|_| casts).collect(),
+            ..Emitted::default()
+        };
+        let build = |e: Emitted<'_>| EffectBatch::build(&art, &[e], &camera, 16.0 / 9.0);
+        let ahead = build(one("door", [0.0, 5.0, 0.0], true));
+        assert_eq!(ahead.casters.len(), 6);
+        assert!(ahead.vertices.iter().all(|v| v.fog == 1.0), "{ahead:?}");
+        let behind = build(one("door", [0.0, -50.0, 0.0], true));
+        assert_eq!((behind.vertices.len(), behind.casters.len()), (0, 6));
+        assert!(!behind.is_empty());
+        assert!(build(one("door", [0.0, 5.0, 0.0], false))
+            .casters
+            .is_empty());
+        let glow = build(one("glow", [0.0, 5.0, 0.0], true));
+        assert!(glow.casters.is_empty());
+        assert!(glow.vertices.iter().all(|v| v.fog == 0.0), "{glow:?}");
+    }
+
     /// EFFECT-01-06b: a billboard is rolled by its frame's heading less the camera's; a quarter
     /// turn lays the width along the screen's up. A camera looking north has heading 0.
     #[test]
@@ -2298,6 +2548,7 @@ mod tests {
             under_water: false,
             world_light: false,
             world_halos: Vec::new(),
+            shadow_draws: Vec::new(),
             lights: Vec::new(),
         }];
         // Looking along render +z: right is render -x or +x, up is +y.
@@ -2328,6 +2579,7 @@ mod tests {
             under_water: false,
             world_light: false,
             world_halos: Vec::new(),
+            shadow_draws: Vec::new(),
             lights: vec![
                 LightDraw {
                     pos: [0.0, -20.0, 2.0],
@@ -2374,6 +2626,7 @@ mod tests {
             under_water: false,
             world_light: false,
             world_halos: Vec::new(),
+            shadow_draws: Vec::new(),
             lights,
         }];
         // The camera centred over the row's middle: every light is in view.

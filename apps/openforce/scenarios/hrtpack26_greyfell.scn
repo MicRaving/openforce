@@ -1,0 +1,58 @@
+# hrtpack26_greyfell (ASSETS-02-4): one 4K window on Greyfell to compare two HD
+# installs by their stills - the HD pack with HRT's overlays beside it against the one combined
+# textures_hd.ofpak. Stills: the bindstone plateau with the hero and the HUD, the character window
+# (its sheets and fonts), the escape menu, and the lake with the sky's reflection from low over the
+# shore. Run it once per game folder with OPENFORCE_GAMEDATA naming that folder (read-only);
+# OPENFORCE_HD_LOG=1 prints every HD picture the run asks for.
+set retired evidence only: needs an HD pack, which the fixtures do not carry
+set hdtextures on
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 3840 2160
+set autostart on
+set speed 1
+set timeout 1800
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 8
+wait_until cutscene == false within 600s
+speed 1
+wait 3s
+setup peace
+weather clear
+hour 11
+setup select_hero
+setup hero_at 386 236
+setup follow on
+wait 6s
+setup follow off
+print render.ground.arrays
+
+view 541.5,58,322,542.5,54,332
+wait 3s
+capture ground_hero_hud
+
+view off
+pan_to hero
+wait 3s
+capture standard
+
+key i
+wait 30f
+capture character_window
+key i
+wait 10f
+
+key escape
+wait 30f
+capture escape_menu
+key escape
+wait 10f
+
+setup reveal all
+view 460.6,36.0,352.0,461.0,27.0,302.0
+clock 47
+wait 3s
+capture water_sky
+print render.ui_sheets

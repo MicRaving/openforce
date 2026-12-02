@@ -250,13 +250,31 @@ impl GameUi {
 
     /// Whether the avatar of `owner` meets a rune's requirements: the original checks character 0
     /// for the rune page (0x009BEE50 -> 0x009BCC30), whoever's window is open.
+    ///
+    /// **Ours (round 26, orders26):** a hero rune whose creature already sits on one of the
+    /// player's hero places is refused by the board's drop (`0x00649000`, HERO-01-19 point 3), so
+    /// the page's cell text says it cannot be inserted (`0x2D`) instead of promising it (`0x21`).
+    /// `0x009BEE50` tests only the requirements; the drop's own guard is the refusal this tip
+    /// answers, so the words are the engine's and the state is ours.
     pub(super) fn rune_usable(&self, world: &World, owner: u16, item: u16) -> bool {
         let level = world
             .avatar_of(owner)
             .and_then(|a| world.figure(a))
             .map_or(1, |f| f.level);
         let slots = world.xp.abilities(owner).unwrap_or(&self.abilities);
-        self.can_use(item, level, slots)
+        if !self.can_use(item, level, slots) {
+            return false;
+        }
+        let Some(catalog) = self.rune_catalog.as_ref() else {
+            return true;
+        };
+        let Some(rune) = catalog.item(item) else {
+            return true;
+        };
+        if !rune.is_hero() {
+            return true;
+        }
+        !world.hero_creature_on_board(owner, rune.creo)
     }
 
     /// The tips of the runes that sit on the board, by board item (the places' setters, hero

@@ -12,7 +12,6 @@
 use crate::dbedit::buildtree;
 use crate::dbedit::factions;
 use crate::dbedit::model::TableDoc;
-use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use factions::Relation;
@@ -67,24 +66,9 @@ pub const BUILDING_EXTENSION: u16 = sf_game::rts::catalog::BUILDING_EXTENSION;
 pub const UNIT_EXTENSION: u16 = sf_game::rts::catalog::UNIT_EXTENSION;
 pub const UPGRADE_EXTENSION: u16 = sf_game::rts::catalog::UPGRADE_EXTENSION;
 
-/// An optional, opaque per-race AI profile. `None` is the engine default.
-///
-/// The later AI lane owns the schema and behaviour. Its planned surface is build order, army mix,
-/// aggression/raids, expansion, economy pace and defence (`target/factionai12/REPORT.md` §3).
-/// Keeping the value opaque here means UX-13 can replace it with typed controls without changing
-/// the faction kit, its ids, or the checklist registry. No AI code reads this value today.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AiProfile {
-    pub value: Value,
-}
-
-impl AiProfile {
-    /// Wrap a future profile payload without interpreting it.
-    #[allow(dead_code)]
-    pub fn opaque(value: Value) -> Self {
-        Self { value }
-    }
-}
+/// A race's typed AI profile (AI-02-40): `sf-ai`'s own sparse schema. The editor keeps no copy
+/// of its rules; the section the project writes is [`super::ai::AiDoc`].
+pub use sf_ai::profile::AiProfile;
 
 /// One building in a faction's kit.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,8 +154,11 @@ pub struct Faction {
     pub name_text: u16,
     /// The race this kit was copied from; `None` for a shipped/blank race.
     pub source_race: Option<u8>,
-    /// `None` means engine default; no AI logic consumes a profile yet.
+    /// The race's overrides in the project's AI section; `None` is Automatic. The tables do not
+    /// hold it: the caller that has the project's section fills it ([`super::rules::Facts`]).
     pub ai: Option<AiProfile>,
+    /// Why the project's `ai/profiles.json` cannot be read, when it cannot (filled like `ai`).
+    pub ai_error: Option<String>,
     pub rune_race: u8,
     pub headquarters: Option<(u8, u8, u8)>,
     pub monument: Option<Monument>,
@@ -200,7 +187,8 @@ impl Faction {
         let faction = u16_at(doc, RACES, key, "Faction");
         if faction > u16::from(u8::MAX) {
             return Err(format!(
-                "race {race} names diplomacy faction {faction}, outside the 2023 byte range"
+                "race {race} names diplomacy faction {faction}, outside the range the \
+                 relations matrix holds"
             ));
         }
         let rune_race = rune_race_of(doc, race);
@@ -373,6 +361,7 @@ impl Faction {
             name_text,
             source_race: None,
             ai: None,
+            ai_error: None,
             rune_race,
             headquarters,
             monument,

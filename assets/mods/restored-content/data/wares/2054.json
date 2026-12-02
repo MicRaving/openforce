@@ -1,0 +1,14 @@
+{
+  "chunk": 2054,
+  "rows": [
+    {"key":37,"fields":{"UIExtTTId":30037}},
+    {"key":38,"fields":{"UIExtTTId":30038}},
+    {"key":40,"fields":{"MeshName":"ui_spell_BM_Curse_AuraInability","UIExtTTId":30040}},
+    {"key":49,"fields":{"UIExtTTId":30049}},
+    {"key":51,"fields":{"UIExtTTId":30051}},
+    {"key":53,"fields":{"UIExtTTId":30053}},
+    {"key":54,"fields":{"MeshName":"ui_spell_WM_Blessing_AuraDexterity","UIExtTTId":30054}},
+    {"key":62,"fields":{"MeshName":"ui_spell_MM_Enchantment_Distract","UIExtTTId":30062}},
+    {"key":64,"fields":{"MeshName":"ui_spell_MM_Defensive_Brilliance","UIExtTTId":30064}}
+  ]
+}

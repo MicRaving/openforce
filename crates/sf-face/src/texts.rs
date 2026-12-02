@@ -16,14 +16,14 @@ pub fn tag_texts(db: &Database, language: u8) -> HashMap<String, String> {
         if rec.u8("Language").unwrap_or(language) != language {
             continue;
         }
-        let Some(tag) = rec.string_display("Tag") else {
+        let Some(tag) = rec.display_text("Tag") else {
             continue;
         };
         let tag = tag.trim().to_ascii_lowercase();
         if tag.is_empty() {
             continue;
         }
-        if let Some(text) = rec.string_display("String") {
+        if let Some(text) = rec.display_text("String") {
             by_tag.entry(tag).or_insert(text);
         }
     }

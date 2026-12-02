@@ -21,7 +21,12 @@ use sf_game::units::UnitCatalog;
 use sf_game::{AvatarChoice, BattleRules, Cell, GridPlanner, MapGrid, StarterKit, World};
 
 fn liannon() -> Option<(World, u16)> {
-    let (install, map) = (install_root()?, corpus_map("map/campaign/001_liannon.map")?);
+    on_map("map/campaign/001_liannon.map", None)
+}
+
+/// A map without figures but one hero, at `start` or beside the first monument.
+fn on_map(name: &str, start: Option<Cell>) -> Option<(World, u16)> {
+    let (install, map) = (install_root()?, corpus_map(name)?);
     let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).ok()?;
     let fp = FootprintCatalog::from_database(&db);
     let doc = sf_map::MapDocument::load(&map).ok()?;
@@ -40,10 +45,11 @@ fn liannon() -> Option<(World, u16)> {
         60,
     );
     let monument = world.rts.monuments.values().next()?.cell;
-    let at = (3..12u16)
+    let beside = (3..12u16)
         .flat_map(|r| (0..=2 * r).map(move |i| (r, i)))
         .map(|(r, i)| Cell::new(monument.x + i - r, monument.y + r))
         .find(|&c| world.grid.passable(c) && world.grid.sector(c) != 0)?;
+    let at = start.unwrap_or(beside);
     let mut hero = units.build_avatar(&AvatarChoice::default(), &StarterKit::default(), at);
     hero.cell = at;
     hero.destination = at;
@@ -279,5 +285,46 @@ fn the_sectors_follow_placements_and_teardowns() {
         partition_defects(&world),
         Vec::<String>::new(),
         "after the teardowns"
+    );
+}
+
+/// The pair AI-02-12 reported as "no way" at once (The Pit seed 1: a builder at (45,346), its
+/// site spot (71,367)): the long walk takes it, on the map and after buildings have changed the
+/// graph in place round both ends (PATH-01-12, -13).
+#[test]
+fn the_reported_pit_walk_arrives() {
+    let (from, goal) = (Cell::new(45, 346), Cell::new(71, 367));
+    let Some((mut world, hero)) = on_map("map/lan/The_Pit.map", Some(from)) else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    assert_eq!(world.grid.sector(from), world.grid.sector(goal));
+    assert!(sf_game::path::heuristic(from, goal) > sf_game::world::NEAR_RADIUS);
+    let failed = no_way_count(&mut world, hero, from, &[goal]);
+    assert!(failed.is_empty(), "the bare map answers no way");
+    // Blocks beside the straight line, as a base's buildings are, through the sim's own path.
+    let before = world.quads.clone();
+    for at in [Cell::new(52, 350), Cell::new(58, 358), Cell::new(64, 360)] {
+        let hi = Cell::new(at.x + 3, at.y + 3);
+        for y in at.y..=hi.y {
+            for x in at.x..=hi.x {
+                let cell = Cell::new(x, y);
+                let state = world.grid.cell(cell).copied().unwrap();
+                world.grid.set_dynamic(
+                    cell,
+                    state.flags | sf_game::map::cell_flags::BLOCKED,
+                    0,
+                    state.path_bits,
+                );
+            }
+        }
+        world.blocking_changed(at, hi);
+    }
+    assert_ne!(world.quads, before, "the blocks changed the graph");
+    assert!(world.grid.passable(goal) && world.grid.sector(from) == world.grid.sector(goal));
+    let failed = no_way_count(&mut world, hero, from, &[goal]);
+    assert!(
+        failed.is_empty(),
+        "the walk round the new blocks answers no way"
     );
 }

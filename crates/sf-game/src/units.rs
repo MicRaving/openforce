@@ -538,16 +538,21 @@ impl UnitCatalog {
     /// **Block 0** is the item in slot 1 (0x006FF9F5): its weapon row copied as it stands. An item
     /// with no damage row - a shield, say - gives a figure of kind 9 (hero) or 10 (avatar) the
     /// bare-hands block 1..=4, and **zeroes** block 0 of every other figure (the block-0 store is
-    /// unconditional for a non-zero item id). An **empty** slot 1 leaves the block as it was.
-    /// (r63d melee digest, refuted reading.)
+    /// unconditional for a non-zero item id). An **empty** slot 1 leaves the block at what this
+    /// refresh starts with - both blocks are cleared first (`0x006AE9C0` at the top of
+    /// `0x006FF9F5`), so an empty slot leaves **zeros** for every other kind and the bare-hands
+    /// block for the hero/avatar. (r63d melee digest, refuted reading; the clear read r26.)
     ///
     /// **Block 1** is the item in slot 3, but only a one-handed (sub-category 7) or ranged (12)
-    /// weapon with a damage row. Anything else there (a shield, a two-handed item, nothing) clears
-    /// block 1: ours - 0x006FF9F5 only writes block 1 for those two kinds and leaves a stale block
-    /// otherwise, but our `shoots`/`dual_wields` flags read the block, so a removed bow must not
-    /// keep shooting (lead review r64).
+    /// weapon with a damage row. Anything else there (a shield, a two-handed item, nothing) leaves
+    /// block 1 at the zeros of the clear.
     pub(crate) fn arm(&self, figure: &mut Figure, scaled: bool) {
         use crate::figure::{KIND_AVATAR, KIND_HERO};
+        // The refresh clears both blocks before it writes them (0x006AE9C0 at the top of
+        // 0x006FF9F5): a figure stripped of its weapon loses the band, and the order validator
+        // (0x006F85B2) then refuses its attack orders, as the original does.
+        figure.melee = Weapon::default();
+        figure.ranged = Weapon::default();
         let mut row = self.level_row(figure.level);
         if !scaled {
             row.weapon_factor = 100;
@@ -558,8 +563,6 @@ impl UnitCatalog {
             figure.melee = melee;
         } else if matches!(figure.job.task, KIND_HERO | KIND_AVATAR) {
             figure.melee = crate::heroes::BARE_HANDS;
-        } else if figure.equipment.get(MELEE_SLOT).is_some_and(|i| *i != 0) {
-            figure.melee = Weapon::default();
         }
         let left = figure
             .equipment
@@ -573,8 +576,6 @@ impl UnitCatalog {
         let ranged_class = left.is_some_and(|item| item.ranged_class) && has_damage;
         if one_handed || ranged_class {
             figure.ranged = self.weapon_in(figure, RANGED_SLOT, row);
-        } else {
-            figure.ranged = Weapon::default();
         }
         figure.dual_wields = one_handed;
         figure.shoots = ranged_class;
@@ -683,6 +684,50 @@ pub struct Placed {
 )]
 mod tests {
     use super::*;
+
+    /// The refresh clears both weapon blocks before it writes them (0x006AE9C0 at the top of
+    /// 0x006FF9F5): a non-hero unit stripped of its weapon loses the band, so the order validator
+    /// refuses its attack orders (0x006F85B2) - the original's state, not a stale block.
+    #[test]
+    fn an_empty_weapon_slot_clears_the_block_instead_of_keeping_it() {
+        let mut catalog = UnitCatalog::default();
+        catalog.items.insert(
+            900,
+            ItemDef {
+                weapon: Some(Weapon {
+                    min_damage: 4,
+                    max_damage: 6,
+                    min_range: 1,
+                    max_range: 1,
+                    ..Weapon::default()
+                }),
+                ..ItemDef::default()
+            },
+        );
+        let mut soldier = Figure {
+            job: crate::job::JobRecord {
+                task: crate::figure::KIND_UNIT,
+                ..crate::job::JobRecord::default()
+            },
+            ..Figure::default()
+        };
+        catalog.equip(&mut soldier, MELEE_SLOT as u8, 900);
+        assert_eq!((soldier.melee.min_range, soldier.melee.max_range), (1, 1));
+        // The item comes off: the block is cleared with the rest of the refresh.
+        catalog.unequip(&mut soldier, MELEE_SLOT as u8);
+        assert_eq!(soldier.melee, Weapon::default());
+        // A hero keeps its fists (0x00679DA0 / 0x005BE500's bare-hands arm).
+        let mut hero = Figure {
+            job: crate::job::JobRecord {
+                task: crate::figure::KIND_HERO,
+                ..crate::job::JobRecord::default()
+            },
+            ..Figure::default()
+        };
+        catalog.equip(&mut hero, MELEE_SLOT as u8, 900);
+        catalog.unequip(&mut hero, MELEE_SLOT as u8);
+        assert_eq!(hero.melee, crate::heroes::BARE_HANDS);
+    }
 
     #[test]
     fn wearing_and_taking_off_moves_the_stat_words_and_the_slot() {

@@ -119,23 +119,22 @@ pub struct Pose {
 
 impl Pose {
     /// This pose blended toward `other` by `t` (`0` is this pose, `1` the other): positions
-    /// linearly, rotations by the short-arc nlerp. Poses of different bone counts do not mix
-    /// (`None`).
-    pub fn mix(&self, other: &Pose, t: f32) -> Option<Pose> {
-        if self.bones.len() != other.bones.len() {
-            return None;
-        }
+    /// linearly, rotations by the short-arc nlerp. A bone only one of the two poses has (a clip
+    /// with fewer tracks, RENDER-06-I6) takes that pose's value: the engine blends a bone's own
+    /// active channels, so a bone with one channel copies it (RENDER-06-I5, 0x00ADFC40).
+    pub fn mix(&self, other: &Pose, t: f32) -> Pose {
         let t = t.clamp(0.0, 1.0);
-        let bones = self
-            .bones
-            .iter()
-            .zip(&other.bones)
-            .map(|(a, b)| LocalPose {
-                position: a.position + (b.position - a.position).scale(t),
-                rotation: Quat::nlerp(a.rotation, b.rotation, t),
+        let count = self.bones.len().max(other.bones.len());
+        let bones = (0..count)
+            .filter_map(|i| match (self.get(i), other.get(i)) {
+                (Some(a), Some(b)) => Some(LocalPose {
+                    position: a.position + (b.position - a.position).scale(t),
+                    rotation: Quat::nlerp(a.rotation, b.rotation, t),
+                }),
+                (a, b) => a.or(b),
             })
             .collect();
-        Some(Pose { bones })
+        Pose { bones }
     }
 
     pub fn bone_count(&self) -> usize {
@@ -167,7 +166,8 @@ impl Frame {
 /// A parsed `.bob` clip, in the renderer's own types.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Animation {
-    pub tracks: Vec<AnimTrack>,
+    /// Shared: every model that plays the movie holds the one set of keys (PERF-01-94).
+    pub tracks: std::sync::Arc<Vec<AnimTrack>>,
     /// The clip length in seconds: the longest of the tracks' durations and last key times.
     pub duration: f32,
 }
@@ -206,7 +206,10 @@ impl Animation {
                 positions,
             });
         }
-        Animation { tracks, duration }
+        Animation {
+            tracks: std::sync::Arc::new(tracks),
+            duration,
+        }
     }
 
     /// Read and convert a `.bob` file.
@@ -243,7 +246,7 @@ impl Animation {
     pub fn frame_at(&self, seconds: f32) -> Frame {
         let mut rotation_keys = Vec::with_capacity(self.tracks.len());
         let mut position_keys = Vec::with_capacity(self.tracks.len());
-        for track in &self.tracks {
+        for track in self.tracks.iter() {
             rotation_keys.push(track.rotation_index_at(seconds));
             position_keys.push(track.position_index_at(seconds));
         }
@@ -295,12 +298,21 @@ impl Animation {
     }
 }
 
+/// The engine's play guard (RENDER-06-I6, 0x0086AC20): a clip is bound only when the skeleton
+/// has at least as many bones as the clip has tracks. Track `i` then drives bone `i`; the bones
+/// past the last track are unbound and keep their reference pose. A clip with no track binds
+/// nothing.
+pub fn clip_fits(track_count: usize, bone_count: usize) -> bool {
+    track_count > 0 && track_count <= bone_count
+}
+
 /// The `.bob` ↔ `.bor` binding for one figure: ordinal, and only as strong as the measurement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimationBinding {
     pub track_count: usize,
     pub bone_count: usize,
-    /// `true` when the two counts agree, so track `i` has a bone `i` to bind to.
+    /// `true` when every track `i` has a bone `i` to bind to (RENDER-06-I6): the clip has at
+    /// least one track and no more tracks than the skeleton has bones.
     pub bound: bool,
     pub note: String,
 }
@@ -310,7 +322,7 @@ impl AnimationBinding {
         Self {
             track_count,
             bone_count,
-            bound: track_count == bone_count && track_count > 0,
+            bound: clip_fits(track_count, bone_count),
             note: ANIMATION_BINDING_NOTE.to_string(),
         }
     }
@@ -514,15 +526,39 @@ mod tests {
         assert_ne!(anim.pose_at(9.25), b);
     }
 
+    // Retired with RENDER-06-I6: `a_binding_is_bound_only_when_the_counts_agree`. It pinned an
+    // equality test of ours; the engine's guard (0x0086AC20) binds a clip with fewer tracks
+    // than the skeleton has bones and refuses only a clip with more.
     #[test]
-    fn a_binding_is_bound_only_when_the_counts_agree() {
+    fn a_clip_binds_unless_it_has_more_tracks_than_bones() {
         let bob = three_key_bob();
         let bor = BorDocument::parse(&bor_text(1)).unwrap();
         assert!(AnimationBinding::from_documents(&bob, &bor).is_bound());
         let bor2 = BorDocument::parse(&bor_text(2)).unwrap();
-        let gap = AnimationBinding::from_documents(&bob, &bor2);
-        assert!(!gap.is_bound());
-        assert!(gap.gap().unwrap().contains("2 bones"));
+        assert!(AnimationBinding::from_documents(&bob, &bor2).is_bound());
+        let surplus = AnimationBinding::new(3, 2);
+        assert!(!surplus.is_bound());
+        assert!(surplus.gap().unwrap().contains("2 bones"));
+        assert!(!AnimationBinding::new(0, 2).is_bound());
+        // The food stores of kinds 111 and 132: refused by the engine too.
+        assert!(!clip_fits(26, 21));
+        assert!(!clip_fits(34, 26));
+    }
+
+    #[test]
+    fn a_shorter_pose_mixes_with_a_longer_one_bone_by_bone() {
+        let one = LocalPose {
+            position: Vec3::new(1.0, 0.0, 0.0),
+            rotation: Quat::IDENTITY,
+        };
+        let a = Pose { bones: vec![one] };
+        let b = Pose {
+            bones: vec![LocalPose::IDENTITY, one],
+        };
+        let mixed = a.mix(&b, 0.5);
+        assert_eq!(mixed.bone_count(), 2);
+        assert!((mixed.get(0).unwrap().position.x - 0.5).abs() < 1e-6);
+        assert_eq!(mixed.get(1), Some(one));
     }
 
     #[test]

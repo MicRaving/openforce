@@ -132,14 +132,17 @@
 //! -- 0 = ger ; 1 = eng ; 2 = fra ; 3 = spa ; 4 = ita
 //! ```
 //!
-//! [`LangId::parse`] reads that index into a [`Language`]. **What the rule does *not* do is
-//! change the speech path**: the shipped corpus has no `sound\speech\<language>\` directory —
-//! measured as [`language_banks`], which counts 0 files for every one of the five language tags
-//! — and the 23 archive name tables carry the same five directories and nothing else. So
-//! `ClientLanguage` selects the *localised text* (the `GameData.cff` `Strings`/`Text` language),
-//! while the speech banks are a single, language-specific *install*: the machine's voice set is
-//! whatever the installer laid down. A resolver that inserted a language directory would find
-//! nothing; [`language_banks`] is the instrument that would notice if a corpus ever grew one.
+//! [`LangId::parse`] reads that index into a [`Language`]. Patch 1.61 added **5 Russian** and
+//! **6 Polish** to the engine's slots: `0x00AFECE0` reads the same `langid.lua` at boot, uses the
+//! default code page for 0..4 and gives 5 and 6 their own text-conversion slots (globals
+//! `0x00C86D68` / `0x00C86D6C`; LANG-01 section 1). The game's *text* languages are those seven
+//! (`sf_data::language`); the **speech** paths still carry no language component: the shipped
+//! corpus has no `sound\speech\<language>\` directory — measured as [`language_banks`], which
+//! counts 0 files for every one of the seven language tags — and the archive name tables carry
+//! the same directories and nothing else. So `ClientLanguage` selects the *localised text* and
+//! the machine's voice set is whatever the installer laid down. A resolver that inserted a
+//! language directory would find nothing; [`language_banks`] is the instrument that would notice
+//! if a corpus ever grew one.
 //!
 //! # What is NOT established
 //!
@@ -150,8 +153,7 @@
 //!   nothing for them); [`resolve_speech`] keeps the exact rule and
 //!   [`resolve_speech_relaxed`] is the separate, opt-in repair;
 //! * which bank the engine picks when the avatar's gender is not a setting it exposes — this
-//!   module offers both banks and lets the caller declare the gender;
-//! * the engine's use of `ClientLanguage` (the file names it, no shipped script reads it).
+//!   module offers both banks and lets the caller declare the gender.
 
 use std::collections::BTreeMap;
 
@@ -167,7 +169,9 @@ pub const MAX_BANK_FILES: usize = 200_000;
 pub const MAX_LANGID_BYTES: usize = 64 * 1024;
 
 /// The language index `langid.lua` records. The values are the file's own comment
-/// (`0 = ger ; 1 = eng ; 2 = fra ; 3 = spa ; 4 = ita`), not an inference.
+/// (`0 = ger ; 1 = eng ; 2 = fra ; 3 = spa ; 4 = ita`), and patch 1.61 added **5 Russian**
+/// and **6 Polish** to the engine's slots (`0x00AFECE0` switches 0..4 on the default code
+/// page and gives 5/6 their own global slots; LANG-01 section 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Language {
     German,
@@ -175,16 +179,20 @@ pub enum Language {
     French,
     Spanish,
     Italian,
+    Russian,
+    Polish,
 }
 
 impl Language {
     /// Every language the index names, in index order.
-    pub const ALL: [Language; 5] = [
+    pub const ALL: [Language; 7] = [
         Language::German,
         Language::English,
         Language::French,
         Language::Spanish,
         Language::Italian,
+        Language::Russian,
+        Language::Polish,
     ];
 
     /// The index `langid.lua` stores.
@@ -195,10 +203,12 @@ impl Language {
             Language::French => 2,
             Language::Spanish => 3,
             Language::Italian => 4,
+            Language::Russian => 5,
+            Language::Polish => 6,
         }
     }
 
-    /// The language an index names, or `None` for an index the file's comment does not cover.
+    /// The language an index names, or `None` for an index no engine slot covers (7 and above).
     pub const fn from_index(index: u8) -> Option<Self> {
         match index {
             0 => Some(Language::German),
@@ -206,6 +216,8 @@ impl Language {
             2 => Some(Language::French),
             3 => Some(Language::Spanish),
             4 => Some(Language::Italian),
+            5 => Some(Language::Russian),
+            6 => Some(Language::Polish),
             _ => None,
         }
     }
@@ -219,6 +231,8 @@ impl Language {
             Language::French => "fra",
             Language::Spanish => "spa",
             Language::Italian => "ita",
+            Language::Russian => "rus",
+            Language::Polish => "pol",
         }
     }
 
@@ -276,7 +290,8 @@ impl LangId {
             .ok_or_else(|| Error::new(ErrorKind::Limit).context("langid: index overflows"))?;
         let client_language = Language::from_index(index).ok_or_else(|| {
             Error::new(ErrorKind::Schema).context(format!(
-                "langid: ClientLanguage {index} names no language (the file's comment covers 0..=4)"
+                "langid: ClientLanguage {index} names no language (the engine's slots are 0..=6: \
+                 the file's comment covers 0..=4, patch 1.61 added 5 Russian and 6 Polish)"
             ))
         })?;
         Ok(Self { client_language })
@@ -805,7 +820,16 @@ mod tests {
             assert_eq!(Language::from_index(language.index()), Some(language));
             assert_eq!(Language::from_tag(language.tag()), Some(language));
         }
-        assert_eq!(Language::from_index(5), None);
+        // Patch 1.61's two slots: 5 Russian, 6 Polish (0x00AFECE0; LANG-01 section 1).
+        assert_eq!(Language::from_index(5), Some(Language::Russian));
+        assert_eq!(Language::from_index(6), Some(Language::Polish));
+        assert_eq!(
+            [Language::Russian.tag(), Language::Polish.tag()],
+            ["rus", "pol"]
+        );
+        // No engine slot above 6.
+        assert_eq!(Language::from_index(7), None);
+        assert_eq!(Language::from_index(255), None);
         assert_eq!(Language::from_tag("xyz"), None);
     }
 
@@ -817,7 +841,21 @@ mod tests {
             LangId::parse("ClientLanguage=2").unwrap().client_language,
             Language::French
         );
+        // A Russian or Polish install's own langid.lua (the 1.61 depots) now reads.
+        assert_eq!(
+            LangId::parse("LangId = { ClientLanguage = 5, }")
+                .unwrap()
+                .client_language,
+            Language::Russian
+        );
+        assert_eq!(
+            LangId::parse("LangId = { ClientLanguage = 6, }")
+                .unwrap()
+                .client_language,
+            Language::Polish
+        );
         assert!(LangId::parse("LangId = { }").is_err());
+        assert!(LangId::parse("ClientLanguage = 7").is_err());
         assert!(LangId::parse("ClientLanguage = 9").is_err());
         assert!(LangId::parse("ClientLanguage = x").is_err());
     }

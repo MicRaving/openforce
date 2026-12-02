@@ -190,3 +190,59 @@ fn female_creature_units_wear_the_female_meshes() {
     }
     assert!(female_bodies > 0, "no female unit got a female body");
 }
+
+/// FIG-STAT-T12 and RENDER-06-I6: the whole-figure ghost (unit 2725, item 7405) keeps
+/// its row's `figure_hero_female` library, whose 88-track clips fit its 88 bones; and no shipped
+/// figure's own library is shorter than a part's skeleton, so the new ordinal rule changes no
+/// shipped figure's binding.
+#[test]
+fn the_ghost_body_plays_its_rows_female_library() {
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    let ghost = Figure {
+        unit_id: 2725,
+        ..Figure::default()
+    };
+    let recipe = art.dress(&ghost, HeroLook::default()).unwrap();
+    assert_eq!(recipe.meshes, ["figure_npc_uru_ghost"]);
+    assert_eq!(recipe.animset, "figure_hero_female");
+    let model = FigureModel::load(&art, &recipe).unwrap();
+    assert!(model.short_clips().is_empty(), "{:?}", model.short_clips());
+    let bind = model.pose(None, 0.0, 0.0);
+    let walk = model.pose(Some(ClipKind::Walk), 0.3, 0.0);
+    let moved = bind
+        .iter()
+        .zip(&walk)
+        .any(|(a, b)| (a.position[0] - b.position[0]).abs() > 0.05);
+    assert!(
+        moved,
+        "the walk poses the body (it stood in the bind pose before)"
+    );
+}
+
+/// FIG-STAT-T4 rule 8d: the avatar is no exception to the whole-figure rule. Item 2644 (category 1,
+/// sub-category 11, the Blade Principal) in the chest slot is the whole figure, in its own library,
+/// with no naked parts under it and no creation head over it.
+#[test]
+fn an_avatar_in_a_whole_figure_body_is_that_body_alone() {
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    for female in [false, true] {
+        let look = HeroLook { head: 1, female };
+        let recipe = art.dress(&avatar(&[(2, 2644)], 0), look).unwrap();
+        assert_eq!(recipe.meshes, ["figure_npc_blade_principal"]);
+        assert_eq!(recipe.animset, "figure_npc_blade_principal");
+        let model = FigureModel::load(&art, &recipe).unwrap();
+        // The body stands on the ground in its idle (it lay at the hero's feet on the hero's
+        // clips, and floated over the hero before that).
+        let idle = model.pose(Some(ClipKind::Idle), 0.0, 0.0);
+        let low = idle.iter().map(|v| v.position[1]).fold(f32::MAX, f32::min);
+        let high = idle.iter().map(|v| v.position[1]).fold(f32::MIN, f32::max);
+        assert!((-0.3..0.3).contains(&low), "lowest point {low}");
+        assert!(high > 1.5, "highest point {high}");
+    }
+}

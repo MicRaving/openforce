@@ -1,0 +1,60 @@
+# restore_wares: the `restored-wares` option of the restored-content mod (RESTORE-02-28),
+# switched on in the settings file the run starts with (it takes effect at a start, never in
+# a running game), in the window, on
+# Greyfell. A restored scroll (30146, Guard Level 1) reads its name and icon in the backpack,
+# and dragged onto the spell book it becomes a known spell with the restored rune's name. The
+# merchant Ulmarra offers the restored Cap of mental sanity.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_restore26c
+set covers campaign,ui
+set window 1280 720
+set autostart on
+set config apps/openforce/scenarios/fixtures/restore27_wares.cfg.txt
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+expect tuning.mods.0 == "restored-content"
+# The option is on in the settings file this run started with, so the run records it by name
+# (a save made now and loaded with the option off warns with this label).
+expect tuning.mods.1 == "restored-content (option restored-wares)"
+click hud Inventory
+wait 10f
+click charwin page spellbook
+wait 10f
+setup scroll 30146
+wait 10f
+move charwin bag 0
+wait 10f
+capture wares_scroll_in_bag
+drag charwin bag 0 to charwin book 1
+wait 10f
+expect known.len == 2
+move charwin book 1
+wait 10f
+capture wares_learned
+key i
+wait 10f
+
+setup peace
+setup reveal all
+setup hero_at 421 183
+setup copper 20000000
+wait 2s
+pan_to hero
+wait 1s
+let m = nearest merchant
+print figure.$m
+rclick figure $m
+wait_until trade.open == true within 40s
+click trade tab buy 0
+wait 1s
+click trade stack buy item 7064
+wait 1s
+capture wares_cap_on_offer
+key escape
+wait 1s
