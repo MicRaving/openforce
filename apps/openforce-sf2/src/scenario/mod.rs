@@ -189,10 +189,13 @@ mod tests {
             resolve(&root, "apps/openforce-sf2/scenarios/demo.scn"),
             Some(dir.join("demo.scn"))
         );
-        assert_eq!(
-            resolve(&root, "apps\\openforce-sf2\\scenarios\\demo.scn"),
-            Some(dir.join("demo.scn"))
-        );
+        // A backslash separates only on Windows; elsewhere it is a character of the file name.
+        if cfg!(windows) {
+            assert_eq!(
+                resolve(&root, "apps\\openforce-sf2\\scenarios\\demo.scn"),
+                Some(dir.join("demo.scn"))
+            );
+        }
         assert_eq!(resolve(&root, "nope"), None);
         assert_eq!(
             resolve(&root, "demo.scn"),
