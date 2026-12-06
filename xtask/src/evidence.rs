@@ -584,6 +584,11 @@ mod tests {
     fn the_sf2_namespace_on_disk_is_well_formed() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let dir = root.join("docs").join("kb").join("sf2");
+        // The public snapshot carries no knowledge base (`kb --check` skips there too).
+        if !root.join("docs").join("kb").is_dir() {
+            eprintln!("skipped: docs/kb is not in this tree (public snapshot)");
+            return;
+        }
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut entries = 0usize;
         let files: Vec<_> = std::fs::read_dir(&dir)
