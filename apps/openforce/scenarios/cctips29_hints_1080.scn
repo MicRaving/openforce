@@ -1,0 +1,36 @@
+# cctips29_hints_1080: as cctips29_hints at the 1920x1080 window, so the hint bar's font and wrap
+# are shown at the larger face (UI-01-21: its caption face follows the window height, UI-01-05).
+set covers ui
+set window 1920 1080
+set timeout 240
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign
+wait_until phase == PreGame within 15s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+wait 2s
+expect phase == CharCreate
+expect creator.hint == ""
+
+click button Archetype(LightFighter)
+wait 1s
+move button Archetype(LightFighter)
+wait 1s
+expect creator.hint contains Light Combat
+capture hint_school
+
+move button Spec(1)
+wait 1s
+expect creator.hint contains Light Combat
+capture hint_spec
+
+move canvas 750 456
+wait 1s
+expect creator.hint contains Strength
+capture hint_stat
+
+move canvas 500 300
+wait 1s
+expect creator.hint == ""
+capture hint_none

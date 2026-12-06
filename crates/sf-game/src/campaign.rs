@@ -730,7 +730,7 @@ impl World {
         let avatar = self.avatar_of(player)?;
         let figure = self.take_figure(avatar)?;
         // **No hero figure crosses** (r63 item 3). A hero becomes a figure only through the
-        // summon - message 0x1F50, `FUN_006261B0` -> template 0x00624D70, the template's only
+        // summon - message 0x1F50, `0x006261B0` -> template 0x00624D70, the template's only
         // caller in the binary - and the map dump `0x15` keeps five hero figures per player *per
         // map* (HERO-01-10). Nothing on the arrival path creates one, so a summoned hero stays
         // with its map (its dump restores it on a revisit) and the next map's player summons it

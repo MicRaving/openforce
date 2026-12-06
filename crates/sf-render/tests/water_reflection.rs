@@ -415,9 +415,13 @@ fn a_lake_keeps_its_mirror_under_the_veil() {
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
     renderer.set_clock(Some(0.0));
-    sf_render::fogveil::set_map(64, vec![0.0; 64 * 64], CELL_SIZE);
-    sf_render::fogveil::set_light(std::sync::Arc::new(vec![0xFF; 64 * 64]));
-    sf_render::fogveil::set_shown(true);
+    renderer.set_fog_veil(&sf_render::fogveil::VeilState {
+        map: sf_render::fogveil::VeilMap::new(64, vec![0.0; 64 * 64], CELL_SIZE)
+            .map(std::sync::Arc::new),
+        light: Some(std::sync::Arc::new(vec![0xFF; 64 * 64])),
+        look: sf_render::fogveil::Look::Modern,
+        shown: true,
+    });
     let render = |renderer: &mut GpuRenderer| {
         renderer
             .render_offscreen(
@@ -437,7 +441,6 @@ fn a_lake_keeps_its_mirror_under_the_veil() {
     let used = renderer.last_stats().reflection_used;
     renderer.set_reflection_enabled(false);
     let off = render(&mut renderer);
-    sf_render::fogveil::clear();
     assert!(drawn, "the veil's pass must run in this frame");
     assert_eq!(used, 1, "the mirror pass must run");
     let below = project(

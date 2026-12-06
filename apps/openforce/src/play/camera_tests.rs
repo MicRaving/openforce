@@ -193,3 +193,21 @@ fn the_walk_lines_pull_moves_the_body_only_while_it_walks() {
     );
     assert_eq!(pull.follow([30.0, 30.0], [30.0, 30.0]), [30.0, 30.0]);
 }
+
+/// walkcam29: the close-up's drawn heading turns at the engine's rate (0x007DA8A0) when the walk's
+/// view line and the motion's heading swap, instead of taking the new one in one frame.
+#[test]
+fn the_close_up_facing_turns_at_the_engines_rate() {
+    let mut pull = WalkPull::default();
+    assert_eq!(pull.face(0.0, 1.0 / 60.0), 0.0, "the first frame takes it");
+    // A quarter turn asked for in one 60 Hz frame: 2 pi dt, doubled beyond 45 degrees.
+    let turned = pull.face(std::f32::consts::FRAC_PI_2, 1.0 / 60.0);
+    assert!(turned > 0.0 && turned < 0.25, "{turned}");
+    assert_eq!(
+        pull.face(std::f32::consts::FRAC_PI_2, 0.0),
+        turned,
+        "paused"
+    );
+    pull.forget_facing();
+    assert_eq!(pull.face(2.0, 0.0), 2.0);
+}

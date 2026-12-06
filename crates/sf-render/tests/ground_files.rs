@@ -219,6 +219,131 @@ fn a_replaced_landscape_island_file_reaches_the_ground() {
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
+/// A ground's HD copy is the **upscale of the ground's own file** (`textures_hd/<ground>.ktx2`,
+/// from the near ground's `.dds`) or, when the folder has none, the upscale of one of the ground's
+/// chart levels (`textures_hd/<ground>_l<N>.ktx2`, drawn turned round in `v`). The order is the
+/// lookup's own rule (MAP-01-22): the `.dds` copy first, then the largest level.
+///
+/// Lane hdground29 measured the owner's HD pack: 240 of the 240 near grounds carry **only** a
+/// `_l8` level, so the ground was drawn from the 512 px upscale of a 256 px thumbnail while the
+/// pack's own base maps (1024/2048 px, HRT's art) went unused - the low-resolution ground the
+/// owner saw. This test states which file wins and that a missing `.dds` copy falls back to a level.
+#[test]
+fn a_ground_prefers_its_own_hd_copy_and_falls_back_to_a_level() {
+    let Some(install) = env_path("SPELLFORCE_INSTALL") else {
+        eprintln!("skipped: SPELLFORCE_INSTALL absent");
+        return;
+    };
+    let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+    let scratch = std::env::temp_dir().join(format!("of-hd-ground-{}", std::process::id()));
+    let gamedata = sf_assets::GamedataDir::at(scratch.join("gamedata"));
+    std::fs::create_dir_all(gamedata.textures_hd_dir()).unwrap();
+    // A ground with only a level upscale (the owner's pack's shape), and one with both.
+    std::fs::write(
+        gamedata.hd_texture("landscape_island_002_grass_l8"),
+        ktx2(512, [0, 200, 0, 255]),
+    )
+    .unwrap();
+    std::fs::write(
+        gamedata.hd_texture("landscape_island_001_base"),
+        ktx2(1024, [200, 0, 0, 255]),
+    )
+    .unwrap();
+    std::fs::write(
+        gamedata.hd_texture("landscape_island_001_base_l8"),
+        ktx2(512, [0, 0, 200, 255]),
+    )
+    .unwrap();
+    let art = Art::from_vfs(mount(&install, None), &db).unwrap();
+    art.set_curated_textures(Some(gamedata));
+    art.set_hd_textures(true);
+    // A level-only ground: the level's upscale, turned round in `v` (a level is the `.dds` mirror).
+    let found = art.ground_file("landscape_island_002_grass", true).unwrap();
+    assert_eq!(
+        found.data.name,
+        "textures_hd/landscape_island_002_grass_l8.ktx2"
+    );
+    assert_eq!(found.data.width, 512);
+    assert!(found.mirrored, "a level is drawn turned round");
+    // A ground with its own copy: the `.dds` upscale wins, unmirrored, above the level's size.
+    let found = art.ground_file("landscape_island_001_base", true).unwrap();
+    assert_eq!(
+        found.data.name,
+        "textures_hd/landscape_island_001_base.ktx2"
+    );
+    assert_eq!(found.data.width, 1024);
+    assert!(!found.mirrored, "the .dds is drawn the way up it is");
+    // HD off: the shipped `.dds` in both cases.
+    for name in ["landscape_island_001_base", "landscape_island_002_grass"] {
+        let found = art.ground_file(name, false).unwrap();
+        assert_eq!(found.data.name, format!("texture/{name}.dds"));
+        assert!(!found.mirrored);
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
+/// The CPU-texel lookup (`Art::decoded_texture`, ASSETS-02-R28-hdload30-1) is the same file the
+/// GPU path uploads: with HD on, an effect sprite, a water normal or a sky layer whose HD copy is
+/// 512/1024 px decodes at that size, and with HD off it is the shipped 256/512 px picture. Before
+/// this rule the effect atlas, the environment maps, the lava and the minimap read the shipped file
+/// while the HD setting was on, so 149 of the owner's 160 `effect_*` stems were never drawn.
+#[test]
+fn the_cpu_texel_lookup_takes_the_hd_copy_only_while_the_setting_is_on() {
+    let Some(install) = env_path("SPELLFORCE_INSTALL") else {
+        eprintln!("skipped: SPELLFORCE_INSTALL absent");
+        return;
+    };
+    let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+    let scratch = std::env::temp_dir().join(format!("of-hd-decoded-{}", std::process::id()));
+    let gamedata = sf_assets::GamedataDir::at(scratch.join("gamedata"));
+    std::fs::create_dir_all(gamedata.textures_hd_dir()).unwrap();
+    // A shipped file and its HD copy at twice the side.
+    let shipped = Art::from_vfs(mount(&install, None), &db).unwrap();
+    let probe = [
+        "effect_spell_stone",
+        "waternormal",
+        "landscape_island_002_grass",
+    ]
+    .into_iter()
+    .find(|n| shipped.read(&format!("texture/{n}.dds")).is_some())
+    .expect("the install ships one of the probes");
+    let own = shipped.decoded_texture(probe).unwrap();
+    let own_side = own.width;
+    std::fs::write(
+        gamedata.hd_texture(probe),
+        ktx2(own_side * 2, [10, 20, 30, 255]),
+    )
+    .unwrap();
+    // A stem in a folder drops to the folder's flat name, as the curated folder is flat (the
+    // lake frames are `texture/water/wm_0000`, the HD folder keeps `wm_0000`). Written before
+    // the folder is read, because the lookup lists the folder once (`CuratedTextures::at`).
+    std::fs::write(gamedata.hd_texture("wm_probe"), ktx2(16, [1, 2, 3, 255])).unwrap();
+    let art = Art::from_vfs(mount(&install, None), &db).unwrap();
+    art.set_curated_textures(Some(gamedata.clone()));
+    art.set_hd_textures(false);
+    assert_eq!(
+        art.decoded_texture(probe).map(|t| t.width),
+        Some(own_side),
+        "off: the shipped file"
+    );
+    art.set_hd_textures(true);
+    let hd = art.decoded_texture(probe).unwrap();
+    assert_eq!(hd.width, own_side * 2, "on: the HD copy's own size");
+    let px = hd.texels().unwrap();
+    assert_eq!(
+        px.get(..4),
+        Some([10, 20, 30, 255].as_slice()),
+        "the HD copy's own texels, decoded"
+    );
+    assert_eq!(
+        art.decoded_texture("water/wm_probe").map(|t| t.width),
+        Some(16),
+        "a sub-folder stem finds the flat HD copy"
+    );
+    assert!(art.decoded_texture("wm_absent").is_none());
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+
 /// A stem the HD folder lacks is the shipped picture on every lookup, also where a packed install
 /// keeps only the converted copy (its base pack drops the file a converted twin serves): the HD
 /// setting never turns a gap into "no texture". A combined HD pack has such gaps on purpose.

@@ -51,13 +51,8 @@
 use crate::figure::Cell;
 use crate::map::MapGrid;
 
-/// What the player knows of a cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum FogState {
-    Unexplored,
-    Explored,
-    Visible,
-}
+/// What the player knows of a cell. Moved to `sf-view` (verbatim) and re-exported here.
+pub use sf_view::FogState;
 
 /// Eye height added to a figure's ground height (`0x008986D4`).
 pub const EYE_FIGURE: u16 = 175;

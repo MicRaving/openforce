@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# netui29_nosave_hd (lane netui29, UI-01-R26-netui29, owner 2026-12-02): Free Game without a character save
+# opens the creation screen at once (no character load screen), and the created hero is on the
+# free-game screen's left column. 1920x1080.
+set covers ui
+set window 1920 1080
+set scripts off
+set timeout 600s
+
+wait_until phase == MainMenu within 240s
+click button FreeGame
+wait_until phase == CharCreate within 90s
+wait 1s
+capture nosave_creation
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
+wait_until phase == FreeGame within 60s
+wait 2s
+capture nosave_setup

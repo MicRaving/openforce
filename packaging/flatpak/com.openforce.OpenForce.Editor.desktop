@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OpenForce Editor
+GenericName=Map and mod editor
+Comment=Make maps and mods for OpenForce
+Exec=openforce-editor
+Icon=com.openforce.OpenForce.Editor
+Terminal=false
+Categories=Development;Game;
+Keywords=openforce;editor;maps;mods;modding;

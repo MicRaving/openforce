@@ -3093,7 +3093,7 @@ impl Game {
     /// Why the claim would be refused with the avatar in reach: the validator's other test, the
     /// enemies by the stone (0x006B8D60's enemy scan, 12 cells and a route under 13). The
     /// engine's window button is enabled by the distance test alone (0x00A4FBB0 greys the claim
-    /// at `FUN_0096A209 >= 0xb`), the refusal comes from the command and shows in the window's
+    /// at `0x0096A209 >= 0xb`), the refusal comes from the command and shows in the window's
     /// line; we name it on the button too, as every other command-row button does.
     fn claim_alerts(&self, w: &World, player: u16, m: &sf_game::rts::Monument) -> Vec<String> {
         w.avatar_of(player)

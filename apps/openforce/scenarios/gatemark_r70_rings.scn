@@ -1,6 +1,7 @@
 # gatemark_r70_rings: the blue talk/hover ring of a world object is sized by the object row's
 # `selectionscaling` (sql_object.lua; SetSelectSize, ring radius max(1,size)*0.5, 0x00887F30).
 # Liannon's dialog chest (kind 867, size 2 -> radius 1.0). Base: select size 0, a 0.5 ring.
+# One ring, the talk blue (the talk behaviour stands before the loot one, UI-01-R26-rings29-1).
 set covers ui,render
 set window 1280 720
 set autostart on
@@ -21,3 +22,6 @@ move cell 184 174
 wait 1s
 print rts
 capture 01_chest_ring
+print rts.hover_rings
+expect rts.hover_rings.len == 1
+expect rts.hover_rings.0 == "Object"

@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# netui29_setup_hd (lane netui29, UI-01-R26-netui29, owner 2026-12-02): the reworked free-game screens at
+# 1920x1080. Free Game with a character save (the install's own, `freegame_saves sources`) opens the
+# free-game screen at once: the left column holds the avatar with Change avatar, the enemies'
+# difficulty and the network type; an online type's buttons stand under it. The stage's computer
+# seats carry their own difficulty. Change avatar opens the creation screen and Back returns.
+set covers ui
+set window 1920 1080
+set mp_controls off
+set freegame_saves sources
+set scripts off
+set timeout 600s
+
+wait_until phase == MainMenu within 240s
+click button FreeGame
+wait_until phase == FreeGame within 90s
+wait 2s
+capture setup_single
+click button Box(Network)
+click button Pick(Network,1)
+wait_until mp.net == "lan" within 5s
+wait 1s
+capture setup_lan
+click button Browse
+wait 2s
+capture setup_browser
+click button Back
+click button Box(Network)
+click button Pick(Network,2)
+wait_until mp.net == "internet" within 5s
+wait 1s
+capture setup_internet
+click button CreateHero
+wait_until phase == CharCreate within 60s
+click button Back
+wait_until phase == FreeGame within 60s
+expect mp.net == "internet"
+click button Box(Network)
+click button Pick(Network,0)
+click canvas 450 275
+click button Accept
+wait 1s
+click button Box(Seat(1))
+click button Pick(Seat(1),0)
+click button Box(Level(1))
+wait 1s
+capture stage_level_list
+click button Pick(Level(1),3)
+wait 1s
+expect lobby.levels.1 == 3
+capture stage_computer

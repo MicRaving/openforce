@@ -645,11 +645,13 @@ fn the_free_game_screen_starts_a_map_with_a_true_ai_player() {
         cloak: false,
     });
     shell.boot().unwrap();
+    // No character save anywhere: an empty save root and an empty set of import folders.
+    let saves = std::env::temp_dir().join(format!("netui29-fg-{}", std::process::id()));
+    shell.options.save_dir = Some(saves.clone());
+    shell.options.save_sources = Some(Vec::new());
     shell.menu_action(MenuAction::FreeGame);
-    // The hero comes first (UI-01-66): the pre-load screen in the free-game mode (r60), its
-    // New Character button opens the creation screen, then the lobby.
-    assert_eq!(shell.phase(), Phase::PreGame);
-    shell.pregame_action(sf_ui::PregameAction::NewCharacter);
+    // The hero comes first (UI-01-66): without a character save the creation screen opens,
+    // no character load screen between (UI-01-R26-netui29), then the free-game screen.
     assert_eq!(shell.phase(), Phase::CharCreate);
     shell.creation_outcome(Some(
         sf_ui::CharOutcome::Start(AvatarChoice::engine_start()),
@@ -2095,13 +2097,41 @@ fn a_predefined_hero_starts_with_the_character_its_template_describes() {
             hero.kit.equipment.len(),
             plans.buildings.len() + plans.units.len()
         ));
+        // The template's own `[Spells]`, then the combat arts its `[Ability<n>]` levels grant -
+        // the start's sheet sync installs every level from 1 to the slot's level into the book
+        // (SPELL-01-52; `pdm_01` carries heavy combat 11, so its book gains the four tier arts),
+        // and the bar gains what fits beside the template's own memorised row.
+        let mut want_book = want_book;
+        let mut arts: Vec<u16> = Vec::new();
+        for [school, _spec, level] in &hero.abilities {
+            for reached in 1..=*level {
+                let Some(art) = sf_game::spells::combat_art_item(*school, reached) else {
+                    continue;
+                };
+                if want_book.contains(&art) || arts.contains(&art) {
+                    continue;
+                }
+                want_book.push(art);
+                arts.push(art);
+            }
+        }
+        let mut want_bar = want_bar;
+        let free = sf_game::spellmemory::MEMORY_SLOTS
+            .saturating_sub(hero.kit.memorized.iter().filter(|item| **item != 0).count());
+        for art in arts.iter().take(free) {
+            if let Some(spell) = spells.spell_of_item(*art) {
+                want_bar.push(spell);
+            }
+        }
         assert_eq!(
             book, want_book,
-            "{stem} ({game_type:?}): the book is the template's [Spells][Spellbook]"
+            "{stem} ({game_type:?}): the book is the template's [Spells][Spellbook] and the arts \
+             its ability levels grant"
         );
         assert_eq!(
             bar, want_bar,
-            "{stem} ({game_type:?}): the bar is the template's [Spells][Memorized][Hero0]"
+            "{stem} ({game_type:?}): the bar is the template's [Spells][Memorized][Hero0] and the \
+             arts that fit its free memory cells"
         );
         // The template's `[Character] Gold/Silver/Copper` is the player's purse (the character
         // loader 0x0059E820 writes the three into the hero block's words +0xA9/+0xA5/+0xA1).
@@ -2181,7 +2211,8 @@ fn a_predefined_hero_starts_with_the_character_its_template_describes() {
 /// The other side of the same rule: a hero the player **creates** (no predefined template) starts
 /// with its school's starter kit - `figure_template\starterkit\sk_<school><spec>.des`, the name
 /// `initFirstMap` (0x00576040) builds - `[Spells]`: its scrolls in the book and its memorised
-/// spell on the bar. Every school and every specialisation the install ships a kit for.
+/// spell on the bar, and with the combat art the start's sheet sync installs for a combat school's
+/// level 1 (SPELL-01-52). Every school and every specialisation the install ships a kit for.
 #[test]
 fn a_created_caster_starts_with_its_school_kits_spells() {
     let Some(install) = install() else {
@@ -2244,17 +2275,30 @@ fn a_created_caster_starts_with_its_school_kits_spells() {
                 bar.len(),
                 want_bar.len()
             ));
+            // The kit's spells come first, then the combat art the start's sheet sync installs
+            // for a combat school's level 1 (SPELL-01-52; the magic schools' kits carry their own
+            // spells and install no art).
+            let mut want_book = want_book;
+            let mut want_bar = want_bar;
+            if let Some(art) = sf_game::spells::combat_art_item(archetype.school(), 1) {
+                want_book.push(art);
+                if let Some(spell) = spells.spell_of_item(art) {
+                    want_bar.push(spell);
+                }
+            }
             assert_eq!(
                 book,
                 want_book,
-                "school {} spec {spec}: the book is sk_{:02}{spec:02}.des's [Spells][Spellbook]",
+                "school {} spec {spec}: the book is sk_{:02}{spec:02}.des's [Spells][Spellbook] \
+                 and the start's level-1 art",
                 archetype.school(),
                 archetype.school()
             );
             assert_eq!(
                 bar,
                 want_bar,
-                "school {} spec {spec}: the bar is sk_{:02}{spec:02}.des's [Spells][Memorized]",
+                "school {} spec {spec}: the bar is sk_{:02}{spec:02}.des's [Spells][Memorized] \
+                 and the start's level-1 art",
                 archetype.school(),
                 archetype.school()
             );
@@ -2312,16 +2356,52 @@ fn a_created_caster_starts_with_its_school_kits_spells() {
                 bar.len(),
                 want_bar.len()
             ));
+            // The template's own spells, then the combat arts its `[Ability<n>]` levels grant:
+            // the start's sheet sync installs every level from 1 to the slot's level into the
+            // book (SPELL-01-52; `pdc3_01p` carries light combat 3, so its book gains Berserk and
+            // Blessing beside the 25 scrolls). The bar gains only what fits: the engine's sync
+            // call passes the flag 0 and writes the book alone, and the memory row it fills is
+            // ours (SPELL-01-26) - a template whose ten memory cells are full keeps its row.
+            let mut want_book = want_book;
+            let mut arts: Vec<u16> = Vec::new();
+            for [school, _spec, level] in &template.abilities {
+                for reached in 1..=*level {
+                    let Some(art) = sf_game::spells::combat_art_item(*school, reached) else {
+                        continue;
+                    };
+                    if want_book.contains(&art) || arts.contains(&art) {
+                        continue;
+                    }
+                    want_book.push(art);
+                    arts.push(art);
+                }
+            }
+            let mut want_bar = want_bar;
+            let free = sf_game::spellmemory::MEMORY_SLOTS.saturating_sub(
+                template
+                    .kit
+                    .memorized
+                    .iter()
+                    .filter(|item| **item != 0)
+                    .count(),
+            );
+            for art in arts.iter().take(free) {
+                if let Some(spell) = spells.spell_of_item(*art) {
+                    want_bar.push(spell);
+                }
+            }
             assert_eq!(
                 book,
                 want_book,
-                "SotP school {} ({stem}): the book is the template's [Spells][Spellbook]",
+                "SotP school {} ({stem}): the book is the template's [Spells][Spellbook] and the \
+                 arts its ability levels grant",
                 archetype.school()
             );
             assert_eq!(
                 bar,
                 want_bar,
-                "SotP school {} ({stem}): the bar is the template's [Spells][Memorized]",
+                "SotP school {} ({stem}): the bar is the template's [Spells][Memorized] and the \
+                 arts that fit its free memory cells",
                 archetype.school()
             );
         }
@@ -2331,6 +2411,92 @@ fn a_created_caster_starts_with_its_school_kits_spells() {
         println!("{row}");
     }
     assert!(!rows.is_empty(), "the install ships school kits");
+}
+
+// ---------------------------------------------------------------------------------------------
+// herospell29: a new hero's level-1 combat arts are in its book from the start
+// ---------------------------------------------------------------------------------------------
+
+/// The owner's 0.2.2 report: a newly created hero learned its school's level-1 combat art only
+/// when it reached level 2 - the start's character-sheet sync was missing, so only the level-up
+/// ran it (SPELL-01-52). The engine sends message `0x1F46` when the session begins
+/// (`CAppSession::Trigger` 0x005BB7E0 -> `0x005FA310`; dispatch 0x00630DA0 case `0x1F46` ->
+/// 0x00628320 -> the sheet sync 0x00630340 -> the auto-learn 0x00624630), which installs the art
+/// of **every ability level the hero has**, level 1 included. Through the app's own start path:
+/// a fighter's book holds War Cry/Berserk/True Shot at level 1, and its bar shows it (the
+/// memorise handler's own list 0x0062F070 refuses a drag of these arts, ITEM-01-12).
+#[test]
+fn a_new_fighter_starts_with_its_level_1_combat_art() {
+    let Some(install) = install() else {
+        return;
+    };
+    let catalogs = crate::play::Catalogs::load(Some(&install)).unwrap();
+    let Some(spells) = catalogs.spells.as_ref() else {
+        println!("skip: no GameData");
+        return;
+    };
+    let Some(units) = catalogs.units.as_deref() else {
+        println!("skip: no unit tables");
+        return;
+    };
+    let rules = units.item_rules();
+    let owner = sf_game::avatar::HERO_OWNER;
+    let map = prologue_greyfell(&install);
+    if !map.is_file() {
+        return;
+    }
+    // Every combat school's own level-1 art (engine table 0x00624630, SPELL-01-26).
+    for (archetype, art) in [
+        (sf_game::avatar::Archetype::LightFighter, 3211u16),
+        (sf_game::avatar::Archetype::HeavyFighter, 3207),
+        (sf_game::avatar::Archetype::RemoteFighter, 3215),
+    ] {
+        let kit = catalogs
+            .kits
+            .get(&(archetype.school(), 1))
+            .cloned()
+            .expect("the school's first kit");
+        let mut shell = bare_shell(None);
+        shell.options.install = install.clone();
+        shell.game_type = GameType::OrderOfDawn;
+        shell.avatar = Some(created_hero("Arya", 1, archetype));
+        shell.options.map = Some(map.clone());
+        shell.boot = Some(Boot {
+            catalogs: catalogs.clone(),
+            strings: UiStrings::default(),
+            addons: AddOns::detect(&install),
+        });
+        shell.start_loading();
+        shell.load_game().expect("Greyfell builds");
+        let world = shell.game.as_ref().expect("a running game").world_ref();
+        let avatar = world.avatar().expect("the created hero is the avatar");
+        let book = world.known_spell_items(owner);
+        let bar = world.spellbook(avatar).to_vec();
+        // The book is the school kit's spells and the level-1 art the start's sync installs.
+        let mut want: Vec<u16> = kit
+            .spellbook
+            .iter()
+            .map(|item| rules.changed(*item).unwrap_or(*item))
+            .collect();
+        want.push(art);
+        println!(
+            "{archetype:?}: book {book:?} (want {want:?}), bar {bar:?}, level {}",
+            world.figure(avatar).map_or(0, |f| f.level)
+        );
+        assert_eq!(world.figure(avatar).map(|f| f.level), Some(1), "level 1");
+        assert!(
+            book.contains(&art),
+            "{archetype:?}: the level-1 art is known"
+        );
+        assert_eq!(book, want, "{archetype:?}: the kit's spells and the art");
+        // The bar shows it: the sync writes the memory too, so the art is castable at once (the
+        // sealed list would refuse a drag).
+        let spell = spells.spell_of_item(art).expect("the art's spell");
+        assert!(
+            bar.contains(&spell),
+            "{archetype:?}: the art {art} (spell {spell}) is on the bar {bar:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4583,4 +4749,53 @@ fn an_enabled_mod_with_every_option_off_is_no_difference_to_a_save() {
     assert!(sf_ui::mod_mismatch(None, Some(&tuning)).is_some());
     let _ = std::fs::remove_dir_all(&with);
     let _ = std::fs::remove_dir_all(&without);
+}
+
+/// Owner 2026-12-03: the setup installs the mod as `<install>/mods/restored-content.ofpak`, and
+/// the settings' Mods tab listed nothing because the shell read `<directory>/sfmod.json`, which a
+/// package does not have. With the manifest read through `ModFiles`, the packaged mod offers its
+/// ten options, and one switched on makes it count (MOD-OPT-01).
+#[test]
+fn a_packaged_mod_offers_its_options_to_the_settings_page() {
+    let root = root_with_included_mod("packopts", true);
+    assert!(
+        super::mods::install_offers_mod_options(&root),
+        "the settings find the packaged mod's options"
+    );
+    let mut shell = bare_shell(None);
+    shell.options.install = root.clone();
+    let entries = shell.mod_entries();
+    let restored = entries
+        .iter()
+        .find(|e| e.id == "restored-content")
+        .expect("the packaged mod is listed");
+    let keys: Vec<&str> = restored.options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "restored-content.fixed-flags",
+            "restored-content.hirin-epilogue",
+            "restored-content.uru-ereon",
+            "restored-content.coldmark-lore",
+            "restored-content.homunculus-233",
+            "restored-content.dwarf-traders",
+            "restored-content.mage-war",
+            "restored-content.skerg-path",
+            "restored-content.versus-solo",
+            "restored-content.restored-wares",
+        ],
+        "all ten options of the packaged mod are read"
+    );
+    // Every switch off: the packaged mod does not count.
+    assert!(!shell
+        .mods_counted_ids()
+        .contains(&"restored-content".to_string()));
+    // A switch set in the settings file (what the page writes): the packaged mod counts.
+    shell
+        .settings
+        .set("Mods", "restored-content.dwarf-traders", 1);
+    assert!(shell
+        .mods_counted_ids()
+        .contains(&"restored-content".to_string()));
+    let _ = std::fs::remove_dir_all(&root);
 }

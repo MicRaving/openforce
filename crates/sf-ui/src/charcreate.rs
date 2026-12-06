@@ -46,7 +46,9 @@ use sf_render::R;
 use crate::addons::AddOns;
 use crate::assets::AssetLoader;
 use crate::skin::Skin;
+use crate::statistics::hint_text;
 use crate::text::{FontSet, UiStrings};
+use crate::tipdata;
 use crate::tree::{Kept, Painted, Tree};
 use crate::viewport::{Viewport, CANVAS_HEIGHT, CANVAS_WIDTH};
 use crate::widget::{Align, Button, ButtonSkins, Image, Label, Screen, Widget};
@@ -167,6 +169,10 @@ const STAT_DOWN_X: i32 = 69;
 const STAT_VALUE_X: i32 = 101;
 const STAT_UP_X: i32 = 155;
 const STAT_NAME_X: i32 = 190;
+/// `<>HintExtPreLoad`, the screen's hint bar (the hint window `0x00A03C60` creates): the tree node
+/// that shows the hovered control's extended tooltip.
+const HINT_BAR: &str = "HintExtPreLoad";
+
 /// `btResetChar`: (67, 550, 122, 32).
 const RESET: Rect = Rect {
     x: 67,
@@ -174,6 +180,41 @@ const RESET: Rect = Rect {
     w: 122,
     h: 32,
 };
+
+/// `<>HintExtPreLoad`, the screen's hint window (`CMnuHintExt`): the builder `0x00A03C60` places
+/// it at (160, 671) to (690, 768) - 530 x 97 - on the 1024 x 768 canvas (UI-01-21). It shows the
+/// extended tooltip (chunk 2059) of the control under the pointer, and nothing while none is
+/// hovered.
+pub const HINT_RECT: Rect = Rect {
+    x: 160,
+    y: 671,
+    w: 530,
+    h: 97,
+};
+/// The hint bar's font (the engine's `FUN_00937190(6)`; our labels use [`LABEL_FONT`], 6) and the
+/// opacity it sets (200; our text pass draws opaque, the value is recorded here, as in
+/// `statistics`).
+#[allow(dead_code)]
+const HINT_ALPHA: u8 = 200;
+/// The chunk-2059 extended tooltip of the body view, the portrait, the two sexes and Reset
+/// (`0x00A03C60`'s screen: the Init's `SetExtTooltip` calls 0xC8..0xCC).
+const TIP_BODY: u16 = 0xc8;
+const TIP_FACE: u16 = 0xc9;
+const TIP_FEMALE: u16 = 0xca;
+const TIP_MALE: u16 = 0xcb;
+const TIP_RESET: u16 = 0xcc;
+/// The Back and Accept nav buttons (0xC0 / 0xC1) and the panel `navToggle` (0xC2).
+const TIP_BACK: u16 = 0xc0;
+const TIP_ACCEPT: u16 = 0xc1;
+const TIP_NAV: u16 = 0xc2;
+/// `cbSkipTutorial` (0x00A03C60's screen, 0x118).
+const TIP_SKIP: u16 = 0x118;
+/// The Shadow of the Phoenix's side toggles (`btPhoenixGem` 0x21B, `btShadowBlade` 0x21C).
+const TIP_GEM: u16 = 0x21b;
+const TIP_BLADE: u16 = 0x21c;
+/// The seven attribute descriptions (chunk 2059 'l'..'r': Strength, Stamina, Dexterity, Agility,
+/// Intelligence, Wisdom, Charisma - `0x009D88F0` with `"lmnopqr"[i]`).
+const TIP_STATS: [u16; 7] = [0x6c, 0x6d, 0x6e, 0x6f, 0x70, 0x71, 0x72];
 
 /// The canvas rectangle of the 3-D preview (`dvDetailViewMain`).
 pub fn preview_rect() -> Rect {
@@ -187,6 +228,9 @@ pub enum CharAction {
     Spec(u8),
     StatDown(Stat),
     StatUp(Stat),
+    /// The attribute row's own hover target: it does nothing but carry the row's extended
+    /// tooltip (the engine's `<>lbStats%u` label, `0x00A03C60`'s screen).
+    StatHint(Stat),
     ResetStats,
     Female,
     Male,
@@ -534,6 +578,72 @@ impl Words {
     }
 }
 
+/// The extended hints (chunk 2059) the screen's controls carry (`0x00A03C60`'s screen, read from
+/// the Init `0x009FAE50` and the ability fill `0x00A086F0`/`0x00A08840`): the header line over the
+/// body, as `statistics::hint_text` builds it. The ability rows' hints are not fixed - they are
+/// built per school and specialisation by [`CharCreate::ability_hint`].
+struct Tips {
+    body: String,
+    face: String,
+    female: String,
+    male: String,
+    reset: String,
+    back: String,
+    accept: String,
+    nav: String,
+    skip: String,
+    gem: String,
+    blade: String,
+    /// The seven attribute rows, in [`Stat::SCREEN`] order.
+    stats: [String; 7],
+}
+
+impl Tips {
+    fn new(strings: &UiStrings) -> Tips {
+        let tip = |id: u16| {
+            strings
+                .ext_tooltip(id)
+                .map(|(header, body)| hint_text(header, body))
+                .unwrap_or_default()
+        };
+        Tips {
+            body: tip(TIP_BODY),
+            face: tip(TIP_FACE),
+            female: tip(TIP_FEMALE),
+            male: tip(TIP_MALE),
+            reset: tip(TIP_RESET),
+            back: tip(TIP_BACK),
+            accept: tip(TIP_ACCEPT),
+            nav: tip(TIP_NAV),
+            skip: tip(TIP_SKIP),
+            gem: tip(TIP_GEM),
+            blade: tip(TIP_BLADE),
+            stats: TIP_STATS.map(tip),
+        }
+    }
+}
+
+/// The chunk-2059 body of every named ability line (the school/spec checkboxes' descriptions,
+/// `0x00A03C60`'s screen: `0x009CF420` looks the row up through `tipdata::window::ability`).
+/// The bodies are withheld while `ExtendedTooltips` is off, as every extended tooltip is.
+fn ability_descriptions(strings: &UiStrings) -> HashMap<(u8, u8), String> {
+    let mut out = HashMap::new();
+    for school in 1u8..=7 {
+        for spec in 0u8..=4 {
+            let Some(id) = tipdata::window::ability(school, spec) else {
+                continue;
+            };
+            let Some((_, body)) = strings.ext_tooltip(id) else {
+                continue;
+            };
+            if !body.is_empty() {
+                out.insert((school, spec), body.to_string());
+            }
+        }
+    }
+    out
+}
+
 /// The creation screen: its state, and the widget tree drawn from it.
 pub struct CharCreate {
     art: Art,
@@ -572,6 +682,14 @@ pub struct CharCreate {
     predefined_choice: usize,
     /// Offsets computed from the text widths of the fonts the screen is drawn with.
     fit: Fit,
+    /// The controls' extended hints (chunk 2059), resolved once.
+    tips: Tips,
+    /// The ability descriptions (chunk 2059 bodies), by the ability table's `(ability, spec)`:
+    /// the second half of a skill row's hint, built by [`CharCreate::ability_hint`].
+    ability_desc: HashMap<(u8, u8), String>,
+    /// The text in `<>HintExtPreLoad`, the screen's hint bar: the extended tooltip of the control
+    /// under the pointer, empty while none is hovered.
+    hover_hint: String,
     /// The Face button is chosen (the Body/Face pair is a radio group, Body first): the preview
     /// shows the face close up and the `navToggle` arrows step the head. With Body chosen the
     /// whole figure shows and the arrows are off (PLAY-01-20).
@@ -640,6 +758,9 @@ impl CharCreate {
             predefined: Vec::new(),
             predefined_choice: 0,
             fit: Fit::default(),
+            tips: Tips::new(strings),
+            ability_desc: ability_descriptions(strings),
+            hover_hint: String::new(),
             face_mode: false,
             sex_heads: [1, 1],
         };
@@ -752,11 +873,34 @@ impl CharCreate {
         &self.entries
     }
 
+    /// The text in `<>HintExtPreLoad` now: the extended tooltip of the control under the pointer,
+    /// empty while none is hovered (UI-01-21).
+    pub fn hover_hint(&self) -> &str {
+        &self.hover_hint
+    }
+
+    /// The hint of a school (`spec` 0) or a specialisation row: the ability's name (with its
+    /// school for a specialisation) over its description - the text `0x00A03C60`'s fill builds
+    /// through `0x009CF420` (a `%s - %s` head for a specialisation, else the name alone).
+    fn ability_hint(&self, school: u8, spec: u8) -> String {
+        let name = self.abilities.get(school, spec);
+        let head = if spec == 0 {
+            name
+        } else {
+            format!("{} - {name}", self.abilities.get(school, 0))
+        };
+        match self.ability_desc.get(&(school, spec)) {
+            Some(desc) if !desc.is_empty() => format!("{head}\n{desc}"),
+            _ => head,
+        }
+    }
+
     // ----- input ---------------------------------------------------------------------------
 
     pub fn pointer_move(&mut self, x: i32, y: i32) {
         self.pointer = (x, y);
         self.kept.pointer(x, y, None);
+        self.refresh_hint();
     }
 
     pub fn pointer_down(&mut self, x: i32, y: i32) {
@@ -769,6 +913,24 @@ impl CharCreate {
         self.pointer = (x, y);
         let action = self.kept.pointer(x, y, Some(false))?;
         self.act(action)
+    }
+
+    /// Put the hovered control's extended tooltip into `<>HintExtPreLoad`, clearing the bar when
+    /// the pointer leaves every control (UI-01-21). Only a change of the hovered control rebuilds
+    /// (a mouse move over the same control must not).
+    fn refresh_hint(&mut self) {
+        let tip = self
+            .kept
+            .tree()
+            .hover_tip()
+            .map(str::to_string)
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_default();
+        if tip == self.hover_hint {
+            return;
+        }
+        self.hover_hint = tip;
+        self.rebuild();
     }
 
     /// A character typed into the name field. The field is the screen's one `edName` control
@@ -851,6 +1013,8 @@ impl CharCreate {
             CharAction::StatUp(s) => {
                 self.choice.adjust(s, true, self.stat_cap);
             }
+            // The attribute row's hover target carries only its tooltip.
+            CharAction::StatHint(_) => {}
             CharAction::ResetStats => self.choice.reset_stats(),
             CharAction::Body => self.face_mode = false,
             CharAction::Face => self.face_mode = true,
@@ -908,6 +1072,7 @@ impl CharCreate {
             },
         }
         self.rebuild();
+        self.refresh_hint();
         outcome
     }
 
@@ -977,6 +1142,29 @@ impl CharCreate {
         }));
     }
 
+    /// [`CharCreate::button`] with the control's extended hint (`<>HintExtPreLoad`'s text): the
+    /// engine's Init and its ability fill set `SetExtTooltip` on these controls (`0x00A03C60`'s
+    /// screen). An empty `hint` leaves the button without one.
+    #[allow(clippy::too_many_arguments)]
+    fn button_hint(
+        &mut self,
+        widgets: &mut Vec<Widget<CharAction>>,
+        name: &str,
+        rect: Rect,
+        skins: &Arc<ButtonSkins>,
+        caption: impl Into<String>,
+        action: CharAction,
+        enabled: bool,
+        hint: &str,
+    ) {
+        self.button(widgets, name, rect, skins, caption, action, enabled);
+        if let Some(Widget::Button(b)) = widgets.last_mut() {
+            if !hint.trim().is_empty() {
+                b.hint = Some(hint.to_string());
+            }
+        }
+    }
+
     /// Follow the state: the flat screen built from it goes into the tree through the setters,
     /// the pointer where it was.
     fn rebuild(&mut self) {
@@ -1026,6 +1214,16 @@ impl CharCreate {
             }
         }
         self.build_nav(&mut w);
+        // `<>HintExtPreLoad`: the screen's hint bar, drawn last (on top of every control). It
+        // shows the hovered control's extended tooltip and is hidden while none is hovered.
+        Self::label(
+            &mut w,
+            HINT_BAR,
+            HINT_RECT,
+            self.hover_hint.clone(),
+            Align::Left,
+            GOLD,
+        );
         let mut screen = Screen::new(SCREEN_NAME);
         screen.push(Widget::Image(Image {
             name: "Background".into(),
@@ -1059,6 +1257,7 @@ impl CharCreate {
         for widget in w {
             screen.push(widget);
         }
+        screen.set_hidden_where(|n| n == HINT_BAR, self.hover_hint.trim().is_empty());
         screen.pointer_move(self.pointer.0, self.pointer.1);
         screen
     }
@@ -1249,7 +1448,14 @@ impl CharCreate {
         } else {
             (lit(&body), face)
         };
-        self.button(
+        let (tip_body, tip_face, tip_female, tip_male, tip_nav) = (
+            self.tips.body.clone(),
+            self.tips.face.clone(),
+            self.tips.female.clone(),
+            self.tips.male.clone(),
+            self.tips.nav.clone(),
+        );
+        self.button_hint(
             w,
             "btBodyChar",
             Rect::new(BODY_X, ROUND_Y, 57, 50),
@@ -1257,8 +1463,9 @@ impl CharCreate {
             "",
             CharAction::Body,
             true,
+            &tip_body,
         );
-        self.button(
+        self.button_hint(
             w,
             "btFaceChar",
             Rect::new(FACE_X, ROUND_Y, 57, 50),
@@ -1266,6 +1473,7 @@ impl CharCreate {
             "",
             CharAction::Face,
             true,
+            &tip_face,
         );
         // `navToggle`: with Face chosen its arrows step the head; with Body chosen the navigator
         // is off and not drawn (the original's screen shows none beside the whole figure).
@@ -1274,7 +1482,7 @@ impl CharCreate {
                 Arc::clone(&self.art.nav_left),
                 Arc::clone(&self.art.nav_right),
             );
-            self.button(
+            self.button_hint(
                 w,
                 "navToggleLeft",
                 Rect::new(NAV_TOGGLE_X, NAV_TOGGLE_Y, 53, 40),
@@ -1282,8 +1490,9 @@ impl CharCreate {
                 "",
                 CharAction::HeadPrev,
                 true,
+                &tip_nav,
             );
-            self.button(
+            self.button_hint(
                 w,
                 "navToggleRight",
                 Rect::new(NAV_TOGGLE_X + 226, NAV_TOGGLE_Y, 53, 40),
@@ -1291,9 +1500,10 @@ impl CharCreate {
                 "",
                 CharAction::HeadNext,
                 true,
+                &tip_nav,
             );
         }
-        self.button(
+        self.button_hint(
             w,
             "btFemale",
             Rect::new(FEMALE_X, ROUND_Y, 57, 50),
@@ -1301,8 +1511,9 @@ impl CharCreate {
             "",
             CharAction::Female,
             true,
+            &tip_female,
         );
-        self.button(
+        self.button_hint(
             w,
             "btMale",
             Rect::new(MALE_X, ROUND_Y, 57, 50),
@@ -1310,6 +1521,7 @@ impl CharCreate {
             "",
             CharAction::Male,
             true,
+            &tip_male,
         );
 
         // chkSkipPrologue: the box, its caption, and one click target over both. It is the
@@ -1338,7 +1550,8 @@ impl CharCreate {
                 pressed: Skin::default(),
                 disabled: Skin::default(),
             });
-            self.button(
+            let skip_tip = self.tips.skip.clone();
+            self.button_hint(
                 w,
                 "chkSkipPrologue",
                 Rect::new(SKIP_BOX.0, SKIP_BOX.1 - 2, 160, bh.max(16) + 4),
@@ -1346,6 +1559,7 @@ impl CharCreate {
                 "",
                 CharAction::ToggleSkipPrologue,
                 true,
+                &skip_tip,
             );
         }
 
@@ -1372,7 +1586,8 @@ impl CharCreate {
                     pressed: gem_on,
                     disabled: gem_off,
                 });
-                self.button(
+                let gem_tip = self.tips.gem.clone();
+                self.button_hint(
                     w,
                     "btPhoenixGem",
                     Rect::new(GEM_X, SIDE_Y, 57, 50),
@@ -1380,6 +1595,7 @@ impl CharCreate {
                     "",
                     CharAction::SideGem,
                     true,
+                    &gem_tip,
                 );
                 let blade_skins = Arc::new(ButtonSkins {
                     normal: if gem_chosen {
@@ -1391,7 +1607,8 @@ impl CharCreate {
                     pressed: blade_on,
                     disabled: blade_off,
                 });
-                self.button(
+                let blade_tip = self.tips.blade.clone();
+                self.button_hint(
                     w,
                     "btShadowBlade",
                     Rect::new(BLADE_X, SIDE_Y, 57, 50),
@@ -1399,6 +1616,7 @@ impl CharCreate {
                     "",
                     CharAction::SideShadow,
                     true,
+                    &blade_tip,
                 );
             }
         }
@@ -1417,7 +1635,8 @@ impl CharCreate {
     }
 
     /// A row of the mini-bullet lists: the bullet (`cbAbility%u`, `cbSpecial%u`), its text, and
-    /// the whole row as the click target.
+    /// the whole row as the click target. `hint` is the row's extended tooltip (the ability's
+    /// name and description, `0x009CF420`), shown in `<>HintExtPreLoad` on hover.
     #[allow(clippy::too_many_arguments)]
     fn bullet_row(
         &mut self,
@@ -1428,6 +1647,7 @@ impl CharCreate {
         on: bool,
         text: String,
         action: CharAction,
+        hint: String,
     ) {
         let skin = if on {
             self.art.bullet_full.clone()
@@ -1450,7 +1670,7 @@ impl CharCreate {
             pressed: Skin::default(),
             disabled: Skin::default(),
         });
-        self.button(
+        self.button_hint(
             w,
             button,
             Rect::new(RIGHT.x + BULLET_X, y, 260, LIST_PITCH as u32),
@@ -1458,6 +1678,7 @@ impl CharCreate {
             "",
             action,
             true,
+            &hint,
         );
     }
 
@@ -1471,6 +1692,7 @@ impl CharCreate {
             let y = RIGHT.y + ABILITY_Y0 + LIST_PITCH * i as i32;
             let on = a == self.choice.archetype;
             let text = self.abilities.get(a.school(), 0);
+            let hint = self.ability_hint(a.school(), 0);
             self.bullet_row(
                 w,
                 &format!("Ability{}", a.school()),
@@ -1479,6 +1701,7 @@ impl CharCreate {
                 on,
                 text,
                 CharAction::Archetype(a),
+                hint,
             );
         }
 
@@ -1489,6 +1712,7 @@ impl CharCreate {
             let y = RIGHT.y + SPEC_Y0 + LIST_PITCH * i32::from(n - 1);
             let on = n == self.choice.spec;
             let text = self.abilities.get(school, n);
+            let hint = self.ability_hint(school, n);
             self.bullet_row(
                 w,
                 &format!("Special{n}"),
@@ -1497,6 +1721,7 @@ impl CharCreate {
                 on,
                 text,
                 CharAction::Spec(n),
+                hint,
             );
         }
 
@@ -1577,9 +1802,36 @@ impl CharCreate {
                 Align::Left,
                 WHITE,
             );
+            // The engine's `<>lbStats%u` label carries the attribute's extended tooltip
+            // (`0x009D88F0`: the name over the description). A label has no hover, so an
+            // invisible button over it carries the hint (`CharAction::StatHint` does nothing).
+            let body = self.tips.stats.get(i).cloned().unwrap_or_default();
+            let name = self.words.stat(stat).to_string();
+            let hint = if body.is_empty() {
+                name
+            } else {
+                format!("{name}\n{body}")
+            };
+            let empty = Arc::new(ButtonSkins {
+                normal: Skin::default(),
+                hover: None,
+                pressed: Skin::default(),
+                disabled: Skin::default(),
+            });
+            self.button_hint(
+                w,
+                &format!("btStatHint{i}"),
+                Rect::new(RIGHT.x + STAT_NAME_X, y, 200, LIST_PITCH as u32),
+                &empty,
+                "",
+                CharAction::StatHint(stat),
+                true,
+                &hint,
+            );
         }
         let gold_small = Arc::clone(&self.art.gold_small);
-        self.button(
+        let reset_tip = self.tips.reset.clone();
+        self.button_hint(
             w,
             "btReset",
             Rect::new(RIGHT.x + RESET.x, RIGHT.y + RESET.y, RESET.w, RESET.h),
@@ -1587,6 +1839,7 @@ impl CharCreate {
             self.words.reset.clone(),
             CharAction::ResetStats,
             true,
+            &reset_tip,
         );
         // The original draws the Reset caption dark on the gold plate.
         if let Some(Widget::Button(b)) = w.last_mut() {
@@ -1722,7 +1975,8 @@ impl CharCreate {
 
     fn build_nav(&mut self, w: &mut Vec<Widget<CharAction>>) {
         let (back, accept) = (Arc::clone(&self.art.back), Arc::clone(&self.art.accept));
-        self.button(
+        let back_tip = self.tips.back.clone();
+        self.button_hint(
             w,
             "btBackMain",
             Rect::new(BACK_X, NAV_Y, 57, 50),
@@ -1730,13 +1984,15 @@ impl CharCreate {
             "",
             CharAction::Back,
             true,
+            &back_tip,
         );
         let can_accept = match self.mode {
             Mode::Predefined => !self.predefined.is_empty(),
             Mode::Create => !self.choice.name.trim().is_empty() && self.choice.points_left() == 0,
             Mode::Load => self.selected.is_some(),
         };
-        self.button(
+        let accept_tip = self.tips.accept.clone();
+        self.button_hint(
             w,
             "btAcceptMain",
             Rect::new(ACCEPT_X, NAV_Y, 57, 50),
@@ -1744,6 +2000,7 @@ impl CharCreate {
             "",
             CharAction::Accept,
             can_accept,
+            &accept_tip,
         );
     }
 }
@@ -1994,8 +2251,10 @@ mod tree_proof {
             match ev {
                 Ev::Pointer(((x, y), what)) => match what {
                     0 => {
+                        // The hint bar follows the hovered control (UI-01-21), so a move changes
+                        // the flat screen's text too: take it again, as an action's does.
                         c.pointer_move(x, y);
-                        legacy.pointer_move(x, y);
+                        legacy = c.legacy_screen();
                     }
                     1 => {
                         c.pointer_down(x, y);
@@ -2099,5 +2358,63 @@ mod tree_proof {
         eprintln!(
             "stat up/down: before {before_stat:8.3} (whole repaint) | after {after_stat:8.3}"
         );
+    }
+
+    /// UI-01-21 (the creation screen's hints): a school row's hint is the ability's name over its
+    /// description (chunk 2059, `0x009CF420`); a specialisation's is `school - spec` over its own
+    /// description. Needs the install and the corpus; skips without them.
+    #[test]
+    fn a_skill_row_hints_its_name_and_its_description() {
+        let Some((mut loader, strings)) = setup() else {
+            return;
+        };
+        let c = screen(&mut loader, &strings, Campaign::OrderOfDawn);
+        let school = 5; // Elemental Magic.
+        let text = c.ability_hint(school, 0);
+        let (head, body) = text
+            .split_once('\n')
+            .expect("a name line and a description");
+        assert_eq!(head, c.abilities.get(school, 0), "the school's own name");
+        assert!(!body.is_empty(), "the description's own text: {body:?}");
+        assert_eq!(
+            Some(body),
+            c.ability_desc.get(&(school, 0)).map(String::as_str),
+            "the chunk-2059 body"
+        );
+        // A specialisation prefixes its school.
+        let spec = 1;
+        let text = c.ability_hint(school, spec);
+        let (head, body) = text.split_once('\n').expect("two lines");
+        assert_eq!(
+            head,
+            format!(
+                "{} - {}",
+                c.abilities.get(school, 0),
+                c.abilities.get(school, spec)
+            )
+        );
+        assert_eq!(
+            Some(body),
+            c.ability_desc.get(&(school, spec)).map(String::as_str)
+        );
+    }
+
+    /// UI-01-21: hovering a skill row fills `<>HintExtPreLoad` with the row's extended tooltip
+    /// and moving off every control clears it again.
+    #[test]
+    fn hovering_a_skill_row_fills_the_hint_bar_and_leaving_clears_it() {
+        let Some((mut loader, strings)) = setup() else {
+            return;
+        };
+        let mut c = screen(&mut loader, &strings, Campaign::OrderOfDawn);
+        assert_eq!(c.hover_hint(), "", "nothing is hovered at the start");
+        // The first school row's invisible click target (school 1, ABILITY_Y0).
+        let (x, y) = (RIGHT.x + BULLET_X + 5, RIGHT.y + ABILITY_Y0 + 2);
+        c.pointer_move(x, y);
+        assert_eq!(c.hover_hint(), c.ability_hint(1, 0));
+        assert!(c.hover_hint().contains('\n'), "name over description");
+        // Off every control: the bar clears.
+        c.pointer_move(2, 2);
+        assert_eq!(c.hover_hint(), "");
     }
 }

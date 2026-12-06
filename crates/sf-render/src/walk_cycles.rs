@@ -229,7 +229,8 @@ pub fn walk_cycle(set: &str, kind: ClipKind) -> f32 {
         CarryShoulder => cycles.shoulder,
         CarryFront => cycles.front,
         CarryMagic => cycles.magic,
-        // No library names a fish cycle; the carry fish keeps the retreat's 1.4 (draft).
+        // No library registers a `kDrwAnimFish` row, so the fish carry plays the walk group's
+        // default; the clock still uses the retreat's 1.4 for it.
         CarryFish => 1.4,
         _ => cycles.walk,
     }

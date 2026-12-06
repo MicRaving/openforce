@@ -188,6 +188,11 @@ fn the_base_and_video_packs_serve_a_packed_install_with_no_pak_or_videos_folder(
 /// A direct read the scan accepts: the file (suffix) and the text of the line.
 const KNOWN: &[(&str, &str, &str)] = &[
     (
+        "openforce/src/install.rs",
+        "gamedata.join(\"textures_hd\").is_dir()",
+        "the old-ground-plan note's cheap gate only asks whether an HD folder or pack exists; the stems are then read through the sources",
+    ),
+    (
         "sf-assets/src/curated_textures.rs",
         "manifest.json",
         "the stale-converter warning reads the loose manifest; a packed folder has none: no warning",

@@ -128,6 +128,23 @@ static LAST_FX_LIGHTS: std::sync::Mutex<Vec<LightRow>> = std::sync::Mutex::new(V
 /// `render.effects.named`, so a scenario names the effect it expects instead of counting).
 static LAST_FX_OBJECTS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
+/// Where the loot shimmer (LOOT-01-10) hung last frame, one row per corpse that still held loot:
+/// the anchor's root (the drawn feet), the chest bone `kDrwBoneChest` the effect hangs on, the
+/// size it scales by and the rest transform the anchor took from the **drawn** pose. The probe's
+/// `render.effects.loot`; a scenario proves the shimmer sits on the body the scene drew (the
+/// owner's 2026-12-02 "loot lights are not aligned with the corpses anymore") instead of judging
+/// a picture, and `rest_roll`/`rest_slide` say which rest the anchor copied.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LootAnchor {
+    pub slot: u16,
+    pub root: [f32; 3],
+    pub chest: [f32; 3],
+    pub size: f32,
+    pub rest_roll: f32,
+    pub rest_slide: [f32; 2],
+}
+static LAST_FX_LOOT: std::sync::Mutex<Vec<LootAnchor>> = std::sync::Mutex::new(Vec::new());
+
 /// The `kGdEffect*` types the last frame's sim effect records drew (the probe's
 /// `render.effects.kinds`): a register row may be an object no `EffectSave` name points at (the
 /// produced figure's appearance, kind 8), so the type is what a scenario can prove.
@@ -409,6 +426,11 @@ pub fn last_frame_subparts() -> Vec<SubpartPlacement> {
 /// The last effect frame's lights (see [`LAST_FX_LIGHTS`]).
 pub fn last_frame_lights() -> Vec<LightRow> {
     LAST_FX_LIGHTS.lock().map(|l| l.clone()).unwrap_or_default()
+}
+
+/// The last frame's loot shimmers (see [`LootAnchor`]): the probe's `render.effects.loot`.
+pub fn last_frame_loot() -> Vec<LootAnchor> {
+    LAST_FX_LOOT.lock().map(|l| l.clone()).unwrap_or_default()
 }
 
 /// `(count, shortest reach, longest reach, brightest colour channel)` of the last effect frame's
@@ -1497,6 +1519,7 @@ impl EffectsView {
                 },
             ));
         }
+        let mut loot_rows: Vec<crate::effects_view::LootAnchor> = Vec::new();
         // The shimmer of loot (LOOT-01-10): every drawn corpse that still has its HAS_LOOT flag
         // carries the "Loot" effect, a chest with items "LootTreasure", until the flag is gone.
         if let Some(object) = self.lib.named("Loot") {
@@ -1508,6 +1531,18 @@ impl EffectsView {
                 let Some(target) = loot.then(|| anchor(view.slot)).flatten() else {
                     continue;
                 };
+                // The probe's `render.effects.loot` (LOOT-01-10, the owner's 2026-12-02
+                // "not aligned" report): the shimmer's anchor frame as the effect draws it - the
+                // root, the chest bone it hangs on and the size it scales by - so a scenario
+                // proves the light sits on the body the scene drew instead of judging a picture.
+                loot_rows.push(crate::effects_view::LootAnchor {
+                    slot: view.slot,
+                    root: target.root.pos,
+                    chest: target.bone_world(2), // kDrwBoneChest (consts.rs: 2, "Spine1")
+                    size: target.size,
+                    rest_roll: view.rest.roll,
+                    rest_slide: view.rest.slide,
+                });
                 instances.push((
                     Some(view.slot),
                     EffectInstance {
@@ -2262,6 +2297,9 @@ impl EffectsView {
         if let Ok(mut lights) = LAST_FX_LIGHTS.lock() {
             lights.clear();
             lights.extend(batch.lights.iter().map(|l| (l.pos, l.range, l.colour)));
+        }
+        if let Ok(mut rows) = LAST_FX_LOOT.lock() {
+            *rows = loot_rows;
         }
         crate::perf_probe::lap("effects_batch");
         // The probe's `render.effects.figures`: every figure a tint reached or that carries

@@ -30,7 +30,7 @@ use crate::objects::building_transform;
 use crate::scene::{Mesh, Node, NodeKind, Scene, TextureData, TexturePixels, Vertex};
 use crate::std_camera::HeightGrid;
 use sf_game::rts::assault::TEARDOWN_DELAY;
-use sf_game::{Cell, World};
+use sf_view::{Cell, RenderWorld};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The setting's default (the lead's decision; the owner may switch to `classic`).
@@ -280,11 +280,11 @@ pub fn debris_source(scene: &Scene, source: &Mesh) -> Mesh {
 impl CollapseFx {
     /// Spawn debris for the buildings that just fell, and forget the ones whose window is
     /// over. `true` when the scene gained nodes (the renderer must be rebuilt).
-    pub fn sync(
+    pub fn sync<W: RenderWorld + ?Sized>(
         &mut self,
         scene: &mut Scene,
         base_transforms: &mut Vec<Mat4>,
-        world: &World,
+        world: &W,
         spawns: &[CollapseSpawn],
         armed: &[CollapseSpawn],
     ) -> bool {
@@ -293,7 +293,7 @@ impl CollapseFx {
             .seen
             .iter()
             .copied()
-            .filter(|id| !world.rts.falling.contains_key(id))
+            .filter(|id| world.demolition_due(u32::from(*id)).is_none())
             .collect();
         for id in gone {
             self.seen.remove(&id);
@@ -308,7 +308,7 @@ impl CollapseFx {
         for spawn in spawns {
             if self.seen.contains(&spawn.id)
                 || self.active.len() >= MAX_ACTIVE
-                || !world.rts.falling.contains_key(&spawn.id)
+                || world.demolition_due(u32::from(spawn.id)).is_none()
             {
                 continue;
             }
@@ -417,17 +417,18 @@ impl CollapseFx {
     }
 
     /// One collapse: the pieces mesh (pooled when one is free), the node, the solver.
-    fn spawn(
+    fn spawn<W: RenderWorld + ?Sized>(
         &mut self,
         scene: &mut Scene,
         base_transforms: &mut Vec<Mat4>,
-        world: &World,
+        world: &W,
         spawn: &CollapseSpawn,
         shift: Vec3,
     ) -> bool {
-        let Some(teardown) = world.rts.falling.get(&spawn.id) else {
+        let Some(teardown) = world.demolition_due(u32::from(spawn.id)) else {
             return false;
         };
+        let teardown = &teardown;
         let label = format!(
             "building {} at {},{}",
             spawn.kind, spawn.cell.x, spawn.cell.y
@@ -537,7 +538,7 @@ impl CollapseFx {
             id: spawn.id,
             shown: false,
             ready_at: if grew {
-                f64::from(u32::try_from(world.tick).unwrap_or(0)) / SIM_HZ + 0.8
+                f64::from(u32::try_from(world.tick()).unwrap_or(0)) / SIM_HZ + 0.8
             } else {
                 0.0
             },

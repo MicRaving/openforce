@@ -815,7 +815,11 @@ impl<A: Copy> Screen<A> {
     }
 }
 
-/// Draw one caption in `rect` (centred vertically on the face's line height; draft).
+/// Draw one caption in `rect` (centred vertically on its lines' height; draft). A caption without
+/// a `\n` is one line. A caption with one (the hint bars' "header\nbody", the creation screen's
+/// "[name]\n[text]") draws its paragraphs one line each down the rectangle, every paragraph
+/// wrapped greedily to the rectangle's width on spaces, as the engine's `<Ctrl>lbHintExtText`
+/// does (UI-01-44).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_caption(
     surface: &mut Surface,
@@ -838,10 +842,58 @@ pub(crate) fn draw_caption(
         return;
     };
     let (x, top, _, _) = caption_place(face, rect, scale, text, align);
-    report.glyph_texels += face.draw_text_tinted(surface, x, top, text, colour);
+    let line_h = i32::from(face.table().line_height());
+    for (i, line) in caption_lines(face, rect, scale, text).iter().enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let y = top.saturating_add(i32::try_from(i).unwrap_or(0).saturating_mul(line_h));
+        report.glyph_texels += face.draw_text_tinted(surface, x, y, line, colour);
+    }
 }
 
-/// Where [`draw_caption`] puts a caption, in surface pixels: `(x, top, width, line height)`.
+/// The lines a caption draws. A text without a `\n` is one line (a caption never wraps then, so
+/// the existing screens are pixel-identical). With a `\n` the paragraphs are wrapped greedily to
+/// the rectangle's width (surface pixels), a word wider than the line standing alone.
+fn caption_lines(
+    face: &sf_render::hud::FontAtlas,
+    rect: Rect,
+    scale: UiScale,
+    text: &str,
+) -> Vec<String> {
+    if !text.contains('\n') {
+        return vec![text.to_string()];
+    }
+    let left = scale.x(rect.x);
+    let right = scale.x(rect.x.saturating_add(i32::try_from(rect.w).unwrap_or(0)));
+    let max = u32::try_from((right - left).max(1)).unwrap_or(1);
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            let candidate = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if line.is_empty() || face.text_width(&candidate) <= max {
+                line = candidate;
+            } else {
+                lines.push(std::mem::take(&mut line));
+                line = word.to_string();
+            }
+        }
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// Where [`draw_caption`] puts a caption, in surface pixels: `(x, top, width, block height)`.
+/// Without a `\n` the height is one line and the width is the text's own; with one the width is
+/// the widest wrapped line and the height the line count (the block is centred vertically).
 fn caption_place(
     face: &sf_render::hud::FontAtlas,
     rect: Rect,
@@ -849,8 +901,11 @@ fn caption_place(
     text: &str,
     align: Align,
 ) -> (i32, i32, i32, i32) {
-    let width = i32::try_from(face.text_width(text)).unwrap_or(i32::MAX);
-    let height = i32::from(face.table().line_height());
+    let lines = caption_lines(face, rect, scale, text);
+    let width = i32::try_from(lines.iter().map(|l| face.text_width(l)).max().unwrap_or(0))
+        .unwrap_or(i32::MAX);
+    let line_h = i32::from(face.table().line_height());
+    let height = line_h.saturating_mul(i32::try_from(lines.len()).unwrap_or(1));
     // The rectangle in surface pixels.
     let left = scale.x(rect.x);
     let top_edge = scale.y(rect.y);

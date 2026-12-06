@@ -1192,7 +1192,7 @@ impl World {
     /// in any other job, leaves at once. Job 69's setup (0x006E2640) keeps the building as the
     /// job's own (x-data `0x10`) for the drawing's walk out (0x007DCA00); the order waits in
     /// `next_job` until the dwell's last tick (`may_switch`), as the engine's leave answers "not
-    /// done yet" (`*param_4 = 0`). The placement on the free place at the door is
+    /// done yet" (`*argument 4 = 0`). The placement on the free place at the door is
     /// [`World::leave_workplace`]'s, for every leave. `true` when job 69 started, so the caller
     /// puts its new job in the pending record (`next_job`) instead of giving it in this tick.
     pub(crate) fn leave_through_door(&mut self, index: u16) -> bool {

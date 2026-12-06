@@ -79,6 +79,58 @@ impl World {
             None
         }
     }
+
+    /// Whether the avatar's own setting sends `index` after `target` (ours, owner 2026-11-20;
+    /// PARITY "Auto-attack"). This is **one** rule read by both ends of a fight - the idle check's
+    /// start ([`World::auto_battle_check`]) and job 40's cycle-end re-pick
+    /// ([`World::repick_at_cycle_end`]) - because a fight that began with the chase spends its
+    /// later cycles in the second one: an arm granted only in the idle check would chase once and
+    /// then stand down (the owner's "autoattack seems to lack chasing again", 2026-12-02).
+    ///
+    /// The terms:
+    /// - the figure is the avatar (`bMainChar`, kind 10) and takes **no** player's order: a move
+    ///   order or an ordered attack is the player's, not the check's;
+    /// - the setting's chase is on (`World::avatar_chase`, which the app sets from
+    ///   `AvatarAutoAttack` >= 1) and the avatar's mode is 1 or 2 (0 is the engine's stand-ground,
+    ///   COMBAT-01-33);
+    /// - the target is **hostile** to the avatar and is the one the figure is on, or it **hit** the
+    ///   avatar: the hit's `set_aggro` (0x006B6670) writes the provoked value (12000) above the
+    ///   engaged value (10000, the pick's own `aggro_of > engaged` test), with hate 100. A fight
+    ///   the avatar started itself carries **no** hate entry for its target (a blow writes the
+    ///   target's table), so the "it hit me" test alone left the avatar standing when its own
+    ///   target stepped out of its blow - the regression sweep's "avatar does not chase an
+    ///   autoattacked target". The fight's own target therefore counts too. An enemy merely kept in
+    ///   the table is not chased, or an idle avatar would drift after every creature that passed by;
+    /// - the target stands inside the chase limit, measured from the cell the avatar stood on when
+    ///   the first shooter drew it out (`avatar_chase_base`), so a chain of shooters cannot lead it
+    ///   across the map.
+    pub(crate) fn setting_chase(&self, index: u16, target: u16) -> bool {
+        let Some(me) = self.figure(index) else {
+            return false;
+        };
+        if me.job.task != crate::figure::KIND_AVATAR || me.manual.is_some() || !self.avatar_chase {
+            return false;
+        }
+        if !self.auto_mode(me).is_some_and(|m| m >= 1) {
+            return false;
+        }
+        let Some(t) = self.figure(target) else {
+            return false;
+        };
+        if !self.enemies(me, t) {
+            return false;
+        }
+        let on_it = me.job.target.kind == 1 && me.job.target.index == target;
+        let hit_by_target = me
+            .hate
+            .iter()
+            .any(|e| e.figure == target && e.aggro > self.rules.engaged_aggro);
+        if !(on_it || hit_by_target) {
+            return false;
+        }
+        let chase_from = self.avatar_chase_base.unwrap_or(me.cell);
+        heuristic(chase_from, t.cell) < self.rules.chase_limit
+    }
 }
 
 /// The highest unit class byte (`Units.Type`) that may call a group off (0x006FEB2B refuses 0x1F
@@ -299,7 +351,7 @@ pub enum BattleOutcome {
 /// The weapon block a figure's blow uses: the second one-handed weapon's block (record +406,
 /// read into `Figure::ranged`) for the left-hand action 0x2711, else the slot-1 block (record
 /// +392, `Figure::melee`). The swing reads the block of the action the blow runs as
-/// (0x006E0B00's `FUN_006B30A0` on the current action, COMBAT-01-08/-11).
+/// (0x006E0B00's `0x006B30A0` on the current action, COMBAT-01-08/-11).
 pub fn blow_block(me: &Figure) -> crate::figure::Weapon {
     if me.job.action_type == crate::figure::DUAL_WIELD_ACTION {
         me.ranged
@@ -365,16 +417,8 @@ fn is_fighting(id: JobId) -> bool {
 }
 
 /// How the player's side regards a figure (0x009687AF, from 0x006FEA22 and 0x006FEC73): the
-/// minimap colours its dots by it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Standing {
-    /// The relation is positive.
-    Friendly,
-    /// The relation is zero.
-    Neutral,
-    /// Another clan's figure, or a negative relation.
-    Hostile,
-}
+/// minimap colours its dots by it. Moved to `sf-view` (verbatim) and re-exported here.
+pub use sf_view::Standing;
 
 /// A record's carried bytes with a 7-byte entry vector spliced in: the head (4 bytes), the
 /// vector's count and cells, then the record's bytes after the empty vector (8 + 4) or zeros
@@ -1074,7 +1118,7 @@ impl World {
     /// count `+0x3EE8`) is filled by the area scan `0x0075E491`'s **hostile branch** (`0x0075E58C`:
     /// `mov ecx,[obj]; add ecx,0x2F48; call 0x0075DCC0(id)`), which walks the spatial grid within
     /// the checker's **vision range** (`+0x3F16`, `FUN_00718290`/`FUN_007195D0`/`FUN_00718CA0`), and
-    /// adds every valid building record (`FUN_00679C60`, a 0x34-byte building record field) that is
+    /// adds every valid building record (`0x00679C60`, a 0x34-byte building record field) that is
     /// **hostile** to the checker by `0x006DA2C0` (two non-zero differing owners, else the relation
     /// matrix). A friendly one goes to the `FriendBuilding` list (`+0x1FA4`). The "current action is
     /// a blow" gate is the figure's melee-capable action.
@@ -1329,16 +1373,20 @@ impl World {
     }
 
     /// The decision's may-move word (0x0075BB20) for `index`, with the pick's may-hunt word
-    /// (`+0x129D8`): only a warrior (kind 9..=12, `0x005C1510`) that is no tower (0x20000) and not
-    /// amok (AI byte 0x80, 0x006CAAC0) may walk at an enemy out of its band, and only when one of
-    /// the three grants holds - the pick accepted an entry carrying hate, the checker perceives the
-    /// attacker of a damaged building of its side (`+0x129E4`, [`World::building_defenders`]) or it
-    /// is an ownerless figure whose race is no scout (AI byte 0x40 clear).
+    /// (`+0x129D8`): only a warrior (kind 9..=12, `0x005C1510`) that is no tower (0x20000), not
+    /// amok (AI byte 0x80, 0x006CAAC0) **and not the main character** (`bMainChar` `+0x3F2C`,
+    /// kind 10) may walk at an enemy out of its band, and only when one of the three grants holds -
+    /// the pick accepted an entry carrying hate, the checker perceives the attacker of a damaged
+    /// building of its side (`+0x129E4`, [`World::building_defenders`]) or it is an ownerless figure
+    /// whose race is no scout (AI byte 0x40 clear). The avatar's own walk is not this word's
+    /// (COMBAT-01-33/-40): [`World::setting_chase`] gives it, and only when the player's setting
+    /// asks for it.
     fn may_move(&self, index: u16, may_hunt: bool) -> bool {
         let Some(me) = self.figure(index) else {
             return false;
         };
         (9..=12).contains(&me.job.task)
+            && me.job.task != crate::figure::KIND_AVATAR
             && me.flags & NOT_TARGETABLE == 0
             && !self.runs_amok(index)
             && (may_hunt
@@ -1382,6 +1430,7 @@ impl World {
         };
         let cell = t.cell;
         let d2 = distance_squared(me.cell, cell);
+        let base = me.cell;
         let in_reach = match kind {
             AttackKind::Melee => in_blow_reach(me, d2),
             AttackKind::Ranged => self
@@ -1401,6 +1450,23 @@ impl World {
             return BattleOutcome::Attack(target);
         }
         let leash_max = self.action_max(me, kind);
+        // The setting's chase is the idle check's arm run again (PARITY "Auto-attack", ours): the
+        // engine's may-move word refuses the avatar's kind (`bMainChar` `+0x3F2C`), so a chase a
+        // mode >= 1 started would end at this cycle without it (owner 2026-12-02).
+        if self.setting_chase(index, target) {
+            if Some(target) == current {
+                self.start_hunt(index, cell);
+            } else {
+                self.begin_auto_hunt(index, target, cell);
+            }
+            if let Some(f) = self.figure_mut(index) {
+                f.flags |= figure_flags::GOT_AGGRO;
+                f.job.flags |= job_flags::RUN_MODE;
+                f.flags &= !figure_flags::REDO;
+            }
+            self.avatar_chase_base.get_or_insert(base);
+            return BattleOutcome::Hunt(target);
+        }
         if !self.may_move(index, may_hunt) || !self.within_leash(index, cell, leash_max) {
             self.stand_down(index);
             return BattleOutcome::StandDown;
@@ -1789,23 +1855,9 @@ impl World {
         // (a manual order is not an idle check) are untouched.
         let is_avatar = task == crate::figure::KIND_AVATAR;
         let ordered = me.manual.is_some();
-        // Only a shooter that **hit** the avatar: the hit's `set_aggro` (0x006B6670) writes the
-        // provoked value (12000) and, above the engaged value (10000, as the pick's own
-        // `aggro_of > engaged` test reads it), hate 100; an enemy merely in the hate table is not
-        // chased, or an idle avatar would drift after every creature that passed by.
-        let hit_by_target = me
-            .hate
-            .iter()
-            .any(|e| e.figure == target && e.aggro > self.rules.engaged_aggro);
-        // The chase is measured from the cell the avatar stood on when the first shooter drew it
-        // out (`avatar_chase_base`), so a chain of shooters cannot lead it across the map.
-        let chase_from = self.avatar_chase_base.unwrap_or(mine);
-        let avatar_chase = is_avatar
-            && !ordered
-            && self.avatar_chase
-            && self.auto_mode(me).is_some_and(|m| m >= 1)
-            && hit_by_target
-            && heuristic(chase_from, theirs) < self.rules.chase_limit;
+        // The chase the setting adds is one rule for both ends of a fight (see
+        // [`World::setting_chase`]): the idle check starts it and job 40's cycle end re-starts it.
+        let avatar_chase = self.setting_chase(index, target);
         let leash_max = self.action_max(me, kind);
         if is_avatar && ordered {
             // A player's order ends the chase: nothing to walk back to.
@@ -1860,6 +1912,19 @@ impl World {
                 self.begin_auto_hunt_ranged(index, t, theirs)
             }
             _ => {}
+        }
+        // The fight start's one point of hate (0x0075A930's tail: `add_hate(fig, target, 1)`,
+        // gated on `bWarrior`). A chase start writes it already ([`World::begin_auto_hunt`]); the
+        // **blow** start did not, and that is what made the avatar's own fight forget its target:
+        // the blow writes the target's table, not the avatar's, so the avatar held no entry for the
+        // enemy it was on and the cycle end's pick had nothing to keep (the regression sweep's
+        // "avatar does not chase an autoattacked target", round 29). A warrior's engine fight has a
+        // hate word from this write and the may-move gate is what ends it, so the write is made for
+        // the figures the engine's gate admits.
+        if avatar_chase && matches!(outcome, BattleOutcome::Attack(_)) {
+            if let Some(f) = self.figure_mut(index) {
+                crate::combat::add_hate(f, target, 1);
+            }
         }
         if let Some(f) = self.figure_mut(index) {
             // The first fight marks the base point of every non-tower figure that has none, and
@@ -3403,9 +3468,126 @@ mod tests {
         );
     }
 
+    /// A shooter out of the avatar's blow's band draws the idle avatar after it when the setting's
+    /// chase is on (PARITY "Auto-attack", owner 2026-11-20): the idle check's own arm, and the
+    /// cycle end's re-pick must give the same answer - the fight begins with the chase, so from
+    /// the second cycle on the only decision left is [`World::repick_at_cycle_end`]. Both read the
+    /// engine's may-move word, which the avatar's kind (10, `bMainChar`) fails; ours grants the
+    /// chase from the setting instead. Owner 2026-12-02's "autoattack seems to lack chasing
+    /// again" is this pair drifting apart, so it is pinned here in one place.
+    #[test]
+    fn the_avatars_setting_drives_both_the_start_and_the_cycle_end_of_a_chase() {
+        // Eight cells off: out of the blow's 1..1 band, inside the 40-cell chase limit.
+        let build = |chase: bool, mode: u8, parked: bool| {
+            let mut w = world();
+            w.set_auto_attack(mode, 2);
+            w.set_avatar_chase(chase);
+            let mut me = figure(1, PLAYER, 20, 20);
+            me.job.task = crate::figure::KIND_AVATAR;
+            // The shooter hit the avatar: record_attack's provoked 12,000 and hate 100.
+            engage(&mut me, 9, 5);
+            if parked {
+                // What a chase in progress looks like: job 40 on that shooter, out of the band.
+                me.job.id = JobId::HIT_TARGET;
+                me.job.flags = job_flags::CHECK_BATTLE | job_flags::RUN_MODE;
+                me.job.target = crate::job::JobTarget {
+                    kind: 1,
+                    index: 5,
+                    x: 28,
+                    y: 20,
+                };
+            }
+            w.insert(9, me);
+            w.insert(5, figure(0, BEAST, 28, 20));
+            w
+        };
+        // The idle check's start.
+        assert_eq!(
+            build(true, 1, false).battle_check(9),
+            BattleOutcome::Hunt(5)
+        );
+        assert_eq!(build(false, 0, false).battle_check(9), BattleOutcome::None);
+        // The cycle end of a chase in progress: the same answer.
+        let mut w = build(true, 1, true);
+        assert_eq!(
+            w.repick_at_cycle_end(9),
+            BattleOutcome::Hunt(5),
+            "the cycle end keeps the chase the setting started"
+        );
+        assert_eq!(w.figure(9).map(|f| f.job.id), Some(JobId::HUNT_TARGET));
+        // With the setting off the avatar stands as the engine's does, as in the idle check.
+        assert_eq!(
+            build(false, 0, true).repick_at_cycle_end(9),
+            BattleOutcome::StandDown,
+            "no setting, no chase - the engine's stand-ground"
+        );
+    }
+
+    /// The target the avatar's **own** fight picked walks out of its blow (the regression sweep's
+    /// case 8, "avatar does not chase an autoattacked target"): the fight is job 40 on an enemy the
+    /// avatar walked at or blew at, and when that enemy leaves the one-cell blow the avatar's own
+    /// row must send it after. The engine stands every avatar down at an out-of-reach target
+    /// (`0x0075BB20`: `bMainChar` `+0x3F2C`, kind 10 -> `0x007607A7`); ours walks it while the
+    /// setting says so (PARITY "Auto-attack", modes 1 and 2, and only out of reach - in reach the
+    /// blow is the fight, COMBAT-01-33).
+    ///
+    /// **Measured against the released 0.2.2** (`36ed82bd5`, the owner's build) with this same
+    /// fixture: 0.2.2 answers `Hunt` for the setting **off as well as on** - its cycle end never
+    /// read the row (`World::may_move` had no `bMainChar` exclusion there, so the engine word
+    /// walked the avatar whatever the player chose), which is the owner's report: with
+    /// `Game.AvatarAutoAttack = 2` the avatar does what that word says, not what the row says.
+    /// Round 29's fix makes the setting the only thing that walks it; this test fails on 0.2.2.
+    #[test]
+    fn the_avatars_setting_chases_the_target_its_own_fight_lost() {
+        let build = |chase: bool, mode: u8, grew: bool| {
+            let mut w = world();
+            w.set_auto_attack(mode, 2);
+            w.set_avatar_chase(chase);
+            let mut me = figure(1, PLAYER, 20, 20);
+            me.job.task = crate::figure::KIND_AVATAR;
+            // The fight the avatar started: job 40 on the target, with the fight start's own point
+            // of hate (0x0075A930's tail, written for a chase start and for the avatar's blow now).
+            me.flags |= figure_flags::AGGROED;
+            crate::combat::add_hate(&mut me, 5, 1);
+            me.job.id = JobId::HIT_TARGET;
+            me.job.flags = job_flags::CHECK_BATTLE | job_flags::RUN_MODE;
+            me.job.target = crate::job::JobTarget {
+                kind: 1,
+                index: 5,
+                x: 24,
+                y: 20,
+            };
+            w.insert(9, me);
+            // The target stood beside the avatar and stepped four cells out of the blow's 1..1
+            // band; `grew` is the far case, past the 40-cell chase limit.
+            let at = if grew { 20 + 45 } else { 24 };
+            w.insert(5, figure(0, BEAST, at, 20));
+            w
+        };
+        // The setting's chase on: the avatar follows its own target out of its blow.
+        let mut w = build(true, 2, false);
+        assert_eq!(
+            w.repick_at_cycle_end(9),
+            BattleOutcome::Hunt(5),
+            "the avatar follows the target its own fight lost"
+        );
+        assert_eq!(w.figure(9).map(|f| f.job.id), Some(JobId::HUNT_TARGET));
+        // The setting off: the engine's stand-ground, as for every out-of-reach avatar.
+        assert_eq!(
+            build(false, 0, false).repick_at_cycle_end(9),
+            BattleOutcome::StandDown,
+            "no setting, no chase"
+        );
+        // Past the chase limit the setting's arm ends too (the leash is the same 40 cells).
+        assert_eq!(
+            build(true, 2, true).repick_at_cycle_end(9),
+            BattleOutcome::StandDown,
+            "beyond the chase limit"
+        );
+    }
+
     #[test]
     fn a_formation_on_the_move_does_not_fight_and_an_arrived_one_does() {
-        // FORMATION-01-07: the battle check of a member waits while the formation walks
         // (0x0075AECF), unless the figure's activity is 3 (the AI group "attack").
         let setup = |arrived: bool, activity: u8| {
             let mut w = world();

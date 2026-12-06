@@ -5312,7 +5312,6 @@ mod freegame_seat_tests {
         });
         shell.boot().unwrap();
         shell.menu_action(MenuAction::FreeGame);
-        shell.pregame_action(sf_ui::PregameAction::NewCharacter);
         shell.creation_outcome(Some(
             sf_ui::CharOutcome::Start(AvatarChoice::engine_start()),
         ));
@@ -5324,7 +5323,7 @@ mod freegame_seat_tests {
         panel.act(sf_ui::FreeGameAction::Pick(Combo::Seat(1), 0));
         panel.act(sf_ui::FreeGameAction::Box(Combo::Difficulty));
         panel.act(sf_ui::FreeGameAction::Pick(Combo::Difficulty, 0));
-        panel.act(sf_ui::FreeGameAction::Pick(Combo::Avatar, 1));
+        panel.act(sf_ui::FreeGameAction::PickHero(0));
         let Some(sf_ui::FreeGameEvent::Start(setup)) = panel.act(sf_ui::FreeGameAction::Start)
         else {
             panic!("the free game starts");

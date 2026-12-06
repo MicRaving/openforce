@@ -13,6 +13,7 @@
 # 04_setup_imported (the pick goes on to the map list), 05_stage_imported (the stage with the
 # imported hero's name and last stats), 06_ingame (the game started on that save).
 set covers ui
+set retired owner 2026-12-02 (UI-01-R26-netui29): the free game skips the character load screen and its predefined-avatar button, so no control reaches what this plays
 set window 1280 720
 set scripts off
 set timeout 900

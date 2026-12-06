@@ -67,6 +67,7 @@ pub mod stance;
 pub mod stats;
 pub mod trade;
 pub mod units;
+mod view;
 pub mod visibility;
 pub mod walk;
 pub mod weather;
@@ -99,5 +100,5 @@ pub use walk::{step_timing, StepInput, StepTiming};
 pub use world::sync;
 pub use world::{ClaimedMonument, GridPlanner, InfoText, Planner, WalkPlan, World};
 
-/// Simulation ticks per second (CORE-01-01).
-pub const TICKS_PER_SECOND: u32 = 10;
+/// Simulation ticks per second (CORE-01-01); moved to `sf-view`, re-exported here.
+pub use sf_view::TICKS_PER_SECOND;

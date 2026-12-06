@@ -38,9 +38,14 @@ use crate::scene::Skeleton;
 use crate::scene::{Material, Mesh, TextureData, Vertex};
 use crate::std_camera::{CELL_SIZE, HEIGHT_UNIT};
 use sf_assets::BorDocument;
-use sf_game::rts::construction::building_flags;
-use sf_game::{Cell, World};
+use sf_view::{building_flags, BuildingSnap, Cell, PlacedView, RenderWorld, TerrainView, NO_OWNER};
 use std::collections::BTreeMap;
+
+/// A building kind as the SpellForce 1 effect tables key it (a `u8`); a kind off that range is
+/// never one of theirs.
+fn kind8(kind: u32) -> u8 {
+    u8::try_from(kind).unwrap_or(u8::MAX)
+}
 
 /// A building kind's effect bones, at their reference frames in the mesh's space (game axes,
 /// z up): the `light ..`, `smoke ..` and `animal ..` bones of its body stems.
@@ -94,7 +99,13 @@ fn body_centre(art: &Art, stems: &[String]) -> Option<[f32; 3]> {
 /// Where the fall's `Destroy` plays (the building draw 0x0089D5D0, its fall branch): the centre
 /// of the drawn body's box, carried by the building's frame (cell, footprint offset, turn) - not
 /// the anchor cell. Without a box, the frame's origin.
-pub fn fall_frame(world: &World, kind: u8, cell: Cell, angle: u16, bones: Option<&Bones>) -> Frame {
+pub fn fall_frame<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
+    kind: u8,
+    cell: Cell,
+    angle: u16,
+    bones: Option<&Bones>,
+) -> Frame {
     let base = building_frame(world, kind, cell, angle);
     let mut frame = frame_of(&base);
     if let Some(c) = bones.and_then(|b| b.centre) {
@@ -346,16 +357,15 @@ pub fn turn_y(angle: f32) -> Mat4 {
 /// The game-space frame of a building of `kind` on `cell`, turned by `angle` degrees: the
 /// anchor cell's ground (sunk like the drawn body) with the footprint's mesh offset
 /// ([`crate::objects::building_transform`] in game axes).
-pub fn building_frame(world: &World, kind: u8, cell: Cell, angle: u16) -> Mat4 {
+pub fn building_frame<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
+    kind: u8,
+    cell: Cell,
+    angle: u16,
+) -> Mat4 {
     use crate::objects::OBJECT_SINK;
-    let ground = f32::from(world.grid.height(cell)) * HEIGHT_UNIT;
-    let (dx, dy) = world
-        .rts
-        .footprints
-        .as_ref()
-        .and_then(|f| f.buildings.get(&kind))
-        .filter(|s| s.valid)
-        .map_or((0.0, 0.0), |s| s.mesh_offset(angle));
+    let ground = f32::from(world.height(cell)) * HEIGHT_UNIT;
+    let (dx, dy) = world.building_mesh_offset(u32::from(kind), angle);
     let mut at = turn_y(f32::from(angle));
     at.0[3] = [
         f32::from(cell.x) * CELL_SIZE + dx * CELL_SIZE,
@@ -369,13 +379,23 @@ pub fn building_frame(world: &World, kind: u8, cell: Cell, angle: u16) -> Mat4 {
 /// Whether the effect pass plays a building's state slots at all (the drawn state's bit 2,
 /// "standing, complete": the flags' own test): a building with an owner, complete and alive.
 pub fn plays_slots(record: &sf_game::rts::construction::BuildingRecord) -> bool {
-    record.owner != sf_game::buildings::NO_OWNER && record.is_complete() && record.health > 0
+    record.owner != NO_OWNER && record.is_complete() && record.health > 0
+}
+
+/// [`plays_slots`] on a building as the view hands it out.
+pub fn snap_plays_slots(b: &BuildingSnap) -> bool {
+    b.owner != NO_OWNER && b.is_complete() && b.health > 0
 }
 
 /// [`building_frame`] as an effect [`Frame`]: the frame a building's **sub-object** effects
 /// hang from (`ElementSubObject` on the building's own draw object, `object_building_init.lua`
 /// `AttachEffect`).
-pub fn building_effect_frame(world: &World, kind: u8, cell: Cell, angle: u16) -> Frame {
+pub fn building_effect_frame<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
+    kind: u8,
+    cell: Cell,
+    angle: u16,
+) -> Frame {
     frame_of(&building_frame(world, kind, cell, angle))
 }
 
@@ -459,18 +479,6 @@ pub fn build_power(builders: usize) -> Option<f32> {
     (builders > 0).then(|| (builders.min(4) as f32 * 0.3).min(1.0))
 }
 
-/// Per building record, the figures on the build stroke (job 18) at it: the count 0x006D81C0
-/// reads for slot 2's power.
-fn builders_at_work(world: &World) -> BTreeMap<u16, usize> {
-    let mut out = BTreeMap::new();
-    for (_, figure) in world.figures() {
-        if figure.job.id == sf_game::rts::workers::jobs::BUILDER_BUILD {
-            *out.entry(figure.building).or_insert(0) += 1;
-        }
-    }
-    out
-}
-
 /// The building effect slots that ride the effects pass at the day fraction `day`
 /// (`0..1` from midnight): every standing building's race lantern at each `light ..` bone
 /// (power 1 lit at night, 0 the day lantern) and its working smoke at each `smoke ..` bone.
@@ -479,53 +487,45 @@ fn builders_at_work(world: &World) -> BTreeMap<u16, usize> {
 /// (world units); a fallen building **keeps burning** while it sinks - its damage is 100 %, so
 /// the flame burns at power 1 and drops with the body (DOC-11; the effect pass 0x0089DA20 plays
 /// the flame from the drawn state's own bit, and the sink is the same draw's other branch).
-pub fn scene_effects(
-    world: &World,
+pub fn scene_effects<W: RenderWorld + ?Sized>(
+    world: &W,
     bones_of: &BTreeMap<u8, Bones>,
     day: f32,
     falling: &BTreeMap<u16, f32>,
 ) -> Vec<SceneEffect> {
     let mut out = Vec::new();
-    let mut builders: Option<BTreeMap<u16, usize>> = None;
-    for (id, record) in world.rts.records.iter() {
+    let records: Vec<BuildingSnap> = world.buildings().collect();
+    for record in &records {
+        let id = record.id;
+        let kind = kind8(record.kind);
         // Slot 2 (RENDER-01-77): a site with work left raises the `Build` dust at
         // the centre of its body's box while builders strike it (0x0089D5D0).
-        if record.owner != sf_game::buildings::NO_OWNER
-            && !record.is_complete()
-            && record.health > 0
-        {
-            let at_work = builders.get_or_insert_with(|| builders_at_work(world));
-            if let Some(power) = build_power(at_work.get(id).copied().unwrap_or(0)) {
+        if record.owner != NO_OWNER && !record.is_complete() && record.health > 0 {
+            if let Some(power) = build_power(usize::from(record.builders)) {
                 out.push(SceneEffect {
                     effect: "Build",
-                    frame: fall_frame(
-                        world,
-                        record.kind,
-                        record.cell,
-                        record.angle,
-                        bones_of.get(&record.kind),
-                    ),
+                    frame: fall_frame(world, kind, record.cell, record.angle, bones_of.get(&kind)),
                     cell: record.cell,
                     power,
                     window: None,
-                    key: (*id as u32) * 64 + 62,
+                    key: id * 64 + 62,
                 });
             }
         }
-        if !plays_slots(record) {
+        if !snap_plays_slots(record) {
             continue;
         }
-        let Some(bones) = bones_of.get(&record.kind) else {
+        let Some(bones) = bones_of.get(&kind) else {
             continue;
         };
-        let base = building_frame(world, record.kind, record.cell, record.angle);
+        let base = building_frame(world, kind, record.cell, record.angle);
         // The lights: slot `race + 7`, power 1 lit, 0 the day lantern.
         // A faction's building wears its engine race's lantern and plays its engine building's
         // role (FACTION-01).
         if let Some(name) = light_effect(world.engine_race(record.race)) {
-            let jitter = light_jitter(*id);
+            let jitter = light_jitter(id as u16);
             let power = light_power(
-                world.engine_building(record.kind),
+                kind8(u32::from(world.engine_building(kind))),
                 record.workers,
                 day,
                 jitter,
@@ -537,14 +537,14 @@ pub fn scene_effects(
                     cell: record.cell,
                     power,
                     window: None,
-                    key: (*id as u32) * 64 + n as u32,
+                    key: id * 64 + n as u32,
                 });
             }
         }
         // The flame: slot 0 at every `destroy ..` bone, power = the damage percent / 100
         // (0x0089DA20: `100 - life * 100 / max`, played while it is not 0).
         // It burns over 25 % damage (the owner's rule, derived from the files; worldfx-r47).
-        if let Some(power) = burning_power(record.health, record.life_current_max) {
+        if let Some(power) = burning_power(record.health, record.max_health) {
             for (n, bone) in bones.destroy.iter().take(16).enumerate() {
                 out.push(SceneEffect {
                     effect: "BuildingFire",
@@ -554,21 +554,21 @@ pub fn scene_effects(
                     cell: record.cell,
                     power,
                     window: None,
-                    key: (*id as u32) * 64 + 48 + n as u32,
+                    key: id * 64 + 48 + n as u32,
                 });
             }
         }
         // Slot 1 (RENDER-01-78): while the flame's damage is over 25 % the pass
         // also plays `BuildingFireSound` (`NoEffect` with the loop `object_house_burn`) at the
         // building's own frame.
-        if burning_power(record.health, record.life_current_max).is_some() {
+        if burning_power(record.health, record.max_health).is_some() {
             out.push(SceneEffect {
                 effect: "BuildingFireSound",
                 frame: frame_of(&base),
                 cell: record.cell,
                 power: 1.0,
                 window: None,
-                key: (*id as u32) * 64 + 63,
+                key: id * 64 + 63,
             });
         }
         // The smoke: slot 3 while the building works.
@@ -582,7 +582,7 @@ pub fn scene_effects(
                     cell: record.cell,
                     power: 1.0,
                     window: None,
-                    key: (*id as u32) * 64 + 32 + n as u32,
+                    key: id * 64 + 32 + n as u32,
                 });
             }
         }
@@ -591,13 +591,14 @@ pub fn scene_effects(
     // is still the draw's slot 0 and its power the damage percent - 100 - so it burns at 1. The
     // body it burns on is dropping, so the flame's bone frames drop with it.
     for (id, drop) in falling {
-        let Some(record) = world.rts.records.get(id) else {
+        let Some(record) = records.iter().find(|r| r.id == u32::from(*id)) else {
             continue;
         };
-        let Some(bones) = bones_of.get(&record.kind) else {
+        let kind = kind8(record.kind);
+        let Some(bones) = bones_of.get(&kind) else {
             continue;
         };
-        let base = building_frame(world, record.kind, record.cell, record.angle);
+        let base = building_frame(world, kind, record.cell, record.angle);
         for (n, bone) in bones.destroy.iter().take(16).enumerate() {
             let mut at = frame_of(&(base * *bone)).pos;
             at[2] -= *drop;

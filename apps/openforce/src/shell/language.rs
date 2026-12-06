@@ -26,6 +26,12 @@ pub(super) fn overlay_dir(install: &Path, tag: &str) -> PathBuf {
     install.join("languages").join(tag)
 }
 
+/// The one-file form of a language: `<install>\languages\<tag>.ofpak` (owner 2026-12-05). Its
+/// entries carry a `<tag>/` prefix, cut off when it is mounted.
+fn language_pack(install: &Path, tag: &str) -> PathBuf {
+    install.join("languages").join(format!("{tag}.ofpak"))
+}
+
 /// Whether a language folder holds speech: loose files under `sound\speech` or any `.pak`.
 fn overlay_has_speech(dir: &Path) -> bool {
     if dir.join("sound").join("speech").is_dir() {
@@ -40,12 +46,29 @@ fn overlay_has_speech(dir: &Path) -> bool {
     })
 }
 
+/// Whether a language's `.ofpak` holds speech: a `<tag>/sound/speech...` entry. The pack is read
+/// through the same reader the game mounts it with, so a corrupt one is simply not offered.
+fn pack_has_speech(install: &Path, tag: &str) -> bool {
+    let pack = language_pack(install, tag);
+    if !pack.is_file() {
+        return false;
+    }
+    let Ok(archive) = sf_pack::Archive::open(&pack) else {
+        return false;
+    };
+    let prefix = format!("{tag}/sound/speech");
+    archive
+        .entries()
+        .iter()
+        .any(|e| e.name.starts_with(&prefix))
+}
+
 /// The bit set of the languages that have speech here: the install's own plus every
-/// `languages\<tag>` folder that holds some.
+/// `languages\<tag>` folder or `languages\<tag>.ofpak` pack that holds some.
 fn scan_audio_languages(install: &Path) -> u32 {
     let mut mask = 0u32;
     for l in lang::LANGUAGES {
-        if overlay_has_speech(&overlay_dir(install, l.tag)) {
+        if overlay_has_speech(&overlay_dir(install, l.tag)) || pack_has_speech(install, l.tag) {
             mask |= 1u32 << u32::from(l.index);
         }
     }
@@ -66,10 +89,15 @@ fn scan_font_languages(install: &Path, corpus: Option<&Path>) -> u32 {
     mask
 }
 
-/// A language folder as a mount: its loose tree and its paks, later paks over earlier ones.
-fn overlay_mount(dir: &Path) -> R<sf_io::vfs::Vfs> {
+/// A language overlay as a mount: its `.ofpak` (owner 2026-12-05), its paks (later over earlier)
+/// and its loose tree, later sources over earlier ones.
+fn overlay_mount(install: &Path, tag: &str) -> R<sf_io::vfs::Vfs> {
+    let dir = overlay_dir(install, tag);
     let mut vfs = sf_io::vfs::Vfs::new();
-    let mut paks: Vec<PathBuf> = std::fs::read_dir(dir)
+    // The one-file form: entries `<tag>/...`, the prefix cut off so `sound/speech/...` resolves.
+    let _ =
+        sf_assets::gamedata::mount_archive_folder(&mut vfs, &language_pack(install, tag), tag, "");
+    let mut paks: Vec<PathBuf> = std::fs::read_dir(&dir)
         .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).collect())
         .unwrap_or_default();
     paks.retain(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("pak")));
@@ -77,7 +105,9 @@ fn overlay_mount(dir: &Path) -> R<sf_io::vfs::Vfs> {
     for pak in paks {
         vfs.add_pak("", &pak)?;
     }
-    vfs.add_directory("", dir)?;
+    if dir.is_dir() {
+        vfs.add_directory("", &dir)?;
+    }
     Ok(vfs)
 }
 
@@ -165,13 +195,12 @@ impl Shell {
         let overlay = if audio == lang::install_language() {
             None
         } else {
-            let dir = overlay_dir(&self.options.install, tag(audio));
-            match overlay_mount(&dir) {
+            match overlay_mount(&self.options.install, tag(audio)) {
                 Ok(vfs) => Some((tag(audio).to_string(), vfs)),
                 Err(e) => {
                     self.note(format!(
-                        "language: cannot mount {}: {e}; the install's speech plays",
-                        dir.display()
+                        "language: cannot mount the {} speech: {e}; the install's speech plays",
+                        tag(audio)
                     ));
                     None
                 }
@@ -256,11 +285,41 @@ mod tests {
         std::fs::create_dir_all(&converted).unwrap();
         std::fs::write(converted.join("darius001.opus"), b"not audio").unwrap();
         assert_eq!(scan_audio_languages(&root), (1 << 0) | (1 << 4));
-        let vfs = overlay_mount(&overlay_dir(&root, "ger")).unwrap();
+        let vfs = overlay_mount(&root, "ger").unwrap();
         assert_eq!(
             vfs.read_virtual("sound/speech/darius001.mp3").unwrap(),
             b"not audio"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The setup's one-file form (owner 2026-12-05): a `languages\<tag>.ofpak` holding
+    /// `sound/speech` is a language the options offer and the sound system mounts, its `<tag>/`
+    /// prefix cut off.
+    #[test]
+    fn a_language_pack_with_speech_is_found_and_mounts() {
+        let root = std::env::temp_dir().join("openforce_lang_r28_pack");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("languages")).unwrap();
+        let mut writer = sf_pack::PackWriter::new();
+        writer.add(sf_pack::EntryInput::stored(
+            "ger/sound/speech/darius001.opus".to_string(),
+            b"not audio".to_vec(),
+        ));
+        writer.add(sf_pack::EntryInput::stored(
+            "ger/speech.json".to_string(),
+            br#"{"format":"openforce.language.v1","language":"ger"}"#.to_vec(),
+        ));
+        let bytes = writer.finish().unwrap();
+        std::fs::write(language_pack(&root, "ger"), bytes).unwrap();
+        assert_eq!(scan_audio_languages(&root), 1 << 0);
+        let vfs = overlay_mount(&root, "ger").unwrap();
+        assert_eq!(
+            vfs.read_virtual("sound/speech/darius001.opus").unwrap(),
+            b"not audio"
+        );
+        // A tag with no folder and no pack is not offered.
+        assert_eq!(scan_audio_languages(&root) & (1 << 4), 0);
         let _ = std::fs::remove_dir_all(&root);
     }
 

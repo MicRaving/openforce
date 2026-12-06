@@ -14,6 +14,12 @@
 /// exponent is `< -4` or `>= precision`, trailing zeros dropped, exponent always signed
 /// and zero-padded to two digits.
 pub fn format_number(x: f64) -> String {
+    format_number_prec(x, 16)
+}
+
+/// [`format_number`] with C's `%g` precision: 16 significant digits for the 4.0 spelling,
+/// 14 for Lua 5.0's `LUAI_NUMFMT "%.14g"` (`luaconf.h` of the 5.0 reference).
+pub fn format_number_prec(x: f64, precision: usize) -> String {
     if x.is_nan() {
         return "nan".to_string();
     }
@@ -25,20 +31,21 @@ pub fn format_number(x: f64) -> String {
     if mag == 0.0 {
         return format!("{sign}0");
     }
-    // A whole number under 10^15 has at most 15 digits, all significant: "%.16g" prints them
-    // and nothing else (the fixed branch below trims its fraction of zeros away). The scripts'
-    // `"name"..id` concatenations meet this on every call (perf-r68).
-    if mag < 1e15 && mag.fract() == 0.0 {
+    let prec = precision.max(1);
+    // A whole number below 10^(precision-1) has at most that many digits, all significant:
+    // "%.*g" prints them and nothing else (the fixed branch below trims its fraction of
+    // zeros away). The scripts' `"name"..id` concatenations meet this on every call
+    // (perf-r68), and 5.0's 14 digits make the bare-integer spelling run to 1e13.
+    if prec <= 17 && mag < 10f64.powi(prec as i32 - 1) && mag.fract() == 0.0 {
         return format!("{sign}{}", mag as u64);
     }
-    format_digits(sign, mag)
+    format_digits_at(sign, mag, prec)
 }
 
-/// `%.16g` of a finite, non-zero magnitude, behind `sign`: the general path of
-/// [`format_number`].
-fn format_digits(sign: &str, mag: f64) -> String {
-    // Sixteen significant digits, like "%.16g".
-    let sci = format!("{mag:.15e}");
+/// `%.*g` of a finite, non-zero magnitude, behind `sign`.
+fn format_digits_at(sign: &str, mag: f64, prec: usize) -> String {
+    // `prec` significant digits, like "%.16g".
+    let sci = format!("{mag:.*e}", prec.saturating_sub(1));
     let mut parts = sci.splitn(2, 'e');
     let mantissa = match parts.next() {
         Some(m) => m,
@@ -48,7 +55,8 @@ fn format_digits(sign: &str, mag: f64) -> String {
         Some(e) => e,
         None => return sci,
     };
-    if exp < -4 || !(-4..=15).contains(&exp) {
+    let top = i32::try_from(prec).unwrap_or(i32::MAX) - 1;
+    if exp < -4 || exp > top {
         let trimmed = mantissa.trim_end_matches('0').trim_end_matches('.');
         return format!(
             "{sign}{trimmed}e{}{:02}",
@@ -58,7 +66,7 @@ fn format_digits(sign: &str, mag: f64) -> String {
     }
     // Fixed notation with the significant digits that fit. Only a *fractional* trailing
     // zero may be trimmed: in 1000000000000000 every zero is a significant digit.
-    let decimals = (15 - exp).max(0) as usize;
+    let decimals = (top - exp).max(0) as usize;
     let fixed = format!("{mag:.decimals$}");
     let trimmed = if fixed.contains('.') {
         fixed.trim_end_matches('0').trim_end_matches('.')
@@ -237,7 +245,7 @@ pub fn float_to_integer(x: f64) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_digits, format_number, parse_double_prefix, string_to_number};
+    use super::{format_digits_at, format_number, parse_double_prefix, string_to_number};
 
     #[test]
     fn whole_numbers_print_as_the_general_percent_g_path_prints_them() {
@@ -253,8 +261,8 @@ mod tests {
             4_294_967_296.0,
         ]);
         for p in probes.into_iter().filter(|p| *p >= 1.0 && *p < 1e15) {
-            assert_eq!(format_number(p), format_digits("", p), "{p}");
-            assert_eq!(format_number(-p), format_digits("-", p), "-{p}");
+            assert_eq!(format_number(p), format_digits_at("", p, 16), "{p}");
+            assert_eq!(format_number(-p), format_digits_at("-", p, 16), "-{p}");
         }
     }
 

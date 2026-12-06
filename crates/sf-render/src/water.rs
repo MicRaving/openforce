@@ -43,8 +43,7 @@ use crate::scene::{
     TexturePixels, Vertex, WaterBody,
 };
 use crate::std_camera::{CELL_SIZE, HEIGHT_UNIT};
-use sf_game::map::cell_flags;
-use sf_game::{Cell, World};
+use sf_view::{cell_flags, Cell, TerrainView};
 use std::collections::BTreeSet;
 
 /// `Lake.Water:SetColor(50, 60, 255, 200)` (`script/conlakesinit.lua`).
@@ -433,7 +432,7 @@ pub fn lake_lcg_step(state: u32) -> u32 {
 
 /// The lakes of a world: for each `0x28` source whose cell the world flooded, the 8-connected
 /// Water cells below its level.
-pub fn lakes(world: &World, seeds: &[sf_map::RegionSeed]) -> Vec<Lake> {
+pub fn lakes<T: TerrainView + ?Sized>(world: &T, seeds: &[sf_map::RegionSeed]) -> Vec<Lake> {
     let mut out: Vec<Lake> = Vec::new();
     let mut claimed: BTreeSet<Cell> = BTreeSet::new();
     for seed in seeds {
@@ -441,24 +440,24 @@ pub fn lakes(world: &World, seeds: &[sf_map::RegionSeed]) -> Vec<Lake> {
         let Some(kind) = LakeKind::from_param(seed.b0) else {
             continue;
         };
-        if world.grid.cell(source).is_none()
-            || world.grid.flags(source) & cell_flags::WATER == 0
+        if !world.contains(source)
+            || world.flags(source) & cell_flags::WATER == 0
             || claimed.contains(&source)
         {
             continue;
         }
-        let level = u32::from(world.grid.height(source)) + u32::from(seed.w2);
+        let level = u32::from(world.height(source)) + u32::from(seed.w2);
         let mut cells = BTreeSet::new();
         let mut queue = vec![source];
         cells.insert(source);
         while let Some(cell) = queue.pop() {
             for d in 0..8 {
-                let Some(n) = cell.step(sf_game::Direction::new(d)) else {
+                let Some(n) = cell.step(sf_view::Direction::new(d)) else {
                     continue;
                 };
-                if world.grid.cell(n).is_none()
-                    || world.grid.flags(n) & cell_flags::WATER == 0
-                    || u32::from(world.grid.height(n)) >= level
+                if !world.contains(n)
+                    || world.flags(n) & cell_flags::WATER == 0
+                    || u32::from(world.height(n)) >= level
                     || !cells.insert(n)
                 {
                     continue;
@@ -619,8 +618,21 @@ fn push_lake_surface(lake: &Lake, side: u16, vertices: &mut Vec<Vertex>, indices
 /// glows at night. Its repeat follows our water layers' convention ([`LAYER_TILE`] x the layer's
 /// scale); how the engine combines the body colour `SetColor(20, 20, 20, 250)` with the `ONE_ONE`
 /// layer, and the layer's drift, are not drawn (ours: a still surface).
-fn lava_material(texture: Option<usize>) -> Material {
-    let repeat_cells = LAYER_TILE * LAVA_LAYER.scale / CELL_SIZE;
+///
+/// SF2 ships its own `lava_01`/`lava_02.tga` and has no `landscape_lake_lava1`, so a scene can
+/// give the lava look a texture slot of its own ([`lava_material_with`]): the same material over
+/// any picture a caller resolved into the scene's texture list (SF2-RENDER-WATER, render30). SF1
+/// stays on [`LAVA_TEXTURE`], so its lava is unchanged.
+/// SF1's lava material: [`lava_material_with`] at `Lake.Lava`'s layer scale. A caller whose install
+/// ships no `landscape_lake_lava1` uses [`lava_material_with`] with its own picture and tiling.
+pub fn lava_material(texture: Option<usize>) -> Material {
+    lava_material_with(texture, LAYER_TILE * LAVA_LAYER.scale / CELL_SIZE)
+}
+
+/// [`lava_material`] with the picture's own repeat in cells: SF1's layer picture needs the layer
+/// scale's tiling (`LAYER_TILE` x `LAVA_LAYER.scale` / `CELL_SIZE` = 8.64 cells), a caller's own
+/// (SF2's `lava_01`, an arbitrary size) its own. One texture turn per `repeat_cells` cells.
+pub fn lava_material_with(texture: Option<usize>, repeat_cells: f32) -> Material {
     Material {
         texture,
         uv_scale: [1.0 / repeat_cells; 2],
@@ -651,8 +663,8 @@ fn water_material(body: WaterBody, lake_anim: LakeAnim) -> Material {
 
 /// Add the water to the scene as one translucent node, and the environment art when the
 /// install is at hand. Returns the number of lake cells.
-pub(crate) fn add_water(
-    world: &World,
+pub(crate) fn add_water<T: TerrainView + ?Sized>(
+    world: &T,
     seeds: &[sf_map::RegionSeed],
     art: Option<&Art>,
     scene: &mut Scene,
@@ -660,7 +672,7 @@ pub(crate) fn add_water(
 ) -> usize {
     let lakes = lakes(world, seeds);
     let cells: usize = lakes.iter().map(|l| l.cells.len()).sum();
-    let mut mesh = water_mesh(&lakes, world.grid.size());
+    let mut mesh = water_mesh(&lakes, world.size());
     if mesh.indices.is_empty() {
         return 0;
     }
@@ -699,7 +711,7 @@ pub(crate) fn add_water(
     });
     base_transforms.push(Mat4::IDENTITY);
     // The lava lakes (RENDER-01-04b, O5-35): their own opaque surface, never the water's.
-    if let Some(mut lava) = lava_mesh(&lakes, world.grid.size()) {
+    if let Some(mut lava) = lava_mesh(&lakes, world.size()) {
         let texture = art
             .and_then(|a| a.decoded_texture(LAVA_TEXTURE))
             .map(|mut t| {
@@ -814,6 +826,37 @@ mod tests {
         assert_eq!(m.shading, Shading::Standard);
         assert_eq!(m.self_illum, [1.0; 3]);
         assert!(m.uv_scale[0] > 0.0 && m.uv_scale[0] < 1.0);
+    }
+
+    /// SF2-RENDER-WATER (render30): a scene can give the lava look its own picture and tiling
+    /// (`lava_material_with`). SF1's `lava_material` must stay exactly on `Lake.Lava`'s layer
+    /// scale, so this pins the two together: the same material, and SF1's repeat is one texture
+    /// turn per `LAYER_TILE * LAVA_LAYER.scale / CELL_SIZE` cells (8.64), not its reciprocal.
+    #[test]
+    fn a_lava_look_takes_a_texture_slot_of_its_own() {
+        let sf1 = lava_material(Some(7));
+        let api = lava_material_with(Some(7), LAYER_TILE * LAVA_LAYER.scale / CELL_SIZE);
+        assert_eq!(
+            sf1, api,
+            "SF1's lava must be the API call with its own tiling"
+        );
+        let turn = LAYER_TILE * LAVA_LAYER.scale / CELL_SIZE;
+        assert!(
+            (sf1.uv_scale[0] - 1.0 / turn).abs() < 1e-6,
+            "{:?}",
+            sf1.uv_scale
+        );
+        assert!((turn - 8.642_858).abs() < 1e-3, "{turn}");
+        // A caller's own picture and its own repeat: one turn per two cells.
+        let own = lava_material_with(Some(12), 2.0);
+        assert_eq!(own.texture, Some(12));
+        assert_eq!(own.uv_scale, [0.5, 0.5]);
+        // Everything else about the lava look is the same material.
+        assert_eq!(own.blend, Blend::Opaque);
+        assert!(own.depth_write);
+        assert_eq!(own.self_illum, [1.0; 3]);
+        assert_eq!(own.shading, Shading::Standard);
+        assert_eq!(own.name, sf1.name);
     }
 
     #[test]

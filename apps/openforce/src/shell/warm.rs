@@ -351,16 +351,19 @@ impl Shell {
                         .rev()
                         .map(|(campaign, free)| WarmRequest::Creator(*campaign, *free)),
                 )
-                // The free game's New Character opens its creator (r60): it comes right after
-                // the free game's pre-load screen, before the campaigns' creators.
+                // The free game's creator (owner 2026-12-02, UI-01-R26-netui29): Free Game no
+                // longer shows the pre-load screen, so this is the screen its button opens on a
+                // machine without a character save (a save opens the free-game screen at once).
+                // It is popped before the campaigns' creators: the free-game click no longer has
+                // the old load screen's build time as headroom.
                 .chain(
                     campaigns
                         .iter()
                         .filter(|(_, free)| *free)
                         .map(|(campaign, free)| WarmRequest::Creator(*campaign, *free)),
                 )
-                // The free game's pre-load screen (slot `None`, r60) is warmed too, first.
-                .chain(std::iter::once(WarmRequest::Pregame(None)))
+                // The other slots' pre-game screens (the free game's own, slot `None`, is not
+                // reached any more: no click opens it, UI-01-R26-netui29).
                 .chain(slots.iter().rev().map(|slot| WarmRequest::Pregame(*slot)))
                 // The first Campaign click needs the pre-game screen AND its inline saved-games
                 // list: the list goes last in the vector, so the worker pops it first.
@@ -790,12 +793,10 @@ impl Shell {
         }
         let current = self.game_type.campaign_slot();
         self.prepare_warm_hero_for(current);
-        // The free game's pre-load screen (slot `None`) lists the same folders as slot 0
-        // (PLAY-01-01): when the current type reads them, its screen gets its hero too, so the
-        // first Free game click lends a picture that already shows the hero (r60).
-        if current.is_some() && self.game_type.save_subdir().is_none() {
-            self.prepare_warm_hero_for(None);
-        }
+        // The free game used to open the pre-load screen `None` from its button (r60), sharing
+        // slot 0's folders (PLAY-01-01). Since owner 2026-12-02 (UI-01-R26-netui29) no click opens
+        // it: Free Game goes to the free-game screen or the creator, so only the current slot's
+        // screen is prepared.
     }
 
     /// [`Shell::prepare_warm_hero`] for one pre-game slot whose rows are the current folder set's.

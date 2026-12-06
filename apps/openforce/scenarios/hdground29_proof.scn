@@ -1,0 +1,43 @@
+# hdground29_proof (lane hdground29, ASSETS-02-7 / MAP-01-22): the near ground drawn from
+# a ground's own `.dds` upscale, against the same scene from its chart-level (`_l8`) upscale -
+# the low-resolution ground the owner reported. One scenario, two runs, different game folders:
+#   $env:OPENFORCE_GOLDEN_GAMEDATA="<folder holding <ground>.ktx2>"   -> capture after
+#   $env:OPENFORCE_GOLDEN_GAMEDATA="<folder holding only <ground>_l8.ktx2>" -> capture before
+# Greyfell, the plateau's west corner: the meadow grass with pebbles (the owner's framing).
+# The probe `render.ground.files` names the file each layer is drawn from, so a capture's note
+# says which tier the run used.
+set retired evidence only: needs an HD pack, which the fixtures do not carry
+set hdtextures on
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+weather clear
+hour 11
+setup reveal all
+setup hero_at 96 386
+wait 2s
+
+# The meadow grass, close: the ground the owner photographed (detail vs a magnified thumbnail).
+view 95.2,44.0,372.0,95.2,30.0,366.8
+wait 3s
+print render.ground.files
+capture meadow
+# The path, where a thumbnail's softness reads most.
+view 96.6,38.0,386.0,96.6,30.5,382.2
+wait 3s
+capture path
+# The same from above: the ground's repeat at full size.
+view 95.2,70,372,95.2,26,372
+wait 3s
+capture meadow_above

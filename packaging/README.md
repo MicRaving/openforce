@@ -7,8 +7,9 @@ packages never contain any of it.
 | folder | what | built by |
 |---|---|---|
 | `windows/` | the text that ships in the Windows zip | `.github/workflows/release.yml` (job `windows`) |
-| `flatpak/` | the Flatpak manifest, desktop entry and AppStream metadata | `release.yml` (job `linux-flatpak`) |
-| `macos/` | the `.app` bundle template and `make-app.sh` | `release.yml` (job `macos`) |
+| `flatpak/` | the Flatpak manifest, the three desktop entries and AppStream metadata | `release.yml` (job `linux-flatpak`) |
+| `macos/` | the `Info.plist` template and `make-app.sh` (three bundles) | `release.yml` (job `macos`) |
+| `icons/` | the Linux and macOS icon PNGs and `make_icons.py` (the art of `assets/icon`) | by hand, committed |
 
 The release workflow runs on a `v*` tag and attaches three artifacts to the GitHub release:
 
@@ -18,8 +19,11 @@ The release workflow runs on a `v*` tag and attaches three artifacts to the GitH
 * `openforce-<tag>-windows-x86_64-setup.exe` - the setup on its own; it fetches the game and the editor
   when the folder lacks them, from the zip of its own version (`apps/openforce-setup/src/missing.rs`);
 * `openforce-<tag>-linux-x86_64.flatpak` - the game, the setup programme and the editor inside the
-  `org.freedesktop.Platform` runtime;
-* `openforce-<tag>-macos-universal.dmg` - one universal (`arm64` + `x86_64`) `OpenForce.app` with the same three programs.
+  `org.freedesktop.Platform` runtime, with the menu entries OpenForce, OpenForce Setup and
+  OpenForce Editor;
+* `openforce-<tag>-macos-universal.dmg` - three universal (`arm64` + `x86_64`) apps. Each carries the
+  program it starts beside its own: `OpenForce.app` (game + setup), `OpenForce Setup.app` (setup +
+  game), `OpenForce Editor.app` (editor + game).
 
 ## By hand
 
@@ -33,10 +37,10 @@ macOS bundle (after building both architectures):
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-cargo build --release --locked -p openforce -p openforce-setup --target aarch64-apple-darwin
-cargo build --release --locked -p openforce -p openforce-setup --target x86_64-apple-darwin
+cargo build --release --locked -p openforce -p openforce-setup -p editor --target aarch64-apple-darwin
+cargo build --release --locked -p openforce -p openforce-setup -p editor --target x86_64-apple-darwin
 packaging/macos/make-app.sh 0.1.0
-hdiutil create -volname OpenForce -srcfolder dist/OpenForce.app -ov -format UDZO OpenForce.dmg
+hdiutil create -volname OpenForce -srcfolder dist/macos -ov -format UDZO OpenForce.dmg
 ```
 
 Flatpak (from the repository root):

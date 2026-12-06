@@ -18,6 +18,8 @@ pub mod report;
 pub mod scenario;
 pub mod shared;
 pub mod slots;
+pub mod warm;
+pub mod warmrule;
 
 pub use scenario::{
     run, run_file, Assertions, BuildingExpectation, CombatExpectation, EntityExpectation,

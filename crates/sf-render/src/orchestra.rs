@@ -454,6 +454,35 @@ impl Director {
         self.last
     }
 
+    /// Forget the frame-by-frame state a renderer builds up (`GpuRenderer::forget_temporal_state`,
+    /// a warm runner's reset): the sim second of the last step, which decides the step's `dt`, and
+    /// the cloud drift the wind accumulates. The first step after it is a load's first step - no
+    /// `dt`, so nothing of the previous scene's last second is integrated into the new one - and
+    /// the deck travels from the start again, as a fresh renderer's does.
+    ///
+    /// The layer offset (`layer_offset`) is a function of the sim second alone
+    /// (`weather.drift_offset`), so it follows from `last` the way it does after a load. The
+    /// wetness, the snow cover and the resolved frame are settled by that first step.
+    pub fn forget_frame_state(&mut self) {
+        self.last = None;
+        self.drift = [0.0; 2];
+        self.layer_offset = [0.0; 2];
+        // The followed wind: its direction, speed and gust ease towards the target over
+        // `WIND_TAU` seconds, from wherever the previous scene left them. A fresh renderer starts
+        // them at the map's own first frame, so a reset does too - the first step after a load
+        // snaps them (`snap`, no `dt`), and from these seeds it snaps to the same values the
+        // fresh process's first frame does.
+        self.wind_dir = [0.0; 2];
+        self.wind_speed = 0.0;
+        self.gust = 0.0;
+        // The settled light values a step follows (the temperature, the wetness and the snow
+        // cover included).
+        self.temperature = 0.0;
+        self.wetness = 0.0;
+        self.cover = 0.0;
+        self.frozen = 0;
+    }
+
     /// One step at the sim second `now` (RENDER-03-18's order). Called once per rendered frame
     /// with the sim's clock: a frame that sees no tick advance recomputes the frame without
     /// integrating.

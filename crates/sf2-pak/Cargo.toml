@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-pak"
+description = "SpellForce 2 PAK archive reader and mount overlay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# Same binding the OpenForce tree uses for zlib streams (`sf-io`, `sf-map`): miniz_oxide backend,
+# pure Rust, no C dependency.
+flate2 = "1"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

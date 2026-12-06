@@ -242,24 +242,10 @@ impl Game {
                 };
                 let turn =
                     self.drawn_heading(fig.index, f) - sf_render::figure_model::MESH_FORWARD_YAW;
-                // A corpse's rest transform (the drawn yaw, the roll and the slide) is laid on
-                // the held die clip, exactly as the scene draws it (FIG-JOB-14), so an effect's
-                // bone (the loot shimmer's chest) sits on the body as drawn.
-                let mut turn = turn;
-                let mut rest = sf_render::RestPose::default();
-                if f.has_flag(sf_game::figure::figure_flags::DEAD)
-                    && f.job.id != sf_game::JobId::DIE
-                {
-                    if let Some(corpse) = f.corpse_pose() {
-                        let (yaw, pose) = sf_render::figure_motion::corpse_rest(
-                            &corpse,
-                            self.drawn_heading(fig.index, f),
-                            self.sim_tick(),
-                        );
-                        turn = yaw - sf_render::figure_model::MESH_FORWARD_YAW;
-                        rest = pose;
-                    }
-                }
+                let (turn, rest) = anchor_pose(
+                    turn,
+                    self.poses.get(&fig.index).and_then(|state| state.drawn),
+                );
                 Some(crate::effects_view::FigureView {
                     slot: fig.index,
                     node: fig.node,
@@ -420,6 +406,15 @@ impl Game {
     /// damage percent over `BURN_ABOVE`) decides, with the same `BuildingFire` effect and power.
     /// Ours: the flame stands at the stone's cell (a building's stands at its model's `destroy`
     /// bones, which the special objects' models are not read for).
+    ///
+    /// **The bar beside this flame is not its wound.** `Monument::power` is also the rune power a
+    /// claim writes and a production step spends (`write_slot_power` 0x00755740 keeps the current
+    /// when it sits below the new maximum), so a stone that was simply claimed reads "a quarter
+    /// down" while nothing ever hit it - the owner's "activating bindstones and monuments now
+    /// triggers their burn animation". A **blow** is the only thing that may light this flame: the
+    /// blows a stone takes are counted in `Game::monument_damage`, and the flame's damage fraction
+    /// is those blows over the slot's maximum, so a claim (which moves the maximum) and the slot's
+    /// healing (0x006BE750) both leave it dark (RTS-01-66).
     pub fn monument_flames(&self) -> Vec<sf_render::live::SceneEffect> {
         self.world
             .rts
@@ -427,7 +422,11 @@ impl Game {
             .values()
             .filter(|m| m.owner != 0)
             .filter_map(|m| {
-                let power = sf_render::building_effects::burning_power(m.power, m.power_max)?;
+                let damage = self.monument_damage.get(&m.object).copied().unwrap_or(0);
+                let power = sf_render::building_effects::burning_power(
+                    m.power_max.saturating_sub(damage),
+                    m.power_max,
+                )?;
                 Some(sf_render::live::SceneEffect {
                     effect: "BuildingFire",
                     frame: sf_render::live::cell_effect_frame(&self.live.heights, m.cell, 0),
@@ -439,6 +438,33 @@ impl Game {
             })
             .collect()
     }
+}
+
+/// The pose an effect's anchor hangs on a figure: the pose the scene **drew** this frame - its
+/// yaw and, for a corpse, the rest transform (roll, slide, lift) `pose_updates` laid on the held
+/// die clip - and nothing recomputed. `fallback_turn` is the scene's facing for a figure no frame
+/// has posed yet, which is the undressed pose the scene draws first.
+///
+/// The loot shimmer (LOOT-01-10) hangs on the corpse's chest bone, so it must sit on the body as
+/// drawn. The base recomputed a rest of its own from `Figure::corpse_pose()`, which derives a
+/// rest for **every** dead figure (a retail save's corpse included) while the scene lays one only
+/// when ragdolls turned it on - so with the ragdolls off the shimmer was lifted and turned off a
+/// body drawn as the plain die frame: the owner's "loot lights are not aligned with the corpses
+/// anymore" (FIG-JOB-14 / r44 figanim).
+pub(super) fn anchor_pose(
+    fallback_turn: f32,
+    drawn: Option<DrawnPose>,
+) -> (f32, sf_render::RestPose) {
+    match drawn {
+        Some(pose) => (
+            pose.yaw - sf_render::figure_model::MESH_FORWARD_YAW,
+            pose.rest,
+        ),
+        None => (fallback_turn, sf_render::RestPose::default()),
+    }
+}
+
+impl Game {
     /// The art the figures that come into the world later (script spawns) are dressed from;
     /// without it they are drawn as boxes.
     pub fn attach_art(&mut self, art: Option<Art>, look: sf_render::HeroLook) {
@@ -988,9 +1014,9 @@ impl Game {
             // The tick and the sim's own state, read before the pose table is borrowed.
             let tick = self.sim_tick();
             // The third-person walk faces the camera's travel line (ours), not the eight-way
-            // step direction (CAM-01-14, FIG-JOB-12).
+            // step direction (CAM-01-14, FIG-JOB-12): the heading the motion pass eased.
             let hero_yaw = if fig.index == self.hero {
-                self.rpg_walk_yaw()
+                self.walk_pull.facing()
             } else {
                 None
             };

@@ -1738,7 +1738,7 @@ impl GameUi {
     /// What the HUD draws besides its numbers: the fog and the two busts.
     pub(super) fn hud_scene(&self, world: &World, hero: u16) -> HudScene<'_> {
         HudScene {
-            fog: self.fog.as_ref(),
+            fog: self.fog.as_ref().map(|f| f as &_),
             multi_busts: self.portrait_busts(),
             group_busts: self.group_busts_for_scene(),
             hero_busts: self.hero_busts_for_scene(),

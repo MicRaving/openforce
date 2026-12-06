@@ -122,6 +122,7 @@ fn two_open_seats() -> Host {
         .collect();
     Host::new(
         Setup {
+            levels: Vec::new(),
             map_stem: "lan/high_frontier".into(),
             slots: seats,
             difficulty: 1,

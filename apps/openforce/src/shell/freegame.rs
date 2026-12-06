@@ -108,6 +108,26 @@ impl FreeStart {
         out
     }
 
+    /// The level the computer player `owner` plays at (0 Easy ..= 3 Extreme, AI-02-05): its
+    /// seat's own, else the screen's difficulty.
+    pub(super) fn level_of(&self, owner: u16) -> u8 {
+        let mut computers = self
+            .setup
+            .slots
+            .iter()
+            .zip(0..self.seats.len())
+            .filter(|(kind, _)| **kind == SlotKind::Computer)
+            .map(|(_, i)| i);
+        self.computers()
+            .iter()
+            .map(|(o, _)| (*o, computers.next()))
+            .find(|(o, _)| *o == owner)
+            .and_then(|(_, seat)| seat)
+            .and_then(|i| self.setup.levels.get(i).copied())
+            .unwrap_or(self.setup.difficulty)
+            .min(3)
+    }
+
     /// A multiplayer game's human seats other than owner 1's: `(owner, seat)` in owner order.
     /// Owner 1's avatar is built by the loader's own start, as the single game's human is.
     pub(super) fn other_humans(&self) -> Vec<(u16, &SeatInfo)> {
@@ -917,6 +937,53 @@ mod template_tests {
 }
 
 impl Shell {
+    /// MainMenu -> free game: the newest character save is the hero and the free-game screen
+    /// opens; without one the creation screen does (owner 2026-12-02, UI-01-R26-netui29).
+    pub(super) fn open_free_game_hero(&mut self) -> R<()> {
+        self.free_ui = None;
+        self.avatar = None;
+        self.imported = false;
+        self.import_carry = None;
+        self.start_template = None;
+        match self.newest_free_game_character() {
+            Some(carry) => {
+                self.note(format!(
+                    "free game: the newest character, {} from {}",
+                    carry.choice.name,
+                    carry.source.display()
+                ));
+                self.avatar = Some(carry.choice.clone());
+                self.imported = true;
+                self.import_carry = Some(std::sync::Arc::new(carry));
+                self.open_free_game()
+            }
+            None => {
+                self.note("free game: no character save, the creation screen");
+                self.open_creator()
+            }
+        }
+    }
+
+    /// The newest character save of OpenForce's own folder and the import folders. A scenario
+    /// run reads its own save root alone (it starts empty, so the run goes to the creation
+    /// screen on every machine) unless it asks for the import folders too
+    /// (`set freegame_saves sources`).
+    fn newest_free_game_character(&self) -> Option<crate::saves::ImportedAvatar> {
+        let mut dirs: Vec<std::path::PathBuf> = self.char_save_dir().into_iter().collect();
+        if let Some(root) = dirs.first().and_then(|d| d.parent()) {
+            dirs = vec![root.to_path_buf()];
+        }
+        if self.options.run_dir.is_none() || self.options.mp.character_sources {
+            dirs.extend(self.import_dirs());
+        }
+        let mut found = None;
+        crate::saves::newest_character_save(&dirs, |path| {
+            found = crate::saves::import_from_file(path);
+            found.is_some()
+        })?;
+        found
+    }
+
     /// MainMenu -> the free-game screen over the install's maps and heroes.
     pub(super) fn open_free_game(&mut self) -> R<()> {
         let Some(boot) = self.boot.as_ref() else {
@@ -1041,12 +1108,26 @@ impl Shell {
         if std::mem::take(&mut self.free_predefined_first) {
             panel.open_hero_choice();
         }
-        let preview = self.make_preview();
+        panel.set_levels_built(sf_ai::offered_levels());
+        // A screen opened again (back from the creation screen) keeps the player's choices.
+        let kept = self.free_ui.as_ref().map(|ui| ui.panel.choices());
+        let preview = match self.free_ui.take().and_then(|ui| ui.preview) {
+            Some(preview) => Some(preview),
+            None => self.make_preview(),
+        };
         self.free_ui = Some(Box::new(FreeGameUi {
             panel,
             preview,
             lan_maps,
         }));
+        if let Some(kept) = kept {
+            if kept.net != sf_ui::freegame::NetMode::Single {
+                self.free_game_network(kept.net);
+            }
+            if let Some(ui) = self.free_ui.as_mut() {
+                ui.panel.restore(&kept);
+            }
+        }
         self.enter(Phase::FreeGame);
         Ok(())
     }
@@ -1342,10 +1423,10 @@ impl Shell {
                 self.start_free_game(setup)
             }
             Some(FreeGameEvent::CreateHero) => {
-                // The hero-choice page's Create (`0x1975` "New Character"): the creation screen
-                // over the free game, whose Start comes back to this screen (UI-01-66; the same
-                // route the pre-load screen's New Character takes). A screen opened by the
-                // pre-load screen's "predefined" button comes back to the same page.
+                // The setup page's Change avatar and the hero-choice page's Create (`0x1975` "New
+                // Character"): the creation screen over the free game, whose Start comes back to
+                // this screen (UI-01-66, UI-01-R26-netui29). A screen opened on the hero-choice
+                // page comes back to the same page.
                 let pick_first = self
                     .free_ui
                     .as_ref()
@@ -1427,9 +1508,16 @@ impl Shell {
         if self.boot.is_none() {
             return Err("--freegame: the game data did not boot".to_string());
         }
-        self.menu_action(MenuAction::FreeGame);
-        self.pregame_action(sf_ui::PregameAction::NewCharacter);
-        self.creation_outcome(Some(CharOutcome::Start(AvatarChoice::engine_start())));
+        self.game_type = GameType::FreeGame;
+        self.tutorial = false;
+        self.imported = false;
+        self.sotp_template = None;
+        self.free_start = None;
+        self.free_ui = None;
+        self.avatar = Some(AvatarChoice::engine_start());
+        if let Err(e) = self.open_free_game() {
+            return Err(format!("--freegame: {e}"));
+        }
         let Some(ui) = self.free_ui.as_mut() else {
             return Err("--freegame: the free-game screen did not open".to_string());
         };
@@ -1441,10 +1529,7 @@ impl Shell {
         }
         // The stage's ready-made avatar (the free game's predefined hero), as the playtest uses
         // it; the map's own seats stay as the lobby offers them.
-        ui.panel.act(sf_ui::FreeGameAction::Pick(
-            sf_ui::freegame::Combo::Avatar,
-            1,
-        ));
+        ui.panel.act(sf_ui::FreeGameAction::PickHero(0));
         let event = ui.panel.act(sf_ui::FreeGameAction::Start);
         let Some(event @ FreeGameEvent::Start(_)) = event else {
             return Err(format!(
@@ -1619,7 +1704,7 @@ impl Shell {
             } else {
                 sf_ai::home_race(world, cell).unwrap_or(1)
             };
-            world.add_computer_seat(owner, race, cell, self.free_game_level());
+            world.add_computer_seat(owner, race, cell, start.level_of(owner));
             // Every seat's player is bound to its own start point, as the human's is and as the
             // engine's `StartGame` fills each player's hero block from the start point it was
             // given (0x00599040, AI-02/F3-6): a death with no claimed stone returns the seat's
@@ -1736,15 +1821,10 @@ impl Shell {
                 false,
                 template.map(|hero| &hero.kit),
             );
+            // The start's sheet sync (SPELL-01-52): the other human's level-1 arts as well
+            // (their own ability slots, which `hero_abilities` just gave them).
+            world.start_sheet_sync(owner);
         }
-    }
-
-    /// The lobby's level (0 less, 1 normal, 2 more enemies, 3 Extreme: ours) as the computer
-    /// players' level number (AI-02-05).
-    fn free_game_level(&self) -> u8 {
-        self.free_start
-            .as_ref()
-            .map_or(sf_game::ai::DEFAULT_LEVEL, |s| s.setup.difficulty.min(3))
     }
 
     /// The engine's difficulty byte of the free game being started (0 without one; the campaign
@@ -1870,6 +1950,8 @@ impl Shell {
                 false,
                 template.map(|hero| &hero.kit),
             );
+            // The start's sheet sync (SPELL-01-52): their level-1 arts as well.
+            world.start_sheet_sync(*owner);
         }
     }
 }

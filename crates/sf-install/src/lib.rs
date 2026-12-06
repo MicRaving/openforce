@@ -378,6 +378,53 @@ pub fn exe_dir() -> Option<PathBuf> {
     exe.parent().map(Path::to_path_buf)
 }
 
+// --- packaged copies (Flatpak, macOS bundle) -------------------------------------------------
+
+/// Whether `dir` is the program folder of a package that must not be written into: the Flatpak's
+/// `/app/bin` (read-only) or a macOS bundle's `<name>.app/Contents/MacOS` (writing there breaks
+/// the signature, and a quarantined bundle is read-only). Such a copy keeps its settings, logs and
+/// conversion in the player's per-user folders (`SETUP-01-R26-pack29-1`).
+pub fn is_package_dir(dir: &Path) -> bool {
+    if dir == Path::new("/app/bin") {
+        return true;
+    }
+    let named = |p: Option<&Path>, name: &str| p.and_then(Path::file_name) == Some(name.as_ref());
+    let contents = dir.parent();
+    named(Some(dir), "MacOS")
+        && named(contents, "Contents")
+        && contents
+            .and_then(Path::parent)
+            .and_then(Path::extension)
+            .is_some_and(|ext| ext == "app")
+}
+
+/// The folder the files a copy writes for itself (settings, logs) belong in: the exe's own folder,
+/// or the per-user data folder for a package ([`is_package_dir`]). One answer for the game, the
+/// setup and the editor, which are separate bundles on macOS.
+pub fn state_dir(exe_dir: &Path) -> PathBuf {
+    if is_package_dir(exe_dir) {
+        per_user_data_dir()
+    } else {
+        exe_dir.to_path_buf()
+    }
+}
+
+/// The install location a setup with its exe in `exe_dir` offers when the player named none: its
+/// own folder; for a package, the folder of the conversion the per-user settings file records,
+/// else the per-user game folder.
+pub fn default_location(exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let exe_dir = exe_dir?;
+    if !is_package_dir(exe_dir) {
+        return Some(exe_dir.to_path_buf());
+    }
+    Some(
+        config_value(&config_file_beside(&state_dir(exe_dir)), CONFIG_INSTALL_KEY)
+            .map(PathBuf::from)
+            .filter(|dir| dir.join(SETUP_RECORD).is_file())
+            .unwrap_or_else(per_user_gamedata),
+    )
+}
+
 /// The environment variable that names the settings file (the game's and the setup's override).
 pub const CONFIG_ENV: &str = "OPENFORCE_CONFIG";
 
@@ -440,7 +487,8 @@ impl SettingsFile {
 /// Without an exe folder (an embedded or test caller) the per-user file is the answer.
 pub fn settings_file(exe_dir: Option<&Path>, override_path: Option<&Path>) -> Option<SettingsFile> {
     let legacy = legacy_config_path();
-    settings_file_in(exe_dir, override_path, legacy.as_deref())
+    let home = exe_dir.map(state_dir);
+    settings_file_in(home.as_deref(), override_path, legacy.as_deref())
 }
 
 /// [`settings_file`] with the older layout's file named by the caller (the testable form).
@@ -941,6 +989,8 @@ pub fn logs_dir(exe_dir: Option<&Path>) -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     let user = per_user_data_dir();
+    // A package's own folder is never written into, even where it happens to be writable.
+    let exe_dir = exe_dir.filter(|dir| !is_package_dir(dir));
     let preferred = logs_dir_in(exe_dir, env.as_deref(), &user);
     let writable = env.is_none() && preferred != user.join(LOGS_DIR) && writable_dir(&preferred);
     logs_dir_with(exe_dir, env.as_deref(), &user, writable)

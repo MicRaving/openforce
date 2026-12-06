@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-script"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# Layer 1, below this crate: the corpus tests mount an install (PAK archives plus loose files).
+sf2-pak = { path = "../sf2-pak" }
+# Layer 2: the game-world test stacks a product's databases (`sf2_data::layers::LayerStack`).
+sf2-data = { path = "../sf2-data" }
+
+[dependencies]
+# Layer 2, below this crate: the map reader the entity-script loader needs
+# (SF2-SCRIPT-ENTITYSCRIPTS). Only `entity_scripts` touches it; the runtime (`runtime`,
+# `obj`, `world`) never does, so the evaluator stays independent of any game crate.
+sf2-map = { path = "../sf2-map" }
+# Layer 2: the layer stack a run-time figure spawn reads its unit record from
+# (`SF2-SCRIPT-CMD-SPAWNNPC`); only `game_world` names it.
+sf2-data = { path = "../sf2-data" }
+# Layer 3, below this crate: the real world `game_world::GameWorld` answers the script's
+# questions from (`SF2-SCRIPT-WORLD`). Only that module touches it; the evaluator still sees the
+# `ScriptWorld` trait alone.
+sf2-game = { path = "../sf2-game" }
+# One layer below (docs/ARCHITECTURE.md §2): this crate hosts SpellForce 2's GDS scripting on
+# the Lua 5.0 dialect of the VM, and the engine-side objects GDS builds with are userdata whose
+# behaviour is this crate's, so sf-lua is the only internal dependency it needs.
+sf-lua = { path = "../sf-lua" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

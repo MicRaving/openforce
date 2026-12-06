@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-map"
+description = "SpellForce 2 map reader: the ChunkFile v3 map container and its chunk inventory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# The container walk is SF1's and SF2's one reader (`sf_io::chunkfile`, layer 1); a map only adds the
+# header's map-specific words and the per-chunk inventory. `docs/sf2/MERGE.md` §3.
+sf-io = { path = "../sf-io" }
+
+[dev-dependencies]
+sf2-pak = { path = "../sf2-pak" }
+# The terrain example writes diagnostic PNGs for a human to look at; nothing else uses it.
+png = "0.18"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

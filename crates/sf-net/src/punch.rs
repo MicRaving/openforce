@@ -228,8 +228,8 @@ impl NatKind {
             }
             NatKind::Cone => "your router passes the join code's hole punch",
             NatKind::Symmetric => {
-                "your router keeps a separate mapping for every destination (symmetric NAT); \
-                 use LAN play, or forward the port by hand and join by direct IP"
+                "your router keeps a separate mapping for every destination (symmetric NAT): \
+                 the join code may not get through; use LAN play or direct IP"
             }
         }
     }

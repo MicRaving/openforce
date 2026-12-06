@@ -22,7 +22,7 @@ use sf_image::ktx2::Ktx2Image;
 use sf_io::vfs::Vfs;
 use sf_pack::{Archive, ComposeEntry, PatchFile};
 
-use crate::assets_convert::{Entry, Manifest, EDGE_RULE, MANIFEST_VERSION};
+use crate::assets_convert::{Entry, Manifest, EDGE_RULE, MANIFEST_VERSION, SOURCE_PLAN};
 use crate::commands::Context;
 use crate::jobs::Watcher;
 
@@ -860,6 +860,7 @@ pub fn combine(ctx: &Context, spec: &Spec, watcher: &Watcher) -> R<Value> {
 
     let mut record = Manifest {
         version: MANIFEST_VERSION,
+        source_plan: SOURCE_PLAN,
         entries: BTreeMap::new(),
     };
     let mut unrecorded = 0u64;

@@ -30,7 +30,7 @@ const CREO_FIELDS: [(&str, AttributeId); 14] = [
     ("CastSpeed", AttributeId::CastSpeed),
 ];
 
-/// One building upgrade (chunk 2036 `upgrades`, the 90-byte record `FUN_0066ec50` reads).
+/// One building upgrade (chunk 2036 `upgrades`, the 90-byte record `0x0066EC50` reads).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UpgradeDef {
     pub id: u16,

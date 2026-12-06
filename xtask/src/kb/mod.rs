@@ -110,7 +110,12 @@ pub fn run(root: &Path, check: bool, decomp: Option<&Path>, all: bool) -> i32 {
         return 0;
     }
     let files = read_dir_files(&kb_dir, "jsonl");
-    let specs = read_dir_files(&root.join("docs").join("spec"), "md");
+    // The SF2 specs cite `SpellForce2.exe` addresses, which live in `docs/kb/sf2/` and are checked by
+    // `cargo xtask evidence`; SF1's seed-gap report must not count them as gaps.
+    let specs: Vec<(String, String)> = read_dir_files(&root.join("docs").join("spec"), "md")
+        .into_iter()
+        .filter(|(name, _)| !name.starts_with("SF2-"))
+        .collect();
     let rules = schema::spec_rule_ids(&specs);
     let path_kind = |p: &str| {
         let path = root.join(p);

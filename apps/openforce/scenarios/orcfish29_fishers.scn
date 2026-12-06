@@ -1,0 +1,144 @@
+# orcfish29_fishers (RACE-01-40): an orc fisher at work, and the net it carries. The owner
+# reported that orcs lack their fishing (job 98) and fish-carry walks. Both are clip rules:
+#   - job 98 is `kGdJobFisherWork`. The ORC library registers `work_smeltingworks` for it
+#     (`object_figure_init.lua` line 771, `kDrwPlayLooped`), the human registers `fish`. No
+#     `animation/figure_orc_fish.bob` ships, so the old job-level table (which led with the human's
+#     `fish`) left the orc with no playable clip and it drew the idle at the water.
+#   - a carried fish is walk subtype 13 (`kDrwAnimFish`, `0x007D9EC0`), which NO library
+#     registers, so the movie lookup falls back to subtype 0, the walk group's default - the plain
+#     walk (`0x008AEDD0`, `0x008A9CB0`). The net mesh itself ships per race
+#     (`equipment_good_orc_fishnet_fish.msb`), so the orc walks with the net in its right hand.
+# A human fisher runs beside the orc in the same lake: the human plays `fish`, the orc
+# `work_smeltingworks`, both looped, which proves the races differ rather than that both play.
+#
+# Greyfell carries no fish, so the deposit is a fixture (`setup deposit 0x700 X Y`, the test
+# `rts_economy::put_fish`'s rule): the lake west of the huts. The huts are the human fisher hut
+# (10) and the orc one (65), placed complete; each worker is employed at its own race's hut.
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 3600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup peace
+setup hero_at 196 288
+key space
+wait 1s
+rclick cell 196 288
+wait_until rts.claimed >= 1 within 240s
+
+# The two huts on the meadow east of the monument: the human's fisher hut (10) and the orc's (65).
+setup building 10 205 288 complete
+setup building 65 187 288 complete
+expect rts.complete.10 >= 1
+expect rts.complete.65 >= 1
+print rts.buildings
+wait 10f
+
+# The fish the lake does not carry: the first water cell the world finds west of the huts.
+setup deposit 1792 176 288
+print rts.fish
+wait 10f
+
+# Two workers of the two races, placed beside their huts.
+setup worker 1 1 210 288
+setup worker 1 5 192 288
+expect rts.workers >= 2
+wait 10f
+let hf = nearest free_worker
+setup worker 1 1 212 290
+wait 10f
+
+# The human fisher: employ it at its hut. Its library's walk to the water carries the empty net
+# (`kGdJobFisherWalkToWork`, `carryfishnet_empty`, looped - the human only), its work is `fish`.
+setup race figure $hf 1
+pan_to figure $hf
+wait 20f
+click figure $hf
+expect figure.$hf.selected == true
+pan_to building 10
+wait 10f
+rclick building 10
+wait_until figure.$hf.job >= 95 within 120s
+expect figure.$hf.animset == figure_human
+print figure.$hf
+
+# The orc fisher at the orc hut.
+let of = nearest free_worker
+setup race figure $of 5
+pan_to figure $of
+wait 20f
+click figure $of
+expect figure.$of.selected == true
+pan_to building 65
+wait 10f
+rclick building 65
+wait_until figure.$of.job >= 95 within 120s
+expect figure.$of.animset == figure_orc
+print figure.$of
+
+# Work: the two job-98 draws, held long enough to judge the stroke. The human clips `fish`, the
+# orc `work_smeltingworks`; both looped, each from its own library.
+speed 12
+wait_until figure.$hf.job == 98 within 1800s
+speed 1
+wait 2s
+expect figure.$hf.animset == figure_human
+expect figure.$hf.clip == Work(98)
+expect figure.$hf.clip_loops == true
+print figure.$hf
+# The camera follows the worker as it moves over its work: re-pan across the hold, then park the
+# pointer on open ground so no tree's tooltip covers the figure.
+wheel 2
+pan_to figure $hf
+wait 7s
+pan_to figure $hf
+wait 7s
+pan_to figure $hf
+wait 6s
+capture human_fisher_work
+wheel -2
+
+speed 12
+wait_until figure.$of.job == 98 within 1800s
+speed 1
+wait 2s
+expect figure.$of.animset == figure_orc
+expect figure.$of.clip == Work(98)
+expect figure.$of.clip_loops == true
+print figure.$of
+wheel 2
+pan_to figure $of
+wait 7s
+pan_to figure $of
+wait 7s
+pan_to figure $of
+wait 6s
+capture orc_fisher_work
+wheel -2
+
+# The carry home: job 99 with the fish in hand, the net mesh on the right hand and the walk
+# group's plain walk (`kDrwAnimFish` has no row anywhere).
+speed 12
+wait_until figure.$of.job == 99 within 1800s
+speed 1
+wait 1s
+expect figure.$of.good == 11
+expect figure.$of.animset == figure_orc
+print figure.$of
+wheel 2
+pan_to figure $of
+wait 7s
+pan_to figure $of
+wait 7s
+pan_to figure $of
+wait 6s
+capture orc_fisher_carry
+wheel -2
+print rts.econ

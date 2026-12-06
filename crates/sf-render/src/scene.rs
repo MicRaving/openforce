@@ -32,8 +32,9 @@ use crate::terrain::{terrain_mesh_from_height_field, TerrainScale};
 use crate::terrain_blend::TerrainSurface;
 use serde::{Deserialize, Serialize};
 use sf_assets::{BorDocument, BsiDocument, MsbDocument, MshDocument};
-use sf_game::{Cell, World};
+use sf_game::World;
 use sf_image::{BlockImage, DecodedImage};
+use sf_view::{Cell, TerrainView};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -860,6 +861,13 @@ pub struct Material {
     /// A lake part's own bump window (RENDER-01-58, `crate::water::LakeAnim`): `0` for every
     /// material that is not a lake.
     pub lake_anim: [f32; 2],
+    /// A **sea** surface drawn at its own height rather than on SF1's camera-following sea grid
+    /// (`Some(level)`, world units; `crate::fluid`). SF1's sea stays `None` and keeps its grid at
+    /// [`crate::fluid::sea_level`]: byte-identical to the shipped look. A scene whose ocean bodies
+    /// carry their own submesh heights (SpellForce 2's 22 `Ocean*` records sit at 6.5..100 world
+    /// units, `SF2-RENDER-WATER`) sets the level and the surface draws exactly like a lake, in the
+    /// sea's colour. `WaterBody::Sea` without it is SF1's grid; with it, the submesh's own surface.
+    pub water_level: Option<f32>,
 }
 
 /// How a material is shaded beyond texture x light (RENDER-01-13/14/24/25).
@@ -1237,6 +1245,7 @@ impl Material {
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
+            water_level: None,
         }
     }
 
@@ -1277,6 +1286,7 @@ impl Material {
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
+            water_level: None,
         }
     }
 
@@ -2091,6 +2101,16 @@ pub struct Scene {
     /// past these two counts (the meshes and the textures the receiver already has), everything
     /// else is whole. `None`: a whole scene.
     pub delta_base: Option<(usize, usize)>,
+    /// The reset of a warm process (`docs/TESTING.md`, "Warm runner"): the window builds its
+    /// renderer afresh for this scene instead of growing the running one, so the game a warm
+    /// reset built draws its first frame from the state a fresh process' first frame has.
+    pub cold_reset: bool,
+    /// The nodes [`Scene::set_visible`] hid, by index (`true` = hidden). A node past the end - or
+    /// one a caller pushed straight onto [`Scene::nodes`] - is visible, so a grown scene needs no
+    /// second list kept in step with the first. The renderer skips a hidden node in every pass
+    /// (`RENDER-01-R28-nodevis-1`); a hidden node that would cast into the kept shadow map redraws
+    /// it, a hidden mover does not.
+    pub hidden: Vec<bool>,
 }
 
 impl Scene {
@@ -2122,6 +2142,8 @@ impl Scene {
             far_meshes: self.far_meshes.clone(),
             draped: self.draped.clone(),
             delta_base: Some((base_meshes, base_textures)),
+            cold_reset: false,
+            hidden: self.hidden.clone(),
         }
     }
 
@@ -2256,12 +2278,14 @@ impl Scene {
             far_meshes: std::collections::BTreeMap::new(),
             draped: std::collections::BTreeMap::new(),
             delta_base: None,
+            cold_reset: false,
+            hidden: Vec::new(),
         }
     }
 
     /// Add a model (mesh + materials + textures) and return the mesh index. Submesh material
     /// indices and material texture indices are rebased onto the scene's lists.
-    pub(crate) fn add_model(
+    pub fn add_model(
         &mut self,
         mut mesh: Mesh,
         materials: Vec<Material>,
@@ -2282,8 +2306,31 @@ impl Scene {
         self.meshes.len() - 1
     }
 
-    pub(crate) fn push_node(&mut self, node: Node) {
+    pub fn push_node(&mut self, node: Node) {
         self.nodes.push(node);
+    }
+
+    /// Show or hide one node (`RENDER-01-R28-nodevis-1`). A visible node draws as it always did; a
+    /// hidden one is skipped by **every** pass, so hiding it costs no draw at all. Hiding (or
+    /// showing) a node that casts into the kept map of the still casters redraws that map, because
+    /// the shadow it lays on the ground changed; hiding a mover (a figure, a stage piece - or,
+    /// under the level that keeps crowns in the kept map, a swaying tree) or a node that casts
+    /// nothing costs no redraw. This is the switch SF2's tree LOD uses instead of moving a node
+    /// onto the scale-zero [`crate::live::hidden_transform`].
+    pub fn set_visible(&mut self, node: usize, visible: bool) {
+        if self.hidden.len() <= node {
+            self.hidden.resize(node + 1, false);
+        }
+        if let Some(slot) = self.hidden.get_mut(node) {
+            *slot = !visible;
+        }
+    }
+
+    /// Whether [`Scene::is_visible`]'s node draws: `true` for a node never hidden and for an index
+    /// past the list.
+    #[must_use]
+    pub fn is_visible(&self, node: usize) -> bool {
+        !self.hidden.get(node).copied().unwrap_or(false)
     }
 
     pub fn mesh(&self, index: usize) -> Option<&Mesh> {
@@ -2382,7 +2429,7 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
     stats.entities = live.len();
 
     // Terrain: the map's real height field at the engine's scale.
-    let side = world.grid.size();
+    let side = TerrainView::size(world);
     if side > 0 {
         let heights = height_field(world);
         let mesh = terrain_mesh_from_height_field(side, &heights, options.terrain_scale)?;
@@ -2411,6 +2458,7 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
+            water_level: None,
         };
         let mesh_index = scene.add_model(mesh, vec![material], textures);
         scene.push_node(Node {
@@ -2588,10 +2636,10 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
 }
 
 /// A cell and its terrain height as a world transform.
-fn cell_transform(world: &World, cell: Cell, scale: TerrainScale) -> Mat4 {
+fn cell_transform<T: TerrainView + ?Sized>(world: &T, cell: Cell, scale: TerrainScale) -> Mat4 {
     let x = f32::from(cell.x) * scale.cell_size;
     let z = f32::from(cell.y) * scale.cell_size;
-    let height = f32::from(world.grid.height(cell)) * scale.height_scale;
+    let height = f32::from(world.height(cell)) * scale.height_scale;
     Mat4::from_translation(Vec3::new(x, height, z))
 }
 
@@ -2605,12 +2653,12 @@ pub fn world_from_map_file(path: &Path) -> R<World> {
 }
 
 /// The grid's heights, row-major, one `u16` per cell.
-fn height_field(world: &World) -> Vec<u16> {
-    let side = world.grid.size();
+fn height_field<T: TerrainView + ?Sized>(world: &T) -> Vec<u16> {
+    let side = world.size();
     let mut heights = Vec::with_capacity(usize::from(side) * usize::from(side));
     for y in 0..side {
         for x in 0..side {
-            heights.push(world.grid.height(Cell::new(x, y)));
+            heights.push(world.height(Cell::new(x, y)));
         }
     }
     heights
@@ -2729,6 +2777,7 @@ fn load_msb(path: &Path, texture: Option<&Path>, texture_root: Option<&Path>) ->
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
+            water_level: None,
         };
         // A standalone mesh has no item column: its name is the label, the texture the last
         // resort (RENDER-01-24).
@@ -2822,6 +2871,7 @@ fn load_msh(path: &Path, texture_root: Option<&Path>) -> R<LoadedModel> {
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
+            water_level: None,
         };
         // The `.msh` path labels by the file stem and the diffuse map, like the `.msb` path
         // (RENDER-01-24).
@@ -3005,6 +3055,7 @@ fn figure_textures(
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
+            water_level: None,
         };
         built.classify(0, Some(mesh), sm.material_texture_name().as_deref());
         materials.push(built);

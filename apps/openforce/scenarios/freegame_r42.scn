@@ -12,10 +12,8 @@ set speed 6
 
 wait_until phase == MainMenu within 90s
 click button FreeGame
-# r60: the free game starts on the pre-load screen (free-game mode): New Character opens the creator.
-wait_until phase == PreGame within 30s
-click button NewCharacter
-wait_until phase == CharCreate within 15s
+# A run without a character save opens the creator at once (UI-01-R26-netui29, owner 2026-12-02): the free-game screen comes after Accept.
+wait_until phase == CharCreate within 90s
 repeat 15 click button StatUp(Charisma)
 repeat 15 click button StatUp(Wisdom)
 click button Accept
@@ -30,42 +28,38 @@ expect lobby.map == Coop_02_light
 capture lobby_map
 
 # The difficulty drop-down: its list opens below the box (less, normal, more, Extreme).
-click canvas 150 615
+click canvas 150 430
 wait 1s
 expect lobby.open == Some(Difficulty)
 capture difficulty_open
 # Enemies - more first; the box reads it.
-click canvas 150 702
+click canvas 150 517
 wait 1s
 expect lobby.difficulty == 2
 expect lobby.open == None
 capture difficulty_more
 # Then Enemies - less.
-click canvas 150 615
+click canvas 150 430
 wait 1s
-click canvas 150 644
+click canvas 150 459
 wait 1s
 expect lobby.difficulty == 0
 capture difficulty_less
 
-# The add-on 2 avatar drop-down (only with the add-on installed: no list opens without it).
-click canvas 150 495
-wait 1s
-capture avatar_open
-click canvas 700 100
-wait 1s
 
 # The stage: the human's start point and each seat's controller are drop-downs.
 click canvas 925 699
 wait 1s
 expect lobby.stage == true
 capture stage_default
-click canvas 600 128
+# The start point stands in the human's own row (owner 2026-12-03).
+click canvas 600 195
 wait 1s
 expect lobby.open == Some(Startpoint)
 capture startpoint_open
-# The third seat: the human moves there; the seat it leaves stays closed.
-click canvas 600 214
+# The third seat (the list's third entry, below the box at 209): the human moves there; the
+# seat it leaves stays closed.
+click canvas 600 281
 wait 1s
 expect lobby.human_seat == 2
 capture stage_seat3

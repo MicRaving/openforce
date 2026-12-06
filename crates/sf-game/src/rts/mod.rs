@@ -484,7 +484,7 @@ impl crate::world::World {
                     flags: construction::building_flags::COMPLETE
                         | construction::building_flags::STANDING,
                     build_max: def.build_work(),
-                    // Complete and unpaid (0x006D6A80's `param_6 = 1` branch): the add sets the
+                    // Complete and unpaid (0x006D6A80's `argument 6 = 1` branch): the add sets the
                     // life and its current maximum to the level-scaled `life_max` - not
                     // `life_max + 1`, which is a site's completion (0x006E4020, RTS-01-11).
                     health: life_max,

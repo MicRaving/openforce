@@ -1,0 +1,74 @@
+# chase29_own_target_leaves: the avatar's own auto-attack target ends up out of its blow, and the
+# avatar must follow it (the regression sweep's case 8, "avatar does not chase an autoattacked
+# target"; owner 2026-12-02, cfg Game.AvatarAutoAttack = 2).
+#
+# The fight is one the avatar **started by blowing** (its idle check took an adjacent archer, job
+# 40, no click). That kind of fight is what 0.2.2 forgets: its start writes no point of hate for
+# the attacker (0x0075A930's `add_hate(fig, target, 1)` tail was modelled for a **chase** start
+# only), so when the target leaves the one-cell blow the cycle end's pick has nothing to keep and
+# the avatar stands down - while a fight started by a *chase* keeps going, because that start did
+# write the point. Tale-tell symptom: the avatar chases a shooter that hit it (that writes the
+# avatar's own hate table, record_attack) but not the enemy it autoattacked itself.
+#
+# Fix (round 29): the avatar's blow start writes the same point (0x0075A930's tail), so its own
+# fight keeps its target, and the setting (not the engine's `bMainChar` exclusion of 0x0075BB20)
+# is what walks the avatar after it.
+#
+# The fixture: the archer (unit 1997) on the cell beside the idle hero, so the hero's idle check
+# takes the blow on its own; then the harness stages the target out of the blow (the archer is
+# carried four cells off - the knock-back/step-away the case is about) and the hero must follow.
+#
+# Fails on 0.2.2 (the avatar stands, job 42) and passes on round 29's fix.
+set covers sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+# The owner's own row (his file says 2).
+set config apps/openforce/scenarios/fixtures/settingsload20/owner.cfg.txt
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+expect settings_game.avatar_auto_attack == 2
+expect settings_game.avatar_chase == true
+
+# Open ground beside the monument; the map's own hostiles out of the way.
+setup hero_at 190 297
+setup clear cell 190 297
+# The archer may shoot back: a shot writes the hero's own hate table (record_attack), which is the
+# engine's own grant; the avatar's **own** fight start's point of hate is the arm this run needs.
+wait 1s
+# The archer on the cell beside the hero: the hero's idle check takes the blow with no order.
+setup spawn 1997 191 297 0
+key space
+wait 1s
+let m = nearest hostile
+expect figure.$m.exists == true
+wait_until hero.job == 40 within 60s
+capture 01_hero_blows_it
+
+# The target leaves the hero's one-cell blow: the hero is carried four cells off it (the case's
+# step-away), still in job 40 on that archer and with no order of the player's.
+setup hero_at 194 297
+wait 1s
+keep moved hero.cell
+capture 02_target_out_of_reach
+# The avatar must go after it. On 0.2.2 it stands (job 42): its own fight's start wrote no hate
+# point, so the cycle end's pick found nothing to keep.
+wait_until hero.job == 39 within 60s
+expect hero.job == 39
+watch 200 hero.job hero.cell figure.$m.job figure.$m.cell
+capture 03_following_it
+# The chase ends where it must: in the blow again.
+wait_until hero.job == 40 within 120s
+expect hero.cell != %moved
+print hero
+print figure.$m
+capture 04_in_the_blow_again

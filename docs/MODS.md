@@ -299,6 +299,42 @@ line gives the chain 1..20 and `getLeveledSpellID` picks the row a figure's leve
 meets. A line with a vanilla job of its own needs `replace = 1` to be re-pointed; a new line
 needs nothing extra and belongs in `claims.spell_lines` like any other claimed line.
 
+## 4c. The options a mod offers (the settings' Mods tab) - **ours** (OpenForce's design)
+
+A mod's `options` are rows of the settings dialog's **Mods** tab. The tab is a **scrollable list of
+collapsible sections, one section per active mod**: the header holds the mod's **name and version**
+and a fold mark (`[-]` expanded, `[+]` folded, a click on the header toggles it); the sections start
+expanded when only one mod offers options. The list scrolls with the mouse wheel over it and with the
+scroll bar at its right (`ui_oth_scrollbar_border` with its up/down arrows, the quest book's own
+art); nothing is drawn outside the list's viewport, so no row is ever clipped or overlaps a
+neighbour. The engine's own rows of that tab (`Ragdoll corpses`) stay where they are, **above** the
+list, and do not scroll with it.
+
+**Every option is one line**: the short text and its switch (a checkbox, a slider or a drop-down) on
+the same row. The full text is the row's **hover tooltip** (the options window's own tooltip
+mechanism). `sfmod.json` therefore carries both:
+
+```json
+"options": [ { "key": "dwarf-traders", "label": "Dwarf traders",
+               "description": "Five dwarf traders no map places (Windwalls, Pass, Hope)",
+               "kind": "bool", "default": 0 } ]
+```
+
+* `label` - the short one-line text the row shows (about 30 characters; the `key` when unset). The
+  row cuts a longer text at the column with a trailing `...`; the tooltip always shows the full text.
+* `description` - the long text the row's tooltip shows (the `label` when unset).
+
+The schema is **backward compatible**: a manifest written before `description` existed kept its long
+text in `label`; such a row shows that text cut to one line, with the same text as its tooltip.
+A mod's own short labels are translated through the same `ui/text/own_text.json` mechanism as
+OpenForce's own texts (§10), keyed by their English `label` (the shipped restored-content mod ships
+them for the ten options). That file is label strings only and is never a game contribution: a mod
+whose only extra file is it, with every option off, stays inert (`ModSet::counts`, MODS.md §4a).
+Values are stored as `Mods.<id>.<key>` exactly as before.
+
+Code: `apps/openforce/src/shell/mods.rs` (`mod_sections`), `sf_ui::options_mods` (the section
+registry), `sf-ui/src/options.rs` (the Mods tab's layout, fold, scroll and tooltip).
+
 ## 5. The compatibility matrix (T16.4): what a native `.asi` plugin cannot become here
 
 The original game's mod ecosystem includes the **SpellForce Script Framework (SFSF)**, whose
@@ -756,7 +792,7 @@ controls that change**, by the control's stable name:
   campaigns, drawn with the game's own art).
 - **OpenForce's own texts:** the labels the original's text table has no row for
   (the General / Graphics tabs, our extra options, the Controls page, Custom Campaigns, Quickload,
-  the Mods page) are written in the seven languages of the release in
+  the Mods tab) are written in the seven languages of the release in
   `crates/sf-ui/assets/own_text.json`, keyed by their English text. A mod or a player corrects one
   with `ui/text/own_text.json` in the mod's tree: `{"format": 1, "texts": {"General": {"ger":
   "Allgemeines"}}}` (language tags `ger eng fra spa ita rus pol`; only the entries that change;

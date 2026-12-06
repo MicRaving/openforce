@@ -14,7 +14,7 @@ impl Shell {
         // The options the loaded mods offer are rows of the settings' Mods tab (r70): registered
         // at boot, so the dialog has them whether or not the settings were applied yet (a run
         // without sound applied nothing before the first Accept).
-        sf_ui::options_mods::set_mod_options(&self.mod_entries());
+        sf_ui::options_mods::set_sections(&self.mod_sections());
         let install = self.options.install.clone();
         if !sf_install::is_install(&install) {
             return Err(err(

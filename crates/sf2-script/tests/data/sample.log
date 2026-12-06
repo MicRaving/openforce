@@ -1,0 +1,35 @@
+1	open	1795000000	0		-	rig	GdsTrace.lua	path=C:\\Users\\owner\\Documents\\Diag\\GdsTrace.log		
+2	boot	1795000000	0		-	GdsTrace.lua	loaded			
+3	machine	1795000010	0	P300	300	N0	N0	base\\map\\campaign\\p300_westguard\\script\\n0.lua	path=base\\map\\campaign\\p300_westguard\\script\\ platform=P300 pid=300 type=platform	
+4	state	1795000010	0	P300	300	N0	StateIdle			StateIdle		index=0	
+5	state	1795000010	0	P300	300	N0	StateTalk			StateTalk		index=1	
+6	transition	1795000010	0	P300	300	N0	StateIdle	StateTalk	T000001	OnOneTimeEvent		index=1	
+7	cond	1795000010	0	P300	300	N0	StateIdle	StateTalk	T000001	QuestState	CScriptConditionQuestState('424', 2, 0)	n=1	
+8	cond	1795000010	0	P300	300	N0	StateIdle	StateTalk	T000001	AvatarHasItem	CScriptConditionPlayerHasItem(0, 'pl_Human', 'it_quest_goblet', 1)	n=2	
+9	action	1795000010	0	P300	300	N0	StateIdle	StateTalk	T000001	SetQuestState	CScriptActionSetQuestState(0, 'pl_Human', 424, 2)		
+10	action	1795000010	0	P300	300	N0	StateIdle	StateTalk	T000001	MapFlagSetTrue	CScriptActionValueModify(0, 'gds_quest_424_started', 1, 4)		
+11	arm	1795000010	0	P300	300	N0	StateIdle	StateTalk	T000001	TestLuaFunction	GDS_TRACE_F_T000001	mode=last ncond=2	
+12	machine	1795000011	0	P300	300	-	GDS_TRACE_PROBE	rig		probe built	
+13	machine	1795000011	0	P300	300	-	GDS_TRACE_BEAT	rig		heartbeat built	
+14	tick	1795000070	600	P300	300	-	beat			beat=600	
+15	probe	1795000070	600	P300	300	-	shortcircuit	true		and_shortcircuit measured; and_alive=1	
+16	snap-ask	1795000070	600	P300	300	-	snapshot	vars+quests		beat=10	
+17	snap	1795000071	601	P300	300	-	vars	[0] gds_quest_424_started = 0			src=C:\\Users\\owner\\Documents\\Diag\\ScriptLogVars.txt	
+18	snap	1795000071	601	P300	300	-	vars	[0] gds_intro_seen = 1			src=C:\\Users\\owner\\Documents\\Diag\\ScriptLogVars.txt	
+19	snap	1795000071	601	P300	300	-	quests	[0] quest 424 state Unknown solved 0			src=C:\\Users\\owner\\Documents\\Diag\\ScriptLogQuests.txt	
+20	snap-done	1795000071	601	P300	300	-	snapshot	vars+quests		lines=3 beat=601	
+21	fire	1795000490	4801	P300	300	N0	StateIdle	StateTalk	T000001	OnOneTimeEvent		ncond=2	
+22	machine	1795000491	4801	P300	300	N2992	N2992	base\\map\\campaign\\p300_westguard\\script\\n2992.lua	path=base\\map\\campaign\\p300_westguard\\script\\ platform=P300 pid=300 type=figure	
+23	transition	1795000491	4801	P300	300	N2992	StateIdle	StateIdle	T000002	OnEvent		index=0	
+24	action	1795000491	4801	P300	300	N2992	StateIdle	StateIdle	T000002	Say	CScriptActionSay(0, 'pl_Human', 'GREETING_01', 0)		
+25	arm	1795000491	4801	P300	300	N2992	StateIdle	StateIdle	T000002	TestLuaFunction	GDS_TRACE_F_T000002	mode=last ncond=0	
+26	fire	1795000500	4901	P300	300	N2992	StateIdle	StateIdle	T000002	OnEvent		ncond=0	
+27	fire	1795000510	5001	P300	300	N2992	StateIdle	StateIdle	T000002	OnEvent		ncond=0	
+28	error	1795000520	5101	P300	300	N0	StateIdle	StateTalk	T000001	arm	unlogged transition	label=_uToD	
+29	snap-miss	1795000530	5201	P300	300	-	flag	GDS_TRACE_FIRE		not in dump	
+30	tick	1795000670	6600	P300	300	-	beat			beat=6600	
+1	open	1795000700	0		-	rig	GdsTrace.lua	path=C:\\Users\\owner\\Documents\\Diag\\GdsTrace.log		
+2	boot	1795000700	0		-	GdsTrace.lua	loaded			
+3	machine	1795000710	0	P301	301	N0	N0	base\\map\\campaign\\p301_hand_of_ice\\script\\n0.lua	path=base\\map\\campaign\\p301_hand_of_ice\\script\\ platform=P301 pid=301 type=platform	
+4	state	1795000710	0	P301	301	N0	StateIdle			StateIdle		index=1	
+5	fire	1795000800	900	P301	301	N0	StateIdle	StateTalk	T000001	OnOneTimeEvent		ncond=1	

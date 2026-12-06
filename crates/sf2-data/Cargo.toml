@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-data"
+description = "SpellForce 2 database reader: ChunkFile v3 chunks and the verified record layouts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# The container walk is shared with SF1 (`sf-io::chunkfile`, layer 1); only the record layouts are
+# SF2's. `docs/sf2/MERGE.md` §3.
+sf-io = { path = "../sf-io" }
+# The layer stack reads each layer's database through the product mount and names layers with the
+# registry's `Layer` (`docs/spec/SF2-PRODUCTS.md`); the corpus test also reads the older copy of the
+# base database from `base/pak/sf2_base01.pak` (`SF2-DB-ITEM`).
+sf2-pak = { path = "../sf2-pak" }
+# The AI files are the engine's own flat XML (`base/data/AI/*`, docs/spec/SF2-AI.md); quick-xml 0.41
+# is already in the lock file through `sf2-effects`, so this adds no new crate.
+quick-xml = "0.41"
+
+[dev-dependencies]
+# The M25 link asserts that every map's object `kind` is a 9014 id and every `1003` resource kind
+# a 9015 id; the map reader is layer 2's own, so this stays a test-only edge (`xtask/src/layers.rs`
+# checks `[dependencies]` only).
+sf2-map = { path = "../sf2-map" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

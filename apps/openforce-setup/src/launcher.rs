@@ -229,7 +229,7 @@ impl Launcher {
         if self.playing.is_some() {
             return;
         }
-        let game = root.join(GAME);
+        let game = game_path(root, sf_install::exe_dir().as_deref());
         if !game.is_file() {
             self.error = format!("{} is missing", game.display());
             return;
@@ -570,10 +570,18 @@ pub const GAME: &str = if cfg!(windows) {
     "openforce"
 };
 
-/// Whether `root` is an install the launcher can play: the game beside the setup, and the
+/// The game that plays the install in `root`, for a setup with its exe in `here`: the install's
+/// own copy, or the one the package carries beside the setup ([`sf_install::is_package_dir`]).
+pub fn game_path(root: &Path, here: Option<&Path>) -> PathBuf {
+    here.filter(|dir| sf_install::is_package_dir(dir))
+        .unwrap_or(root)
+        .join(GAME)
+}
+
+/// Whether `root` is an install the launcher can play: its game ([`game_path`]), and the
 /// converted folder the setup writes (the manifest or the converted folders).
 pub fn healthy(root: &Path) -> bool {
-    root.join(GAME).is_file()
+    game_path(root, sf_install::exe_dir().as_deref()).is_file()
         && (sf_install::holds_converted(root) || sf_install::is_install(root))
         && !crate::manifest::Manifest::load(root).stages.is_empty()
 }

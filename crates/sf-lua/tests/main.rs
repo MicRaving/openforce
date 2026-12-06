@@ -15,12 +15,22 @@
 
 #[path = "bytecode.rs"]
 mod bytecode;
+#[path = "bytecode50.rs"]
+mod bytecode50;
 #[path = "call_cost.rs"]
 mod call_cost;
 #[path = "corpus.rs"]
 mod corpus;
+#[path = "corpus50.rs"]
+mod corpus50;
+#[path = "dlc50.rs"]
+mod dlc50;
+#[path = "gds50.rs"]
+mod gds50;
 #[path = "lexer.rs"]
 mod lexer;
+#[path = "lua50.rs"]
+mod lua50;
 #[path = "lua55.rs"]
 mod lua55;
 #[path = "semantics.rs"]

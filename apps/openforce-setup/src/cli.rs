@@ -98,6 +98,9 @@ pub struct Options {
     pub asset_packs: Vec<PathBuf>,
     /// Print the stamps of the install's packs and close (--pack-info).
     pub pack_info: bool,
+    /// Write `<PACK>.pack-info.json` beside a pack and close (--pack-stamp PACK): the owner stamps
+    /// a pack before uploading it (owner 2026-12-05).
+    pub pack_stamp: Option<PathBuf>,
     /// Repair the HD pack only (--repair-hd RULE): re-make the outputs the rule flags.
     pub repair_hd: Option<String>,
     /// Repair only these HD outputs (--repair-hd-list A,B,C).
@@ -247,6 +250,7 @@ impl Options {
                     })?);
                 }
                 "--resources-only" => options.plan.resources_only = true,
+                "--grounds-only" => options.plan.grounds_only = true,
                 "--no-pack" => options.plan.pack = false,
                 "--pack" => options.plan.pack = true,
                 "--music-pack" => {
@@ -275,6 +279,7 @@ impl Options {
                         .collect();
                 }
                 "--pack-info" => options.pack_info = true,
+                "--pack-stamp" => options.pack_stamp = Some(PathBuf::from(value("--pack-stamp")?)),
                 "--remove-patch" => options.remove_patch.push(value("--remove-patch")?),
                 "--list-speech" => options.list_speech = true,
                 "--remove-speech" => options.remove_speech.push(value("--remove-speech")?),
@@ -337,6 +342,7 @@ impl Options {
             || self.check_pending
             || self.apply_pending
             || self.pack_info
+            || self.pack_stamp.is_some()
             || self.repair_hd.is_some()
             || !self.repair_hd_list.is_empty()
             || !self.remove_patch.is_empty()
@@ -360,6 +366,8 @@ USAGE:
   openforce-setup --remove-speech TAG  remove an imported speech language and close (needs --yes)
   openforce-setup --run --resources-only
                                        fill the editor's resources\\ folder and close
+  openforce-setup --run --grounds-only
+                                       make the HD grounds again from the install's own .dds and close
   openforce-setup --mods               the window, on the Mods page (import, enable, order)
   openforce-setup --downloads          the window, on the Downloads page (game update, HD assets)
   openforce-setup --check-update       read-only GET of the latest release; print its version and close
@@ -371,6 +379,9 @@ USAGE:
   openforce-setup --apply-now          the window, applying updates\\pending.json at once (the
                                        elevated path; the game never elevates)
   openforce-setup --pack-info          print the pack-info.json stamps of the install's HD packs and close
+  openforce-setup --pack-stamp PACK    write <PACK>.pack-info.json beside a pack, so it carries a
+                                       stamp in its upload (the install manifest's record when
+                                       --location has one, else this setup's converter)
   openforce-setup --repair-hd RULE [--repair-hd-list A,B]
                                        re-make the HD outputs a rule (cut-out-mask) or the named
                                        outputs from the shipped textures and rewrite the pack
@@ -429,6 +440,8 @@ OPTIONS:
   --yes               with --remove-speech: confirm the removal (only the files the import
                       wrote are deleted; anything else stays and is named)
   --resources-only    fill the editor's <location>\\resources\\ (Lua text and maps) and run nothing else
+  --grounds-only      make the HD ground textures again from the install's own .dds (about 240
+                      files; the rest of the HD set is kept) and run nothing else
   --speech-language T the language the import names: ger, eng, fra, spa, ita, rus, pol, or 0..6
                       (default: read from the source's sound\\speech\\langid.lua - the original
                       game unless --speech-source - else Steam's app manifest; the player picks

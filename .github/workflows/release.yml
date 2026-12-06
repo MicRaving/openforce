@@ -2,16 +2,18 @@
 name: release
 
 # Release artifacts for a tag (`v*`): a Windows zip (the programs and the included mods) with the setup on its own, a Linux
-# Flatpak, and a macOS universal `.app` in a `.dmg`. Nothing is pushed anywhere by the lanes:
+# Flatpak, and three macOS universal `.app` bundles in a `.dmg`. Nothing is pushed anywhere by the lanes:
 # this workflow runs on GitHub when a tag is pushed (code, converters and docs - **no game data**
-# is ever packaged).
+# is ever packaged). A manual run (`workflow_dispatch`) on a branch builds and checks the same
+# packages and publishes nothing: the `release` job runs for a `v*` tag only. Dispatch from a branch
+# without `/` in its name (the name goes into the artifact file names).
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -126,6 +128,15 @@ jobs:
           path: openforce-*-linux-x86_64.flatpak
           if-no-files-found: error
 
+      # After the upload: the bundle is there to inspect when this fails.
+      - name: Check the exported menu entries and icons
+        run: |
+          find . -path '*/export/share/*' \( -name '*.desktop' -o -name '*.png' \) | sort | tee exported.txt
+          for id in com.openforce.OpenForce com.openforce.OpenForce.Setup com.openforce.OpenForce.Editor; do
+            grep -q "/export/share/applications/$id.desktop$" exported.txt
+            grep -q "/export/share/icons/hicolor/256x256/apps/$id.png$" exported.txt
+          done
+
   macos:
     name: macos (universal dmg)
     runs-on: macos-latest
@@ -147,12 +158,31 @@ jobs:
           cargo build --release --locked -p openforce -p openforce-setup -p editor --target aarch64-apple-darwin
           cargo build --release --locked -p openforce -p openforce-setup -p editor --target x86_64-apple-darwin
 
-      - name: Bundle (one universal .app)
+      - name: Bundle (three universal apps)
         run: bash packaging/macos/make-app.sh "${GITHUB_REF_NAME#v}"
+
+      - name: Check the bundles
+        run: |
+          cd dist/macos
+          for app in "OpenForce.app" "OpenForce Setup.app" "OpenForce Editor.app"; do
+            plutil -lint "$app/Contents/Info.plist"
+            for key in CFBundleIdentifier CFBundleExecutable CFBundleShortVersionString; do
+              echo "$app $key: $(plutil -extract $key raw "$app/Contents/Info.plist")"
+            done
+            test -s "$app/Contents/Resources/AppIcon.icns"
+            test -x "$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+            for binary in "$app"/Contents/MacOS/*; do
+              echo "$binary: $(lipo -archs "$binary")"
+              lipo "$binary" -verify_arch arm64 x86_64
+            done
+            codesign --verify --deep --strict --verbose=2 "$app"
+          done
+          "OpenForce.app/Contents/MacOS/openforce" --version
+          "OpenForce Setup.app/Contents/MacOS/openforce-setup" --help
 
       - name: Disk image
         run: |
-          hdiutil create -volname "OpenForce" -srcfolder dist/OpenForce.app \
+          hdiutil create -volname "OpenForce" -srcfolder dist/macos \
             -ov -format UDZO "openforce-${GITHUB_REF_NAME}-macos-universal.dmg"
 
       - uses: actions/upload-artifact@v6
@@ -163,8 +193,12 @@ jobs:
 
   release:
     name: attach the artifacts to the release
+    # Publishing is a tag's alone: a manual run on a branch stops after the three builds.
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [windows, linux-flatpak, macos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
 

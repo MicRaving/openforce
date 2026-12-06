@@ -1,0 +1,108 @@
+# rings29_hover (rings29; UI-01-R26-rings29-1): the owner's regression of 2026-12-02 - "chests go
+# back and forth between red/green and blue, fences get blue selection circles". The original rings
+# what some cursor behaviour of the select tool accepts (0x00A3F050 -> 0x00A3E630), and a plain map
+# object is accepted by none. Greyfell: the chest at (166,224) with the large rock (object 859, a
+# decoration) two cells south of it, a picket fence (object 822) at (280..283,256), and the big black
+# gravestone with a dialog at (158,154), which keeps its ring.
+# `rts.hover_rings` is the list of this frame's hover rings by colour; it is read on several frames
+# and again after seconds, so a ring that comes and goes shows.
+set covers ui,render
+set window 1920 1080
+set autostart on
+set daylight on
+set hour 12
+set speed 6
+set timeout 900
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup select_hero
+setup peace
+setup reveal all
+
+# The chest out of the hero's reach: one ring, the red one.
+setup hero_at 168 229
+wait 2s
+pan_to cell 166 224
+wheel 8
+wait 2s
+move cell 166 224
+wait 1f
+print rts.hover_rings
+print rts.hover_object
+wait 1f
+print rts.hover_rings
+wait 7f
+print rts.hover_rings
+wait 2s
+print rts.hover_rings
+expect rts.hover_rings.len == 1
+expect rts.hover_rings.0 == "Hostile"
+capture chest_far
+
+# The hero beside the chest: still one ring, now green.
+setup hero_at 167 223
+wait 2s
+pan_to cell 166 224
+wait 1s
+move cell 166 224
+wait 1f
+print rts.hover_rings
+wait 1f
+print rts.hover_rings
+wait 2s
+print rts.hover_rings
+expect rts.hover_rings.len == 1
+expect rts.hover_rings.0 == "Own"
+capture chest_near
+
+# The rock, a decoration: no ring at all, neither hovered nor clicked.
+move cell 166 227
+wait 1s
+print rts.hover_rings
+print rts.hover_object
+expect rts.hover_rings.len == 0
+capture rock
+click cell 166 227
+wait 10f
+expect rts.object == null
+expect rts.monument == null
+
+# The fence: no ring.
+setup hero_at 294 258
+wait 2s
+pan_to cell 282 256
+wait 2s
+move cell 280 256
+wait 1f
+print rts.hover_rings
+print rts.hover_object
+wait 2s
+print rts.hover_rings
+expect rts.hover_rings.len == 0
+capture fence
+click cell 280 256
+wait 10f
+print rts.hover_rings
+expect rts.hover_rings.len == 0
+expect rts.object == null
+capture fence_clicked
+
+# The gravestone has a dialog: it keeps its one blue ring (UI-01-116).
+setup hero_at 158 160
+wait 2s
+key space
+wait 1s
+pan_to cell 158 154
+wait 1s
+move cell 158 154
+wait 1s
+print rts.hover_rings
+print rts.hover_object
+expect rts.hover_rings.len == 1
+expect rts.hover_rings.0 == "Object"
+capture gravestone

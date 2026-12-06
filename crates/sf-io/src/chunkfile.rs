@@ -67,10 +67,56 @@ pub const HEADER_LEN: usize = 20;
 pub const V2_DESCRIPTOR_LEN: usize = 12;
 /// Descriptor width for a version-3 container.
 pub const V3_DESCRIPTOR_LEN: usize = 16;
+/// Descriptor width for a version-4 container: the version-3 shape, measured on the three FiD DLC
+/// maps - 25 chunks each close to the exact end of the file and all 25 zlib payloads inflate to the
+/// declared length, so the descriptor carries `id, flags, stored size, tag, data size`
+/// (`docs/spec/SF2-MAP.md`, SF2-MAP-CONTAINER). What v4 adds is in the header and the payloads, not
+/// in the descriptor.
+pub const V4_DESCRIPTOR_LEN: usize = 16;
 /// A `chunkVersion` of `0xFFFF` matches any version in a lookup.
 pub const WILDCARD_VERSION: u16 = 0xFFFF;
 /// `flags` bit 0: the stored payload is a zlib stream.
 pub const FLAG_COMPRESSED: u16 = 0x0001;
+/// `flags` bit 2: a version-4 chunk whose inflated bytes carry the per-file transform. Set together
+/// with [`FLAG_COMPRESSED`] on every chunk of the three FiD DLC maps (`docs/spec/SF2-MAP.md`,
+/// SF2-MAP-CONTAINER-V4); a version-3 chunk never sets it.
+pub const FLAG_V4: u16 = 0x0004;
+/// The constant the version-4 header word and the payload key are folded with.
+pub const V4_KEY_SALT: u32 = 0xC0DE_4D1C;
+
+/// The key a version-4 container's payloads are transformed with, from the header's `+0x10` word:
+/// `rol32(word - V4_KEY_SALT, 4) ^ V4_KEY_SALT` (`0x00525B20` of the FiD editor, version > 3 only).
+/// The writer stores the inverse, `ror32(key ^ V4_KEY_SALT, 4) + V4_KEY_SALT` (`0x00525660`).
+#[must_use]
+pub fn v4_key(header_word: u32) -> u32 {
+    header_word.wrapping_sub(V4_KEY_SALT).rotate_left(4) ^ V4_KEY_SALT
+}
+
+/// The version-4 byte transform, forward (cipher to record) when `decode`, else back.
+///
+/// `size` is the chunk's declared decompressed size: its low byte is the byte added to every
+/// ciphertext byte, `0xAA` when that byte is zero; the key's low three bits give the rotation,
+/// 5 when they are zero. `0x004FF210` of the FiD editor is the decoder; the inverse is the
+/// encoder the writer must have used.
+fn v4_transform(bytes: &mut [u8], size: u32, key: u32, decode: bool) {
+    let mut step = (size & 0xFF) as u8;
+    if step == 0 {
+        step = 0xAA;
+    }
+    let mut rotation = key & 7;
+    if rotation == 0 {
+        rotation = 5;
+    }
+    for byte in bytes {
+        if decode {
+            let shifted = byte.wrapping_sub(step).rotate_right(rotation);
+            *byte = shifted ^ step;
+        } else {
+            let shifted = (*byte ^ step).rotate_left(rotation);
+            *byte = shifted.wrapping_add(step);
+        }
+    }
+}
 /// How far into a payload the nested-container probe looks.
 pub const NESTED_PROBE_LEN: usize = 4096;
 
@@ -89,13 +135,14 @@ const MAX_INFLATED_BYTES: u64 = 256 * 1024 * 1024;
 pub struct ChunkHeader {
     /// The magic as read; always `MAGIC`, since the parser gates on it.
     pub magic: u32,
-    /// Container version, 2 or 3.
+    /// Container version, 2, 3 or 4.
     pub version: u32,
     /// First header word after the version. Informational.
     pub x: u32,
     /// Second header word after the version. Informational.
     pub y: u32,
-    /// Fourth header word; observed as 0 in every sample seen so far.
+    /// Fourth header word. 0 in every v2 and v3 sample; the three v4 DLC maps carry a nonzero word
+    /// (0xECEC20AF, 0xACEC20B1, 0x6CEC20B0), the header's one measured v4 change.
     pub pad: u32,
 }
 
@@ -105,6 +152,7 @@ impl ChunkHeader {
         match self.version {
             2 => Some(V2_DESCRIPTOR_LEN),
             3 => Some(V3_DESCRIPTOR_LEN),
+            4 => Some(V4_DESCRIPTOR_LEN),
             _ => None,
         }
     }
@@ -205,7 +253,7 @@ impl ChunkFile {
         };
         let Some(width) = header.descriptor_len() else {
             return Err(Error::new(ErrorKind::Parse).context(format!(
-                "chunkfile version {version} is not 2 or 3 (the engine's error 9: bad version)"
+                "chunkfile version {version} is not 2, 3 or 4 (the engine's error 9: bad version)"
             )));
         };
 
@@ -310,12 +358,23 @@ impl ChunkFile {
     pub fn payload(&self, descriptor: &ChunkDescriptor, file: &[u8]) -> R<Vec<u8>> {
         let stored = self.stored_payload(descriptor, file)?;
         if descriptor.is_compressed() {
-            inflate(&stored, descriptor.decompressed_size).map_err(|e| {
+            let mut payload = inflate(&stored, descriptor.decompressed_size).map_err(|e| {
                 e.context(format!(
                     "chunk 0x{:08x} (version {}) payload",
                     descriptor.id, descriptor.version
                 ))
-            })
+            })?;
+            // Version 4 with both marks: the inflated bytes are the file's byte-wise transform
+            // (`docs/spec/SF2-MAP.md`, SF2-MAP-CONTAINER-V4), keyed by the header's `+0x10` word.
+            if self.header.version == 4 && descriptor.flags & FLAG_V4 != 0 {
+                v4_transform(
+                    &mut payload,
+                    descriptor.decompressed_size,
+                    v4_key(self.header.pad),
+                    true,
+                );
+            }
+            Ok(payload)
         } else {
             Ok(stored)
         }
@@ -341,12 +400,24 @@ impl ChunkFile {
         let decoded_len = u32::try_from(data.len()).map_err(|_| {
             Error::new(ErrorKind::Limit).context("payload is larger than a chunk can record")
         })?;
+        let version = self.header.version;
+        let key = v4_key(self.header.pad);
         let chunk_count = self.len();
         let descriptor = self.descriptors.get_mut(index).ok_or_else(|| {
             Error::new(ErrorKind::Parse)
                 .context(format!("no chunk at index {index} ({chunk_count} chunks)"))
         })?;
         if descriptor.is_compressed() {
+            // A version-4 payload is stored encoded, so the write path applies the inverse first
+            // (`0x00525660` of the FiD editor sets the flags and the header word that key it).
+            let mut encoded;
+            let data = if version == 4 && descriptor.flags & FLAG_V4 != 0 {
+                encoded = data.to_vec();
+                v4_transform(&mut encoded, decoded_len, key, false);
+                encoded.as_slice()
+            } else {
+                data
+            };
             let stored = compress(data)?;
             let stored_len = u32::try_from(stored.len()).map_err(|_| {
                 Error::new(ErrorKind::Limit)
@@ -433,6 +504,7 @@ fn read_descriptor(cursor: &mut Cursor<'_>, width: usize) -> R<ChunkDescriptor> 
     let raw_flags = cursor.u16()?;
     let data_size = cursor.u32()?;
     let version = cursor.u16()?;
+    // v4 measures as the v3 descriptor: only v2 lacks the trailing `data_size` word.
     let (id, subtype, decompressed_size) = if width == V2_DESCRIPTOR_LEN {
         (raw_id & 0xFFFF, (raw_id >> 16) as u16, 0u32)
     } else {

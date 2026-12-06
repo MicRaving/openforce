@@ -1,0 +1,61 @@
+# SF2 milestone M3: the owner's review slice on P301 Iron Fields (Shadow Wars from a new game), in
+# real time, borderless at the monitor's resolution, each state held 20 s or more (no captures: a
+# capture stops a 4K window for a few seconds). After the last
+# state the window is yours (WASD/arrows pan, wheel zoom, Q/E and middle drag turn, left click
+# walks, Space centres, F5/F9, P pause, Esc quits). Run it with the release build:
+#   openforce-sf2.exe --scenario apps/openforce-sf2/scenarios/sf2_m3_review.scn
+# (`docs/TESTING.md`, "The SF2 scenarios").
+set windowmode borderless
+set clock real
+set campaign shadowwars
+set seed 1
+set timeout 900
+
+wait_until phase == InGame within 240s
+
+# 1. The intro cutscene with its lines (it ends by itself after about 43 s). The camera takes are
+#    not read yet, so the camera stands on the avatar.
+wait_until script.cutscene == true within 30s
+wheel 1
+note state 1: the intro cutscene and its lines
+wait 20s
+wait_until script.cutscene == false within 180s
+
+# 2. The avatar walks across the square and back (about 25 s).
+wheel -1
+note state 2: the avatar walking across the square
+wait 2s
+click ground 183 318
+wait 3s
+click ground 171 308
+wait 3s
+click ground 159 318
+wait 3s
+click ground 171 326
+wait 3s
+click ground 184 320
+wait 4s
+click ground 158 316
+wait 6s
+click ground 171 318
+wait 3s
+
+# 3. A slow turn of the camera over the village (fields, farm, ruins, the lake beside it).
+note state 3: a slow turn over the village
+look 355 605
+wheel -1
+wait 3s
+# A whole turn, so the camera ends where it began: an unheld camera swings back to north.
+orbit 360 40s
+wait 3s
+
+# 4. Water: the lake under the cliffs.
+note state 4: the water
+look 300 325
+wait 25s
+
+# 5. Yours: back to the avatar, then the window is the player's.
+key space
+note state 5: the window is yours
+wait 2s
+handover

@@ -92,6 +92,11 @@ impl WalkGuide {
         ]
     }
 
+    /// The line's direction and the cell it aims at (the walk probe).
+    pub(super) fn parts(self) -> ([f32; 2], (u16, u16)) {
+        (self.dir, (self.goal.x, self.goal.y))
+    }
+
     /// How far a point is from the line (cells).
     fn off_line(self, at: [f32; 2]) -> f32 {
         let (dx, dy) = (at[0] - self.origin[0], at[1] - self.origin[1]);
@@ -161,9 +166,36 @@ pub(super) struct WalkPull {
     curve: Option<[f32; 2]>,
     /// Drawn minus curve (cells).
     offset: [f32; 2],
+    /// The heading the close-up draws the avatar with (radians); `None` before the first frame of
+    /// the close-up.
+    facing: Option<f32>,
 }
 
 impl WalkPull {
+    /// This frame's drawn heading of the close-up's avatar, turning toward `wanted` at the
+    /// engine's turn rate (`turn_toward`, 0x007DA8A0). The walk's view line and the motion's own
+    /// heading swap at a steer, a key release or a stop; taken at once that turned the avatar,
+    /// and the pivot that hangs 0.22 behind its facing, by up to a right angle in one frame.
+    pub(super) fn face(&mut self, wanted: f32, dt: f32) -> f32 {
+        let heading = match self.facing {
+            Some(from) if dt > 0.0 => sf_render::figure_motion::turn_toward(from, wanted, dt),
+            Some(from) => from,
+            None => wanted,
+        };
+        self.facing = Some(heading);
+        heading
+    }
+
+    /// The heading the last frame drew the close-up's avatar with.
+    pub(super) fn facing(self) -> Option<f32> {
+        self.facing
+    }
+
+    /// Outside the close-up the motion draws the facing.
+    pub(super) fn forget_facing(&mut self) {
+        self.facing = None;
+    }
+
     /// This frame's drawn point, the curve being at `curve` and the walk line wanting `wanted`.
     pub(super) fn follow(&mut self, curve: [f32; 2], wanted: [f32; 2]) -> [f32; 2] {
         let want = [wanted[0] - curve[0], wanted[1] - curve[1]];
@@ -533,8 +565,9 @@ impl Game {
             // (round 35). What it is drawn off its curve then stays until it walks again
             // ([`WalkPull`]; owner 2026-11-27: "stop at once, keep offset"). A leg that is not
             // ours (an RTS or script order) is left alone.
-            if let Some(guide) = self.walk_guide.take() {
-                if walks_to(&me, guide.goal) {
+            let left = self.walk_left.take();
+            if let Some(goal) = self.walk_guide.take().map(|g| g.goal).or(left) {
+                if walks_to(&me, goal) {
                     self.queue(Command::Stop { figure: self.hero });
                 }
             }
@@ -581,11 +614,26 @@ impl Game {
             // mirror when the held side ran into something. Neither moves: the walk stands.
             let held = self.walk_evade;
             let sides = held.map_or([true, false], |s| [s, !s]);
+            // Where a side's aim is sampled from: the walker's cell, then, while a steer is
+            // under way, its line's origin on the walker's curve. The cell alone flipped sides
+            // beside an obstacle and the curve alone does too; trying both keeps the held side.
+            // The first frame of a steer still holds the view's line, whose origin lies as far
+            // behind as the walk is long: an aim sampled there ordered a step back toward where
+            // the walk began, so it is not one of the places.
+            let cell = [f32::from(me.cell.x), f32::from(me.cell.y)];
+            let places = if was_evading {
+                [Some(cell), Some(base)]
+            } else {
+                [Some(cell), None]
+            };
             sides
                 .into_iter()
                 .find_map(|s| {
                     let steer = steer_dir(dir, s);
-                    self.steer_aim(base, steer, me.cell, sector)
+                    places
+                        .into_iter()
+                        .flatten()
+                        .find_map(|from| self.steer_aim(from, steer, me.cell, sector))
                         .map(|aim| (s, steer, aim))
                 })
                 // The slight angle found nothing: the obstacle is wider than the walker's reach
@@ -606,7 +654,9 @@ impl Game {
                 // line that leans into the obstacle; the view's own line stays (the wall
                 // behaviour).
                 if was_evading {
-                    self.walk_guide = None;
+                    // The steer's leg may still be under way: a release has to know it to stop
+                    // it, the line no longer naming it.
+                    self.walk_left = self.walk_guide.take().map(|g| g.goal);
                 }
             }
             None => {
@@ -723,10 +773,12 @@ impl Game {
         }
         aim
     }
-    /// Keep or (re)issue the walk leg along `dir` to `aim`: a running leg of the same line only
-    /// moves its target out in place (the cadence, plan and waits survive); anything else is an
-    /// ordinary walk order, at run pace when `run` says so. The running leg is ours when the
-    /// guide the game still holds names its target and this frame's direction.
+    /// Keep or (re)issue the walk leg along `dir` to `aim`: a running leg of ours at the wanted
+    /// pace only moves its target in place (the cadence, plan and waits survive), a turned view
+    /// included (round 30); anything else is an ordinary walk order, at run pace when `run` says
+    /// so. The running leg is ours when the guide the game still holds names its target. A view
+    /// turned by more than the line's tolerance used to order a new job, once per frame of mouse
+    /// look, and every one of them replaced the job at the step's end.
     fn keep_leg(&mut self, me: &Figure, base: [f32; 2], dir: [f32; 2], aim: Cell, run: bool) {
         let guide = WalkGuide {
             origin: base,
@@ -734,10 +786,10 @@ impl Game {
             goal: aim,
         };
         let goal = Cell::new(me.job.walk_to.0, me.job.walk_to.1);
+        let running = me.job.flags & sf_game::job::job_flags::RUN_MODE != 0;
         let on_our_leg = me.job.id == sf_game::JobId::GOTO
-            && self.walk_guide.is_some_and(|g| {
-                g.goal == goal && g.dir[0] * dir[0] + g.dir[1] * dir[1] > WALK_LINE_SAME
-            });
+            && running == run
+            && self.walk_guide.is_some_and(|g| g.goal == goal);
         if on_our_leg {
             if goal != aim {
                 // The running leg's target moves in place: a command to the sim (PERF-02-multicore).
@@ -750,6 +802,7 @@ impl Game {
             return;
         }
         self.walk_guide = Some(guide);
+        self.walk_left = None;
         self.queue(Command::Walk {
             figure: self.hero,
             to: aim,
@@ -939,6 +992,7 @@ impl Game {
         self.left_chord = false;
         self.left_press = None;
         self.walk_guide = None;
+        self.walk_left = None;
         self.walk_evade = None;
         self.walk_ending = false;
     }

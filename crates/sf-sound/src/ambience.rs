@@ -266,7 +266,7 @@ impl EnvLcg {
 /// landscape maps to `category` over every cell that carries one.
 ///
 /// The engine's `count` is its ambient node's field (`+0x28`, gated above zero by the tick at
-/// `0x005751E0`) and `nodes` is the terrain container's element count (`FUN_007AAC50`); a node
+/// `0x005751E0`) and `nodes` is the terrain container's element count (`0x007AAC50`); a node
 /// therefore holds a percentage of the terrain, and the sum over the nodes is 100. Our grid has
 /// no per-node count, so a category's cells stand in for its node's count - the reading the
 /// spec's trace plan calls the "tiles of the category over the ambient container's size" case.

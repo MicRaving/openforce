@@ -1,0 +1,47 @@
+# hdload30_look_off (lane hdload30): the same frames as `hdload30_look` with HD textures off,
+# for the pair. See that file's header; run it the same way.
+set gamedata needed
+set hdtextures off
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+weather clear
+hour 11
+setup reveal all
+setup hero_at 96 386
+wait 2s
+
+view 95.2,44.0,372.0,95.2,30.0,366.8
+wait 4s
+print render.ground
+capture ground_meadow
+view 95.2,70,372,95.2,26,372
+wait 4s
+capture ground_above
+setup hero_at 159 256
+setup building 2 159 251 complete
+wait 3s
+view 159,30,256,159,22,251
+wait 3s
+capture building
+view 448.0,32.0,364.0,483.0,27.6,362.0
+wait 4s
+capture water
+setup select_hero
+setup follow on
+wheel 8
+wait 4s
+capture figure
+print render.ground.arrays
+print render.textures

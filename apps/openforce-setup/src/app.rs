@@ -29,9 +29,7 @@ use crate::timing::{self, StageCost, Timings};
 const HEAD_WIDTH: f32 = 96.0;
 /// What the Textures row says under a ready-made set (HRT x2, measured; docs/HRT.md).
 const READY_MADE_NOTE: &str =
-    "A ready-made set (HRT) becomes one textures_hd.ofpak: its pictures first, \
-    your HD pack's only where it has none. HRT x2: about 4.9 GB on disk, \
-    half an hour to an hour to convert.";
+    "A ready-made set becomes one textures_hd.ofpak; nothing is upscaled.";
 /// The size of one source choice in the matrix.
 const CHOICE_SIZE: [f32; 2] = [86.0, 24.0];
 
@@ -176,6 +174,18 @@ pub struct Setup {
     speech: SpeechState,
     /// The next run fills the editor's `resources\` alone (`--resources-only`).
     resources_only: bool,
+    /// The next run makes the HD grounds again alone (`--grounds-only`, ASSETS-02-7).
+    grounds_only: bool,
+    /// Show the Game content rows although the install is current ("Change content...", owner
+    /// 2026-12-05).
+    show_content: bool,
+    /// The Voice languages disclosure is open.
+    voice_open: bool,
+    /// The Mods disclosure is open (`--mods`).
+    mods_open: bool,
+    /// One-shot: bring the Voice languages / Mods section into view (a scripted capture).
+    scroll_voice: bool,
+    scroll_mods: bool,
     /// The launcher's state: the game the Play button started, and the pending update the page
     /// shows (`crate::launcher`).
     pub launcher: Launcher,
@@ -276,7 +286,7 @@ impl Setup {
         let location = options
             .location
             .clone()
-            .or_else(sf_install::exe_dir)
+            .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()))
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         let plan = &options.plan;
@@ -338,6 +348,12 @@ impl Setup {
                 ..SpeechState::default()
             },
             resources_only: options.plan.resources_only,
+            grounds_only: options.plan.grounds_only,
+            show_content: false,
+            voice_open: false,
+            mods_open: options.mods,
+            scroll_voice: false,
+            scroll_mods: false,
             launcher,
             launcher_said: Default::default(),
             extras: Extras::on(
@@ -432,10 +448,12 @@ impl Setup {
             recreate_hd_sources: self.recreate_hd_sources,
             face_limit: self.face_limit,
             pack: self.pack,
+            location: PathBuf::from(self.location.trim()),
             ..Plan::default()
         };
         self.sel.apply_to(&mut plan, &self.facts());
         plan.resources_only = self.resources_only;
+        plan.grounds_only = self.grounds_only;
         plan.speech_limit = self.speech_limit;
         // The Import speech button (and `--import-speech`) makes the run that stage alone.
         if self.speech.run {
@@ -528,9 +546,9 @@ impl Setup {
 
     /// What stops an install now (a Workshop item that is not subscribed, a file not picked).
     pub fn blockers(&self) -> Vec<String> {
-        // A speech import or a resources repair is its own run: the asset rows' choices do not
-        // take part in it.
-        if self.resources_only {
+        // A speech import, a resources repair or an HD grounds repair is its own run: the asset
+        // rows' choices do not take part in it.
+        if self.resources_only || self.grounds_only {
             return Vec::new();
         }
         if self.speech.run {
@@ -628,6 +646,14 @@ impl Setup {
             };
         } else if key == "figures" {
             self.sel.figure_high = value == "high";
+        } else if key == "voice" {
+            self.voice_open = matches!(value, "open" | "on" | "true" | "1");
+            self.scroll_voice = self.voice_open;
+        } else if key == "content" {
+            self.show_content = matches!(value, "shown" | "open" | "on" | "true" | "1");
+        } else if key == "mods" {
+            self.mods_open = matches!(value, "open" | "on" | "true" | "1");
+            self.scroll_mods = self.mods_open;
         } else if key == "cpu" {
             self.sel.allow_cpu_upscale = matches!(value, "on" | "true" | "1");
         } else if key == "speech" {
@@ -772,7 +798,7 @@ impl Setup {
             }
         }
         self.run_plan = settings.plan.clone();
-        let alone = speech_only || settings.plan.resources_only;
+        let alone = speech_only || settings.plan.resources_only || settings.plan.grounds_only;
         self.timings = Timings::load(&settings.location);
         self.stages.clear();
         self.outcome = None;
@@ -1282,7 +1308,7 @@ impl Setup {
         if !anything {
             return;
         }
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         // The programs this folder lacks, fetched from the release (or, where the package
         // carries them, only reported). Shown while it runs and after, with a retry on failure.
         if !self.launcher.fetch_line.is_empty() || !self.launcher.fetch_error.is_empty() {
@@ -1315,7 +1341,7 @@ impl Setup {
                     });
                 }
             });
-            ui.add_space(8.0);
+            ui.add_space(4.0);
         }
         // The pending update: the marker the game's background check wrote (or the Update
         // button's own check). Program updates apply after the game quits unless the player
@@ -1435,7 +1461,7 @@ impl Setup {
                     );
                 }
             });
-            ui.add_space(8.0);
+            ui.add_space(4.0);
         }
         if !self.launcher.error.is_empty() {
             ui.label(
@@ -1449,7 +1475,7 @@ impl Setup {
         // has nothing to apply.
         if !self.launcher.writable && (self.launcher.pending.is_some() || launcher::healthy(&root))
         {
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             Self::full_box(ui, |ui| {
                 ui.label(
                     egui::RichText::new(
@@ -1593,24 +1619,38 @@ impl Setup {
             ui.set_max_width(ui.available_width());
             self.header(ui);
             self.launcher_notices(ui);
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             self.folders(ui);
-            ui.add_space(8.0);
-            self.speech(ui);
-            ui.add_space(8.0);
+            ui.add_space(4.0);
+            // Game content: the rows, or a short line when the install is current.
             if self.extras.take_scroll_to(Page::Downloads) {
                 ui.scroll_to_cursor(Some(egui::Align::TOP));
             }
-            self.assets(ui);
-            ui.add_space(8.0);
-            if self.extras.take_scroll_to(Page::Mods) {
-                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            if self.content_visible() {
+                self.assets(ui);
+            } else {
+                self.content_current(ui);
             }
-            Self::full_box(ui, |ui| {
-                ui.label(egui::RichText::new("Mods").strong());
-                self.extras.mods_ui(ui, &self.location);
-            });
-            ui.add_space(8.0);
+            ui.add_space(4.0);
+            // Voice languages (folded, owner 2026-12-05).
+            let voice = egui::CollapsingHeader::new("Voice languages")
+                .default_open(self.voice_open)
+                .show(ui, |ui| self.speech(ui));
+            if std::mem::take(&mut self.scroll_voice) {
+                voice.header_response.scroll_to_me(Some(egui::Align::TOP));
+            }
+            ui.add_space(4.0);
+            // Mods (folded); `--mods` opens it.
+            let to_mods = self.extras.take_scroll_to(Page::Mods);
+            let mods = egui::CollapsingHeader::new("Mods")
+                .default_open(to_mods || self.mods_open)
+                .show(ui, |ui| self.extras.mods_ui(ui, &self.location));
+            if to_mods || std::mem::take(&mut self.scroll_mods) {
+                mods.header_response.scroll_to_me(Some(egui::Align::TOP));
+            }
+            ui.add_space(4.0);
+            self.advanced(ui);
+            ui.add_space(4.0);
             egui::CollapsingHeader::new("Log")
                 .default_open(self.running())
                 .show(ui, |ui| {
@@ -1632,7 +1672,6 @@ impl Setup {
     fn header(&mut self, ui: &mut egui::Ui) {
         let installed = env!("CARGO_PKG_VERSION");
         let mut clicked = false;
-        let root = PathBuf::from(self.location.trim());
         ui.horizontal(|ui| {
             ui.heading("OpenForce setup");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1651,27 +1690,15 @@ impl Setup {
                 if response.clicked() {
                     clicked = true;
                 }
-                if ui
-                    .add_enabled(root.is_dir(), egui::Button::new("Open folder"))
-                    .on_hover_text("Shows the install in Explorer")
-                    .on_disabled_hover_text("The install location does not exist yet")
-                    .clicked()
-                {
-                    crate::platform::open_folder(&root);
-                }
             });
         });
         if clicked {
             self.extras.update_click(Path::new(self.location.trim()));
         }
         ui.label(
-            egui::RichText::new(
-                "Installs OpenForce: a complete copy of the game in the install location, with \
-                 the game data OpenForce reads (prepared in the same folder). The original game \
-                 is never modified.",
-            )
-            .small()
-            .weak(),
+            egui::RichText::new("Your SpellForce install is only read, never changed.")
+                .small()
+                .weak(),
         );
     }
 
@@ -1913,24 +1940,99 @@ impl Setup {
         }
     }
 
-    /// The Assets section: one row per asset, one source per row, what the choice reveals.
-    fn assets(&mut self, ui: &mut egui::Ui) {
-        let idle = !self.running();
-        let found = self.extras.found();
-        let mut action: Option<Field> = None;
-        let mut download: Option<Asset> = None;
-        let mut open_steam: Option<String> = None;
+    /// Whether the Game content rows are drawn: a fresh install, or the player asked to change it.
+    fn content_visible(&self) -> bool {
+        self.show_content || !launcher::healthy(&PathBuf::from(self.location.trim()))
+    }
+
+    /// The short line shown in place of the rows when the install is current (owner 2026-12-05).
+    fn content_current(&mut self, ui: &mut egui::Ui) {
+        let mut change = false;
         Self::full_box(ui, |ui| {
-            ui.label(egui::RichText::new("Assets").strong());
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Game content").strong());
+                if ui.button("Change content...").clicked() {
+                    change = true;
+                }
+            });
             ui.label(
                 egui::RichText::new(
-                    "One source per row. Download and 7z bring finished assets, Workshop uses \
-                     your Steam subscriptions, Convert makes them from the original game, Copy \
-                     takes the original files as they are.",
+                    "Your install is current: nothing needs converting. Change a part here, then \
+                     press Apply changes.",
                 )
                 .small()
                 .weak(),
             );
+        });
+        if change {
+            self.show_content = true;
+        }
+    }
+
+    /// The Advanced disclosure (owner 2026-12-05): the few technical options, folded away.
+    fn advanced(&mut self, ui: &mut egui::Ui) {
+        egui::CollapsingHeader::new("Advanced")
+            .default_open(false)
+            .show(ui, |ui| {
+                Self::full_box(ui, |ui| {
+                    ui.label(egui::RichText::new("Texture upscale").strong());
+                    let text = self.sel.upscale.map_or("Don't upscale", Upscale::label);
+                    egui::ComboBox::from_id_salt(egui::IdSalt::new("upscale-advanced"))
+                        .width(260.0)
+                        .selected_text(text)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.sel.upscale, None, "Don't upscale");
+                            for choice in Upscale::ALL {
+                                ui.selectable_value(
+                                    &mut self.sel.upscale,
+                                    Some(choice),
+                                    choice.label(),
+                                );
+                            }
+                        });
+                    ui.checkbox(
+                        &mut self.sel.allow_cpu_upscale,
+                        "Use the CPU filter if Real-ESRGAN cannot run",
+                    );
+                    if self.sel.allow_cpu_upscale && self.sel.upscale.is_some() {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "WARNING: the CPU filter is allowed - HD textures will be slow and \
+                             softer than Real-ESRGAN; a release needs the GPU",
+                        );
+                    }
+                    ui.checkbox(
+                        &mut self.sel.figure_high,
+                        "High-detail figures (4 segments per edge, a 500 MB figure set)",
+                    );
+                    ui.checkbox(&mut self.pack, "Pack the data folders into .ofpak files");
+                    ui.checkbox(
+                        &mut self.recreate_hd_sources,
+                        "Recreate the HD texture sources even when they exist",
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "More options are on the command line (--keep-hd-sources, \
+                             --repair-hd, --asset-pack, ...; see --help).",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                });
+            });
+    }
+
+    /// The Assets section: one row per part, a ready-made pack or the game's own files.
+    fn assets(&mut self, ui: &mut egui::Ui) {
+        let idle = !self.running();
+        let found = self.extras.found();
+        let mut action: Option<Field> = None;
+        let mut pack: Option<(Asset, crate::hdassets::PackHost)> = None;
+        let mut steam: Option<Asset> = None;
+        let mut open_steam: Option<String> = None;
+        let mut skip: Option<Asset> = None;
+        Self::full_box(ui, |ui| {
+            ui.label(egui::RichText::new("Game content").strong());
             ui.add_space(2.0);
             ui.add_enabled_ui(idle, |ui| {
                 for asset in Asset::ALL {
@@ -1939,271 +2041,312 @@ impl Setup {
                         asset,
                         &found,
                         &mut action,
-                        &mut download,
+                        &mut pack,
+                        &mut steam,
                         &mut open_steam,
+                        &mut skip,
                     );
-                    ui.add_space(3.0);
+                    ui.add_space(2.0);
                 }
             });
         });
-        if let Some(asset) = download {
-            self.extras.open_download_page(asset);
+        if let Some((asset, host)) = pack {
+            self.extras.open_pack_page(asset, host);
+        }
+        if let Some(asset) = steam {
+            // Steam only ever means the Workshop item the row already knows (owner 2026-12-05).
+            self.choose(asset, Source::Workshop);
         }
         if let Some(id) = open_steam {
             self.extras.open_steam_item(&id);
+        }
+        if let Some(asset) = skip {
+            // "Skip <row> for now" leaves the part as the game ships it (the Copy source).
+            self.choose(asset, Source::Copy);
         }
         if let Some(field) = action {
             self.pick(field);
         }
     }
 
-    /// One asset row and what its choice reveals under it.
+    /// One asset row: the two choices, then what the choice shows.
+    #[allow(clippy::too_many_arguments)]
     fn asset_row(
         &mut self,
         ui: &mut egui::Ui,
         asset: Asset,
         found: &Found,
         action: &mut Option<Field>,
-        download: &mut Option<Asset>,
+        pack: &mut Option<(Asset, crate::hdassets::PackHost)>,
+        steam: &mut Option<Asset>,
         open_steam: &mut Option<String>,
+        skip: &mut Option<Asset>,
     ) {
-        // The head and the five choices on one line; in a narrow window the head takes a line of
-        // its own and the choices go under it.
-        let choices_width = 5.0 * (CHOICE_SIZE[0] + ui.spacing().item_spacing.x);
-        let narrow = ui.available_width() < HEAD_WIDTH + choices_width + 8.0;
-        let head = |ui: &mut egui::Ui| {
-            let text = egui::RichText::new(asset.label()).strong();
-            if narrow {
-                ui.label(text);
+        let source = self.sel.source(asset);
+        let on_pack = self.sel.on_pack(asset);
+        let can_pack = self.sel.disabled(asset, Source::Download).is_none()
+            || self.sel.disabled(asset, Source::SevenZ).is_none()
+            || self.sel.disabled(asset, Source::Workshop).is_none();
+        let indent = HEAD_WIDTH + 8.0;
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [HEAD_WIDTH, CHOICE_SIZE[1]],
+                egui::Label::new(egui::RichText::new(asset.label()).strong()),
+            );
+            let pack_label = if can_pack {
+                "Ready-made pack (recommended)"
             } else {
-                ui.add_sized([HEAD_WIDTH, CHOICE_SIZE[1]], egui::Label::new(text));
-            }
-        };
-        let choices = |this: &mut Self, ui: &mut egui::Ui| {
-            for source in Source::ALL {
-                let why = this.sel.disabled(asset, source);
-                let selected = this.sel.source(asset) == source;
-                let response = ui
-                    .add_enabled_ui(why.is_none(), |ui| {
-                        ui.add_sized(
-                            CHOICE_SIZE,
-                            egui::Button::selectable(selected, source.label()),
-                        )
-                    })
-                    .inner;
-                let response = match why {
-                    Some(why) => response.on_disabled_hover_text(why),
-                    None => response.on_hover_text(source.explain(asset)),
-                };
-                if response.clicked() {
-                    this.choose(asset, source);
+                "Ready-made pack"
+            };
+            if ui
+                .add_enabled(
+                    can_pack,
+                    egui::Button::selectable(on_pack, pack_label).min_size(egui::vec2(232.0, 24.0)),
+                )
+                .on_disabled_hover_text("no ready-made pack is published for this part")
+                .clicked()
+            {
+                // A Download when one is published, then the Workshop item, then a local archive.
+                let mut chosen = None;
+                for cand in [Source::Download, Source::Workshop, Source::SevenZ] {
+                    if self.sel.disabled(asset, cand).is_none() {
+                        chosen = Some(cand);
+                        break;
+                    }
+                }
+                if let Some(cand) = chosen {
+                    self.choose(asset, cand);
                 }
             }
-            if asset == Asset::Videos && this.sel.videos == Source::Convert {
-                ui.label(egui::RichText::new("H.264").small().weak());
+            if ui
+                .add(
+                    egui::Button::selectable(source == Source::Convert, "Build from my game files")
+                        .min_size(egui::vec2(200.0, 24.0)),
+                )
+                .on_hover_text("Convert the part from your own SpellForce files")
+                .clicked()
+            {
+                self.choose(asset, Source::Convert);
             }
-        };
-        if narrow {
-            head(ui);
-            ui.horizontal(|ui| choices(self, ui));
-        } else {
-            ui.horizontal(|ui| {
-                head(ui);
-                choices(self, ui);
-            });
-        }
-        let indent = HEAD_WIDTH + 8.0;
-        if asset == Asset::Textures
-            && matches!(
-                self.sel.textures,
-                Source::Download | Source::SevenZ | Source::Workshop
-            )
-        {
-            Self::note_line(ui, indent, &(READY_MADE_NOTE.to_string(), true));
-            if !sfkit::hdcombine::leftover_overlays(Path::new(self.location.trim())).is_empty() {
+        });
+        // The one "Get the pack" control per row (owner 2026-12-05): ModDB first, then Nexus,
+        // then Steam where the part has a Workshop item.
+        let hosts = crate::hdassets::PackHost::for_asset(asset);
+        if source == Source::Workshop {
+            // A Workshop row: the sources menu (to switch host) and the items it needs.
+            if !hosts.is_empty() {
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
-                    ui.checkbox(&mut self.sel.remove_hrt_patches, "Remove the old HRT packs")
-                        .on_hover_text(
-                            "patches\\hrt-x2*.ofpak win over textures_hd.ofpak. Each is removed \
-                             only after the new pack holds all of its pictures",
-                        );
+                    self.pack_menu(ui, &hosts, asset, pack, steam);
                 });
             }
+            for reveal in self.sel.reveals(asset) {
+                self.reveal_row(ui, asset, found, reveal, action, open_steam);
+            }
+            return;
         }
+        if on_pack {
+            // One line: the source menu, then the file field - or, with no file yet, the
+            // action and the Skip button (owner 2026-12-05). One note only when there is a
+            // file or a pack; the amber line is the action otherwise.
+            let has_file = !self.sel.archive_of(asset).trim().is_empty();
+            let has_pack = self.pack_facts.packs.contains_key(&asset)
+                || self.pack_facts.kept.contains_key(&asset);
+            ui.horizontal(|ui| {
+                ui.add_space(indent);
+                if !hosts.is_empty() {
+                    self.pack_menu(ui, &hosts, asset, pack, steam);
+                }
+                if has_file || has_pack {
+                    let mut text = self.sel.archive_of(asset).to_string();
+                    let width = (ui.available_width() - 26.0 - 10.0).max(60.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .desired_width(width)
+                            .hint_text("the downloaded file (or pick it)"),
+                    );
+                    self.sel.archive.insert(asset, text);
+                    if icons::button(ui, Icon::Folder, true, "Pick the downloaded file").clicked() {
+                        self.extras.stop_watching();
+                        *action = Some(Field::Archive(asset));
+                    }
+                    if self.extras.watching() {
+                        ui.label(egui::RichText::new("Watching...").small().weak());
+                    }
+                } else {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "Get the pack first, or choose Build from my game files",
+                    );
+                    if ui
+                        .button(format!("Skip {} for now", asset.label()))
+                        .clicked()
+                    {
+                        *skip = Some(asset);
+                    }
+                }
+            });
+            if has_file || has_pack {
+                let note = self.archive_note(asset);
+                if !note.0.is_empty() {
+                    Self::note_line(ui, indent, &note);
+                } else if !self.extras.textures_line.is_empty() {
+                    let line = (self.extras.textures_line.clone(), true);
+                    Self::note_line(ui, indent, &line);
+                } else if asset == Asset::Textures {
+                    Self::note_line(ui, indent, &(READY_MADE_NOTE.to_string(), true));
+                }
+            }
+            return;
+        }
+        // Build from the game's files: the row's own controls (upscale, figure detail).
         for reveal in self.sel.reveals(asset) {
-            match reveal {
-                Reveal::UpscaleChoice => {
+            self.reveal_row(ui, asset, found, reveal, action, open_steam);
+        }
+    }
+
+    /// The one "Get the pack" menu: ModDB, Nexus, and Steam where the part has a Workshop item.
+    fn pack_menu(
+        &self,
+        ui: &mut egui::Ui,
+        hosts: &[crate::hdassets::PackHost],
+        asset: Asset,
+        pack: &mut Option<(Asset, crate::hdassets::PackHost)>,
+        steam: &mut Option<Asset>,
+    ) {
+        ui.menu_button("Get the pack", |ui| {
+            for host in hosts {
+                if ui.button(host.label()).clicked() {
+                    if *host == crate::hdassets::PackHost::Steam {
+                        *steam = Some(asset);
+                    } else {
+                        *pack = Some((asset, *host));
+                    }
+                    ui.close();
+                }
+            }
+        });
+    }
+
+    /// One reveal's controls under a row.
+    fn reveal_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        asset: Asset,
+        found: &Found,
+        reveal: Reveal,
+        action: &mut Option<Field>,
+        open_steam: &mut Option<String>,
+    ) {
+        let indent = HEAD_WIDTH + 8.0;
+        match reveal {
+            Reveal::UpscaleChoice => {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    ui.label("Upscale:");
+                    let text = self.sel.upscale.map_or("Don't upscale", Upscale::label);
+                    egui::ComboBox::from_id_salt(egui::IdSalt::new("upscale"))
+                        .width(180.0)
+                        .selected_text(text)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.sel.upscale, None, "Don't upscale");
+                            ui.selectable_value(
+                                &mut self.sel.upscale,
+                                Some(Upscale::X2),
+                                Upscale::X2.label(),
+                            );
+                        });
+                    ui.label(
+                        egui::RichText::new("(x4 / x8 under Advanced)")
+                            .small()
+                            .weak(),
+                    );
+                });
+            }
+            Reveal::ArchivePath => {
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    let mut text = self.sel.archive_of(asset).to_string();
+                    let width = (ui.available_width() - 26.0 - 10.0).max(60.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .desired_width(width)
+                            .hint_text(match asset {
+                                Asset::Textures => "a pack or its folder",
+                                _ => "a pack (.pak, .zip, .7z) or its folder",
+                            }),
+                    );
+                    self.sel.archive.insert(asset, text);
+                    if icons::button(ui, Icon::Folder, true, "Pick the archive or folder").clicked()
+                    {
+                        *action = Some(Field::Archive(asset));
+                    }
+                });
+                let note = self.archive_note(asset);
+                Self::note_line(ui, indent, &note);
+            }
+            Reveal::DownloadRoute => {
+                // Kept for the command line's mapping; the window now offers the three sources
+                // through "Get the pack" (owner 2026-12-05).
+                ui.horizontal(|ui| {
+                    ui.add_space(indent);
+                    let mut text = self.sel.archive_of(asset).to_string();
+                    let width = (ui.available_width() - 26.0 - 10.0).max(60.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .desired_width(width)
+                            .hint_text("the downloaded file (or pick it)"),
+                    );
+                    self.sel.archive.insert(asset, text);
+                    if icons::button(ui, Icon::Folder, true, "Pick the downloaded file").clicked() {
+                        self.extras.stop_watching();
+                        *action = Some(Field::Archive(asset));
+                    }
+                });
+                let note = self.archive_note(asset);
+                Self::note_line(ui, indent, &note);
+            }
+            Reveal::WorkshopParts => {
+                for part in crate::sources::workshop_parts(asset, found) {
                     ui.horizontal(|ui| {
                         ui.add_space(indent);
-                        ui.label("Upscale:");
-                        let text = self.sel.upscale.map_or("Don't upscale", Upscale::label);
-                        let combo = egui::ComboBox::from_id_salt(egui::IdSalt::new("upscale"))
-                            .width(240.0)
-                            .selected_text(text)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.sel.upscale, None, "Don't upscale");
-                                for choice in Upscale::ALL {
-                                    ui.selectable_value(
-                                        &mut self.sel.upscale,
-                                        Some(choice),
-                                        choice.label(),
-                                    );
-                                }
-                            });
-                        combo.response.on_hover_text(
-                            "The longest stage of an install; 'Don't upscale' keeps the original texture size",
-                        );
-                    });
-                    // The owner's policy (2026-11-27): the CPU filter is never a silent fallback.
-                    // The checkbox is the explicit flag in the window, and its warning stays
-                    // visible for as long as the CPU is allowed.
-                    ui.horizontal(|ui| {
-                        ui.add_space(indent);
-                        ui.checkbox(
-                            &mut self.sel.allow_cpu_upscale,
-                            "Use the CPU filter if Real-ESRGAN cannot run",
-                        )
-                        .on_hover_text(
-                            "Without this the HD run fails with the reason when the tool or a Vulkan \
-                             device is missing. The CPU filter is much slower and softer",
-                        );
-                    });
-                    if self.sel.allow_cpu_upscale && self.sel.upscale.is_some() {
-                        ui.horizontal(|ui| {
-                            ui.add_space(indent);
+                        let name = if part.id.is_empty() {
+                            part.name.to_string()
+                        } else {
+                            format!("{} ({})", part.name, part.id)
+                        };
+                        if part.found {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(110, 190, 120),
+                                format!("{name}: found in your Steam libraries"),
+                            );
+                        } else {
                             ui.colored_label(
                                 ui.visuals().warn_fg_color,
-                                "WARNING: the CPU filter is allowed - HD textures will be slow and \
-                                 softer than Real-ESRGAN; a release needs the GPU",
+                                format!("{name}: MISSING - subscribe in Steam, then press reload"),
                             );
-                        });
-                    }
-                }
-                Reveal::FigureDetail => {
-                    ui.horizontal(|ui| {
-                        ui.add_space(indent);
-                        ui.checkbox(&mut self.sel.figure_high, "High-detail figures")
-                            .on_hover_text(
-                                "4 segments per edge instead of 3: 3.5 times the figure triangles, a 500 MB figure set",
-                            );
-                        ui.label(
-                            egui::RichText::new("3.5 times the figure triangles, a 500 MB set")
-                                .small()
-                                .weak(),
-                        );
-                    });
-                }
-                Reveal::ArchivePath => {
-                    ui.horizontal(|ui| {
-                        ui.add_space(indent);
-                        let mut text = self.sel.archive_of(asset).to_string();
-                        let width = (ui.available_width() - 26.0 - 10.0).max(60.0);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut text)
-                                .desired_width(width)
-                                .hint_text(match asset {
-                                    Asset::Textures => "the HD textures .7z, a pack or its folder",
-                                    _ => "a pack (.pak, .zip, .7z) or its folder",
-                                }),
-                        );
-                        self.sel.archive.insert(asset, text);
-                        if icons::button(ui, Icon::Folder, true, "Pick the archive or folder")
-                            .clicked()
-                        {
-                            *action = Some(Field::Archive(asset));
-                        }
-                    });
-                    let note = self.archive_note(asset);
-                    Self::note_line(ui, indent, &note);
-                }
-                Reveal::DownloadRoute => {
-                    let has_page = crate::hdassets::pack_url(asset).is_some();
-                    ui.horizontal(|ui| {
-                        ui.add_space(indent);
-                        let watching = self.extras.watching();
-                        let label = if watching {
-                            "Watching Downloads..."
-                        } else {
-                            "Open Nexus page"
-                        };
-                        if ui
-                            .add_enabled(has_page && !watching, egui::Button::new(label))
-                            .on_hover_text(
-                                "Opens the files page in your browser; the .7z you download is \
-                                 picked up from your Downloads folder",
-                            )
-                            .on_disabled_hover_text("not published yet")
-                            .clicked()
-                        {
-                            *download = Some(asset);
-                        }
-                        let mut text = self.sel.archive_of(asset).to_string();
-                        let width = (ui.available_width() - 26.0 - 10.0).max(60.0);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut text)
-                                .desired_width(width)
-                                .hint_text("the downloaded file (or pick it)"),
-                        );
-                        self.sel.archive.insert(asset, text);
-                        if icons::button(ui, Icon::Folder, true, "Pick the downloaded file")
-                            .clicked()
-                        {
-                            self.extras.stop_watching();
-                            *action = Some(Field::Archive(asset));
-                        }
-                    });
-                    if !self.extras.textures_line.is_empty() {
-                        let line = (self.extras.textures_line.clone(), true);
-                        Self::note_line(ui, indent, &line);
-                    }
-                    let note = self.archive_note(asset);
-                    Self::note_line(ui, indent, &note);
-                }
-                Reveal::WorkshopParts => {
-                    for part in crate::sources::workshop_parts(asset, found) {
-                        ui.horizontal(|ui| {
-                            ui.add_space(indent);
-                            let name = if part.id.is_empty() {
-                                part.name.to_string()
-                            } else {
-                                format!("{} ({})", part.name, part.id)
-                            };
-                            if part.found {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(110, 190, 120),
-                                    format!("{name}: found in your Steam libraries"),
-                                );
-                            } else {
-                                ui.colored_label(
-                                    ui.visuals().warn_fg_color,
-                                    format!(
-                                        "{name}: MISSING - subscribe in Steam, then press reload"
-                                    ),
-                                );
-                                if !part.id.is_empty()
-                                    && ui
-                                        .small_button("Open in Steam")
-                                        .on_hover_text("Opens the item's page in the Steam client")
-                                        .clicked()
-                                {
-                                    *open_steam = Some(part.id.to_string());
-                                }
+                            if !part.id.is_empty()
+                                && ui
+                                    .small_button("Open in Steam")
+                                    .on_hover_text("Opens the item's page in the Steam client")
+                                    .clicked()
+                            {
+                                *open_steam = Some(part.id.to_string());
                             }
-                        });
-                    }
+                        }
+                    });
                 }
-                Reveal::SoundtrackOnly => {
-                    Self::note_line(
-                        ui,
-                        indent,
-                        &(
-                            "replaces only the soundtrack; the sound effects are still converted"
-                                .to_string(),
-                            true,
-                        ),
-                    );
-                }
+            }
+            Reveal::SoundtrackOnly => {
+                Self::note_line(
+                    ui,
+                    indent,
+                    &(
+                        "replaces only the soundtrack; the sound effects are still converted"
+                            .to_string(),
+                        true,
+                    ),
+                );
             }
         }
     }
@@ -2224,17 +2367,13 @@ impl Setup {
         });
     }
 
-    /// The two action blocks at the bottom (Install, Import mods) and the status line.
+    /// The one action block at the bottom (owner 2026-12-05): the primary button (Install /
+    /// Apply changes / Stop), then Close and Play with the status line. Before a run the bar
+    /// holds only the buttons and one estimate line; the progress area appears while a run goes
+    /// and after it.
     fn actions(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
-        ui.columns(2, |cols| {
-            if let Some(ui) = cols.get_mut(0) {
-                self.install_block(ui);
-            }
-            if let Some(ui) = cols.get_mut(1) {
-                self.import_block(ui);
-            }
-        });
+        self.install_block(ui);
         ui.add_space(2.0);
         ui.horizontal(|ui| {
             let root = PathBuf::from(self.location.trim());
@@ -2267,57 +2406,81 @@ impl Setup {
         ui.add_space(2.0);
     }
 
-    /// Install: the button (Stop while it runs), the overall bar, a bar per stage.
+    /// The pre-run estimate line (owner 2026-12-05): the chosen packs' download size and the
+    /// full-build time, from the measured table (DESIGN A.5, docs/INSTALL.md).
+    fn estimate_line(&self) -> String {
+        let mut bytes = 0u64;
+        let mut packs = 0usize;
+        for asset in [Asset::Textures, Asset::Models, Asset::Faces] {
+            if matches!(self.sel.source(asset), Source::Download | Source::SevenZ) {
+                packs += 1;
+                bytes = bytes.saturating_add(crate::hdassets::pack_bytes(asset).unwrap_or(0));
+            }
+        }
+        if self.sel.audio == Source::Workshop {
+            packs += 1;
+        }
+        if packs == 0 {
+            return "Building every part from your game files takes about 5 h 45 min.".to_string();
+        }
+        if bytes == 0 {
+            "About 20 min with the ready-made pack(s), or about 5 h 45 min if you build every \
+             part from your game files."
+                .to_string()
+        } else {
+            format!(
+                "About 20 min with the ready-made packs ({} to download), or about 5 h 45 min if \
+                 you build every part from your game files.",
+                launcher::size_words(bytes)
+            )
+        }
+    }
+
+    /// Install / Apply changes / Stop: the button, then - while a run goes or after it - the one
+    /// progress area (the overall bar, the stage bars and the converting mod's bar).
     fn install_block(&mut self, ui: &mut egui::Ui) {
-        let (fraction, left) = self.overall();
-        let eta = match (self.running(), left) {
-            (true, Some(seconds)) => format!("about {} left", timing::words(seconds)),
-            (true, None) => "estimating the time left...".to_string(),
-            (false, _) => match &self.outcome {
-                Some(outcome) => outcome.summary.clone(),
-                None => "not started".to_string(),
-            },
-        };
+        let healthy = launcher::healthy(Path::new(self.location.trim()));
+        let (fill, ink) = (
+            ui.visuals().selection.bg_fill,
+            ui.visuals().selection.stroke.color,
+        );
         ui.horizontal(|ui| {
             if self.running() {
                 let stopping = self.job.as_ref().is_some_and(Job::cancelling);
                 let label = if stopping { "Stopping..." } else { "Stop" };
                 if ui
-                    .add_sized([110.0, 28.0], egui::Button::new(label))
+                    .add_sized([130.0, 28.0], egui::Button::new(label))
                     .on_hover_text("Stops after the current batches; the next install continues")
                     .clicked()
                 {
                     self.stop();
                 }
             } else {
-                // An update being applied restarts the setup: no run starts under it.
                 let applying = self.launcher.applying();
-                // The programs and parts the folder lacks are fetched first: the stages need them.
                 let fetching = self.launcher.fetching();
                 let enabled = !self.extras.queue_busy() && !applying && !fetching;
+                let label = if healthy { "Apply changes" } else { "Install" };
                 if ui
                     .add_enabled(
                         enabled,
-                        egui::Button::new(egui::RichText::new("Install").strong())
-                            .min_size(egui::vec2(110.0, 28.0)),
+                        egui::Button::new(egui::RichText::new(label).strong().color(ink))
+                            .min_size(egui::vec2(130.0, 28.0))
+                            .fill(fill),
                     )
-                    .on_hover_text(
-                        "Runs the asset rows above, then the import queue (the mods added in \
-                         the Mods section)",
-                    )
+                    .on_hover_text("Runs the game content above, then any pending mod work")
                     .on_disabled_hover_text(if applying {
                         "An update is being installed: the setup restarts when it is done"
                     } else if fetching {
-                        "The missing programs are being downloaded: Install is ready when that is done"
+                        "The missing programs are being downloaded: the button is ready when that \
+                         is done"
                     } else {
                         "Mods are being imported: wait for them or press Stop"
                     })
                     .clicked()
                 {
-                    // Install is the full installation: an import or a resources repair the
-                    // window showed before it does not take over this run.
                     self.speech.run = false;
                     self.resources_only = false;
+                    self.grounds_only = false;
                     self.start();
                 }
             }
@@ -2330,6 +2493,24 @@ impl Setup {
                 .weak(),
             );
         });
+        // Before a run: only the estimate. While a run goes and after it: the progress area.
+        if !self.running() && self.outcome.is_none() {
+            // The estimate is for a first install (the rows are shown); a current install has
+            // nothing to estimate.
+            if self.content_visible() {
+                ui.label(egui::RichText::new(self.estimate_line()).small().weak());
+            }
+            return;
+        }
+        let (fraction, left) = self.overall();
+        let eta = match (self.running(), left) {
+            (true, Some(seconds)) => format!("about {} left", timing::words(seconds)),
+            (true, None) => "estimating the time left...".to_string(),
+            (false, _) => match &self.outcome {
+                Some(outcome) => outcome.summary.clone(),
+                None => "not started".to_string(),
+            },
+        };
         ui.add(
             egui::ProgressBar::new(fraction as f32)
                 .desired_height(20.0)
@@ -2374,59 +2555,8 @@ impl Setup {
                     );
                 }
             });
-    }
-
-    /// Import mods: the button (Stop while it runs), the converting mod's bar and estimate.
-    fn import_block(&mut self, ui: &mut egui::Ui) {
-        let busy = self.extras.queue_busy();
-        ui.horizontal(|ui| {
-            if busy {
-                let label = if self.extras.stopping() {
-                    "Stopping..."
-                } else {
-                    "Stop"
-                };
-                if ui
-                    .add_enabled(
-                        !self.extras.stopping(),
-                        egui::Button::new(label).min_size(egui::vec2(110.0, 28.0)),
-                    )
-                    .on_hover_text(
-                        "The mod being converted ends cleanly (its converted part is kept) and \
-                         no other starts; the next run continues with it",
-                    )
-                    .clicked()
-                {
-                    self.stop_queue();
-                }
-            } else if ui
-                .add_enabled(
-                    !self.running(),
-                    egui::Button::new(egui::RichText::new("Import mods").strong())
-                        .min_size(egui::vec2(110.0, 28.0)),
-                )
-                .on_hover_text(
-                    "Converts the mods in the import queue into packages in the mods folder",
-                )
-                .on_disabled_hover_text("An install is running: the queue follows it")
-                .clicked()
-            {
-                self.start_queue();
-            }
-            ui.label(egui::RichText::new(self.extras.queue_line()).small().weak());
-        });
         if self.extras.converting() {
             self.extras.conversion_strip(ui);
-        } else {
-            ui.add(
-                egui::ProgressBar::new(0.0)
-                    .desired_height(20.0)
-                    .text(if busy {
-                        "starting..."
-                    } else {
-                        "no mod is being converted"
-                    }),
-            );
         }
     }
 }
@@ -2448,7 +2578,7 @@ fn acting_location(options: &Options) -> PathBuf {
     options
         .location
         .clone()
-        .or_else(sf_install::exe_dir)
+        .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()))
         .unwrap_or_default()
 }
 
@@ -2559,11 +2689,7 @@ pub fn remove_speech_languages(options: &Options) -> R<()> {
 /// `--pack-info`: the `pack-info.json` of each HD pack of the install (read from its setup
 /// manifest), to put beside the pack in its upload (docs/INSTALL.md).
 pub fn print_pack_info(options: &Options) {
-    let location = options
-        .location
-        .clone()
-        .or_else(sf_install::exe_dir)
-        .unwrap_or_default();
+    let location = acting_location(options);
     let info = crate::packs::pack_info(&location);
     if info.is_empty() {
         eprintln!(
@@ -2575,6 +2701,17 @@ pub fn print_pack_info(options: &Options) {
         println!("== {}.{}", kind.folder(), crate::packs::STAMP_NAME);
         println!("{json}");
     }
+}
+
+/// `--pack-stamp PACK`: write `<PACK>.pack-info.json` beside a pack, so the owner can stamp a
+/// pack before uploading it (owner 2026-12-05). The install manifest's record is used when the
+/// install location has one for the pack's kind, else this setup's own converter tag.
+pub fn write_pack_stamp(pack: &Path, options: &Options) -> Result<PathBuf, String> {
+    let install = options
+        .location
+        .clone()
+        .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()));
+    crate::packs::write_stamp_beside(pack, install.as_deref().filter(|dir| dir.is_dir()))
 }
 
 /// `--repair-hd RULE` / `--repair-hd-list A,B`: the HD pack's repair mode, and nothing else. The
@@ -2901,8 +3038,9 @@ mod tests {
     }
 
     /// The owner withdrew the launcher's first screen (11-29): a ready install, which used to
-    /// open on the big Play button, opens on the setup page, and Play and Open folder are
-    /// ordinary buttons there. `--apply-now` opens the same page.
+    /// open on the big Play button, opens on the setup page, and Play is an ordinary button there.
+    /// `--apply-now` opens the same page. The Game content rows are folded behind Change content
+    /// (owner 2026-12-05), and Open folder is gone.
     #[test]
     fn a_ready_install_opens_on_the_setup_page_with_an_ordinary_play_button() {
         let dir =
@@ -2931,16 +3069,55 @@ mod tests {
                 "OpenForce setup",
                 "Original game",
                 "Install location",
-                "Open folder",
-                "Install",
+                "Apply changes",
+                "Change content...",
                 "Play",
                 "Close",
             ] {
                 assert!(lines.contains(&wanted), "{wanted} is missing:\n{text}");
             }
-            for gone in ["Play OpenForce", "or press Enter", "Setup"] {
+            for gone in ["Play OpenForce", "or press Enter", "Open folder"] {
                 assert!(!lines.contains(&gone), "{gone} is still drawn:\n{text}");
             }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The redesigned first install (owner 2026-12-05): the Game content rows are the two
+    /// choices per part, with the one "Get the pack" control; Voice languages, Mods and Advanced
+    /// are folded; the primary button is Install.
+    #[test]
+    fn a_first_install_shows_the_two_choices_and_the_folded_sections() {
+        let dir =
+            std::env::temp_dir().join(format!("openforce-setup-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // No install here: the folder does not exist, so the content rows are shown.
+        let mut setup = Setup::new(&Options {
+            original: Some(PathBuf::from("C:/does/not/exist")),
+            location: Some(dir.clone()),
+            no_settings: true,
+            ..Options::default()
+        });
+        // The pack choice on the Textures row shows the one "Get the pack" control.
+        setup.choose(Asset::Textures, Source::SevenZ);
+        let text = drawn_text(&mut setup);
+        let lines: Vec<&str> = text.lines().collect();
+        for wanted in [
+            "Game content",
+            "Textures",
+            "HD models",
+            "Faces",
+            "Videos",
+            "Audio",
+            "Ready-made pack (recommended)",
+            "Build from my game files",
+            "Get the pack",
+            "Voice languages",
+            "Mods",
+            "Advanced",
+            "Install",
+        ] {
+            assert!(lines.contains(&wanted), "{wanted} is missing:\n{text}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

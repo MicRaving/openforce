@@ -489,8 +489,16 @@ impl LiveFrame {
     }
 }
 
+/// The fog of war veil of the app's frames (FOG-01). Every [`LiveApp`] answers it: there is no
+/// default, so no app can silently draw without its veil.
+pub trait VeilSource {
+    /// The veil of the frame [`LiveApp::frame`] just made, asked once per frame. It travels to
+    /// the render half with that frame: the app is on its next step while the frame draws.
+    fn fog_veil(&mut self) -> crate::fogveil::VeilState;
+}
+
 /// The game side of the live window.
-pub trait LiveApp {
+pub trait LiveApp: VeilSource {
     /// An input event; `viewport` is the surface size in pixels.
     fn event(&mut self, event: LiveEvent, viewport: (u32, u32));
     /// Advance to now (simulate, move the camera) and say what to draw.
@@ -622,9 +630,11 @@ pub fn run_live(
         profile: None,
         scene_job: false,
     };
-    event_loop
-        .run_app(&mut host)
-        .map_err(|e| err(ErrorKind::Io, format!("winit run: {e}")))?;
+    // The app's gushes travel with its frames (`redraw` takes them).
+    crate::wind::defer_orders(true);
+    let ran = event_loop.run_app(&mut host);
+    crate::wind::defer_orders(false);
+    ran.map_err(|e| err(ErrorKind::Io, format!("winit run: {e}")))?;
     if let Some(render) = host.render.as_mut() {
         render.shutdown();
     }
@@ -790,6 +800,13 @@ struct PoseInput {
     sea: Option<(crate::fluid::SeaLook, f32)>,
     precipitation: Option<bool>,
     sim_weather: Option<(u8, f32)>,
+    /// The fog of war veil ([`LiveApp::fog_veil`]).
+    veil: crate::fogveil::VeilState,
+    /// The spell gushes the app made for this frame (RENDER-04).
+    gushes: Vec<crate::wind::Gush>,
+    /// The harness's fixed clock of this frame ([`frame_tick_budget`], 0: the real clock). The
+    /// budget is a per-thread cell the app sets on the window thread: the draw reads the frame's.
+    tick_budget: u32,
 }
 
 /// What a frame's draw needs after the pose question: the rest of the frame's payload.
@@ -810,6 +827,8 @@ struct FrameJob {
     thumbnail: bool,
     /// The app's own time for this frame, ms (the frame log's line reads it back).
     app_ms: f64,
+    /// [`PoseInput::tick_budget`] of the same frame.
+    tick_budget: u32,
 }
 
 /// What a drawn frame reports back to the window: its capture, its phases and its renderer spans.
@@ -1599,8 +1618,18 @@ impl RenderHost {
         if let Some(day) = day_override().or(input.day_fraction) {
             self.renderer.set_day_fraction(day);
         }
+        // The weather's tick reads the frame's clock on this thread; between commands the cell
+        // is the caller's again (inline, the same thread and the same value).
+        let held_budget = frame_tick_budget();
+        set_frame_tick_budget(input.tick_budget);
         // The sim's scheduler before the machine's tick: the director follows the sim's slot
         // on the sim second this frame reads (RENDER-03-19).
+        // A warm reset's frames are posed before its scene hand-over lands (the window builds the
+        // renderer on a worker thread), so the forget is asked for here too. The hand-over asks
+        // again for the renderer it swapped in, which then starts a fresh one's frame sequence.
+        if take_forget() && std::env::var_os("OPENFORCE_WARM_NOFORGET").is_none() {
+            self.renderer.forget_temporal_state();
+        }
         self.renderer.set_sim_weather(input.sim_weather);
         // The weather machine's ticking first: a `weather` step forced this frame lands on the
         // sim second it reads (RENDER-03-10).
@@ -1609,7 +1638,16 @@ impl RenderHost {
             self.renderer.set_weather_origin(origin);
         }
         self.renderer.set_weather_clock_from(input.tick, continuous);
+        // A warm reset poses its first frames before its scene hand-over lands (the window builds
+        // the renderer on a worker thread), so the renderer is told to forget its frame-by-frame
+        // state here too (`docs/TESTING.md`, "Warm runner").
+        if take_forget() {
+            self.renderer.forget_temporal_state();
+        }
+        self.renderer.set_sim_weather(input.sim_weather);
         crate::cloth::set_scenario_clock(input.cloth_clock);
+        self.renderer.set_fog_veil(&input.veil);
+        crate::wind::admit(input.gushes);
         if let Some(kind) = input.weather {
             self.renderer.set_weather_for(kind, input.weather_hold);
         }
@@ -1629,9 +1667,28 @@ impl RenderHost {
         }
         self.renderer.set_node_transforms(&input.transforms);
         self.renderer.set_silhouette_nodes(&input.silhouette);
+        set_frame_tick_budget(held_budget);
         let width = self.config.width;
         let height = self.config.height;
         self.renderer.drawn_figure_nodes(&self.scene, width, height)
+    }
+
+    /// The next swap-chain image. A frame that is wanted as a picture does not give up on the
+    /// first refusal (a resize in flight): the surface is configured again and asked again, so
+    /// the capture is drawn at its own tick.
+    fn acquire(&mut self, wanted: bool) -> Option<wgpu::SurfaceTexture> {
+        let tries = if wanted { 4 } else { 1 };
+        for attempt in 0..tries {
+            if attempt > 0 {
+                self.surface.configure(&self.context.device, &self.config);
+            }
+            match self.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(t) => return Some(t),
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Draw and present one frame; the view was applied by [`RenderHost::pose`].
@@ -1665,14 +1722,14 @@ impl RenderHost {
         }
         let uploaded = ms_since(started);
         let acquiring = std::time::Instant::now();
-        let texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(t)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            _ => {
-                done.skipped = true;
-                done.job_ms = ms_since(started);
-                return done;
+        let wanted = self.capture_to.is_some() || self.thumb_wanted;
+        let Some(texture) = self.acquire(wanted) else {
+            if wanted {
+                eprintln!("sf-render: no surface image for a capture frame; it is asked again");
             }
+            done.skipped = true;
+            done.job_ms = ms_since(started);
+            return done;
         };
         let acquired = ms_since(acquiring);
         let view = texture
@@ -1682,6 +1739,10 @@ impl RenderHost {
         // writes the swap-chain image afterwards (RENDER-02, hdr-r51); SDR draws straight in.
         let target = self.hdr.as_ref().map_or(&view, |hdr| &hdr.view);
         let encoding = std::time::Instant::now();
+        // The draw reads this frame's clock on this thread; between draws the cell is the
+        // caller's again (inline, the same thread and the same value).
+        let held_budget = frame_tick_budget();
+        set_frame_tick_budget(job.tick_budget);
         self.renderer.render_to(
             &self.context.device,
             &self.context.queue,
@@ -1691,6 +1752,7 @@ impl RenderHost {
             self.config.width,
             self.config.height,
         );
+        set_frame_tick_budget(held_budget);
         let scene_ms = uploaded + ms_since(encoding);
         // The save screenshot is read now, from the bare scene (before the HUD layers).
         let wanted = std::mem::take(&mut self.thumb_wanted);
@@ -1766,6 +1828,13 @@ impl RenderHost {
         if scene.delta_base.is_some() {
             return self.scene_begin_growth(scene, art);
         }
+        // A warm reset's first frame is a fresh start's: the renderer forgets the sky cube's
+        // light and cloud time, the weather director's own frame state and the fog veil's fade,
+        // so nothing it drew for the previous scenario reaches this one
+        // (`docs/TESTING.md`, "Warm runner").
+        if scene.cold_reset && std::env::var_os("OPENFORCE_WARM_NOFORGET").is_none() {
+            self.renderer.forget_temporal_state();
+        }
         let started = std::time::Instant::now();
         // A grown scene fills only the textures it appended (PERF-01-EXTEND-61): starting the
         // streamed fill at 0 read and uploaded every file of the map again (2.4 GB, 6-8 s at
@@ -1775,9 +1844,17 @@ impl RenderHost {
             Some(p) => p.upload_at.min(self.renderer.texture_count()),
             None => self.renderer.texture_count(),
         };
-        let extended = self
-            .renderer
-            .extend_deferring_heads(&self.context, &scene)?;
+        // A warm runner's reset is a cold start: the fresh game is built over the same map, so
+        // its scene is a superset of the renderer's and would normally *grow* it in place,
+        // keeping the renderer's accumulated light, clock and veil. The scene says it is a reset
+        // (`Scene::cold_reset`), and the reset takes the rebuild path instead, so the renderer's
+        // first frame is the one a fresh process draws (`docs/TESTING.md`, "Warm runner").
+        let extended = if scene.cold_reset {
+            false
+        } else {
+            self.renderer
+                .extend_deferring_heads(&self.context, &scene)?
+        };
         let mut build = None;
         let mut keep_old = false;
         let mut shared_keys: Vec<(String, u32, u32)> = Vec::new();
@@ -1812,9 +1889,16 @@ impl RenderHost {
             // the build: its terrain is the same, so the 3-D frames continue. A *different* map
             // has another terrain and its ground arrays must not be resident twice (PERF-01-VRAM),
             // so it never keeps the old renderer; only the matched textures stay (below).
+            // A warm runner's reset is a reload of the same map that must land in the *cold*
+            // renderer's state (`docs/TESTING.md`, "Warm runner"): the scenario that follows must
+            // draw exactly the picture a fresh process would, so the old renderer's frame-by-frame
+            // carry-over (`take_over_temporal_state`: the weather's followed wind, the fog veil's
+            // fade, the held sun and clock) is not taken for a reset's scene.
+            let cold_reset = scene.as_ref().is_some_and(|s| s.cold_reset);
             let same_map = scene
                 .as_ref()
-                .is_some_and(|s| self.renderer.terrain_matches(s));
+                .is_some_and(|s| self.renderer.terrain_matches(s))
+                && !cold_reset;
             keep_old = !needed.is_empty() && same_map && !shared.is_empty();
             if self.profile {
                 let missing = needed
@@ -2262,6 +2346,9 @@ fn swap_in_rebuilt(
     keep: &[(String, u32, u32)],
 ) {
     let mut built = built;
+    // A warm runner's reset is a cold start: the fresh renderer keeps its own first frame's
+    // state, never the previous scenario's fade, sun and clocks (`Scene::cold_reset`, which the
+    // caller checked).
     if !keep.is_empty() && slot.same_terrain(&built) {
         built.take_over_temporal_state(slot);
     }
@@ -2279,6 +2366,35 @@ fn swap_in_rebuilt(
     }
 }
 
+/// Wait for the report of the last frame sent and return every outstanding one, oldest first;
+/// fewer when the render thread stopped.
+fn reports_through_last<T>(done: &std::sync::mpsc::Receiver<T>, in_flight: &mut u32) -> Vec<T> {
+    let mut reports = Vec::new();
+    while *in_flight > 0 {
+        let Ok(report) = done.recv() else {
+            *in_flight = 0;
+            break;
+        };
+        *in_flight -= 1;
+        reports.push(report);
+    }
+    reports
+}
+
+/// Ask the render half to forget its frame-by-frame state before the next frame poses: a warm
+/// batch's reset calls it, because the reset's first frame is posed before its scene hand-over
+/// lands, and that frame must already be a fresh start's (`docs/TESTING.md`, "Warm runner").
+static FORGET_NEXT_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn forget_temporal_state_before_next_frame() {
+    FORGET_NEXT_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether a reset asked for the render half to forget its frame state (`take_forget`).
+fn take_forget() -> bool {
+    FORGET_NEXT_FRAME.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The window's handle to its render half (perf-r47). `Inline` runs the same calls on the calling
 /// thread, in the same order (`OPENFORCE_RENDER_THREAD=0`): the A/B, and the fallback when the
 /// thread cannot be spawned.
@@ -2287,6 +2403,9 @@ enum RenderClient {
     Thread {
         tx: std::sync::mpsc::Sender<RenderCmd>,
         done: std::sync::mpsc::Receiver<FrameDone>,
+        /// Frames sent whose report has not been received: one report answers each frame, in
+        /// order.
+        in_flight: u32,
         join: Option<std::thread::JoinHandle<()>>,
         /// The answer to a hand-over slice already sent (PERF-01-SCENE-61): the window polls it
         /// instead of waiting, so the render thread's extension or upload slice costs the
@@ -2409,6 +2528,7 @@ impl RenderClient {
                 Ok(()) => RenderClient::Thread {
                     tx,
                     done,
+                    in_flight: 0,
                     join: Some(join),
                     slice_reply: None,
                 },
@@ -2420,6 +2540,7 @@ impl RenderClient {
                         _ => RenderClient::Thread {
                             tx,
                             done,
+                            in_flight: 0,
                             join: None,
                             slice_reply: None,
                         },
@@ -2445,27 +2566,37 @@ impl RenderClient {
         }
     }
 
-    /// Hand a frame over. Inline it is drawn now (`Some`); threaded it is drawn beside the next
-    /// frame and [`RenderClient::poll`] returns it. A frame that carries a capture or a save
-    /// screenshot waits for its own report (perf-r47): the harness advances on `capture_done`, so
-    /// a pipelined capture would move a scenario's own clock by a frame.
-    fn frame(&mut self, job: FrameJob) -> Option<FrameDone> {
+    /// Hand a frame over and return the reports to book now, oldest first. Inline the frame is
+    /// drawn at once and reports itself; threaded it is drawn beside the next frame and
+    /// [`RenderClient::poll`] returns its report. A frame that carries a capture or a save
+    /// screenshot waits for **its own** report (perf-r47): the harness advances on
+    /// `capture_done`, so a pipelined capture would move a scenario's own clock by a frame, and
+    /// the report of the frame before it, taken for its own, had the capture asked for again and
+    /// drawn a second time, a tick later, over the first file.
+    fn frame(&mut self, job: FrameJob) -> Vec<FrameDone> {
         let wants_report = job.capture.is_some() || job.thumbnail;
         match self {
-            RenderClient::Inline(host) => Some(host.frame(job)),
-            RenderClient::Thread { tx, done, .. } => {
+            RenderClient::Inline(host) => vec![host.frame(job)],
+            RenderClient::Thread {
+                tx,
+                done,
+                in_flight,
+                ..
+            } => {
                 if tx.send(RenderCmd::Frame(Box::new(job))).is_err() {
-                    return None;
+                    return Vec::new();
                 }
+                *in_flight += 1;
                 if wants_report {
-                    return done.recv().ok();
+                    reports_through_last(done, in_flight)
+                } else {
+                    Vec::new()
                 }
-                None
             }
         }
     }
 
-    /// Whether the render half draws on its own thread (alse: the inline A/B).
+    /// Whether the render half draws on its own thread (`false`: the inline A/B).
     fn is_threaded(&self) -> bool {
         matches!(self, RenderClient::Thread { .. })
     }
@@ -2474,7 +2605,13 @@ impl RenderClient {
     fn poll(&mut self) -> Option<FrameDone> {
         match self {
             RenderClient::Inline(_) => None,
-            RenderClient::Thread { done, .. } => done.try_recv().ok(),
+            RenderClient::Thread {
+                done, in_flight, ..
+            } => {
+                let report = done.try_recv().ok()?;
+                *in_flight = in_flight.saturating_sub(1);
+                Some(report)
+            }
         }
     }
 
@@ -3048,6 +3185,9 @@ impl Host<'_> {
         let mut pose_wait_ms = self.last_pose_ms;
         let capture = self.app.capture_request();
         let thumbnail = self.app.thumbnail_wanted();
+        let veil = self.app.fog_veil();
+        let gushes = crate::wind::take_orders();
+        let tick_budget = frame_tick_budget();
         let LiveFrame {
             camera,
             transforms,
@@ -3089,6 +3229,8 @@ impl Host<'_> {
             }
         }
         if let Some(image) = overlay {
+            // No 3-D frame is drawn: the gushes wait on the render half's list.
+            crate::wind::admit(gushes);
             // A whole 2-D frame: drawn and presented by the render half, now. It is a frame like
             // any other - the loading screen and the menus are what the profile must show a
             // map change's cost against (PERF-01-SCENE-47).
@@ -3106,6 +3248,8 @@ impl Host<'_> {
                     )
                 })
                 .unwrap_or((None, None));
+            // The picture waited behind every 3-D frame sent before it: book those first.
+            self.drain();
             if let Some((path, result)) = capture_done {
                 self.app.capture_done(&path, result);
             }
@@ -3123,10 +3267,13 @@ impl Host<'_> {
         } else {
             // The 3-D scene needs the whole renderer: a hand-over still in flight is finished
             // here (only a visible 3-D frame does this; the loading screen's slices never do).
+            // On the harness's fixed clock no frame draws with the old renderer of a same-map
+            // reload: which frame the rebuilt one took over at was the build's wall time, and
+            // what it does not take over then differed in a later capture (PERF-01-R26).
             let whole = if capture.is_some() {
                 self.complete_scene_for_capture()
             } else {
-                self.finish_handover(false)
+                self.finish_handover(tick_budget > 0)
             };
             if !whole {
                 event_loop.exit();
@@ -3146,6 +3293,9 @@ impl Host<'_> {
                 sea,
                 precipitation,
                 sim_weather,
+                veil,
+                gushes,
+                tick_budget,
             };
             let drawn = {
                 let pose_started = std::time::Instant::now();
@@ -3200,10 +3350,11 @@ impl Host<'_> {
                 capture,
                 thumbnail,
                 app_ms,
+                tick_budget,
             };
             job.mesh_updates.extend(late);
             if let Some(render) = self.render.as_mut() {
-                if let Some(done) = render.frame(job) {
+                for done in render.frame(job) {
                     self.book(done, viewport);
                 }
             }
@@ -4070,6 +4221,23 @@ fn create_depth(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_capture_waits_for_its_own_report_and_keeps_the_earlier_ones() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Two pipelined frames have reported; the capture frame's report comes later.
+        tx.send(1).unwrap();
+        tx.send(2).unwrap();
+        let mut in_flight = 3;
+        let render = std::thread::spawn(move || tx.send(3).unwrap());
+        assert_eq!(reports_through_last(&rx, &mut in_flight), vec![1, 2, 3]);
+        assert_eq!(in_flight, 0);
+        render.join().unwrap();
+        // A render thread that stopped ends the wait.
+        let mut in_flight = 2;
+        assert!(reports_through_last(&rx, &mut in_flight).is_empty());
+        assert_eq!(in_flight, 0);
+    }
 
     /// The settings' window request (r70): the window carries a request out once, a repeat of
     /// it does nothing, and a different one is carried out again.

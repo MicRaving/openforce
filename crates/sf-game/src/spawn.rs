@@ -247,7 +247,7 @@ impl World {
     pub fn set_follow(&mut self, index: u16, master: Option<u16>) -> bool {
         // A target of 0 is "no target" in the action's own layout (`Target = 0` in many shipped
         // scripts, GdsActions.lua 100-127); the figure itself is a refused *order*, not a stop
-        // (0x006F9215's `param_1 != param_2`), so it is left in for the test to refuse.
+        // (0x006F9215's `argument 1 != argument 2`), so it is left in for the test to refuse.
         let master = master.filter(|&m| m != 0);
         if let Some(m) = master {
             if !self.follow_order_valid(index, m) {

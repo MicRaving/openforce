@@ -3,47 +3,9 @@
 
 /// A grid direction, 0..=7. 0 = +x, then counter-clockwise in screen terms: 1 = (+x,-y), 2 = -y,
 /// 3 = (-x,-y), 4 = -x, 5 = (-x,+y), 6 = +y, 7 = (+x,+y). Odd directions are diagonals.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Direction(u8);
-
-impl Direction {
-    /// A direction from any byte; only the low three bits count.
-    pub const fn new(d: u8) -> Self {
-        Self(d & 7)
-    }
-
-    pub const fn index(self) -> u8 {
-        self.0
-    }
-
-    pub const fn is_diagonal(self) -> bool {
-        self.0 & 1 == 1
-    }
-
-    pub const fn opposite(self) -> Self {
-        Self::new(self.0 + 4)
-    }
-
-    /// Turn by `steps` eighths (positive = +1 direction index).
-    pub const fn turned(self, steps: i8) -> Self {
-        Self::new((self.0 as i8).wrapping_add(steps) as u8)
-    }
-
-    /// The cell offset of one step.
-    pub const fn delta(self) -> (i32, i32) {
-        let dx = match self.0 {
-            7 | 0 | 1 => 1,
-            3..=5 => -1,
-            _ => 0,
-        };
-        let dy = match self.0 {
-            5..=7 => 1,
-            1..=3 => -1,
-            _ => 0,
-        };
-        (dx, dy)
-    }
-}
+///
+/// Moved to `sf-view` (verbatim) and re-exported here.
+pub use sf_view::Direction;
 
 /// The facing octant of a signed cell delta (FIG-JOB-12, engine 0x006AC9D0), the exact integer
 /// pick: no floats and no single ratio test.

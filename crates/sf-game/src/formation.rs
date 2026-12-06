@@ -45,14 +45,8 @@ use crate::world::World;
 
 /// The kinds of formation, the byte `+0x23` of the record and the second field of command 0xFC8
 /// (FORMATION-01-03).
-pub mod kind {
-    /// Keep the shape the members have now (the small formation button, the AI's formations).
-    pub const LOOSE: u8 = 1;
-    pub const CIRCLE: u8 = 2;
-    pub const TWO_ROWS: u8 = 3;
-    pub const SEMICIRCLE: u8 = 4;
-    pub const BLOCK: u8 = 5;
-}
+/// Moved to `sf-view` (verbatim) and re-exported here.
+pub use sf_view::formation::kind;
 
 /// The flag byte `+0x22` of a formation record (0x0070F991 tests, 0x0070C8A4 clears, 0x007114C6
 /// sets).

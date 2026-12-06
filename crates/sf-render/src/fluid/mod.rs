@@ -798,18 +798,7 @@ impl WaterField {
         if side < 2 || surface.heights.len() != side * side {
             return None;
         }
-        let mut levels: Vec<(usize, usize, f32)> = Vec::new();
-        for mesh in &scene.meshes {
-            for sm in &mesh.submeshes {
-                let lake = scene
-                    .materials
-                    .get(sm.material)
-                    .is_some_and(|m| m.shading == Shading::Water(WaterBody::Lake));
-                if lake {
-                    lake_cells(mesh, sm.first_index, sm.index_count, &mut levels);
-                }
-            }
-        }
+        let levels = water_cells(scene);
         Some(WaterField::new(side, &surface.heights, &levels, sea))
     }
 
@@ -1147,6 +1136,29 @@ pub fn shore_surface_lift(depth: f32) -> f32 {
     depth - SHORE_CLEARANCE
 }
 
+/// The cells a scene's water bodies cover, with each cell's own level (world units): a lake's
+/// or a sea's surface where the scene carries it. The app reads the same rule for the veil's
+/// height-aware edge (`fogveil::VeilMap::with_surface`, FOG-01-WATER).
+///
+/// A lake part takes its level (`Shading::Water(WaterBody::Lake)`); a **sea** body drawn at its
+/// own surface (`Material::water_level`) takes its submesh's heights. SF1's sea has no water
+/// body in the scene (its grid is drawn from the fluid field, not a submesh), so nothing here
+/// answers for it.
+pub fn water_cells(scene: &Scene) -> Vec<(usize, usize, f32)> {
+    let mut levels: Vec<(usize, usize, f32)> = Vec::new();
+    for mesh in &scene.meshes {
+        for sm in &mesh.submeshes {
+            let own = scene.materials.get(sm.material).is_some_and(|m| {
+                m.shading == Shading::Water(WaterBody::Lake) || m.water_level.is_some()
+            });
+            if own {
+                lake_cells(mesh, sm.first_index, sm.index_count, &mut levels);
+            }
+        }
+    }
+    levels
+}
+
 /// The cells a lake submesh covers and their level: each triangle's centroid cell takes the
 /// triangle's height.
 fn lake_cells(mesh: &Mesh, first: usize, count: usize, out: &mut Vec<(usize, usize, f32)>) {
@@ -1400,6 +1412,7 @@ impl Interaction {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::scene::{Material, SubMeshRange};
 
     fn wind() -> Wind {
         Wind::from_cloud_layer(crate::environment::CLOUD_LAYER)
@@ -1918,5 +1931,90 @@ mod tests {
             (rate - WIND_TRAIN_SPEED_RATIO).abs() < 0.01 || p1.abs() < 1e-3,
             "{rate}"
         );
+    }
+
+    /// SF2-RENDER-WATER (render30): a scene's water bodies give the fluid field its cells. A
+    /// lake's part counts at its own height; a **sea** part only counts when the scene gives it
+    /// its own surface (`Material::water_level`) - SF1's sea is the camera-following grid and has
+    /// no submesh to read, so a sea material without a level adds nothing (and must not be read
+    /// at the submesh's arbitrary heights).
+    #[test]
+    fn the_field_reads_a_sea_surface_only_where_the_scene_gives_one() {
+        let quad = |y: f32, x0: f32| {
+            [
+                Vertex {
+                    position: [x0, y, 0.0],
+                    normal: [0.0, 1.0, 0.0],
+                    uv: [0.0, 0.0],
+                },
+                Vertex {
+                    position: [x0 + CELL_SIZE, y, 0.0],
+                    normal: [0.0, 1.0, 0.0],
+                    uv: [1.0, 0.0],
+                },
+                Vertex {
+                    position: [x0 + CELL_SIZE, y, CELL_SIZE],
+                    normal: [0.0, 1.0, 0.0],
+                    uv: [1.0, 1.0],
+                },
+                Vertex {
+                    position: [x0, y, CELL_SIZE],
+                    normal: [0.0, 1.0, 0.0],
+                    uv: [0.0, 1.0],
+                },
+            ]
+        };
+        let mut vertices = Vec::new();
+        vertices.extend(quad(3.0, 0.0));
+        vertices.extend(quad(5.0, 2.0 * CELL_SIZE));
+        let mut scene = Scene::empty();
+        scene.materials.push(Material {
+            shading: Shading::Water(WaterBody::Sea),
+            water_level: Some(3.0),
+            ..Material::flat(None, [0.0; 4])
+        });
+        scene.materials.push(Material {
+            shading: Shading::Water(WaterBody::Sea),
+            water_level: None,
+            ..Material::flat(None, [0.0; 4])
+        });
+        scene.materials.push(Material {
+            shading: Shading::Water(WaterBody::Lake),
+            ..Material::flat(None, [0.0; 4])
+        });
+        let mut mesh = Mesh {
+            name: "waters".to_string(),
+            vertices,
+            indices: vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+            submeshes: vec![
+                SubMeshRange {
+                    first_index: 0,
+                    index_count: 6,
+                    material: 0,
+                },
+                SubMeshRange {
+                    first_index: 6,
+                    index_count: 6,
+                    material: 1,
+                },
+            ],
+            skin: None,
+        };
+        scene.meshes.push(mesh.clone().into());
+        let cells = water_cells(&scene);
+        assert_eq!(cells, vec![(0, 0, 3.0)], "the sea body at its own level");
+
+        // A sea without a level adds nothing; the same submesh as a lake does.
+        mesh.submeshes[0].material = 1;
+        scene.meshes.clear();
+        scene.meshes.push(mesh.clone().into());
+        assert!(
+            water_cells(&scene).is_empty(),
+            "SF1's sea has no submesh of its own: {cells:?}"
+        );
+        mesh.submeshes[0].material = 2;
+        scene.meshes.clear();
+        scene.meshes.push(mesh.into());
+        assert_eq!(water_cells(&scene), vec![(0, 0, 3.0)]);
     }
 }

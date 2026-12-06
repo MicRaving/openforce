@@ -734,6 +734,18 @@ impl SkyGpu {
         queue.write_buffer(&self.views, VIEW_STRIDE * view, bytemuck::bytes_of(&entry));
     }
 
+    /// Forget what the cube was drawn for: the next frame draws it again from its own light and
+    /// cloud time. A warm runner's reset calls it, so the reset's first frame shows the sky its
+    /// own hour and clouds make, exactly as a fresh process' first frame does
+    /// (`docs/TESTING.md`, "Warm runner").
+    pub fn forget_drawn(&self) {
+        let mut drawn = self
+            .drawn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *drawn = None;
+    }
+
     /// Draw the cube's faces into `encoder` when the light changed or the clouds drifted
     /// [`SKY_CUBE_INTERVAL`]; returns whether it was drawn. The frame uniform must already hold
     /// this frame's sky.

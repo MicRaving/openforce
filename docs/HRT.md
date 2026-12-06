@@ -343,6 +343,23 @@ OpenForce 0.2.1 or newer.
 
 ## 10. The ground pack
 
+**The picture the near ground is drawn from is the ground's own `.dds`** (`texture/
+landscape_island_<n>_<kind>.dds`), never a `texture/terrain/..._l<N>.tga`: the levels are the far
+chart's thumbnails. So a ground's HD copy is the upscale of that `.dds`, under the
+ground's own stem (`textures_hd/landscape_island_002_grass.ktx2`); a level's upscale
+(`<ground>_l8.ktx2`) is only the stand-in for a ground the install ships without a `.dds`. A
+folder converted before this rule (OpenForce 0.2.2 and older) holds only the `_l8` upscales, and
+its near ground is a 4x upscale of a 64 px thumbnail.
+
+**An install fixes itself (since 0.2.3).** A player never re-runs a conversion by hand, so the folder's
+record carries the plan it was built by (`source_plan`, `2`; a record written before the field reads
+as `0`) and an ordinary run of `openforce-setup` checks the HD stage: grounds the folder serves only
+as `<ground>_l<N>.ktx2` while the install ships the ground's `.dds` are upscaled again from that
+`.dds` (`assets.repair` rule `grounds`), and only those ~240 entries are rewritten in
+`textures_hd.ofpak` - the pack's other payloads are copied as byte ranges. `--run --grounds-only`
+runs that step alone; the game logs one line at start when it finds an old folder. A full re-conversion (`assets.convert`) writes the same files when a player prefers
+it.
+
 `hrt-x2-ground.ofpak` holds the set's ground files alone and is dropped into `patches/` beside
 `hrt-x2.ofpak` (or `hrt-x4.ofpak`); the two share no entry. It is build output (game data), never
 committed.

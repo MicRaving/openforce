@@ -15,6 +15,8 @@ workspace = true
 # The VFS: add-on detection looks for the engine's `data\addon0N.sem` marker entries.
 sf-io = { path = "../sf-io" }
 sf-game = { path = "../sf-game" }
+# The shared vocabulary and the read-only world traits (`FogView`, ...).
+sf-view = { path = "../sf-view" }
 # UI string ids -> TextID -> text (chunks 2058 and 2016 of GameData.cff).
 sf-data = { path = "../sf-data" }
 # `.msb` skin meshes.

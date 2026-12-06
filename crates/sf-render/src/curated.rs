@@ -157,6 +157,20 @@ impl CuratedTextures {
         self.dir.is_some() && (!self.converted.is_empty() || (self.hd_on && !self.hd.is_empty()))
     }
 
+    /// The grounds this HD folder serves only from a **chart level** while the install also has the
+    /// ground's own `.dds`: the shape a pack built before the HD source plan 2 has (ASSETS-02-7).
+    /// The rule is [`sf_assets::curated_textures::grounds_from_levels_only`], shared with the setup
+    /// and the converter; `drives` names the ground stems the install ships a `.dds` for.
+    pub fn grounds_from_levels_only<'a>(
+        &self,
+        drives: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<String> {
+        if self.dir.is_none() {
+            return Vec::new();
+        }
+        sf_assets::curated_textures::grounds_from_levels_only(&self.hd, drives)
+    }
+
     /// The texture named `name` (file name, path or stem) as the GPU's own blocks, from the
     /// HD folder first when the setting is on, then the converted one. `None` is "read the
     /// original".

@@ -1047,8 +1047,12 @@ fn the_ladder_says_what_to_do_when_every_router_protocol_refuses() {
     let _ = handle.join();
     assert!(report.mapping.is_none());
     let advice = report.advice.clone().expect("the manual instruction");
-    assert!(advice.contains("forward UDP 25000"), "{advice}");
-    assert!(advice.contains("router's port-forwarding page"), "{advice}");
+    assert!(advice.contains("Forward UDP 25000"), "{advice}");
+    assert!(advice.contains("in your router"), "{advice}");
+    assert!(
+        !advice.contains("TCP"),
+        "the game opens no TCP port: {advice}"
+    );
     assert!(
         report.steps.iter().any(|s| s.stage == "PCP map" && !s.ok),
         "{:?}",

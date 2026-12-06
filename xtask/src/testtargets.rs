@@ -71,6 +71,10 @@ pub const OWN_BINARY: &[(&str, &str)] = &[
         "crates/sf-render/tests/object_hd.rs",
         "sets the process-wide HD-model switch and gamedata directory",
     ),
+    (
+        "crates/sf-render/tests/water_reflection.rs",
+        "reads the process-wide fogveil::stats; a sibling that draws the veil changes its count",
+    ),
     // `sf_mod::runtime`'s layer list is process-global: overhaul_variant installs a campaign
     // layer and sample_nightfall asserts the whole plan list it then sees.
     (

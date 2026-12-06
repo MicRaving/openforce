@@ -1,35 +1,22 @@
 # freegame_import (fgimport19; owner 2026-11-24: "Free-game saves do not correctly import
-# character stats"). The free game's pre-load screen lists the hero's character saves
-# (`save\char\<hero>~<label>.sav` - the hero as he left each map, FREEGAME-01-03), and picking one
-# is the engine's start code 7, "load the last character" (PLAY-01-03): Eng_SaveChar_LoadCharacterAndApply
-# 0x00586520 and 0x005762D0 set start mode 3, whose start applies the whole hero block and its
-# item list (PLAY-01-07/-10). The proof: the picked row's level, experience, skills, purse and
-# bar are the hero's in the game - before the fix the free game kept only the summary the list
-# row showed (level and the seven attributes): experience 0, purse 0, the starter kit's three
-# items, two skill lines at level 1, an empty spell bar.
+# character stats"; netui29, owner 2026-12-02: Free Game starts with the newest character save and
+# no load screen). The newest of the character saves (`save\char\<hero>~<label>.sav`, the hero as
+# he left a map, FREEGAME-01-03) is the engine's start code 7, "load the last character"
+# (PLAY-01-03): Eng_SaveChar_LoadCharacterAndApply 0x00586520 and 0x005762D0 set start mode 3,
+# whose start applies the whole hero block and its item list (PLAY-01-07/-10).
 #
-# Captures: 01_hero_picker (the list of the hero's character saves, each row's own level),
-# 02_lobby_hero (the stage's "Imported" hero and its level), 03_ingame_hero, 04_character_sheet
-# (the character window: level, experience, attributes, skills, worn set). No golden: the list is
-# built from the machine's own save folders, so this is a proof run.
+# Captures: 01_lobby_hero (the free-game screen opened at once with the imported hero),
+# 03_ingame_hero, 04_character_sheet. No golden: the character comes from the machine's own save
+# folders, so this is a proof run.
 set covers ui
 set window 1280 720
 set scripts off
 set timeout 900
 set speed 6
+set freegame_saves sources
 
 wait_until phase == MainMenu within 90s
 click button FreeGame
-wait_until phase == PreGame within 30s
-wait_until saveload.count >= 1 within 60s
-wait 20f
-print saveload.rows
-# The free game's list is the hero's character saves (never a savegame).
-expect saveload.rows.0.1 == true
-capture hero_picker
-
-# Load Game takes the selected row: start code 7 -> the imported hero -> its lobby.
-click button LoadGame
 wait_until phase == FreeGame within 60s
 wait 1s
 capture lobby_hero

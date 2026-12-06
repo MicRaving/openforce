@@ -1,0 +1,49 @@
+# hdground29_review (lane hdground29, ASSETS-02-7): the owner's live look at the near ground
+# drawn from the ground's own `.dds` (1024 px) instead of the far chart's `_l8` thumbnail (512 px).
+# Borderless, not paused, 25 s each. Run it twice, once with a game folder holding the fixed
+# `<ground>.ktx2` and once with the old folder that holds only `_l8`:
+#   $env:OPENFORCE_GOLDEN_GAMEDATA="<folder>"; $env:OPENFORCE_LIGHTING="new"
+#   <build> run --scenario apps/openforce/scenarios/hdground29_review.scn --realtime
+# No captures: this file is for watching, not for comparing pixels.
+set retired live review: needs an HD pack, which the fixtures do not carry
+set hdtextures on
+set covers render
+set map map/campaign/000_Greyfell.map
+set windowmode borderless
+set window 1280 720
+set wallclock on
+set autostart on
+set speed 1
+set timeout 1200s
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 8
+wait_until cutscene == false within 400s
+speed 1
+wait 3s
+setup peace
+weather clear
+hour 11
+setup reveal all
+setup select_hero
+setup hero_at 96 386
+setup follow on
+wait 3s
+print render.ground.files
+
+# 1. The owner's framing: meadow grass with pebbles.
+view 95.2,44.0,372.0,95.2,30.0,366.8
+wait 25s
+# 2. The path, where a magnified thumbnail reads softest.
+view 96.6,38.0,386.0,96.6,30.5,382.2
+wait 25s
+# 3. From above: the repeat at full size.
+view 95.2,70,372,95.2,26,372
+wait 25s
+# 4. Walk the hero along the grass, so a texel-by-texel comparison can be seen live.
+setup hero_at 90 380
+wait 25s
+setup hero_at 100 392
+wait 25s
+handover

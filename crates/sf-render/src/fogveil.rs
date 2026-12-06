@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The fog of war veil (FOG-01; the look is ours, the levels are the original's).
 //!
-//! The game publishes the map's ground once ([`set_map`]) and the player's lit level per cell
-//! whenever the fog changes ([`set_light`]: `sf_game::fog::FogOfWar::light_plane`, the
-//! original's `0xFF` seen, `0xC0`/`0x80`/`0x40` rim, `0x3F` explored, 0 unexplored), and says
-//! whether the current camera shows the fog at all ([`set_shown`]: the engine switches the fog's
-//! drawing off in the third-person, scripted and dialog cameras, `0x007A5B80` ->
-//! `0x0089A40B` -> `0x008990FE`).
+//! Every frame the game hands over a [`VeilState`] with the frame it belongs to
+//! (`LiveApp::fog_veil`, [`crate::GpuRenderer::set_fog_veil`]): the map's ground ([`VeilMap`]),
+//! the player's lit level per cell (`sf_game::fog::FogOfWar::light_plane`, the original's `0xFF`
+//! seen, `0xC0`/`0x80`/`0x40` rim, `0x3F` explored, 0 unexplored), and whether that frame's
+//! camera shows the fog at all (the engine switches the fog's drawing off in the third-person,
+//! scripted and dialog cameras, `0x007A5B80` -> `0x0089A40B` -> `0x008990FE`). Nothing of it is
+//! shared between the app's thread and the render thread: the app is already on its next step
+//! while a frame draws, so a shared cell could give a frame the next camera's veil (FOG-01).
 //!
 //! The veil is a **screen-space pass**: the scene resolves into the veil's own colour target,
 //! and one full-screen triangle rebuilds each pixel's world position from the scene's depth,
@@ -65,23 +67,20 @@ pub enum Look {
     Off,
 }
 
-struct Shared {
-    map_gen: u64,
-    map: Option<Arc<VeilMap>>,
-    light_gen: u64,
-    light: Option<Arc<Vec<u8>>>,
-    look: Look,
-    shown: bool,
+/// The veil of one frame: what the app saw when it made that frame. The default draws none.
+#[derive(Clone, Debug, Default)]
+pub struct VeilState {
+    /// The ground the fog covers; the same `Arc` for as long as the map is the same.
+    pub map: Option<Arc<VeilMap>>,
+    /// The player's lit level, `side * side` bytes (see the module note); a new `Arc` is a new
+    /// level. `None`: the fog is off.
+    pub light: Option<Arc<Vec<u8>>>,
+    /// The look.
+    pub look: Look,
+    /// Whether this frame's camera shows the fog (off in the third-person, scripted and dialog
+    /// cameras). The veil fades over `effects.veil_fade_seconds`.
+    pub shown: bool,
 }
-
-static SHARED: Mutex<Shared> = Mutex::new(Shared {
-    map_gen: 0,
-    map: None,
-    light_gen: 0,
-    light: None,
-    look: Look::Modern,
-    shown: true,
-});
 
 /// What the last frame's veil cost (the perf report reads it).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -109,6 +108,7 @@ pub fn stats() -> VeilStats {
 }
 
 /// The ground the veil follows.
+#[derive(Debug)]
 pub struct VeilMap {
     pub side: u16,
     /// Ground height per cell, in world units, row-major `side * side`.
@@ -117,66 +117,57 @@ pub struct VeilMap {
     pub floor: f32,
     /// World units per cell.
     pub cell_size: f32,
+    /// The height the veil treats as the **cell's own surface** for the height-aware edge: the
+    /// water's surface where a lake or a sea covers the cell, the ground otherwise, row-major
+    /// `side * side` (FOG-01-WATER). `None` reads the ground alone, which is what a map with no
+    /// water publishes.
+    pub surface: Option<Vec<f32>>,
 }
 
-/// Publish the map the fog covers (once per map). Heights are in world units.
-pub fn set_map(side: u16, heights: Vec<f32>, cell_size: f32) {
-    if usize::from(side) * usize::from(side) != heights.len() || side < 2 {
-        return;
+impl VeilMap {
+    /// The ground of a `side * side` map, heights in world units; `None` for a size that does
+    /// not fit.
+    pub fn new(side: u16, heights: Vec<f32>, cell_size: f32) -> Option<VeilMap> {
+        Self::with_surface_opt(side, heights, None, cell_size)
     }
-    if let Ok(mut s) = SHARED.lock() {
-        s.map_gen += 1;
+
+    /// The ground and the water's own surface over it (FOG-01-WATER): `surface` is the height a
+    /// pixel at the cell is part of - a lake's or a sea's level where a water body covers it,
+    /// the ground elsewhere. The veil's height-aware edge measures a pixel against this, so a
+    /// lake's surface under a dark veil takes the cell's level like the ground, as the engine's
+    /// fog texture does (`0x007B8C60` / `0x007B8E20` bind it on the water draws, `0x00898EC8`
+    /// reads the cell's level with no term for the surface's height). `None` for a size that
+    /// does not fit or a surface that is not one height per cell.
+    pub fn with_surface(
+        side: u16,
+        heights: Vec<f32>,
+        surface: Vec<f32>,
+        cell_size: f32,
+    ) -> Option<VeilMap> {
+        if surface.len() != heights.len() {
+            return None;
+        }
+        Self::with_surface_opt(side, heights, Some(surface), cell_size)
+    }
+
+    fn with_surface_opt(
+        side: u16,
+        heights: Vec<f32>,
+        surface: Option<Vec<f32>>,
+        cell_size: f32,
+    ) -> Option<VeilMap> {
+        if usize::from(side) * usize::from(side) != heights.len() || side < 2 {
+            return None;
+        }
         let floor = heights.iter().copied().fold(f32::INFINITY, f32::min);
-        s.map = Some(Arc::new(VeilMap {
+        Some(VeilMap {
             side,
             floor,
             heights,
             cell_size,
-        }));
-        s.light = None;
+            surface,
+        })
     }
-}
-
-/// Publish the player's lit level, `side * side` bytes (the original's levels, see the module
-/// note).
-pub fn set_light(light: Arc<Vec<u8>>) {
-    if let Ok(mut s) = SHARED.lock() {
-        s.light_gen += 1;
-        s.light = Some(light);
-    }
-}
-
-/// Whether the current camera shows the fog (off in the third-person, scripted and dialog
-/// cameras). The veil fades over `effects.veil_fade_seconds`.
-pub fn set_shown(shown: bool) {
-    if let Ok(mut s) = SHARED.lock() {
-        s.shown = shown;
-    }
-}
-
-/// Whether the fog is meant to show now (what [`set_shown`] last said).
-pub fn shown() -> bool {
-    SHARED.lock().map_or(true, |s| s.shown)
-}
-
-/// Stop drawing the veil (fog off, a map without fog).
-pub fn clear() {
-    if let Ok(mut s) = SHARED.lock() {
-        s.light = None;
-        s.light_gen += 1;
-    }
-}
-
-/// Choose the look.
-pub fn set_look(look: Look) {
-    if let Ok(mut s) = SHARED.lock() {
-        s.look = look;
-    }
-}
-
-/// The look in force.
-pub fn look() -> Look {
-    SHARED.lock().map_or(Look::Modern, |s| s.look)
 }
 
 /// The inverse of a 4x4 matrix (2x2 sub-determinants, in f64); `None` when it is singular. The
@@ -290,8 +281,11 @@ struct SceneTarget {
 struct Inner {
     /// The next frame shows the veil as settled ([`FogVeilGpu::settle`]).
     settle: bool,
-    map_gen: u64,
-    light_gen: u64,
+    /// The state of the frame being drawn ([`FogVeilGpu::set`]).
+    input: VeilState,
+    /// The map and the level the textures hold, kept so that a new one is told by its `Arc`.
+    map_seen: Option<Arc<VeilMap>>,
+    light_seen: Option<Arc<Vec<u8>>>,
     side: u32,
     levels: Vec<wgpu::TextureView>,
     level_textures: Vec<wgpu::Texture>,
@@ -525,8 +519,9 @@ impl FogVeilGpu {
             target_format,
             samples,
             inner: Mutex::new(Inner {
-                map_gen: 0,
-                light_gen: 0,
+                input: VeilState::default(),
+                map_seen: None,
+                light_seen: None,
                 side: 0,
                 levels: Vec::new(),
                 level_textures: Vec::new(),
@@ -569,6 +564,31 @@ impl FogVeilGpu {
             usage,
             view_formats: &[],
         })
+    }
+
+    /// The veil of the frames drawn from here on, until the next call.
+    pub fn set(&self, state: VeilState) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.input = state;
+        }
+    }
+
+    /// Start the veil over, as a renderer built afresh does (`GpuRenderer::forget_temporal_state`):
+    /// the fade's clock and strength at nothing, and the map and the light unseen, so the first
+    /// frame after a warm reset draws the veil exactly as a fresh process' first frame does -
+    /// from nothing, at the strength the frame's target asks for.
+    pub fn forget(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.time = f32::NEG_INFINITY;
+            inner.strength = 0.0;
+            inner.heights = None;
+            inner.map_seen = None;
+            inner.light_seen = None;
+            // A fresh renderer's first sight shows the veil as it stands (`prepare_inner`), and
+            // that is what a warm reset's first frame must do too: the reset asks for the same
+            // first-sight settle.
+            inner.settle = true;
+        }
     }
 
     /// Show the next frame's veil as settled: the latest fog light with no crossfade under way
@@ -642,23 +662,17 @@ impl FogVeilGpu {
         fog: Option<DistanceFog>,
         uploaded: &mut usize,
     ) -> Option<VeilFrame> {
-        let (map_gen, map, light_gen, light, look, shown) = {
-            let s = SHARED.lock().ok()?;
-            (
-                s.map_gen,
-                s.map.clone(),
-                s.light_gen,
-                s.light.clone(),
-                s.look,
-                s.shown,
-            )
-        };
         let mut inner = self.inner.lock().ok()?;
+        let VeilState {
+            map,
+            light,
+            look,
+            shown,
+        } = inner.input.clone();
         if std::mem::take(&mut inner.settle) {
             // As on a first sight: the latest light with no crossfade, the strength at its target.
             inner.heights = None;
-            inner.light_gen = 0;
-            inner.map_gen = map_gen.wrapping_sub(1);
+            inner.light_seen = None;
         }
         // The veil runs on the same simulated clock as the weather and the water (r47): the wall
         // clock made two runs of one scenario draw the mist at different phases and the fade at
@@ -698,16 +712,33 @@ impl FogVeilGpu {
         if inner.strength <= 0.0 && target <= 0.0 {
             return None;
         }
-        if inner.map_gen != map_gen || inner.heights.is_none() {
+        let same_map = inner
+            .map_seen
+            .as_ref()
+            .is_some_and(|seen| Arc::ptr_eq(seen, &map));
+        if !same_map || inner.heights.is_none() {
             let heights = Self::plane(
                 device,
                 side,
-                wgpu::TextureFormat::R32Float,
+                wgpu::TextureFormat::Rg32Float,
                 false,
                 "sf-render fog veil heights",
             );
-            let bytes: Vec<u8> = map.heights.iter().flat_map(|h| h.to_le_bytes()).collect();
-            write(queue, &heights, side, 4, &bytes);
+            // `r` is the cell's ground, `g` the height the height-aware edge measures a pixel
+            // against (FOG-01-WATER): the water's own surface where a body covers the cell, the
+            // ground otherwise. A map with no water publishes the ground in both, which is the
+            // picture the edge drew before.
+            let surface = map.surface.as_deref();
+            let mut bytes = Vec::with_capacity(map.heights.len() * 8);
+            for (i, &h) in map.heights.iter().enumerate() {
+                bytes.extend_from_slice(&h.to_le_bytes());
+                let s = surface
+                    .and_then(|s| s.get(i).copied())
+                    .filter(|s| s.is_finite())
+                    .unwrap_or(h);
+                bytes.extend_from_slice(&s.to_le_bytes());
+            }
+            write(queue, &heights, side, 8, &bytes);
             *uploaded += bytes.len();
             inner.heights = Some(heights.create_view(&wgpu::TextureViewDescriptor::default()));
             inner.level_textures = (0..SLOTS)
@@ -726,12 +757,16 @@ impl FogVeilGpu {
                 .iter()
                 .map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()))
                 .collect();
-            inner.map_gen = map_gen;
-            inner.light_gen = 0;
+            inner.map_seen = Some(map.clone());
+            inner.light_seen = None;
             inner.side = side;
         }
-        if inner.light_gen != light_gen {
-            if inner.light_gen == 0 {
+        let same_light = inner
+            .light_seen
+            .as_ref()
+            .is_some_and(|seen| Arc::ptr_eq(seen, &light));
+        if !same_light {
+            if inner.light_seen.is_none() {
                 // The first sight of a map shows its fog as it stands.
                 let (prev, next) = (0, 1);
                 for slot in [prev, next] {
@@ -799,7 +834,7 @@ impl FogVeilGpu {
                 inner.next = fresh;
                 inner.blend = 0.0;
             }
-            inner.light_gen = light_gen;
+            inner.light_seen = Some(light.clone());
         }
         inner.blend = approach(inner.blend, 1.0, dt, 1.0 / ease_seconds());
         let fresh_target = inner.scene.as_ref().is_none_or(|s| s.size != size);
@@ -1140,7 +1175,8 @@ fn level_smooth(cell: vec2<f32>) -> f32 {
     return g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
 }
 
-// The ground height under a cell position (bilinear over the cell corners).
+// The ground height under a cell position (bilinear over the cell corners; `r` of the heights
+// texture).
 fn ground(cell: vec2<f32>) -> f32 {
     let n = i32(veil.grid.x) - 1;
     let c = clamp(cell, vec2<f32>(0.0), vec2<f32>(f32(n)));
@@ -1151,6 +1187,26 @@ fn ground(cell: vec2<f32>) -> f32 {
     let h10 = textureLoad(heights, vec2<i32>(j.x, i.y), 0).r;
     let h01 = textureLoad(heights, vec2<i32>(i.x, j.y), 0).r;
     let h11 = textureLoad(heights, j, 0).r;
+    return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
+}
+
+// The height a pixel at a cell is part of, for the height-aware edge (FOG-01-WATER): the water's
+// own surface where a lake or a sea covers the cell (`g` of the heights texture), the ground
+// where none does. The engine's veil is the cell's level multiplied over the lit pixel and binds
+// on the water draws as on the terrain (`0x007B8C60`, `0x007B8E20`, `0x007B8920`), with no term
+// for a surface's height over its bed (`0x00898EC8` reads only the cell), so a lake is darkened
+// like the ground it covers; reading the bed here made the lake's surface look like something
+// standing on it and keep part of its picture.
+fn surface_at(cell: vec2<f32>) -> f32 {
+    let n = i32(veil.grid.x) - 1;
+    let c = clamp(cell, vec2<f32>(0.0), vec2<f32>(f32(n)));
+    let i = vec2<i32>(floor(c));
+    let j = min(i + vec2<i32>(1), vec2<i32>(n));
+    let f = c - floor(c);
+    let h00 = textureLoad(heights, i, 0).g;
+    let h10 = textureLoad(heights, vec2<i32>(j.x, i.y), 0).g;
+    let h01 = textureLoad(heights, vec2<i32>(i.x, j.y), 0).g;
+    let h11 = textureLoad(heights, j, 0).g;
     return mix(mix(h00, h10, f.x), mix(h01, h11, f.x), f.y);
 }
 
@@ -1314,8 +1370,10 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let warp = vec2<f32>(fbm(q + vec2<f32>(0.21, 0.13) * t), fbm(q + vec2<f32>(31.7, 11.3) - vec2<f32>(0.17, 0.23) * t)) - 0.5;
     let raw = level_smooth(cell + warp * 2.2);
     // Height-aware: what stands above the ground (trees, roofs, bodies) comes out of the fog
-    // a little before the ground does, so the edge reads as a layer, not a decal.
-    let g = ground(cell);
+    // a little before the ground does, so the edge reads as a layer, not a decal. The measure is
+    // the cell's own surface (FOG-01-WATER): the water's level where a body covers it, so a lake
+    // is fogged like the ground it covers, never as something standing on its bed.
+    let g = surface_at(cell);
     let above = max(p.y - g, 0.0);
     let l = clamp(raw + smoothstep(0.4, 7.0, above) * 0.14, 0.0, 1.0);
     // The three looks: unexplored (0), explored (0x3F = 0.25), seen (1); the rim between.
@@ -1391,6 +1449,33 @@ mod tests {
         validates(&veil_source(false));
         assert!(veil_source(false).contains("texture_depth_2d;"));
         validates(BAKE_WGSL);
+    }
+
+    /// FOG-01-WATER: a water pixel takes its cell's level like the ground. The engine's veil is
+    /// the cell's level multiplied over the lit pixel and its fog texture is bound on the water
+    /// draws as on the terrain (0x007B8C60, 0x007B8E20, 0x007B8920); its level read
+    /// (0x00898EC8) has no term for a surface's height over its bed. Our height-aware edge (ours,
+    /// not the engine's) measured a pixel against the ground, so a lake five units over its bed
+    /// read as something standing there and kept part of its picture. It now measures against
+    /// the cell's own surface: the water's level where a body covers it.
+    #[test]
+    fn the_height_aware_edge_measures_a_water_surface_against_its_own_level() {
+        let edge = concat!("let g = surface", "_at(cell);");
+        assert!(
+            VEIL_WGSL.contains(edge),
+            "the height-aware edge must read the cell's own surface"
+        );
+        let channel = concat!("textureLoad(heights, i, 0)", ".g;");
+        assert!(
+            VEIL_WGSL.contains(channel),
+            "the surface is the heights texture's second channel"
+        );
+        // The ground stays measured for the ocean body's shoreline band and for a map with no
+        // water, and the mist's dip reads the ground.
+        let ground = concat!("let g = ground", "(cell);");
+        assert!(VEIL_WGSL.contains(ground));
+        let dip = concat!("0.25 * (ground", "(cell");
+        assert!(VEIL_WGSL.contains(dip));
     }
 
     /// The veil is a function of the ground point and the clock, never of the eye: its mist

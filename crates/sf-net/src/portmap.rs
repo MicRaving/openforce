@@ -85,13 +85,18 @@ pub struct MappedPort {
 }
 
 impl MappedPort {
-    /// The line the lobby's notice opens with.
-    pub fn line(&self) -> String {
-        let rung = match &self.how {
+    /// The protocol that made the mapping.
+    pub fn rung(&self) -> &'static str {
+        match &self.how {
             How::Upnp(_) => "UPnP",
             How::Pcp { .. } => "PCP",
             How::NatPmp { .. } => "NAT-PMP",
-        };
+        }
+    }
+
+    /// The log's line for a mapping.
+    pub fn line(&self) -> String {
+        let rung = self.rung();
         let address = self.address.map_or_else(
             || "no internet (IPv4) address on this line".to_string(),
             |ip| format!("internet address {ip}"),
@@ -112,6 +117,8 @@ pub struct Report {
     pub mapping: Option<MappedPort>,
     /// What to do instead, when nothing mapped (the manual forward, in the player's words).
     pub advice: Option<String>,
+    /// This PC's IPv4 address, when it has one (what the manual forward names).
+    pub internal: Option<Ipv4Addr>,
 }
 
 impl Report {
@@ -145,6 +152,7 @@ pub fn map_udp(port: u16, config: &Config) -> Report {
             return report;
         }
     };
+    report.internal = Some(internal);
     report.steps.push(Step::ok(
         "this PC's address",
         internal.to_string(),
@@ -318,16 +326,63 @@ impl Drop for PortGuard {
     }
 }
 
-/// The manual forward, in a player's words: what to forward, to where, and where to do it.
+/// The manual forward's sentence, `{port}` and `{ip}` filled in (the lobby translates it). The
+/// session is UDP only: the game opens no TCP port.
+pub const MANUAL_FORWARD: &str =
+    "Forward UDP {port} to {ip} in your router, or allow port sharing for this PC.";
+
+/// What `{ip}` says when this PC has no IPv4 address to name.
+pub const THIS_PC: &str = "this PC's IPv4 address";
+
+/// Where a FRITZ!Box keeps the two switches, in AVM's own menu names (knowledge base #894
+/// "Setting up automatic port sharing" and #893 "Configuring static port sharing", current
+/// FRITZ!OS; models differ in the longer name of the checkbox). "Allow access for
+/// applications" is not one of them: that switch is the box's TR-064 settings access.
+pub const FRITZ_HINT: &str =
+    "FRITZ!Box: Home Network > Network > Network Connections > edit this PC > 'Permit \
+     independent port sharing for this device' (on some models '... and clearing and \
+     restoring the internet connection ...'). By hand: Internet > Permit Access > Port \
+     Sharing > Add Device for Sharing.";
+
+/// The manual forward, in a player's words: what to forward and to where.
 pub fn manual_forward(port: u16, internal: Option<Ipv4Addr>) -> String {
-    let to = internal.map_or_else(
-        || "this PC's IPv4 address".to_string(),
-        |ip| format!("this PC's IPv4 address {ip}"),
-    );
-    format!(
-        "no automatic port forwarding: forward UDP {port} (and TCP {port}) to {to} in the \
-         router's port-forwarding page, then join by direct IP - or play over the LAN"
-    )
+    let to = internal.map_or_else(|| THIS_PC.to_string(), |ip| ip.to_string());
+    MANUAL_FORWARD
+        .replace("{port}", &port.to_string())
+        .replace("{ip}", &to)
+}
+
+/// The ladder's report for a router that refuses `AddPortMapping` with UPnP error `code`,
+/// without asking any router: the scenarios' stand-in for a refusing box. 403 `Not available
+/// Action` is the owner's FRITZ!Box's recorded answer; 606 `Action not authorized` is the
+/// device architecture's name for the same refusal. `None` for another code.
+pub fn recorded_refusal(code: u16, port: u16, internal: Ipv4Addr) -> Option<Report> {
+    let description = match code {
+        403 => "Not available Action",
+        606 => "Action not authorized",
+        _ => return None,
+    };
+    let fault = upnp::Fault {
+        code: Some(code),
+        description: description.to_string(),
+    };
+    Some(Report {
+        steps: vec![
+            Step::ok(
+                "this PC's address",
+                internal.to_string(),
+                "the address the router must forward to",
+            ),
+            Step::failed(
+                "AddPortMapping",
+                format!("recorded router, UDP {port}"),
+                fault.text(),
+            ),
+        ],
+        mapping: None,
+        advice: Some(manual_forward(port, Some(internal))),
+        internal: Some(internal),
+    })
 }
 
 /// Remove a mapping made by [`map_udp`] (idempotent, best effort: a PCP/NAT-PMP mapping is

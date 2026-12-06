@@ -253,6 +253,19 @@ impl GameUi {
         }
     }
 
+    /// The wheel over the open menu: the Mods tab's list scrolls (ours). The menu is modal, so the
+    /// wheel never reaches the world under it; `true` while it is up.
+    pub(super) fn menu_wheel(&mut self, notches: f32) -> bool {
+        if !self.menu_open() {
+            return false;
+        }
+        let (x, y) = self.pointer.unwrap_or((-1, -1));
+        if let Some(w) = self.menu.window.as_mut() {
+            w.wheel(x, y, notches.round() as i32);
+        }
+        true
+    }
+
     /// [`GameUi::prewarm_menu`] when the dialog exists, is closed and has not been sampled for this size.
     pub(super) fn prewarm_menu_once(&mut self, viewport: (u32, u32)) {
         if self.menu.window.is_some() && !self.menu.open && self.menu_prewarmed != Some(viewport) {

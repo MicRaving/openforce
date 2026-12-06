@@ -52,8 +52,9 @@ struct Frame {
     terrain: vec4<f32>,
     terrain2: vec4<f32>,
     // The ground's sampling options (round 46): the triplanar switch (x: 1 = blend the side
-    // projections on steep faces), the slope band's bounds (y = the low normal-y, z = the
-    // high one, `terrain::SLOPE_LO/HI`); w unused.
+    // projections on steep faces), the scene's slope band's bounds (y = the low normal-y, z =
+    // the high one, `terrain::GroundBand`; SF1 writes `SLOPE_LO`/`SLOPE_HI` from `gpu.rs`);
+    // w unused.
     ground: vec4<f32>,
     eye: vec4<f32>,
     fog_colour: vec4<f32>,

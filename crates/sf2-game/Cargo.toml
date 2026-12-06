@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-game"
+description = "SpellForce 2 game world: map and database in, a deterministic 100 ms tick, the walk grids and path search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# The world is built from the SF2 readers only (layer 2): the map's chunks and the database. It
+# knows nothing about `sf-game` (SF1) or any render/UI crate (`docs/spec/SF2-WORLD.md`).
+sf2-data = { path = "../sf2-data" }
+sf2-map = { path = "../sf2-map" }
+# Layer 2: the `.tak` camera takes the cutscene track plays (`SF2-CUT-TRACK`,
+# `sf2_assets::tak::Take`); the crates here sit on layer 3 (`xtask/src/layers.rs`).
+sf2-assets = { path = "../sf2-assets" }
+# Layer 1: the product and layer names a world is built for (`sf2_pak::products`, SF2-PRODUCTS).
+sf2-pak = { path = "../sf2-pak" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

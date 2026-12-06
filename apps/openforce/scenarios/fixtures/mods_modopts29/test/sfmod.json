@@ -1,0 +1,10 @@
+{
+  "id": "modopts29-test",
+  "name": "Mod options test mod",
+  "version": "1.0.0",
+  "options": [
+    { "key": "alpha", "label": "Alpha switch", "description": "The test mod's first option; the tooltip shows this longer text.", "kind": "bool", "default": 0 },
+    { "key": "beta", "label": "Beta switch", "description": "The second option of the test mod.", "kind": "bool", "default": 0 },
+    { "key": "gamma", "label": "Gamma switch", "description": "The third option of the test mod.", "kind": "bool", "default": 0 }
+  ]
+}

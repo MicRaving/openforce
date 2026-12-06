@@ -8,61 +8,71 @@
   "options": [
     {
       "key": "fixed-flags",
-      "label": "Close misspelled script flags (Shadow Sword obelisks)",
+      "label": "Script flags (Shadow Sword)",
+      "description": "Close misspelled script flags (Shadow Sword obelisks)",
       "kind": "bool",
       "default": 0
     },
     {
       "key": "hirin-epilogue",
-      "label": "Hirin's Ereon epilogue in the City of Souls",
+      "label": "Hirin's epilogue (City of Souls)",
+      "description": "Hirin's Ereon epilogue in the City of Souls",
       "kind": "bool",
       "default": 0
     },
     {
       "key": "uru-ereon",
-      "label": "Uru's Ereon answer in Kathai",
+      "label": "Uru's answer (Kathai)",
+      "description": "Uru's Ereon answer in Kathai",
       "kind": "bool",
       "default": 0
     },
     {
       "key": "coldmark-lore",
-      "label": "Skarvig's Coldmark answer on the Southern Windwalls",
+      "label": "Coldmark lore (Windwalls)",
+      "description": "Skarvig's Coldmark answer on the Southern Windwalls",
       "kind": "bool",
       "default": 0
     },
     {
       "key": "homunculus-233",
-      "label": "The homunculus chain's missing steps (Howling Mounds)",
+      "label": "Homunculus steps (Howling Mounds)",
+      "description": "The homunculus chain's missing steps (Howling Mounds)",
       "kind": "bool",
       "default": 0
     },
     {
       "key": "dwarf-traders",
-      "label": "Five dwarf traders no map places (Windwalls, Pass, Hope)",
+      "label": "Dwarf traders",
+      "description": "Five dwarf traders no map places (Windwalls, Pass, Hope)",
       "kind": "bool",
       "default": 0
     },
     {
       "key": "mage-war",
-      "label": "Defend your mage: the missing quest step (Stormcleaver Rocks)",
+      "label": "Defend your mage",
+      "description": "Defend your mage: the missing quest step (Stormcleaver Rocks)",
       "kind": "bool",
       "default": 0
     },
     {
       "key": "skerg-path",
-      "label": "Skerg's other way into the fortress: quest step (Raven Pass)",
+      "label": "Skerg's way (Raven Pass)",
+      "description": "Skerg's other way into the fortress: quest step (Raven Pass)",
       "kind": "bool",
       "default": 0
     },
     {
       "key": "versus-solo",
-      "label": "Play the versus maps alone against the computer",
+      "label": "Play versus maps solo",
+      "description": "Play the versus maps alone against the computer",
       "kind": "bool",
       "default": 0
     },
     {
       "key": "restored-wares",
-      "label": "Scrolls of cut spells, unique items and hero runes at the merchants (new game; restart needed)",
+      "label": "Rare goods at merchants",
+      "description": "Scrolls of cut spells, unique items and hero runes at the merchants (new game; restart needed)",
       "kind": "bool",
       "default": 0
     }

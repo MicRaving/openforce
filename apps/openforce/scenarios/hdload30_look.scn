@@ -1,0 +1,61 @@
+# hdload30_look (lane hdload30): what HD on and HD off look like at close range, with the
+# owner's own HD pack. Five stills: the ground the owner photographed (hdground29's meadow), the
+# same from above, a building wall, the lake's surface and a figure. Run it twice, once with HD
+# textures on and once off (`set hdtextures on` / `off`).
+# The pack never ships with the fixtures, so name a converted game folder that holds it:
+#   $env:OPENFORCE_GOLDEN_GAMEDATA="D:\spellforce_reconstruction\OpenForce"
+#   cargo xtask scenarios --only hdload30_look --profile dev
+# The probe `render.ground` names the file each layer is drawn from and the array's shape, and
+# `render.textures` the largest side of every texture class and of the environment's own art, so
+# a capture's note says which tier the run used.
+set gamedata needed
+set hdtextures on
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+weather clear
+hour 11
+setup reveal all
+setup hero_at 96 386
+wait 2s
+
+# 1. The meadow grass with pebbles, close: the ground the owner photographed.
+view 95.2,44.0,372.0,95.2,30.0,366.8
+wait 4s
+print render.ground
+capture ground_meadow
+# 2. The same from above: one repeat of the ground at full size.
+view 95.2,70,372,95.2,26,372
+wait 4s
+capture ground_above
+# 3. A building wall close up (the human headquarters of Greyfell's starting camp).
+setup hero_at 159 256
+setup building 2 159 251 complete
+wait 3s
+view 159,30,256,159,22,251
+wait 3s
+capture building
+# 4. The big lake's surface: the water normals the CPU-decoded lookup takes from the HD copy
+#    (1024 px against the shipped 512). The lake-by-day view (classic_r40).
+view 448.0,32.0,364.0,483.0,27.6,362.0
+wait 4s
+capture water
+# 5. A figure close up: the hero's own body and gear (the camera follows the hero).
+setup select_hero
+setup follow on
+wheel 8
+wait 4s
+capture figure
+print render.ground.arrays
+print render.textures

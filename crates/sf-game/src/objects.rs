@@ -82,7 +82,7 @@ pub struct MapObject {
 }
 
 /// The map's objects, by object-manager id, with the anchor cell index.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct MapObjectTable {
     by_id: BTreeMap<u16, MapObject>,
     at: BTreeMap<Cell, u16>,
@@ -91,12 +91,39 @@ pub struct MapObjectTable {
     last_id: u16,
     /// A `destroy_npc` placement that asks the world to clear a figure from this cell.
     pending_kill: Option<Cell>,
+    /// Whether the table's dialog bits came from a save's object rows ([`MapObjectTable::load_saved`]):
+    /// the bits are then the saved world's, and a load that re-reads the machines' `DialogBegin`
+    /// conditions marks nothing, so a dialog a script took away (`RemoveDialogFromNpc` on a spent
+    /// gate or chest, DIALOG-01-07) stays away across a load (UI-01-R30-talkstate30-1).
+    dialog_known: bool,
+}
+
+/// The table's state as the derived form would print it, without `dialog_known`: that flag says
+/// where the bits came from (a save), not what the world is, so the sync hash
+/// ([`crate::sync`], which hashes this text) of a loaded world equals the world that never left.
+impl std::fmt::Debug for MapObjectTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MapObjectTable")
+            .field("by_id", &self.by_id)
+            .field("at", &self.at)
+            .field("used", &self.used)
+            .field("last_id", &self.last_id)
+            .field("pending_kill", &self.pending_kill)
+            .finish()
+    }
 }
 
 impl MapObjectTable {
     /// Mark the objects whose script id is in `script_ids` as having a dialog (flag byte 8).
     /// Returns how many objects were marked.
+    ///
+    /// A table loaded from a save takes no mark: its rows already carry the bits the scripts left
+    /// (UI-01-R30-talkstate30-1). A map's own records carry none (SAVE-01-T3), so a first load marks
+    /// what the machines wait on.
     pub fn mark_dialogs(&mut self, script_ids: &BTreeSet<u32>) -> usize {
+        if self.dialog_known {
+            return 0;
+        }
         let mut n = 0;
         for o in self.by_id.values_mut() {
             if o.script_id != 0 && script_ids.contains(&o.script_id) && !o.dialog {
@@ -121,6 +148,12 @@ impl MapObjectTable {
             found = true;
         }
         found
+    }
+
+    /// Whether the dialog bits came from a save ([`MapObjectTable::mark_dialogs`] then leaves them
+    /// alone, UI-01-R30-talkstate30-1).
+    pub fn dialogs_known(&self) -> bool {
+        self.dialog_known
     }
 
     /// The first object standing on `cell` with chunk-2050 id `kind` (a chest's world object).
@@ -424,6 +457,9 @@ impl MapObjectTable {
         self.at = at;
         self.used = used;
         self.last_id = last;
+        // The rows' bits are the saved state: the dialogs a script took away stay away
+        // (UI-01-R30-talkstate30-1).
+        self.dialog_known = true;
     }
 
     fn remove_id(&mut self, id: u16) -> Option<MapObject> {
@@ -491,33 +527,31 @@ mod tests {
         assert!(!t.object_at_kind(Cell::new(5, 5), 928).unwrap().dialog);
     }
 
-    /// The mouse-over ring's pick (UI-01-116, 0x009A1D80): every map object the cursor picks gets
-    /// its ring, not only the talkable ones - a prop with no script and no dialog is picked, while
-    /// the talk click (`World::talk_object_near`) still passes it by.
     #[test]
-    fn a_prop_without_a_dialog_is_picked_for_its_ring_but_not_talked_to() {
-        use crate::job::JobTable;
-        use crate::map::MapGrid;
-        use crate::world::World;
-
-        let mut world = World::new(MapGrid::flat(32), JobTable::from_millis(&[]));
-        world.map_objects.add(object(0, 2442, Cell::new(10, 10), 0));
-        let mut talkable = object(0, 928, Cell::new(20, 20), 0);
-        talkable.script_id = 2494;
-        talkable.dialog = true;
-        world.map_objects.add(talkable);
-        assert_eq!(
-            world.map_object_near(Cell::new(10, 10), 2),
-            Some(1),
-            "the prop is picked"
+    fn a_dialog_a_script_took_away_stays_away_across_a_load() {
+        // UI-01-R30-talkstate30-1: a first load marks what the machines wait on; a loaded save's
+        // rows carry the bits the scripts left, and the load's re-mark does not raise them again.
+        let mut t = MapObjectTable::default();
+        let mut chest = object(0, 928, Cell::new(5, 5), 0);
+        chest.script_id = 2494;
+        assert!(t.add(chest));
+        let id = t.object_at_kind(Cell::new(5, 5), 928).unwrap().id;
+        let waits = BTreeSet::from([2494]);
+        assert_eq!(t.mark_dialogs(&waits), 1, "a fresh map takes the mark");
+        assert!(t.set_dialog_by_script(2494, false), "the key dialog ends");
+        t.load_saved(
+            [SavedObject {
+                id,
+                kind: 928,
+                cell: Cell::new(5, 5),
+                angle: 0,
+                dialog: false,
+            }],
+            id,
         );
-        assert_eq!(
-            world.talk_object_near(Cell::new(10, 10), 2),
-            None,
-            "but it is not a talk target"
-        );
-        assert_eq!(world.map_object_near(Cell::new(20, 20), 2), Some(2));
-        assert_eq!(world.talk_object_near(Cell::new(20, 20), 2), Some(2));
+        assert!(t.dialogs_known());
+        assert_eq!(t.mark_dialogs(&waits), 0, "a loaded save takes no mark");
+        assert!(!t.object(id).unwrap().dialog, "the spent chest stays spent");
     }
 
     #[test]

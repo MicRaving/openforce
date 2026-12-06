@@ -371,9 +371,14 @@ pub enum Setup {
     /// figure nearest the building attacks, with it exactly the figures the targets name (an
     /// `order_attack` with several attackers is what the collapse scenarios' firing squad needs).
     OrderAttack(u16, u8, Option<(u16, u16)>, Vec<Target>),
-    /// An owner holds a monument or bindstone outright (`claim OBJECT for OWNER`):
-    /// `World::grant_monument`, the fixture's stand-in for a claim.
+    /// `claim OBJECT for OWNER`: the owner holds the monument or bindstone
+    /// outright (`World::grant_monument`, the fixture's stand-in for a claim).
     Claim(u16, u16),
+    /// `monument_hit OBJECT AMOUNT`: a blow of AMOUNT lands on the monument or bindstone, through
+    /// the sim's own blow handler (`World::damage_monument`, 0x006B7D70 -> 0x00754CB0), so its
+    /// power falls, its `MonumentHit` event fires and - over a quarter of the maximum - the flame
+    /// shows (RTS-01-66). A harness fixture: a siege without an army.
+    MonumentHit(u16, u16),
     /// The slot's owner queues `n` workers at it (`queue OBJECT N`).
     QueueSlot(u16, u16),
     /// Send the player's workers across their centre, each to the mirrored cell, so that their
@@ -458,6 +463,11 @@ pub enum Setup {
     /// `ANGLE` is the node angle in degrees, as a player's placement gives it (round 48: a posed
     /// object at a non-zero angle must sit where its static mesh does).
     SceneryBuilding(u8, u16, u16, u16),
+    /// `deposit KIND X Y [AMOUNT]`: stand a resource object (a fish deposit `0x700`, a stone, an
+    /// ore vein) on a cell the map does not carry one at, for an economy scenario on a map without
+    /// that harvest (Greyfell has no fish). A harness fixture: the object enters the world's
+    /// resource table with the catalog's own amount. RTS-01-23..-30.
+    Deposit(u16, u16, u16, Option<u16>),
     /// Grow the farm fields sown so far to ripeness (size 75, RTS-01-23), so a scenario about the
     /// harvest need not wait the 74 minutes of growth.
     RipeFields,
@@ -1105,6 +1115,23 @@ fn setting(settings: &mut Settings, t: &[&str]) -> Result<(), String> {
         // `set mp_alter exe|gamedata|jobdata`: report a different install's file in the join
         // handshake (NET-01-01; the second install this machine does not have).
         "mp_alter" => settings.mp.alter = Some(need()?.to_string()),
+        // `set mp_router_refuses 403|606`: the internet step takes a recorded router refusal and
+        // a recorded symmetric NAT instead of asking the router and the STUN servers.
+        "mp_router_refuses" => {
+            let code = num::<u16>(t.get(1), "UPnP error code")?;
+            if !matches!(code, 403 | 606) {
+                return Err(format!("mp_router_refuses 403|606, not {code}"));
+            }
+            settings.mp.router_refuses = Some(code);
+        }
+        // `set freegame_saves sources|own`: where the free game's newest character is looked for.
+        "freegame_saves" => {
+            settings.mp.character_sources = match need()? {
+                "sources" => true,
+                "own" => false,
+                other => return Err(format!("freegame_saves sources|own, not '{other}'")),
+            }
+        }
         "mp_chat" => settings.mp.chat = Some(t.get(1..).map(|w| w.join(" ")).unwrap_or_default()),
         "tutorial" => settings.tutorial = flag(need()?)?,
         "scripts" => settings.scripts = flag(need()?)?,
@@ -1745,6 +1772,10 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     let owner: u16 = num(args.get(2), "owner")?;
                     Setup::Claim(object, owner)
                 }
+                // `monument_hit OBJECT AMOUNT`: a blow of AMOUNT on the stone (RTS-01-66).
+                "monument_hit" => {
+                    Setup::MonumentHit(num(args.first(), "object")?, num(args.get(1), "amount")?)
+                }
                 // `setup queue OBJECT N`: the slot's owner queues N workers there (the economy
                 // handover proof: a taken monument's production comes with it).
                 "queue" => {
@@ -1907,6 +1938,16 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     num(args.get(2), "y")?,
                     args.get(3).map_or(Ok(0), |_| num(args.get(3), "angle"))?,
                 ),
+                // `deposit KIND X Y [AMOUNT]`: a resource object on a cell the map lacks one at
+                // (Greyfell has no fish; an economy scenario places its own). RTS-01-23..-30.
+                "deposit" => Setup::Deposit(
+                    num(args.first(), "kind")?,
+                    num(args.get(1), "x")?,
+                    num(args.get(2), "y")?,
+                    args.get(3)
+                        .map(|_| num(args.get(3), "amount"))
+                        .transpose()?,
+                ),
                 // `setup tutorial_state N`: n3358.lua's chain jumps to Tutorial#N (r68).
                 "tutorial_state" => Setup::TutorialState(num(args.first(), "state number")?),
                 other => return Err(format!("unknown setup '{other}'")),
@@ -1983,6 +2024,7 @@ impl Scenario {
     pub fn parse(name: &str, source: &str) -> Result<Scenario, String> {
         let mut settings = Settings::default();
         let mut steps = Vec::new();
+
         for (i, raw) in source.lines().enumerate() {
             let line = i + 1;
             let text = raw.split('#').next().unwrap_or("").trim();

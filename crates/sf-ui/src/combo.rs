@@ -99,6 +99,10 @@ pub struct ComboBox {
     selected: usize,
     open: bool,
     enabled: bool,
+    /// Entries drawn grey that cannot be picked (by index; a missing one can).
+    greyed: Vec<bool>,
+    /// The border picture is stretched to the box's width instead of drawn at its own.
+    fitted: bool,
 }
 
 impl ComboBox {
@@ -111,6 +115,38 @@ impl ComboBox {
             selected,
             open: false,
             enabled: true,
+            greyed: Vec::new(),
+            fitted: false,
+        }
+    }
+
+    /// A box narrower or wider than its border picture: the picture is stretched to the box.
+    pub fn fitted(mut self) -> Self {
+        self.fitted = true;
+        self
+    }
+
+    /// Grey the entries `n` where `greyed[n]`: shown, not pickable.
+    pub fn greyed(mut self, greyed: Vec<bool>) -> Self {
+        self.greyed = greyed;
+        self
+    }
+
+    /// Whether entry `n` can be picked.
+    pub fn pickable(&self, n: usize) -> bool {
+        n < self.items.len() && !self.greyed.get(n).copied().unwrap_or(false)
+    }
+
+    fn border_widget<A>(&self, name: String, rect: Rect, border: &Skin) -> Widget<A> {
+        let image = Image {
+            name,
+            rect,
+            skin: border.clone(),
+        };
+        if self.fitted {
+            Widget::Stretched(image)
+        } else {
+            Widget::Image(image)
         }
     }
 
@@ -238,11 +274,11 @@ impl ComboBox {
         tag: u32,
     ) {
         let at = (self.rect.x, self.rect.y);
-        w.push(Widget::Image(Image {
-            name: format!("img{name}"),
-            rect: Rect::new(at.0, at.1, self.rect.w, self.rect.h),
-            skin: border.clone(),
-        }));
+        w.push(self.border_widget(
+            format!("img{name}"),
+            Rect::new(at.0, at.1, self.rect.w, self.rect.h),
+            border,
+        ));
         let arrow = if !self.enabled {
             &art.arrow_disabled
         } else if self.open {
@@ -333,11 +369,7 @@ impl ComboBox {
                     skin: Skin::from_texture("combo_fill", Arc::clone(fill), r.w, r.h),
                 }));
             }
-            w.push(Widget::Image(Image {
-                name: format!("img{name}Item{n}"),
-                rect: r,
-                skin: border.clone(),
-            }));
+            w.push(self.border_widget(format!("img{name}Item{n}"), r, border));
             w.push(Widget::Label(Label {
                 name: format!("lb{name}Item{n}"),
                 rect: Rect::new(
@@ -349,12 +381,17 @@ impl ComboBox {
                 text: text.clone(),
                 font,
                 align: Align::Left,
-                colour: if n == self.selected {
+                colour: if !self.pickable(n) {
+                    DISABLED_INK
+                } else if n == self.selected {
                     PICKED_INK
                 } else {
                     ENTRY_INK
                 },
             }));
+            if !self.pickable(n) {
+                continue;
+            }
             w.push(Widget::Button(Button {
                 name: format!("{name}Item{n}"),
                 rect: r,

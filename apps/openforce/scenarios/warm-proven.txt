@@ -1,0 +1,10 @@
+# The scenarios proven to play in a warm process (warmrun29, `docs/TESTING.md`, "Warm runner").
+#
+# EMPTY, on purpose (owner decision, 2026-12-04): a scenario here must be byte-identical cold and
+# warm in *every* warm run, and none currently is - the warm side varies run to run (see
+# `docs/TESTING.md`, "Warm runner"). With no name listed, `cargo xtask scenarios --warm` plays every
+# scenario cold, so the suite stays exact; the switch stays opt-in and cold stays the default.
+#
+# A later lane adds a name here once it has made that scenario equal in several consecutive warm
+# runs. The rule `sf_testkit::warmrule` still applies first: a scenario that starts its own map, the
+# menu, a save fixture, the HD materials or a lobby is cold whatever this list says.

@@ -130,6 +130,22 @@ impl EffectArt {
                 None => out.missing.push(name),
             }
         }
+        // The effect atlas's layers as they will be uploaded (lane hdload30): one line a load, so
+        // a log says whether the HD sprites reached the tiers at their own size.
+        let tiers: Vec<String> = out
+            .tiers
+            .iter()
+            .zip(TIER_SIDES)
+            .filter(|(layers, _)| !layers.is_empty())
+            .map(|(layers, side)| format!("{side}px x{}", layers.len()))
+            .collect();
+        eprintln!(
+            "effects: {} mesh(es), {} layer(s) ({}), {} missing",
+            out.meshes.len(),
+            out.layer_count(),
+            tiers.join(", "),
+            out.missing.len()
+        );
         out
     }
 
@@ -272,6 +288,16 @@ impl EffectArt {
         }
         let data = art.decoded_texture(texture)?;
         let tier = tier_of(data.width, data.height);
+        if data.width.max(data.height) > TIER_SIDES.get(tier).copied().unwrap_or(0) {
+            // The atlas's largest tier, named rather than silent (lane hdload30): an effect mesh
+            // that draws a world texture above it loses resolution here, and only here.
+            eprintln!(
+                "effects: '{texture}' is {}x{}, drawn at the {}px tier",
+                data.width,
+                data.height,
+                TIER_SIDES.get(tier).copied().unwrap_or(0)
+            );
+        }
         let held = self.tiers.get_mut(tier)?;
         if held.len() >= MAX_LAYERS {
             return None;

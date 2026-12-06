@@ -195,8 +195,16 @@ pub struct Plan {
     /// The run is the editor's `resources\` folder alone (`--resources-only`): a repair of that
     /// folder without converting anything.
     pub resources_only: bool,
+    /// The run is the HD grounds' repair alone (`--grounds-only`, ASSETS-02-7): the grounds an
+    /// install's HD folder serves only from a chart level are made again from the install's own
+    /// `.dds`, and nothing else is planned.
+    pub grounds_only: bool,
     /// Import only the first N speech clips (a trial run; `None`: all). Not in the window.
     pub speech_limit: Option<usize>,
+    /// The install location, for the one planning question that needs the disk: whether an HD
+    /// texture folder is there, whose grounds an ordinary run checks for the old plan
+    /// (ASSETS-02-7, [`hd_folder_in`]). Empty in a `Plan` built by hand.
+    pub location: PathBuf,
 }
 
 impl Default for Plan {
@@ -228,7 +236,9 @@ impl Default for Plan {
             speech_source: None,
             speech_only: false,
             resources_only: false,
+            grounds_only: false,
             speech_limit: None,
+            location: PathBuf::new(),
         }
     }
 }
@@ -256,6 +266,13 @@ impl Plan {
         if self.resources_only {
             return vec![StageId::Resources];
         }
+        // The HD grounds' repair alone (`--grounds-only`, ASSETS-02-7): a plain run of just that
+        // stage, so the proof and a player's repair need no full install plan. The plan is
+        // complete here (the original, the location and the plan's options), so nothing else is
+        // planned - the HD stage is all it runs.
+        if self.grounds_only {
+            return vec![StageId::HdTextures];
+        }
         let mut out = vec![StageId::Install];
         // The editor's `resources\` (script text and maps): the first stage after the copy, so a
         // player who stops the long conversions still has a readable game folder for the editor.
@@ -266,7 +283,10 @@ impl Plan {
         if self.textures || self.upscale.is_some() || self.texture_pack.is_some() {
             out.push(StageId::Textures);
         }
-        if self.hd_textures.is_some() {
+        // The HD set's stage runs when one is chosen, and also for an install that already holds
+        // an HD folder or pack: its grounds may have been made by the old plan (ASSETS-02-7). The
+        // stage costs one reading when they are current, so an ordinary run fixes them.
+        if self.hd_textures.is_some() || hd_folder_in(&self.location) {
             out.push(StageId::HdTextures);
         }
         if self.models {
@@ -371,6 +391,16 @@ impl Plan {
     }
 }
 
+/// Whether `location` holds an HD texture folder or its pack: an ordinary run of the setup checks
+/// such an install for the old ground plan (ASSETS-02-7).
+pub fn hd_folder_in(location: &Path) -> bool {
+    !location.as_os_str().is_empty()
+        && (location.join("textures_hd").is_dir()
+            || location
+                .join(format!("textures_hd.{}", sf_pack::PACK_EXTENSION))
+                .is_file())
+}
+
 /// One stage of a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StageId {
@@ -454,7 +484,10 @@ impl StageId {
             StageId::Audio | StageId::Soundtrack => 1040.0,
             // One language's speech: 12.1k clips, 876.7 MiB of MP3 -> Opus (SETUP-01-16).
             StageId::Speech => 600.0,
-            StageId::HdTextures => 700.0,
+            // The HD set's own conversion, or the grounds' repair of an installed pack (round 29):
+            // 238 grounds took 1 h 45 min on the owner's machine (95 min CPU Lanczos and 105 min
+            // GPU), the pack's rewrite included - about 26 s a ground.
+            StageId::HdTextures => 6_300.0,
             StageId::Videos => 300.0,
             // Measured on the owner's install: see docs/spec/SETUP-01-INSTALL.md (pack timing).
             StageId::Pack => 240.0,
@@ -583,6 +616,10 @@ impl Outcome {
             format!(", {} failure(s)", self.failures.len())
         };
         let start = match (&self.start, self.failures.is_empty()) {
+            // A package's program is not a file the player starts: the application is.
+            (Some(exe), true) if exe.parent().is_some_and(sf_install::is_package_dir) => {
+                ". To play, start OpenForce (or press Play)".to_string()
+            }
             (Some(exe), true) => format!(". To play, start {}", exe.display()),
             _ => String::new(),
         };
@@ -1226,11 +1263,14 @@ fn run(
         // The per-user file of the older layout is copied there once (as the game itself does at
         // its first start) and never written.
         let legacy = sf_install::legacy_config_path();
-        let (config, adopt) = settings_target(
-            settings.config.as_deref(),
-            &settings.location,
-            legacy.as_deref(),
-        );
+        // A packaged game reads the per-user file instead (`SETUP-01-R26-pack29-1`).
+        let home = sf_install::exe_dir()
+            .filter(|dir| sf_install::is_package_dir(dir))
+            .map_or_else(
+                || settings.location.clone(),
+                |dir| sf_install::state_dir(&dir),
+            );
+        let (config, adopt) = settings_target(settings.config.as_deref(), &home, legacy.as_deref());
         if let Some(legacy) = adopt {
             match sf_install::adopt_settings(&config, &legacy) {
                 Ok(_) => shared.say(format!(
@@ -1273,8 +1313,8 @@ fn run(
     }
     let mut outcome = shared.outcome.lock().map(|o| o.clone()).unwrap_or_default();
     outcome.cancelled = cancel.load(Ordering::Relaxed);
-    // A finished install tells the player what to start: the game's exe in the location.
-    let exe = settings.location.join(crate::launcher::GAME);
+    // A finished install tells the player what to start: the game that plays the location.
+    let exe = crate::launcher::game_path(&settings.location, sf_install::exe_dir().as_deref());
     if installed && !outcome.cancelled && outcome.failures.is_empty() && exe.is_file() {
         outcome.start = Some(exe);
     }
@@ -3296,7 +3336,9 @@ fn hd_textures(shared: &Shared, rep: &Reporter) -> R<Ended> {
     let settings = &shared.settings;
     let gamedata = settings.gamedata();
     let Some(source) = &settings.plan.hd_textures else {
-        return Ok(Ended::Finished("no HD textures chosen".to_string()));
+        // No HD set chosen, but an install that already holds one may have been built by the old
+        // ground plan: its grounds are made again from the install's own `.dds` (ASSETS-02-7).
+        return repair_grounds(shared, rep, None);
     };
     if shared.dry() {
         shared.say(format!(
@@ -3380,7 +3422,122 @@ fn hd_textures(shared: &Shared, rep: &Reporter) -> R<Ended> {
     if stopped {
         return Ok(Ended::Stopped);
     }
-    Ok(Ended::Finished(line))
+    // The set may have kept grounds made from the far chart's thumbnails (a ready-made set whose
+    // own grounds are not the `.dds` the near ground draws): the same rule the game reads names
+    // them, and they are made again from the install's `.dds` (ASSETS-02-7).
+    let repaired = repair_grounds(shared, rep, Some(&line))?;
+    Ok(repaired)
+}
+
+/// The old ground plan's outputs in an install's `textures_hd`, made again from the install's own
+/// `.dds` - the update every 0.2.x install with an HD pack needs (ASSETS-02-7), and the second half
+/// of the HD stage when a set was just converted.
+///
+/// `after`: the line the set's own conversion wrote, kept in front of this one (a set converted
+/// and repaired reports both). `None`: the stage ran for this alone (an install whose HD pack is
+/// already placed; `--hd-textures` is not part of the plan).
+///
+/// The detection is [`crate::packs::old_ground_plan`] - the shared rule: the folder's record's
+/// source plan, else the grounds served only from a chart level - and the work is `sfkit`'s
+/// `assets.repair` rule `grounds`, which re-upscales those ~240 files and rewrites the pack,
+/// keeping the other 4,425. A folder that is current costs one reading and no write.
+fn repair_grounds(shared: &Shared, rep: &Reporter, after: Option<&str>) -> R<Ended> {
+    let settings = &shared.settings;
+    let gamedata = settings.gamedata();
+    let files = sfkit::folder_files::FolderFiles::open(&gamedata, "textures_hd");
+    if !files.packed() && !files.has_loose() {
+        return Ok(Ended::Finished(
+            "the install holds no HD texture folder or pack".to_string(),
+        ));
+    }
+    let sources = sf_assets::GamedataDir::at(gamedata.clone()).sources();
+    let hd = sf_assets::curated_textures::stems_in_sources(&sources, "textures_hd");
+    // The ground stems the install ships a `.dds` for: the picture the near ground draws.
+    let dds: Vec<String> = install_ground_dds(&settings.original)?;
+    let record: Option<serde_json::Value> = files
+        .read("manifest.json")
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let plan = crate::packs::old_ground_plan(&hd, record.as_ref(), dds.iter().map(String::as_str));
+    let Some(why) = plan.line() else {
+        return Ok(match after {
+            Some(line) => Ended::Finished(line.to_string()),
+            None => Ended::Finished(
+                "the HD ground textures are current (every ground is made from its own .dds)"
+                    .to_string(),
+            ),
+        });
+    };
+    let line = match after {
+        Some(after) => format!("{after}; {why}"),
+        None => format!("HD ground textures: {why}"),
+    };
+    shared.say(line.clone());
+    if shared.dry() {
+        return Ok(Ended::Finished(format!("(dry run) {line}")));
+    }
+    let params = serde_json::json!({
+        "gamedata": gamedata.display().to_string(),
+        "install": settings.original.display().to_string(),
+        "rule": "grounds",
+        "allow_cpu_upscale": settings.plan.allow_cpu_upscale,
+        "strict_upscale": settings.plan.strict_upscale,
+    });
+    let watcher = rep.part(0.0, 1.0).watcher(&shared.cancel, |s| match s {
+        Stage::Textures | Stage::Upscale | Stage::TexturesHd => Some((0.0, 1.0)),
+        _ => None,
+    });
+    let ctx = sfkit::commands::Context::new(&gamedata);
+    let report = sfkit::hdrepair::cmd_assets_repair_with(&ctx, &params, &watcher)?;
+    let count = |key: &str| {
+        report
+            .get(key)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
+    let done = format!(
+        "HD ground textures: {} ground(s) made again from their own .dds, {} failed; the rest of \
+         the set kept",
+        count("repaired"),
+        count("refused")
+    );
+    shared.say(done.clone());
+    // The stage record names the whole folder again, as a repair does (`app::repair_hd`): the
+    // re-make changed only some entries and the record states the new plan now.
+    let served = crate::pack::outputs_served(&gamedata, "textures_hd", &["ktx2"]);
+    let outputs = shared.keep_record(StageId::HdTextures.key(), false, served);
+    shared.record(
+        StageId::HdTextures.key(),
+        sf_assets::curated_textures::CONVERTER_TOOL,
+        &format!("hd textures repaired from the install's .dds ({line})"),
+        "textures_hd/manifest.json (the pack's per-output record)",
+        outputs,
+    );
+    if count("refused") > 0 {
+        return Ok(Ended::Partial(done));
+    }
+    Ok(Ended::Finished(done))
+}
+
+/// The ground stems the original install ships a `.dds` for (`texture/landscape_<n>_<kind>.dds`),
+/// read from its own tree: the picture each ground is drawn from (MAP-01-22, ASSETS-02-7).
+fn install_ground_dds(original: &Path) -> R<Vec<String>> {
+    let mut vfs = sf_io::vfs::Vfs::new();
+    let _ = sf_assets::gamedata::mount_install_base(&mut vfs, original, "");
+    let mut out: Vec<String> = vfs
+        .keys()
+        .iter()
+        .filter_map(|key| {
+            let file = key.strip_prefix("texture/")?;
+            if file.contains('/') || !file.ends_with(".dds") {
+                return None;
+            }
+            let stem = sf_assets::curated_textures::texture_stem(file);
+            sf_assets::curated_textures::is_ground_stem(&stem).then_some(stem)
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 /// One speech language into `<install>/languages/<tag>` (crate::speech): the install's current

@@ -174,6 +174,53 @@ impl Difficulty {
     }
 }
 
+/// Which levels a screen offers for one computer seat (owner 2026-12-02, UI-01-R26-netui29): a
+/// level is offered when it plays differently from every lower offered one. If no two differ,
+/// only `built`, the level the player gets today, is offered.
+pub fn offered(params: &[Params; 4], built: Difficulty) -> [bool; 4] {
+    let mut out = [false; 4];
+    let mut seen: Vec<&Params> = Vec::new();
+    for (slot, level) in out.iter_mut().zip(params) {
+        if !seen.contains(&level) {
+            *slot = true;
+            seen.push(level);
+        }
+    }
+    if seen.len() <= 1 {
+        out = [false; 4];
+        if let Some(slot) = out.get_mut(usize::from(built.level())) {
+            *slot = true;
+        }
+    }
+    out
+}
+
+/// [`offered`] for the four difficulties as they are built.
+pub fn offered_levels() -> [bool; 4] {
+    offered(&Difficulty::ALL.map(Difficulty::params), Difficulty::Medium)
+}
+
+#[cfg(test)]
+mod offered_tests {
+    use super::*;
+
+    #[test]
+    fn every_built_level_differs_and_equal_ones_are_greyed() {
+        assert_eq!(offered_levels(), [true; 4]);
+        let medium = Difficulty::Medium.params();
+        let same = [medium, medium, medium, medium];
+        assert_eq!(
+            offered(&same, Difficulty::Medium),
+            [false, true, false, false]
+        );
+        let two = [medium, medium, Difficulty::Hard.params(), medium];
+        assert_eq!(
+            offered(&two, Difficulty::Medium),
+            [true, false, true, false]
+        );
+    }
+}
+
 /// How a seat defends its base (ours, owner D8 of 2026-11-29; AI-02-37). The engine has no
 /// defence arm at all - the free game's Agressive goal has a home crew and an alarm but no
 /// "raiders near home" arm (AI-01-10, AI-02-29) - so the three presets are ours. Each moves the

@@ -60,7 +60,6 @@ fn shell() -> Option<Shell> {
     });
     shell.boot().unwrap();
     shell.menu_action(MenuAction::FreeGame);
-    shell.pregame_action(sf_ui::PregameAction::NewCharacter);
     shell.creation_outcome(Some(
         sf_ui::CharOutcome::Start(AvatarChoice::engine_start()),
     ));
@@ -126,6 +125,7 @@ fn peer_with_cards(
         order_stagger,
     };
     let setup = sf_ui::FreeGameSetup {
+        levels: Vec::new(),
         map_stem: "The_Pit".to_string(),
         slots: vec![
             if me == 1 {
@@ -157,6 +157,7 @@ fn solo_with_avatar_row(avatar_auto_attack: i32) -> Option<Shell> {
         .settings
         .set("Game", "AvatarAutoAttack", avatar_auto_attack);
     let setup = sf_ui::FreeGameSetup {
+        levels: Vec::new(),
         map_stem: "Coop_05_light".to_string(),
         slots: vec![
             sf_ui::SlotKind::Human,
@@ -618,6 +619,7 @@ fn a_failed_checkpoint_load_drops_the_session_resume() {
     assert!(!path.exists(), "the checkpoint bytes were left behind");
     // The next start is a single free game and runs no session.
     let setup = sf_ui::FreeGameSetup {
+        levels: Vec::new(),
         map_stem: "Coop_05_light".to_string(),
         slots: vec![
             sf_ui::SlotKind::Human,
@@ -757,6 +759,17 @@ fn a_single_free_games_world_hash_is_unchanged() {
     let built = shell.game.as_deref().unwrap().world_ref().sync_hash();
     let after = step(&mut shell, 320);
     println!("single free game: built {built:016x}, after 320 ticks {after:016x}");
+    // The per-subsystem hashes, so a re-pin names what moved (the lane's note below).
+    for (subsystem, hash) in shell
+        .game
+        .as_deref()
+        .unwrap()
+        .world_ref()
+        .sync_report()
+        .parts()
+    {
+        println!("  {subsystem:?}: {hash:016x}");
+    }
     // The claim records the opener's own AI made (RTS-01-109): a claim by 0x006B9D30 spawns the
     // open-ended kind-21 record, and the world's effects are hashed, so a run with a claim moves
     // the Effects part. Printed so a re-pin can name it.
@@ -867,4 +880,12 @@ fn a_single_free_games_world_hash_is_unchanged() {
 /// `31244fc379f58a55` while the built value stays `f2b55315147316f3` (the load state has no fight).
 /// All three together (aisync25, netproof25 and fight25, measured on main after the merge):
 /// `8c1619c9d8d50a74/7a85b1a9db860287` (the built value is netproof25's; the after-320 value moves with fight25).
-const SINGLE_PIN: &str = "8c1619c9d8d50a74/7a85b1a9db860287";
+///
+/// herospell29 (round 29, SPELL-01-52): the start's character-sheet sync now runs, so the free
+/// game's created hero has its heavy-combat level-1 art (item 3207, spell 1584) in the book and
+/// the memory at build time. Measured per subsystem on this branch, with the sync call off and
+/// on: **only `Subsystem::Spells` moves** (`f554f7b21ebc4534` -> `468dd66158ab957b`; the other 16
+/// parts are identical), as `handlers::Handlers::sync_hash` hashes the spell books. The after-320
+/// part is the same world run on with that hero's art on its bar. Both values therefore move
+/// together: built `681e00d741235dd1`, after 320 ticks `071f3bb3c5ad04bf`.
+const SINGLE_PIN: &str = "681e00d741235dd1/071f3bb3c5ad04bf";

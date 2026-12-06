@@ -412,6 +412,77 @@ pub const REGISTRY: &[HeavyBin] = &[
             "the_second_texture_stage_is_the_msh_bump_map_over_the_corpus"
         ]
     ),
+    // The SF2 script host's corpus acceptance: it builds every campaign map of the four campaigns
+    // and the three DLC campaigns through the GDS userdata, then steps each for 60 s twice
+    // (`SF2-SCRIPT-ENTITYSCRIPTS`, `docs/spec/SF2-SCRIPT.md`). Both halves read the whole install,
+    // so they are opt-in (`docs/TESTING.md`, "Heavy tests").
+    bin!(
+        "sf2-script",
+        "crates/sf2-script",
+        Target::Test("corpus"),
+        "crates/sf2-script/tests/corpus.rs",
+        [
+            "every_campaign_map_builds_its_state_machines",
+            "every_campaign_map_runs_60s_deterministically"
+        ]
+    ),
+    // The batch-six script classes' headless acceptance: ten simulated minutes on each of p303,
+    // p304, p300 and p305, and the batch-seven census: ten simulated minutes on every Shadow Wars
+    // campaign map (p300..p320), printing what is still unmodelled (`SF2-SCRIPT-CMD-HATE`,
+    // `-FOWCOVER`, `-PLAYERTEAMTRANSFER`, `-KILLBUILDING`).
+    bin!(
+        "sf2-script",
+        "crates/sf2-script",
+        Target::Test("gameworld"),
+        "crates/sf2-script/tests/gameworld.rs",
+        [
+            "the_batch_six_maps_ten_minutes_lose_the_batch_six_classes",
+            "every_shadow_wars_map_ten_minutes_prints_the_unmodelled_tail"
+        ]
+    ),
+    // The two computer players of a p321 skirmish played to the end, twice and across a save
+    // (`SF2-SKIRMISH-ENDRULE`).
+    bin!(
+        "sf2-save",
+        "crates/sf2-save",
+        Target::Test("endrule"),
+        "crates/sf2-save/tests/endrule.rs",
+        ["p321_two_computer_seats_end_with_one_side_out_and_the_other_won"]
+    ),
+    // SF2 (the merge): the loose-tree walk of the Faith in Destiny and Demons of the Past installs,
+    // which ship their content as files rather than PAKs (`docs/spec/SF2-ASSETS.md`).
+    bin!(
+        "sf2-assets",
+        "crates/sf2-assets",
+        Target::Test("loose"),
+        "crates/sf2-assets/tests/loose.rs",
+        ["every_loose_drawing_resource_closes"]
+    ),
+    // SF2 world: the derived blocking grid against the stored one on all 112 maps of the Gold
+    // install, and the headless world of every map built and stepped (`SF2-WORLD-BLOCK`).
+    bin!(
+        "sf2-game",
+        "crates/sf2-game",
+        Target::Test("corpus"),
+        "crates/sf2-game/tests/corpus.rs",
+        ["the_derived_blocking_grid_matches_the_stored_one_on_the_measured_share"]
+    ),
+    // SF2 loot: the measured loot census of every Shadow Wars map (`SF2-LOOT`).
+    bin!(
+        "sf2-game",
+        "crates/sf2-game",
+        Target::Test("loot"),
+        "crates/sf2-game/tests/loot.rs",
+        ["the_shadow_wars_maps_carry_the_measured_loot_census"]
+    ),
+    // SF2 (the merge): every effect XML of the three installs, its references resolved (SF2-EFFECTS).
+    bin!(
+        "sf2-effects",
+        "crates/sf2-effects",
+        Target::Test("corpus"),
+        "crates/sf2-effects/tests/corpus.rs",
+        ["every_effect_parses_and_every_reference_resolves"]
+    ),
     bin!(
         "sf-assets",
         "crates/sf-assets",

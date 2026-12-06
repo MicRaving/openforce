@@ -32,6 +32,11 @@ use sf_core::error::{Error, ErrorKind, R};
 /// (SpellForce Platinum Edition, mod 100). Each is a `.7z` holding one `.ofpak` (crate::packs).
 pub const NEXUS_PACKS_URL: &str =
     "https://www.nexusmods.com/spellforceplatinumedition/mods/100?tab=files";
+/// The ModDB download pages of the OpenForce asset packs (owner 2026-12-05): each is a `.7z`
+/// holding one `.ofpak`.
+pub const MODDB_TEXTURES_URL: &str = "https://www.moddb.com/mods/openforce/downloads/textures-hd";
+pub const MODDB_MODELS_URL: &str = "https://www.moddb.com/mods/openforce/downloads/models-hd";
+pub const MODDB_FACES_URL: &str = "https://www.moddb.com/mods/openforce/downloads/faces1";
 /// The Nexus Mods files page of the older High Res Textures (mod 28): a `.7z` of HD images that
 /// the setup converts itself (the 7z choice of the Textures row).
 pub const NEXUS_FILES_URL: &str =
@@ -53,6 +58,74 @@ pub fn pack_url(asset: crate::sources::Asset) -> Option<&'static str> {
         // The OpenForce packs (mod 100): HD textures, HD models and faces.
         Asset::Textures | Asset::Models | Asset::Faces => Some(NEXUS_PACKS_URL),
         // Not hosted yet.
+        Asset::Videos | Asset::Audio => None,
+    }
+}
+
+/// Where a row's ready-made pack may be fetched from (owner 2026-12-05): **ModDB first, then
+/// Nexus, then Steam** only where the row has a Workshop item (HD textures: the two parts;
+/// Music & sound: the soundtrack). One "Get the pack" control per row offers these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PackHost {
+    Moddb,
+    Nexus,
+    Steam,
+}
+
+impl PackHost {
+    /// The hosts a row's pack may come from, in the order they are offered.
+    pub fn for_asset(asset: crate::sources::Asset) -> Vec<PackHost> {
+        use crate::sources::Asset;
+        match asset {
+            // The HD textures have a ModDB/Nexus pack and the two Steam Workshop parts.
+            Asset::Textures => vec![PackHost::Moddb, PackHost::Nexus, PackHost::Steam],
+            Asset::Models | Asset::Faces => vec![PackHost::Moddb, PackHost::Nexus],
+            // Music & sound: the high-quality soundtrack is the Steam Workshop item.
+            Asset::Audio => vec![PackHost::Steam],
+            Asset::Videos => Vec::new(),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PackHost::Moddb => "ModDB",
+            PackHost::Nexus => "Nexus Mods",
+            PackHost::Steam => "Steam Workshop",
+        }
+    }
+
+    /// The page to open for `asset` on this host (`None`: no such page, e.g. a ModDB pack that is
+    /// not published; Steam hands the row to the Workshop source instead).
+    pub fn url(self, asset: crate::sources::Asset) -> Option<&'static str> {
+        use crate::sources::Asset;
+        match (self, asset) {
+            (PackHost::Moddb, Asset::Textures) => Some(MODDB_TEXTURES_URL),
+            (PackHost::Moddb, Asset::Models) => Some(MODDB_MODELS_URL),
+            (PackHost::Moddb, Asset::Faces) => Some(MODDB_FACES_URL),
+            (PackHost::Nexus, Asset::Textures | Asset::Models | Asset::Faces) => {
+                Some(NEXUS_PACKS_URL)
+            }
+            // Steam is a source of its own: the row keeps the Workshop item the setup knows.
+            (PackHost::Steam, Asset::Audio) => Some(WORKSHOP_URL),
+            _ => None,
+        }
+    }
+
+    /// Whether the host hands the download to the browser and the setup watches the Downloads
+    /// folder for the finished file (ModDB and Nexus do; Steam uses the Workshop item).
+    pub fn watches_downloads(self) -> bool {
+        matches!(self, PackHost::Moddb | PackHost::Nexus)
+    }
+}
+
+/// A published pack's download size, measured on the owner's uploads (the placed `.7z`): the
+/// estimate line's figure. `None` for a part with no pack of its own.
+pub fn pack_bytes(asset: crate::sources::Asset) -> Option<u64> {
+    use crate::sources::Asset;
+    match asset {
+        Asset::Textures => Some(4_867_890_472),
+        Asset::Models => Some(434_851_855),
+        Asset::Faces => Some(232_850_944),
         Asset::Videos | Asset::Audio => None,
     }
 }
@@ -195,10 +268,22 @@ pub fn soundtrack_tracks(item: &Path) -> Vec<(PathBuf, PathBuf)> {
         })
         .collect()
 }
-/// Open one of this module's own URLs in the player's browser or Steam. Only the three
-/// constants above are ever passed here.
+/// Open one of this module's own URLs in the player's browser or Steam. Only the constants above
+/// (and the Steam item page built from an id) are ever passed here.
 pub fn open_url(url: &str) {
-    debug_assert!([NEXUS_PACKS_URL, NEXUS_FILES_URL, WORKSHOP_URL, STEAM_URL].contains(&url));
+    debug_assert!(
+        [
+            NEXUS_PACKS_URL,
+            NEXUS_FILES_URL,
+            MODDB_TEXTURES_URL,
+            MODDB_MODELS_URL,
+            MODDB_FACES_URL,
+            WORKSHOP_URL,
+            STEAM_URL,
+        ]
+        .contains(&url)
+            || url.starts_with("steam://url/CommunityFilePage/")
+    );
     #[cfg(target_os = "windows")]
     {
         let _ = std::process::Command::new("cmd")

@@ -12,38 +12,12 @@
 //! 86400`, and holds for `start <= now < start + frame` (a negative frame wraps:
 //! `now >= start || now < start + frame`).
 
-/// Ticks in one game day.
-pub const DAY_TICKS: u64 = 14_400;
-
-/// The tick offset of tick 0: 07:00.
-pub const DAY_OFFSET: u64 = 4_200;
+// The pure clock functions and constants live in `sf-view` (verbatim; the renderer reads them
+// without the world) and are re-exported at their old paths.
+pub use sf_view::{day_fraction, day_fraction_between, FixedTime, DAY_OFFSET, DAY_TICKS};
 
 /// Seconds in a day, the unit of `TimeOfDay`'s start and frame.
 pub const DAY_SECONDS: f32 = 86_400.0;
-
-/// A fixed hour and minute that stops the clock (the engine's +0x18/+0x19, 0xFF = running).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FixedTime {
-    pub hour: u8,
-    pub minute: u8,
-}
-
-/// The day as a 16-bit fraction (0 = midnight).
-pub fn day_fraction(tick: u64, fixed: Option<FixedTime>) -> u16 {
-    let raw = match fixed {
-        Some(t) => (u64::from(t.minute) + u64::from(t.hour) * 60) * 0x9_FFF6,
-        None => ((tick + DAY_OFFSET) % DAY_TICKS) * 0xFFFF,
-    };
-    ((raw / DAY_TICKS) & 0xFFFF) as u16
-}
-
-/// The day as a fraction `0..1` between two ticks, for the drawn picture alone (ours,
-/// RENDER-01-71): `alpha` is how far the frame stands into the next tick. The sim reads
-/// [`day_fraction`].
-pub fn day_fraction_between(tick: u64, alpha: f32) -> f32 {
-    let into = ((tick + DAY_OFFSET) % DAY_TICKS) as f64 + f64::from(alpha.clamp(0.0, 1.0));
-    ((into / DAY_TICKS as f64).fract()) as f32
-}
 
 /// Seconds since midnight, as `TimeOfDay` compares them.
 pub fn seconds_of_day(tick: u64, fixed: Option<FixedTime>) -> f32 {
@@ -51,12 +25,12 @@ pub fn seconds_of_day(tick: u64, fixed: Option<FixedTime>) -> f32 {
 }
 
 /// The day fraction the light starts rising at, and its mirror where dusk ends (0x006ACC30's
-/// `DAT_00d48d00`): half of the config word 0x3D70 (`0x00533790`), i.e. 02:53.
+/// `0x00D48D00`): half of the config word 0x3D70 (`0x00533790`), i.e. 02:53.
 pub const LIGHT_START: u16 = 0x1EB8;
-/// The day fraction full day begins, and its mirror where it ends (0x006ACC30's `DAT_00d48d14`):
+/// The day fraction full day begins, and its mirror where it ends (0x006ACC30's `0x00D48D14`):
 /// half of `0x10000 - 0x9999` (`0x005337C0`), i.e. 04:48 to 19:12.
 pub const FULL_DAY: u16 = 0x3333;
-/// The length of the dawn and dusk ramps, as a day fraction (0x006ACC30's `DAT_00d48d18`): half
+/// The length of the dawn and dusk ramps, as a day fraction (0x006ACC30's `0x00D48D18`): half
 /// of `0x10000 - 0x9999 - 0x3D70` (`0x00533770`), i.e. 1 h 55 min.
 pub const LIGHT_RAMP: u16 = 0x147B;
 

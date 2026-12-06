@@ -41,6 +41,43 @@ pub const CONVERTER_TOOL: &str =
 pub const CONVERTER_TOOL_PREVIOUS: &str =
     "texfmt-7 bc7-basic alpha-repair soft-edge decontam zstd3";
 
+/// The source plan that collapsed every ground to its largest chart level: what a folder built
+/// before [`SOURCE_PLAN`] states, and what a record written before the field existed reads as.
+pub const SOURCE_PLAN_CHART_LEVELS: u32 = 1;
+
+/// The source plan a folder of `hd` stems honestly is, given the grounds the install ships a
+/// `.dds` for: [`SOURCE_PLAN`] when every such ground has its own `<ground>.ktx2`, else
+/// [`SOURCE_PLAN_CHART_LEVELS`]. A record a placement or a combine writes states this, so its
+/// stamp never claims a plan its stems do not have.
+pub fn record_plan_of<'a>(hd: &HashSet<String>, dds: impl IntoIterator<Item = &'a str>) -> u32 {
+    if grounds_from_levels_only(hd, dds).is_empty() {
+        SOURCE_PLAN
+    } else {
+        SOURCE_PLAN_CHART_LEVELS
+    }
+}
+
+/// The version of the **HD source plan**: which install file an HD copy is upscaled from, recorded
+/// on the folder's own manifest (`source_plan`) so a folder built by an older plan can be told and
+/// repaired without reading a single output.
+///
+/// `2` (round 29, ASSETS-02-7): a ground's copy is made from the ground's own
+/// `texture/landscape_island_<n>_<kind>.dds` - the picture the near ground is drawn from
+/// (MAP-01-22) - and a chart level (`texture/terrain/<ground>_l<N>.tga`) is only the stand-in for a
+/// ground the install ships without a `.dds`. `1` (and a record written before the field existed,
+/// which reads as 0): every ground collapsed to its largest chart level, a 64 px thumbnail whose
+/// 4x upscale is a quarter of the `.dds`' detail.
+pub const SOURCE_PLAN: u32 = 2;
+
+/// The source plan a folder's record states: a record without the field - or no readable record -
+/// is plan 0, "before the field", which is the old ground plan.
+pub fn source_plan_of(manifest: &serde_json::Value) -> u32 {
+    manifest
+        .get("source_plan")
+        .and_then(serde_json::Value::as_u64)
+        .map_or(0, |plan| plan.min(u64::from(u32::MAX)) as u32)
+}
+
 /// The **cut-out mask rule's** version (ASSETS-02-CR4, `texfmt-8`): an HD copy of a cut-out
 /// draws every mask texel the shipped texture draws and no texel it leaves empty. An output
 /// recorded with a lower version was made before the rule; a repair that names the rule flags
@@ -159,6 +196,44 @@ pub fn texture_stem(name: &str) -> String {
     bare.to_ascii_lowercase()
 }
 
+/// The grounds whose HD copy was made from a **chart level** while the install also ships the
+/// ground's own `.dds`: the shape of a `textures_hd` built by source plan 1 (ASSETS-02-7).
+///
+/// `hd`: the stems the HD folder serves. `dds`: the ground stems the install ships a
+/// `texture/<stem>.dds` for. A stem the HD folder holds as `<stem>.ktx2` was made from the ground's
+/// own picture and is current, so it is not returned; one it holds only as `<stem>_l<N>.ktx2` was
+/// made from the chart thumbnail and is. A ground the install ships without a `.dds` is not
+/// returned: a level is that ground's only picture, and its HD copy is right.
+///
+/// Empty for a folder built by the current plan (its grounds are all `<stem>.ktx2`), for a folder
+/// with no grounds at all, and for the grounds the install ships as levels only. The setup asks it
+/// to name the files a re-conversion writes; the game asks it once at start to say the folder is
+/// old. `O(grounds)` beside the folder's listing, no file read.
+pub fn grounds_from_levels_only<'a>(
+    hd: &HashSet<String>,
+    dds: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for stem in dds {
+        let stem = texture_stem(stem);
+        if stem.is_empty() || hd.contains(&stem) {
+            continue;
+        }
+        if !(1..=CHART_LEVELS).any(|level| hd.contains(&format!("{stem}_l{level}"))) {
+            continue;
+        }
+        out.push(stem);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The highest chart level the install ships per ground (`texture/terrain/<ground>_l<N>.tga`,
+/// `N` up to 12; the shipped sets use `_l1`..`_l8`): the far chart's thumbnails, and the stand-in
+/// source of a ground without a `.dds` (ASSETS-02-7).
+pub const CHART_LEVELS: u32 = 12;
+
 /// The stems that have a `.ktx2` in `dir`, read once so a lookup needs no file probe.
 pub fn stems_in(dir: &std::path::Path) -> HashSet<String> {
     std::fs::read_dir(dir)
@@ -270,6 +345,94 @@ mod tests {
         assert_eq!(mask_rule_of_tool(CONVERTER_TOOL_PREVIOUS), 0);
         assert_eq!(mask_rule_of_tool(""), 0);
         assert_eq!(mask_rule_of_tool("texfmt-9 something"), 0);
+    }
+
+    #[test]
+    fn a_ground_is_old_when_the_hd_folder_has_only_its_chart_level() {
+        let set =
+            |names: &[&str]| -> HashSet<String> { names.iter().map(|n| n.to_string()).collect() };
+        let drives = [
+            "landscape_island_005_grass",
+            "landscape_island_008_rock",
+            "landscape_island_011_moss",
+        ];
+        // The old plan's shape: every ground as its largest chart level, no `<ground>.ktx2`.
+        let old = set(&[
+            "landscape_island_005_grass_l8",
+            "landscape_island_008_rock_l8",
+            "sword_01",
+        ]);
+        let named = grounds_from_levels_only(&old, drives);
+        assert_eq!(
+            named,
+            vec![
+                "landscape_island_005_grass".to_string(),
+                "landscape_island_008_rock".to_string()
+            ]
+        );
+        // The current plan's shape: the ground's own `.dds` copy, and the level beside it.
+        let current = set(&[
+            "landscape_island_005_grass",
+            "landscape_island_005_grass_l8",
+            "landscape_island_008_rock",
+            "landscape_island_011_moss",
+        ]);
+        assert!(grounds_from_levels_only(&current, drives).is_empty());
+        // A ground the install ships as a level only (no `.dds`) is never named: its level is its
+        // picture, and its HD copy is right. The caller passes only the grounds it has a `.dds`
+        // for, so a level of a ground outside that list is nobody's business.
+        let levels_only = set(&["landscape_island_011_moss_l8"]);
+        assert!(grounds_from_levels_only(&levels_only, drives[..2].iter().copied()).is_empty());
+        // The names a caller passes may be paths or file names with an extension.
+        let named = grounds_from_levels_only(
+            &set(&["landscape_island_005_grass_l8"]),
+            ["texture/landscape_island_005_grass.dds"],
+        );
+        assert_eq!(named, vec!["landscape_island_005_grass".to_string()]);
+        // An HD folder with no grounds at all: nothing to name.
+        assert!(grounds_from_levels_only(&set(&["sword_01", "ui_sheet"]), drives).is_empty());
+    }
+
+    #[test]
+    fn the_plan_field_reads_zero_when_the_record_has_none() {
+        assert_eq!(
+            source_plan_of(&serde_json::json!({"version": 1, "entries": {}})),
+            0
+        );
+        assert_eq!(source_plan_of(&serde_json::json!({"source_plan": 2})), 2);
+        assert_eq!(source_plan_of(&serde_json::json!({})), 0);
+        // The numbers are the contract with a folder already on disk: plan 2 is the grounds' own
+        // `.dds`, and 1 the chart-level collapse (a record without the field is 0, "before it").
+        assert_eq!(SOURCE_PLAN, 2);
+        assert_eq!(SOURCE_PLAN_CHART_LEVELS, 1);
+    }
+
+    #[test]
+    fn a_record_states_the_plan_its_stems_have() {
+        let set =
+            |names: &[&str]| -> HashSet<String> { names.iter().map(|n| n.to_string()).collect() };
+        let drives = ["landscape_island_005_grass"];
+        // A ready-made set with the ground only as a chart level states the old plan.
+        assert_eq!(
+            record_plan_of(&set(&["landscape_island_005_grass_l8"]), drives),
+            SOURCE_PLAN_CHART_LEVELS
+        );
+        // One with the ground's own copy states the current plan, and so does a set with no
+        // grounds at all (a pack of props and UI sheets is not judged by a ground rule).
+        assert_eq!(
+            record_plan_of(
+                &set(&[
+                    "landscape_island_005_grass",
+                    "landscape_island_005_grass_l8"
+                ]),
+                drives
+            ),
+            SOURCE_PLAN
+        );
+        assert_eq!(
+            record_plan_of(&set(&["sword_01", "ui_sheet"]), drives),
+            SOURCE_PLAN
+        );
     }
 
     #[test]

@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-assets"
+description = "SpellForce 2 figure assets: the .drs drawing-resource container, its mesh/skeleton/skin classes, .ska clips and .ams animation sets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+# The corpus tests mount the retail PAKs; the library itself never reads a file. The assembly
+# checks also read `GameData.cff` through `sf2-data` (layer 2, the same layer as this crate), which
+# is why the database stays a dev-dependency: the library itself takes plain part lists.
+sf2-pak = { path = "../sf2-pak" }
+sf2-data = { path = "../sf2-data" }
+# The census probes read texture alpha through the shared DDS decoder.
+sf-image = { path = "../sf-image" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

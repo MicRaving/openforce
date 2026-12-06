@@ -1,0 +1,59 @@
+# walkcam29_review: the close-up (RPG) walk over Greyfell's slopes, for the owner to judge live
+# (CAM-01-14, CAM-01-R26-walkcam29-1). The pivot of the close-up stands on the terrain under the
+# drawn avatar, as the original's does; it used to stand on the cell's raw height and stepped the
+# whole view at every cell crossing on a slope. Borderless fullscreen, each state about 25 s:
+#   1. a held key walk up the steep ground near the campaign's start, the view turning a little;
+#   2. the same ground by right-clicks, to compare;
+# then the window is the owner's (`handover`).
+set covers input,sim
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+setup hero_at 82 277
+setup vip
+setup peace
+key space
+wait 1s
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 300ms
+wheel 1
+wait 3s
+expect camera.third_person == true
+
+# State 1: the steep ground.
+keydown w
+wait 6s
+capture walkcam_steep
+drag right frac 0.50 0.5 to frac 0.52 0.5
+wait 6s
+drag right frac 0.50 0.5 to frac 0.48 0.5
+wait 6s
+drag right frac 0.50 0.5 to frac 0.52 0.5
+wait 7s
+keyup w
+wait 1s
+
+# State 2: the same ground by right-clicks, to compare.
+setup hero_at 82 277
+wait 3s
+rclick cell 79 268
+wait 8s
+rclick cell 77 259
+wait 8s
+rclick cell 76 250
+wait 8s
+capture walkcam_click
+expect hero.on_blocked == false
+expect camera.third_person == true
+handover

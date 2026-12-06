@@ -250,8 +250,8 @@ struct Frame {
     map_sky: vec4<f32>,
     terrain: vec4<f32>,
     terrain2: vec4<f32>,
-    // The ground's sampling options (round 46): the triplanar switch (x), the slope band's
-    // bounds (y = the low normal-y, z = the high one, terrain::SLOPE_LO/HI); w unused.
+    // The ground's sampling options (round 46): the triplanar switch (x), the scene's slope
+    // band's bounds (y = the low normal-y, z = the high one, terrain::GroundBand); w unused.
     ground: vec4<f32>,
     eye: vec4<f32>,
     fog_colour: vec4<f32>,

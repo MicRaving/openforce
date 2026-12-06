@@ -48,9 +48,9 @@
 
 use std::sync::Arc;
 
-use sf_game::fog::FogOfWar;
 use sf_render::hud::{Rect, Surface};
 use sf_render::R;
+use sf_view::{Cell, FogState, FogView};
 
 use crate::assets::AssetLoader;
 use crate::dialog::{self, DialogView};
@@ -102,11 +102,11 @@ pub const MINIMAP_TIP: u16 = 1;
 /// button's loose kind are FORMATION-01-03's): loose -> circle -> two rows -> half circle ->
 /// block -> loose.
 pub const FORMATION_CYCLE: [u8; 5] = [
-    sf_game::formation::kind::LOOSE,
-    sf_game::formation::kind::CIRCLE,
-    sf_game::formation::kind::TWO_ROWS,
-    sf_game::formation::kind::SEMICIRCLE,
-    sf_game::formation::kind::BLOCK,
+    sf_view::formation::kind::LOOSE,
+    sf_view::formation::kind::CIRCLE,
+    sf_view::formation::kind::TWO_ROWS,
+    sf_view::formation::kind::SEMICIRCLE,
+    sf_view::formation::kind::BLOCK,
 ];
 
 /// The kind after `kind` in [`FORMATION_CYCLE`]; a kind outside the cycle starts at loose.
@@ -987,7 +987,7 @@ pub struct AttackFacts {
 /// the surface, see [`portrait_pixels`]).
 #[derive(Default)]
 pub struct HudScene<'a> {
-    pub fog: Option<&'a FogOfWar>,
+    pub fog: Option<&'a dyn FogView>,
     pub avatar_bust: Option<&'a Surface>,
     /// The face of each hero button, by place (sized for the 43 x 52 button).
     pub hero_busts: Vec<Option<&'a Surface>>,
@@ -1055,7 +1055,7 @@ pub fn button_areas() -> Vec<(HudAction, Area)> {
 /// original's button table (FORMATION-01-03): circle 0x1174/184, half circle 0x1175/185, two rows
 /// 0x1176/186. Loose and block have neither.
 fn formation_strings(kind: u8) -> (Option<u16>, Option<u16>) {
-    use sf_game::formation::kind;
+    use sf_view::formation::kind;
     match kind {
         kind::CIRCLE => (
             Some(FORMATION_TITLES[0]),
@@ -1075,7 +1075,7 @@ fn formation_strings(kind: u8) -> (Option<u16>, Option<u16>) {
 
 /// The name of a kind that has no UI string in the original's table.
 fn formation_fallback_name(kind: u8) -> &'static str {
-    use sf_game::formation::kind;
+    use sf_view::formation::kind;
     match kind {
         kind::CIRCLE => "Circle",
         kind::SEMICIRCLE => "Half circle",
@@ -4277,7 +4277,7 @@ impl Hud {
             // minimap keeps an explored cell at full colour (UI-01-47), so its dots stay too.
             if scene
                 .fog
-                .is_some_and(|f| !f.is_explored(dot.cell.0, dot.cell.1))
+                .is_some_and(|f| f.state(Cell::new(dot.cell.0, dot.cell.1)) == FogState::Unexplored)
             {
                 continue;
             }
@@ -5169,7 +5169,7 @@ mod tests {
 
     #[test]
     fn one_formation_button_cycles_the_kinds() {
-        use sf_game::formation::kind;
+        use sf_view::formation::kind;
         let formation: Vec<Area> = button_areas()
             .into_iter()
             .filter(|(a, _)| matches!(a, HudAction::Formation))

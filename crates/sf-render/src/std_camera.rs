@@ -27,9 +27,8 @@
 //! 6,348 standard views over Greyfell (all three zoom steps, every 11th cell) and checks the probe
 //! height against the +/-30-cell weighted mean, the eye's base as a rounded raw unit under the view
 //! ray, and the clamp's 5.0 clearance; 266 of the sampled views fire the clearance push. The
-//! third-person pivot's offsets are `0x007D9DF0`'s (CAM-01-14); its *drawn* xy is ours (the
-//! engine's placement is the cell) and the two pull-in rays' offsets past the eye are a stand-in
-//! (CAM-01-14, "Round 69").
+//! third-person pivot's offsets and its drawn placement are `0x007D9DF0`'s and `0x0086E2F0`'s
+//! (CAM-01-14); the two pull-in rays' offsets past the eye are a stand-in (CAM-01-14, "Round 69").
 
 use crate::camera::Camera;
 use crate::math::Vec3;
@@ -520,16 +519,14 @@ impl StdCamera {
 
     /// Third person: the pivot follows the hero (CAM-01-14, `0x007D9DF0`).
     ///
-    /// `position` is where the hero is drawn, `ground_z` the **cell's** raw terrain height (the
-    /// engine's placement `0x0086E2F0` reads the figure record's cell and the terrain under it,
-    /// 0.01 per unit) and `facing` the drawn heading of a hero that has a model: the pivot is the
-    /// placement plus **2.0** world units up its own up axis and **0.22** back along its forward
-    /// row. A figure without a model gets the position plus 2.0 straight up (`0x007E5230`'s
-    /// fallback), so `None` adds no facing offset.
-    ///
-    /// The engine's placement is the *cell* (`cell * 1.4`, CAM-01-11's `SetGridPosition`), so its
-    /// pivot xy steps by a cell when the hero crosses one; ours keeps the drawn point, which is
-    /// smoother (ours, `docs/spec/CAM-01.md` CAM-01-14).
+    /// `position` is where the hero is drawn, `ground_z` the height it is drawn at there and
+    /// `facing` the drawn heading of a hero that has a model: the engine's placement
+    /// (`0x0086E2F0`, which reads the figure's drawing object) is that point, and the pivot is
+    /// the placement plus **2.0** world units up its own up axis and **0.22** back along its
+    /// forward row. The drawn height is the terrain under the drawn point (`0x007DD2E0` ->
+    /// `0x0087BC50`), so the pivot does not step when the hero crosses a cell. A figure without a
+    /// model gets the position plus 2.0 straight up (`0x007E5230`'s fallback), so `None` adds no
+    /// facing offset.
     pub fn follow(&mut self, position: [f32; 2], ground_z: f32, facing: Option<[f32; 2]>) {
         let mut pivot = position;
         if let Some([fx, fy]) = facing {

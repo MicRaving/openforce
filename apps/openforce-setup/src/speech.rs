@@ -239,6 +239,186 @@ pub fn overlay_dir(location: &Path, tag: &str) -> PathBuf {
     location.join(LANGUAGES_DIR).join(tag)
 }
 
+/// The one-file form of a language: `<install>\languages\<tag>.ofpak` (owner 2026-12-05). Its
+/// entries carry a `<tag>/` prefix (the shape a folder pack of `languages/<tag>/` has), so the game
+/// mounts it by cutting that prefix off (`sf_assets::gamedata::mount_archive_folder`). The old
+/// loose `languages\<tag>\` folder stays readable and removable beside it.
+pub fn pack_path(location: &Path, tag: &str) -> PathBuf {
+    location.join(LANGUAGES_DIR).join(format!("{tag}.ofpak"))
+}
+
+/// The `<tag>/` prefix a language pack's entries carry.
+fn pack_prefix(tag: &str) -> String {
+    format!("{tag}/")
+}
+
+/// Whether an opened language pack is one the setup wrote: its `<tag>/speech.json` carries
+/// [`RECORD_FORMAT`]. A pack a player made by hand is not, and is never removed.
+fn is_own_pack(archive: &sf_pack::Archive, tag: &str) -> bool {
+    archive
+        .read(&format!("{}{RECORD}", pack_prefix(tag)))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|json| {
+            json.get("format")
+                .and_then(serde_json::Value::as_str)
+                .map(|format| format == RECORD_FORMAT)
+        })
+        .unwrap_or(false)
+}
+
+/// Read a language pack's `<tag>/` entries back into the staging folder `out`, so a re-run reads
+/// the converter's own `manifest.json` and the `.opus` twins from the folder and converts only
+/// what changed. The pack stays until the run packs again.
+fn unpack_language(pack: &Path, tag: &str, out: &Path) -> R<()> {
+    let archive = sf_pack::Archive::open(pack).map_err(|e| {
+        Error::new(ErrorKind::Parse)
+            .context(format!("read the language pack {}", pack.display()))
+            .context(e.to_string())
+    })?;
+    let prefix = pack_prefix(tag);
+    for entry in archive.entries() {
+        let Some(relative) = entry.name.strip_prefix(&prefix) else {
+            continue;
+        };
+        if relative.is_empty() || !safe(relative) {
+            continue;
+        }
+        let bytes = archive.read(&entry.name).map_err(|e| {
+            Error::new(ErrorKind::Parse)
+                .context(format!("read {} from {}", entry.name, pack.display()))
+                .context(e.to_string())
+        })?;
+        let target = out.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                Error::new(ErrorKind::Io).context(format!("create {}: {e}", parent.display()))
+            })?;
+        }
+        std::fs::write(&target, &bytes).map_err(|e| {
+            Error::new(ErrorKind::Io).context(format!("write {}: {e}", target.display()))
+        })?;
+    }
+    Ok(())
+}
+
+/// Pack the staging folder into `<install>\languages\<tag>.ofpak` (owner 2026-12-05): every file
+/// under `out` becomes an entry `<tag>/<relative>`, a `.tmp` written and verified before it
+/// replaces the pack, and the loose folder removed only then - the same rule the folder packs use
+/// (SETUP-01-9). A failure leaves the folder exactly as it was.
+fn pack_language(out: &Path, pack: &Path, tag: &str) -> R<()> {
+    let prefix = pack_prefix(tag);
+    let mut inputs: Vec<sf_pack::StreamInput> = Vec::new();
+    let mut stack = vec![(out.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > sf_io::vfs::MAX_SCAN_DEPTH {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            // A symlink or junction is never packed (nothing outside the folder is read).
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push((path, depth + 1));
+            } else if meta.is_file() {
+                let Ok(relative) = path.strip_prefix(out) else {
+                    continue;
+                };
+                let name = format!("{prefix}{}", relative.to_string_lossy().replace('\\', "/"));
+                inputs.push(sf_pack::StreamInput::new(name, path));
+            }
+        }
+    }
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    inputs.sort_by(|a, b| a.name.cmp(&b.name));
+    let tmp = pack.with_extension("ofpak.tmp");
+    let fail = |what: &str, e: sf_pack::PackError| {
+        let _ = std::fs::remove_file(&tmp);
+        Error::new(ErrorKind::Io).context(format!("{what} {}: {e}", tmp.display()))
+    };
+    let mut progress = |_bytes: u64| true;
+    sf_pack::pack_files(&tmp, inputs.clone(), &mut progress).map_err(|e| fail("write", e))?;
+    sf_pack::verify_files(&tmp, &inputs, &mut progress).map_err(|e| fail("verify", e))?;
+    // An unchanged pack is not replaced (a re-run writes nothing at all, and the pack keeps its
+    // write time): the bytes of a deterministic pack are compared, which is cheap for a language.
+    let same = std::fs::read(pack)
+        .ok()
+        .zip(std::fs::read(&tmp).ok())
+        .is_some_and(|(old, new)| old == new);
+    if same {
+        let _ = std::fs::remove_file(&tmp);
+    } else {
+        std::fs::rename(&tmp, pack).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            Error::new(ErrorKind::Io).context(format!("replace {}: {e}", pack.display()))
+        })?;
+    }
+    let _ = std::fs::remove_dir_all(out);
+    Ok(())
+}
+
+/// Remove one of the setup's language packs (`<install>\languages\<tag>.ofpak`). The whole file
+/// goes when every entry is the pack's own (`<tag>/`) and its record is [`RECORD_FORMAT`]; a pack
+/// that holds anything else, or is not ours, is named and left.
+fn remove_pack(pack: &Path, tag: &'static str) -> R<Removal> {
+    let archive = sf_pack::Archive::open(pack).map_err(|e| {
+        Error::new(ErrorKind::Parse)
+            .context(format!("read the language pack {}", pack.display()))
+            .context(e.to_string())
+    })?;
+    let prefix = pack_prefix(tag);
+    let mut foreign: Vec<String> = Vec::new();
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    for entry in archive.entries() {
+        if entry.name.starts_with(&prefix) {
+            files = files.saturating_add(1);
+            bytes = bytes.saturating_add(entry.original_size);
+        } else {
+            foreign.push(entry.name.clone());
+        }
+    }
+    if !is_own_pack(&archive, tag) {
+        return Err(Error::new(ErrorKind::Schema).context(format!(
+            "{} is not an import of the setup (no {} with {:?} inside): nothing was removed - the \
+             pack is the player's own and stays as it is",
+            pack.display(),
+            RECORD,
+            RECORD_FORMAT
+        )));
+    }
+    if !foreign.is_empty() {
+        foreign.sort();
+        return Ok(Removal {
+            tag,
+            dir: pack.to_path_buf(),
+            files: 0,
+            bytes: 0,
+            kept: foreign,
+        });
+    }
+    std::fs::remove_file(pack).map_err(|e| {
+        Error::new(ErrorKind::Io).context(format!("remove {}: {e}", pack.display()))
+    })?;
+    Ok(Removal {
+        tag,
+        dir: pack.to_path_buf(),
+        files,
+        bytes,
+        kept: Vec::new(),
+    })
+}
+
 /// The speech files of an installation as a mount: its `base.ofpak` and paks (the engine's mount
 /// order), then its loose `sound/` tree over them (a music pack's lossless tracks sit there).
 ///
@@ -315,13 +495,52 @@ pub fn imported(location: &Path) -> Vec<Imported> {
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         let Some(tag) = path
-            .file_name()
+            .file_stem()
             .and_then(|name| name.to_str())
             .and_then(parse_tag)
         else {
             continue;
         };
-        if !path.is_dir() || !has_speech(&path) || out.iter().any(|found| found.tag == tag) {
+        if out.iter().any(|found| found.tag == tag) {
+            continue;
+        }
+        // The one-file form (`<tag>.ofpak`, owner 2026-12-05): listed with its entries and size
+        // when it holds speech; `own` when its record is inside it.
+        if path.is_file()
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(sf_pack::PACK_EXTENSION))
+        {
+            let Ok(archive) = sf_pack::Archive::open(&path) else {
+                continue;
+            };
+            let prefix = pack_prefix(tag);
+            let mut files = 0usize;
+            let mut bytes = 0u64;
+            let mut speech = false;
+            for item in archive.entries() {
+                if let Some(relative) = item.name.strip_prefix(&prefix) {
+                    files = files.saturating_add(1);
+                    bytes = bytes.saturating_add(item.original_size);
+                    if relative.to_ascii_lowercase().starts_with("sound/speech") {
+                        speech = true;
+                    }
+                }
+            }
+            if speech {
+                let own = is_own_pack(&archive, tag);
+                out.push(Imported {
+                    tag,
+                    dir: path.clone(),
+                    files,
+                    bytes,
+                    own,
+                });
+            }
+            continue;
+        }
+        // The loose folder (the layout before the pack, or a player's own).
+        if !path.is_dir() || !has_speech(&path) {
             continue;
         }
         let (files, bytes) = folder_size(&path);
@@ -453,6 +672,14 @@ pub fn remove(location: &Path, tag: &str) -> R<Removal> {
         )));
     };
     let dir = overlay_dir(location, tag);
+    // The one-file form (`<tag>.ofpak`, owner 2026-12-05) is removed as a whole when there is no
+    // loose folder (a pack the setup wrote).
+    if !dir.is_dir() {
+        let pack = pack_path(location, tag);
+        if pack.is_file() {
+            return remove_pack(&pack, tag);
+        }
+    }
     if !dir.is_dir() {
         return Err(Error::new(ErrorKind::Io).context(format!(
             "no {} speech is imported ({} does not exist)",
@@ -775,6 +1002,15 @@ pub fn import(
             out.display()
         )));
     }
+    let pack = pack_path(location, tag);
+    // A re-run finds the language packed: read its entries back into the staging folder so the
+    // converter's own `manifest.json` and the `.opus` twins make it incremental, then pack again
+    // at the end (owner 2026-12-05). A dry run reads them the same way and puts the folder back
+    // as it found it, so its plan is the real run's plan and the install is untouched.
+    let folder_existed = out.is_dir();
+    if pack.is_file() {
+        unpack_language(&pack, tag, &out)?;
+    }
     if keys.is_empty() {
         return Err(Error::new(ErrorKind::Schema).context(format!(
             "{} holds no speech: no `sound/speech/**.mp3` in its paks or loose tree",
@@ -955,6 +1191,16 @@ pub fn import(
     }
     outputs.sort();
     outputs.dedup();
+    // The language becomes one `.ofpak` (owner 2026-12-05): packed, verified and renamed only
+    // when the run was not a dry run and did not stop. A dry run removes the staging folder it
+    // read the pack into; a stop keeps the loose folder so the next run resumes from it.
+    if dry {
+        if !folder_existed {
+            let _ = std::fs::remove_dir_all(&out);
+        }
+    } else if !cancelled {
+        pack_language(&out, &pack, tag)?;
+    }
     Ok(ImportReport {
         language: tag,
         total: keys.len(),
@@ -1054,6 +1300,14 @@ mod tests {
         out
     }
 
+    /// Every entry name of an `.ofpak`, sorted.
+    fn pack_entries(pack: &Path) -> Vec<String> {
+        let archive = sf_pack::Archive::open(pack).unwrap();
+        let mut names: Vec<String> = archive.entries().iter().map(|e| e.name.clone()).collect();
+        names.sort();
+        names
+    }
+
     #[test]
     fn a_tag_is_read_as_a_tag_a_number_or_steams_name() {
         assert_eq!(parse_tag("ger"), Some("ger"));
@@ -1103,16 +1357,22 @@ mod tests {
         assert_eq!(first.current, 0);
         assert_eq!(first.copied, 2, "langid.lua and the barks' index");
         assert_eq!(first.failed, 0);
-        assert!(location
-            .join("languages/eng/sound/speech/langid.lua")
-            .is_file());
-        assert!(location.join("languages/eng/speech.json").is_file());
+        // The language is one pack (owner 2026-12-05): the loose folder is gone, and the pack
+        // holds every output under its `<tag>/` prefix.
+        let pack = pack_path(&location, "eng");
+        assert!(pack.is_file(), "the language pack is written");
+        assert!(
+            !location.join("languages/eng").exists(),
+            "the loose folder is packed away"
+        );
+        let entries = pack_entries(&pack);
+        assert!(entries.contains(&"eng/sound/speech/langid.lua".to_string()));
+        assert!(entries.contains(&"eng/speech.json".to_string()));
         for output in &first.outputs {
+            let relative = output.strip_prefix("languages/eng/").unwrap_or(output);
             assert!(
-                location
-                    .join(output.replace('/', std::path::MAIN_SEPARATOR_STR))
-                    .is_file(),
-                "{output} is there"
+                entries.contains(&format!("eng/{relative}")),
+                "{output} is in the pack"
             );
         }
         let before = snapshot(&location);
@@ -1222,8 +1482,17 @@ mod tests {
         .unwrap();
         assert_eq!(first.written, clips);
         // The converter's record is gone (an install packed before the records were embedded),
-        // the outputs are there: the setup's own list of them makes the run a no-op.
+        // the outputs are there: the setup's own list of them makes the run a no-op. The pack is
+        // unpacked to its staging folder, the record removed, and the pack dropped so the folder
+        // is the source the run reads.
+        unpack_language(
+            &pack_path(&location, "eng"),
+            "eng",
+            &overlay_dir(&location, "eng"),
+        )
+        .unwrap();
         std::fs::remove_file(location.join("languages/eng/manifest.json")).unwrap();
+        std::fs::remove_file(pack_path(&location, "eng")).unwrap();
         let trusted: Vec<String> = first.outputs.clone();
         let dry = import(
             &original,
@@ -1295,13 +1564,10 @@ mod tests {
         assert_eq!(report.failed, 0);
         assert_eq!(report.copied, 2, "the langid and the barks' index");
         assert!(report.needed > 0, "the plan measures the source");
-        assert!(location
-            .join("languages/ger/sound/speech/langid.lua")
-            .is_file());
-        assert!(location
-            .join("languages/ger/sound/speech/battle/sounds.txt")
-            .is_file());
-        assert!(location.join("languages/ger/speech.json").is_file());
+        let entries = pack_entries(&pack_path(&location, "ger"));
+        assert!(entries.contains(&"ger/sound/speech/langid.lua".to_string()));
+        assert!(entries.contains(&"ger/sound/speech/battle/sounds.txt".to_string()));
+        assert!(entries.contains(&"ger/speech.json".to_string()));
         // The source is only read: not a byte, not a timestamp moved.
         assert_eq!(snapshot(&source), before, "the source is never written");
 
@@ -1360,7 +1626,10 @@ mod tests {
             &Watcher::silent(),
         )
         .unwrap();
+        // The overlay folder (the layout the guard names) is the import's destination: picking it
+        // as its own source is refused instead of rewriting it in place.
         let picked = overlay_dir(&location, "ger");
+        made_up(&picked, 0);
         let err = import(
             &picked,
             &location,
@@ -1438,25 +1707,22 @@ mod tests {
     /// own file stays, and is named.
     #[test]
     fn a_removal_keeps_and_names_files_the_import_did_not_write() {
-        let source = scratch("foreign-source");
-        made_up(&source, 0);
+        // The loose folder is the layout before the pack (owner 2026-12-05 amended it to a pack);
+        // it stays readable and removable, so the removal rule is tested on it directly.
         let location = scratch("foreign-install");
-        import(
-            &source,
-            &location,
-            None,
-            &[],
-            None,
-            false,
-            &Watcher::silent(),
+        let dir = overlay_dir(&location, "ger");
+        made_up(&dir, 0);
+        std::fs::write(
+            dir.join("speech.json"),
+            r#"{"format":"openforce.language.v1","language":"ger","outputs":["sound/speech/darius001.opus"]}"#,
         )
         .unwrap();
-        let dir = overlay_dir(&location, "ger");
+        std::fs::write(dir.join("sound/speech/darius001.opus"), b"opus").unwrap();
         std::fs::write(dir.join("speech.pak"), b"not a pak").unwrap();
         std::fs::write(dir.join("sound/speech/notes.txt"), b"mine").unwrap();
 
         let removed = remove(&location, "ger").unwrap();
-        assert!(removed.files >= 3, "{removed:?}");
+        assert!(removed.files >= 1, "{removed:?}");
         assert!(
             removed.kept.contains(&"speech.pak".to_string())
                 && removed.kept.contains(&"sound/speech/notes.txt".to_string()),
@@ -1470,11 +1736,10 @@ mod tests {
             "the import's record is gone"
         );
         assert!(
-            !dir.join("sound/speech/langid.lua").exists(),
-            "the import's copied file is gone"
+            !dir.join("sound/speech/darius001.opus").exists(),
+            "the import's clip is gone"
         );
 
-        let _ = std::fs::remove_dir_all(&source);
         let _ = std::fs::remove_dir_all(&location);
     }
 

@@ -65,6 +65,89 @@ fn rig(archetype: Archetype) -> Option<Rig> {
 }
 
 #[test]
+fn the_start_sheet_sync_grants_the_art_of_every_ability_level_the_hero_has() {
+    let Some(mut r) = rig(Archetype::LightFighter) else {
+        println!("skip: install absent");
+        return;
+    };
+    // A new hero's book is empty until the start's sheet sync (the engine's 0x1F46 pass,
+    // 0x00628320 -> 0x00630340 -> 0x00624630): the level-1 art of the school it was created in
+    // arrives then, not at the first level-up (the owner's defect: a level-1 heavy fighter saw no
+    // art in the spell book until it reached level 2).
+    assert!(
+        r.world.known_spell_items(OWNER).is_empty(),
+        "before the sync"
+    );
+    assert_eq!(
+        r.world.start_sheet_sync(OWNER),
+        vec![3211],
+        "Berserk, light combat level 1"
+    );
+    assert_eq!(r.world.known_spell_items(OWNER), vec![3211]);
+    assert_eq!(r.world.spell_memory(OWNER, 0)[0], 3211, "and on the bar");
+    assert_eq!(r.world.spellbook(r.hero), &[1588]);
+    // Idempotent: the same pass again (a load, a second start step) adds nothing.
+    assert!(r.world.start_sheet_sync(OWNER).is_empty());
+    assert_eq!(r.world.known_spell_items(OWNER), vec![3211]);
+    // Every combat school's level-1 art, by the engine's table (0x00624630).
+    for (archetype, want) in [
+        (Archetype::LightFighter, 3211u16),
+        (Archetype::HeavyFighter, 3207),
+        (Archetype::RemoteFighter, 3215),
+    ] {
+        let Some(mut c) = rig(archetype) else {
+            return;
+        };
+        assert_eq!(
+            c.world.start_sheet_sync(OWNER),
+            vec![want],
+            "{archetype:?}: its level-1 art"
+        );
+        assert_eq!(c.world.known_spell_items(OWNER), vec![want]);
+    }
+    // The magic schools have no table entry (their spells come from a kit or a scroll): the sync
+    // adds nothing, and a hero created in one keeps the kit's own spell book untouched.
+    for archetype in [
+        Archetype::WhiteMage,
+        Archetype::ElementalMage,
+        Archetype::MindMage,
+        Archetype::BlackMage,
+    ] {
+        let Some(mut m) = rig(archetype) else {
+            return;
+        };
+        assert!(
+            m.world.start_sheet_sync(OWNER).is_empty(),
+            "{archetype:?}: a magic school installs no art"
+        );
+        assert!(m.world.known_spell_items(OWNER).is_empty());
+    }
+}
+
+#[test]
+fn a_level_up_adds_only_the_art_of_the_level_it_reaches() {
+    let Some(mut r) = rig(Archetype::HeavyFighter) else {
+        println!("skip: install absent");
+        return;
+    };
+    // The start's sync gives War Cry (heavy 1).
+    assert_eq!(r.world.start_sheet_sync(OWNER), vec![3207]);
+    // Heavy combat 2 needs strength and stamina 26 (chunk 2062), so spend the level's points
+    // first; the raise installs Benefaction only - War Cry is already booked.
+    r.world.award_xp(OWNER, 30);
+    assert!(r.world.spend_stat_point(OWNER, AttributeId::Strength));
+    assert!(r.world.spend_stat_point(OWNER, AttributeId::Stamina));
+    assert!(r.world.spend_ability_point(OWNER, 0));
+    assert_eq!(r.world.known_spell_items(OWNER), vec![3207, 3208]);
+    assert_eq!(&r.world.spell_memory(OWNER, 0)[..2], &[3207, 3208]);
+    assert_eq!(
+        r.world.spellbook(r.hero).len(),
+        2,
+        "War Cry and Benefaction"
+    );
+}
+
+#[test]
 fn a_level_up_installs_the_combat_art_of_the_ability_level() {
     let Some(mut r) = rig(Archetype::LightFighter) else {
         println!("skip: install absent");

@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# mp_router_refused_hd (the 1920x1080 twin of mp_router_refused, lane netui29, MP-01-R26-netui29): what a hosting player sees when the router
+# refuses the port. `mp_router_refuses 403` stands in for the router (the recorded refusal of a
+# FRITZ!Box whose port sharing is off) and for the STUN servers (a symmetric NAT), so nothing on
+# the network is asked and the join code is the same every run. The lobby's network box must show
+# the join code with its Copy button, this PC's addresses, the refusal, the manual forward and the
+# router's kind; the long technical reason and the router hint are behind Details.
+set covers ui
+set window 1920 1080
+set mp_controls on
+set mp_name host
+set mp_port 25442
+set mp_map The_Pit
+set mp_router_refuses 403
+set timeout 300s
+
+wait_until phase == FreeGame within 240s
+click button Box(Network)
+click button Pick(Network,2)
+wait_until mp.net == "internet" within 5s
+click button Host
+wait_until mp.role == "host" within 60s
+wait_until mp.notice contains "Join code:" within 30s
+expect mp.notice contains "192.0.2.1:25442"
+expect mp.notice contains "The router did not open the port automatically."
+expect mp.notice contains "Forward UDP 25442 to 192.0.2.1 in your router"
+expect mp.notice contains "symmetric NAT"
+expect errors.total == 0
+click button Box(Seat(2))
+click button Pick(Seat(2),1)
+click button Box(Seat(3))
+click button Pick(Seat(3),1)
+click button Focus(Chat)
+text the port is open now, try the join code
+key enter
+click button Box(Level(2))
+click button Pick(Level(2),3)
+click button Box(Team(0))
+click button Pick(Team(0),1)
+wait 1s
+capture mp_router_refused_hd
+click button NetDetails
+capture mp_router_refused_hd_details

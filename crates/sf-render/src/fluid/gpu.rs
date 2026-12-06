@@ -274,6 +274,9 @@ pub struct FluidGpu {
     /// The lake's second draw pass (RENDER-01-67): the same lake pipeline, drawing
     /// over its own depth without writing it.
     lake_second_pipeline: wgpu::RenderPipeline,
+    /// A **sea** body drawn at its own surface (`Material::water_level`, SF2-RENDER-WATER):
+    /// the submesh's own vertices in the sea's look, no camera-following grid.
+    sea_body_pipeline: wgpu::RenderPipeline,
     render_layout: wgpu::BindGroupLayout,
     render_group: Mutex<Option<(RenderGroupKey, wgpu::BindGroup)>>,
     uniform: wgpu::Buffer,
@@ -1008,6 +1011,7 @@ impl FluidGpu {
             sea_pipeline: pipeline("vs_sea", false),
             lake_pipeline: pipeline("vs_lake", false),
             lake_second_pipeline: pipeline("vs_lake", true),
+            sea_body_pipeline: pipeline("vs_sea_body", false),
             render_layout,
             render_group: Mutex::new(None),
             uniform,
@@ -1624,6 +1628,12 @@ impl FluidGpu {
     /// The lakes' second draw pass (RENDER-01-67): over the first pass's own depth.
     pub fn lake_second_pipeline(&self) -> &wgpu::RenderPipeline {
         &self.lake_second_pipeline
+    }
+
+    /// A sea body drawn at its own surface (`Material::water_level`, SF2-RENDER-WATER): the
+    /// submesh's own vertices at their height, shaded with the sea's colour and look.
+    pub fn sea_body_pipeline(&self) -> &wgpu::RenderPipeline {
+        &self.sea_body_pipeline
     }
 
     /// Draw the sea's grid with instance `instance` (the water node's slot; its material group

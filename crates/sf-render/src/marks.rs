@@ -718,7 +718,7 @@ pub struct TintKey {
 
 /// The colour a keyed curve shows at `t`: linear between the two keys around `t`, the first key
 /// before the first time and the last key after the last one (the engine's clamp; a curve with one
-/// key is constant). `0x00886F10`: `*param_1 != 0` is the single-colour branch, else the keys at
+/// key is constant). `0x00886F10`: `*argument 1 != 0` is the single-colour branch, else the keys at
 /// `+0x14` (stride 0x18: RGBA at +0, the time at +0x10, the reciprocal of the interval at +0x14,
 /// the count at +0x1c, the loop bit at +0x18). Empty is transparent black.
 pub fn sample_tint(keys: &[TintKey], t: f32) -> [u8; 4] {
@@ -1557,7 +1557,7 @@ mod tests {
     use crate::std_camera::StdCamera;
     use crate::ui_window::union_rect;
 
-    /// 0x00886F10: a single-key curve is the constant-colour branch (`*param_1 != 0`, or one key
+    /// 0x00886F10: a single-key curve is the constant-colour branch (`*argument 1 != 0`, or one key
     /// at +0x1c == 1), whatever time is asked for; an empty one draws nothing.
     #[test]
     fn a_one_key_curve_holds_its_colour_at_every_time() {

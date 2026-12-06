@@ -13,6 +13,7 @@ pub(crate) mod probe;
 pub(crate) mod remote;
 pub(crate) mod screenpin;
 mod script;
+pub(crate) mod warm;
 
 use crate::args::Args;
 use crate::rundir;
@@ -331,6 +332,11 @@ pub(crate) fn handover_ends_the_run() -> bool {
 /// shipped build), else the source tree's `apps/openforce/scenarios` - found from the exe
 /// (`target/debug/openforce.exe`) or from the working directory, which is the tree's root in
 /// every `cargo xtask scenarios` run. A shipped build therefore carries no build-machine path.
+///
+/// `cargo xtask scenarios` always names this folder in `OPENFORCE_SCENARIOS` (the checkout **it**
+/// runs in), because the fallback above found the checkout above the exe's `target/`: a suite
+/// built into another checkout (the lead's gate in `target/lead-gate`) played that tree's old
+/// `.scn` text against this code, and every scenario added since was "not found".
 fn scenarios_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("OPENFORCE_SCENARIOS").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
@@ -354,6 +360,152 @@ fn scenarios_dir() -> PathBuf {
         .into_iter()
         .find(|p| p.is_dir())
         .unwrap_or_else(|| PathBuf::from("scenarios"))
+}
+
+/// Everything a run pins before its window opens, from the scenario's own `set` lines: the clock
+/// and the speed, the hour and the light, the wind and the cut-outs. One scenario in a process
+/// (`run_with`) and a warm process' every scenario (the driver's batch) both call it, so a warm
+/// scenario starts from the same pins its cold run would.
+pub(crate) fn apply_run_pins(scenario: &Scenario, realtime: bool, inject: bool) {
+    set_time_scale(scenario.settings.speed);
+    // A measuring window: uncapped frames, the size in device pixels.
+    std::env::set_var("OPENFORCE_NOVSYNC", "1");
+    std::env::set_var("OPENFORCE_WINDOW_PHYSICAL", "1");
+    // The terrain light sweep lands on a fixed frame, not whenever its thread ends.
+    std::env::set_var("OPENFORCE_SYNC_SWEEP", "1");
+    // The partial-repaint self-checks a scenario asks for (`set hud_verify on`).
+    if scenario.settings.hud_verify {
+        std::env::set_var("OPENFORCE_HUD_VERIFY", "1");
+    }
+    // Injected input never touches the machine's pointer or focus (`live_window::inject_only`);
+    // an OS-input run is the one that drives the real pointer.
+    if inject {
+        std::env::set_var("OPENFORCE_INJECT_ONLY", "1");
+    } else {
+        std::env::remove_var("OPENFORCE_INJECT_ONLY");
+    }
+    // Comparable captures: a fixed hour (no day/night drift) and a pinned water/cloud clock. A
+    // scenario that shows the sun moving asks for the running clock (`set daylight on`); one
+    // that shows the wind moving asks for the running wind clock (`set wallclock on`).
+    PINNED.store(
+        !(scenario.settings.daylight || scenario.settings.wallclock),
+        Ordering::Relaxed,
+    );
+    RUNNING_DAYLIGHT.store(scenario.settings.daylight, Ordering::Relaxed);
+    // A pinned run's poses stay on the goldens' 1/30 s steps (live.rs POSE_RATE).
+    sf_render::live::set_pose_rate(
+        if scenario.settings.daylight || scenario.settings.wallclock {
+            sf_render::live::POSE_RATE
+        } else {
+            sf_render::live::PINNED_POSE_RATE
+        },
+    );
+    SEA_SET.store(false, Ordering::Relaxed);
+    // The wind (RENDER-04): the previous run's override and gushes cannot leak, nor the dev
+    // weather pin (RENDER-03-18).
+    sf_render::wind::reset();
+    sf_render::devtweak::set_weather(None);
+    sf_render::cutout::set_smooth(None);
+    sf_render::cutout::set_smooth_sheets(true);
+    let hour = scenario
+        .settings
+        .hour
+        .unwrap_or_else(|| GOLDEN_HOUR.parse().unwrap_or(10));
+    HOUR.store(hour, Ordering::Relaxed);
+    set_sun_run(None);
+    // A scenario's `hour H` / `hour off` steps (and the dev menu's slider) leave a renderer
+    // override behind: the run's own hour is the `set hour` line's (or the golden hour), never
+    // the previous scenario's mid-run pin.
+    sf_render::live_window::set_day_override(scenario.settings.hour.map(f32::from));
+    if true {
+        std::env::set_var("OPENFORCE_HOUR", hour.to_string());
+    }
+    // The goldens draw the calibrated (Classic) light: since the settings' Lighting level
+    // (r70) the player's default is the Modern light, so a run pins the old one unless the
+    // environment already chose (`OPENFORCE_LIGHTING=new` for a lighting review).
+    if true {
+        std::env::set_var("OPENFORCE_LIGHTING", "old");
+    }
+    // The golden clock pins the water/cloud/wind clock; a `wallclock` demo lets it run, and so
+    // does a `--realtime` run: the rain's fall is a function of this clock alone, so a pinned
+    // review shows drops that hang in the air (weather25r). A `clock` step still pins it.
+    if scenario.settings.wallclock {
+        std::env::remove_var("OPENFORCE_CLOCK");
+    } else if pins_water_clock(realtime) {
+        std::env::set_var("OPENFORCE_CLOCK", GOLDEN_CLOCK);
+    }
+    // A golden capture must not depend on the display it was recorded on: a scenario presents
+    // SDR (RENDER-02, hdr-r51) unless `OPENFORCE_HDR` names a format for a review run.
+    if true {
+        sf_render::set_hdr(sf_render::HdrOutput::Off);
+    }
+}
+
+/// What `--warm` asks for: the batch's scenarios after the one this process starts with.
+pub(crate) struct WarmBatchFile {
+    /// Every scenario the batch file lists, in order (the first is the one `--scenario` names).
+    pub(crate) names: Vec<String>,
+}
+
+/// Read a `--warm` batch file (`docs/TESTING.md`, "Warm runner"): the scenarios one process
+/// plays, one per line; `#` comments and blank lines are ignored. The first name must be the one
+/// `--scenario` plays (the process loads its world from it).
+pub(crate) fn read_warm_batch(path: &Path, first: &str) -> R<WarmBatchFile> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| err(ErrorKind::Io, format!("--warm {}: {e}", path.display())))?;
+    let names: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    if names.first().map(String::as_str) != Some(first) {
+        return Err(err(
+            ErrorKind::Schema,
+            format!(
+                "--warm {}: its first scenario must be the one --scenario names ({first})",
+                path.display()
+            ),
+        ));
+    }
+    Ok(WarmBatchFile { names })
+}
+
+/// One warm scenario ready to play: its parsed script, the folder its pictures and log go into,
+/// the save root to clear, and the speed it starts at.
+pub(crate) struct WarmPrepared {
+    pub(crate) scenario: Scenario,
+    pub(crate) out: PathBuf,
+    pub(crate) save_root: Option<PathBuf>,
+}
+
+/// Parse one of a warm batch's scenarios from its own file: the settings are the file's own, as
+/// a cold run of it would parse them (a scenario never inherits another one's `set` lines).
+pub(crate) fn warm_scenario(
+    name: &str,
+    run_root: &Path,
+    save_dir: &Path,
+) -> Result<WarmPrepared, String> {
+    let path = scenarios_dir().join(format!("{name}.scn"));
+    let source = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let scenario = Scenario::parse(name, &source)?;
+    let out = run_root.join(rundir::safe_component(name));
+    if out.is_dir() {
+        let _ = std::fs::remove_dir_all(&out);
+    }
+    rundir::ensure(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let save_root = save_dir.join(rundir::safe_component(name));
+    Ok(WarmPrepared {
+        scenario,
+        out,
+        save_root: Some(save_root),
+    })
+}
+
+/// Clear the `*.sav` files of a warm scenario's own save root (the same rule as a cold run's
+/// `clear_saves`: only the files directly in that root, nothing of the player's).
+pub(crate) fn clear_saves_public(root: &Path) -> usize {
+    clear_saves(root)
 }
 
 /// Load the scenario `--scenario` names: a file path, or the name of a shipped scenario.
@@ -961,73 +1113,7 @@ pub fn run_with(
             .map_err(|e| err(ErrorKind::Schema, format!("save fixture: {e}")))?;
         eprintln!("scenario: {note}");
     }
-    set_time_scale(scenario.settings.speed);
-    // A measuring window: uncapped frames, the size in device pixels.
-    std::env::set_var("OPENFORCE_NOVSYNC", "1");
-    std::env::set_var("OPENFORCE_WINDOW_PHYSICAL", "1");
-    // The terrain light sweep lands on a fixed frame, not whenever its thread ends.
-    std::env::set_var("OPENFORCE_SYNC_SWEEP", "1");
-    // The partial-repaint self-checks a scenario asks for (`set hud_verify on`).
-    if scenario.settings.hud_verify {
-        std::env::set_var("OPENFORCE_HUD_VERIFY", "1");
-    }
-    // Injected input never touches the machine's pointer or focus (`live_window::inject_only`).
-    if mode == InputMode::Inject {
-        std::env::set_var("OPENFORCE_INJECT_ONLY", "1");
-    }
-    // Comparable captures: a fixed hour (no day/night drift) and a pinned water/cloud clock. A
-    // scenario that shows the sun moving asks for the running clock (`set daylight on`); one
-    // that shows the wind moving asks for the running wind clock (`set wallclock on`).
-    PINNED.store(
-        !(scenario.settings.daylight || scenario.settings.wallclock),
-        Ordering::Relaxed,
-    );
-    RUNNING_DAYLIGHT.store(scenario.settings.daylight, Ordering::Relaxed);
-    // A pinned run's poses stay on the goldens' 1/30 s steps (live.rs POSE_RATE).
-    sf_render::live::set_pose_rate(
-        if scenario.settings.daylight || scenario.settings.wallclock {
-            sf_render::live::POSE_RATE
-        } else {
-            sf_render::live::PINNED_POSE_RATE
-        },
-    );
-    SEA_SET.store(false, Ordering::Relaxed);
-    // The wind (RENDER-04): the previous run's override and gushes cannot leak, nor the dev
-    // weather pin (RENDER-03-18).
-    sf_render::wind::reset();
-    sf_render::devtweak::set_weather(None);
-    sf_render::cutout::set_smooth(None);
-    sf_render::cutout::set_smooth_sheets(true);
-    let hour = scenario
-        .settings
-        .hour
-        .unwrap_or_else(|| GOLDEN_HOUR.parse().unwrap_or(10));
-    HOUR.store(hour, Ordering::Relaxed);
-    set_sun_run(None);
-    if std::env::var_os("OPENFORCE_HOUR").is_none() {
-        std::env::set_var("OPENFORCE_HOUR", hour.to_string());
-    }
-    // The goldens draw the calibrated (Classic) light: since the settings' Lighting level
-    // (r70) the player's default is the Modern light, so a run pins the old one unless the
-    // environment already chose (`OPENFORCE_LIGHTING=new` for a lighting review).
-    if std::env::var_os("OPENFORCE_LIGHTING").is_none() {
-        std::env::set_var("OPENFORCE_LIGHTING", "old");
-    }
-    // The golden clock pins the water/cloud/wind clock; a `wallclock` demo lets it run, and so
-    // does a `--realtime` run: the rain's fall is a function of this clock alone, so a pinned
-    // review shows drops that hang in the air (weather25r). A `clock` step still pins it.
-    if scenario.settings.wallclock {
-        std::env::remove_var("OPENFORCE_CLOCK");
-    } else if pins_water_clock(args.flag("realtime"))
-        && std::env::var_os("OPENFORCE_CLOCK").is_none()
-    {
-        std::env::set_var("OPENFORCE_CLOCK", GOLDEN_CLOCK);
-    }
-    // A golden capture must not depend on the display it was recorded on: a scenario presents
-    // SDR (RENDER-02, hdr-r51) unless `OPENFORCE_HDR` names a format for a review run.
-    if std::env::var_os("OPENFORCE_HDR").is_none() {
-        sf_render::set_hdr(sf_render::HdrOutput::Off);
-    }
+    apply_run_pins(&scenario, realtime, mode == InputMode::Inject);
     let options = WindowOptions {
         title: format!(
             "OpenForce {} {}",
@@ -1046,13 +1132,46 @@ pub fn run_with(
     };
     let name = scenario.name.clone();
     let known = scenario.settings.known_failure.clone();
+    // A warm process (`--warm <file>`, `docs/TESTING.md` "Warm runner"): this scenario is the
+    // first of a batch, and the ones after it play in this same window and process, each from the
+    // freshly loaded world (`run_warm_batch`). Without a batch file this is the ordinary
+    // one-scenario-per-process run.
+    let batch = match args.value("warm") {
+        Some(file) => Some(read_warm_batch(Path::new(file), &name)?),
+        None => None,
+    };
     let mut driver = driver::Driver::new(shell, scenario, mode, clock, out);
     if let Some((serve, settings)) = session {
         driver = driver.serve(serve, settings);
     }
+    if let Some(batch) = batch {
+        // The scenarios after this one play in this window, from the freshly loaded world.
+        let mut queue = batch.names;
+        if !queue.is_empty() {
+            queue.remove(0);
+        }
+        let run_root = rundir::run_root(&cwd, args.value("run-dir"), "scenarios")?;
+        // The batch's scenarios clear their own save roots, beside every run's `--save-dir`
+        // (`target/scenario-runs/<name>/save`), the same rule as a cold run's.
+        let save_dir = args
+            .value("save-dir")
+            .map(|d| {
+                PathBuf::from(d)
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from(d))
+            })
+            .unwrap_or_else(|| run_root.clone());
+        driver = driver.warm_batch(queue, mode, run_root, save_dir);
+    }
     let report = run_live(&Scene::empty(), &options, &mut driver, max_frames)?;
     sf_render::set_frame_tick_budget(0);
     set_remote_idle(false);
+    // A warm batch's own log is written per scenario (`write_first_log` for the one this process
+    // started with); an ordinary run writes it here.
+    // A warm batch's first scenario wrote its own log when the batch moved on (`out` is the last
+    // scenario's folder by now); the last one's log is this one.
+    let _ = driver.write_first_log(&report.adapter, report.frames_presented);
     let log = driver
         .write_log(&report.adapter, report.frames_presented)
         .map_err(|e| err(ErrorKind::Io, e))?;
@@ -1073,11 +1192,28 @@ pub fn run_with(
                 "scenario {name}: KNOWN FAILURE ({k}): {why}; log {}",
                 log.display()
             );
-            return Ok(());
         }
         (Err(why), None) => eprintln!("scenario {name}: FAIL: {why}; log {}", log.display()),
     }
-    outcome.map_err(|why| err(ErrorKind::Schema, format!("scenario {name} failed: {why}")))
+    // A warm batch: the scenarios this process played after the first one, printed as the cold
+    // runner prints its own, and the batch's own summary line (a failure there fails the process
+    // too, so the cold runner's per-scenario verdicts stay true).
+    let mut warm_failed = false;
+    if let Some(summary) = driver.warm_summary() {
+        for line in summary.lines() {
+            eprintln!("scenario: {line}");
+        }
+        warm_failed = summary.lines().any(|l| l.starts_with("[warm] FAIL"));
+    }
+    let result =
+        outcome.map_err(|why| err(ErrorKind::Schema, format!("scenario {name} failed: {why}")));
+    if warm_failed {
+        return result.and(Err(err(
+            ErrorKind::Schema,
+            "a warm scenario failed (its own line names it and the log has the steps)",
+        )));
+    }
+    result
 }
 
 #[cfg(test)]
@@ -1110,6 +1246,42 @@ mod tests {
             count += 1;
         }
         assert!(count >= 5, "only {count} scenarios shipped");
+    }
+
+    /// The folder `cargo xtask scenarios` names in `OPENFORCE_SCENARIOS` is the one the game reads
+    /// a bare scenario name from, before any folder beside or above its own exe: a suite built
+    /// into another checkout's target directory played that tree's old scripts (43 false
+    /// failures and every new scenario "not found").
+    #[test]
+    fn a_named_scenario_folder_wins_over_the_exe_tree() {
+        let dir = std::env::temp_dir().join(format!("openforce-scenarios-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("warmfolderprobe.scn");
+        std::fs::write(&file, "set window 320 200\nwait 1f\n").unwrap();
+        // Environment is process-wide: set, read, and put back before any assert can fail.
+        let before = std::env::var_os("OPENFORCE_SCENARIOS");
+        std::env::set_var("OPENFORCE_SCENARIOS", &dir);
+        let resolved = scenarios_dir();
+        let loaded = load(
+            &Args::parse(&[
+                "run".to_string(),
+                "--scenario".to_string(),
+                "warmfolderprobe".to_string(),
+            ])
+            .expect("the arguments parse"),
+        )
+        .expect("the scenario reads")
+        .expect("it was named");
+        match before {
+            Some(v) => std::env::set_var("OPENFORCE_SCENARIOS", v),
+            None => std::env::remove_var("OPENFORCE_SCENARIOS"),
+        }
+        assert_eq!(resolved, dir);
+        let scenario = loaded;
+        assert_eq!(scenario.name, "warmfolderprobe");
+        assert_eq!(scenario.steps.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// harness-r68, WP-11: a scenario run reads the install's shipped saves and its own save root

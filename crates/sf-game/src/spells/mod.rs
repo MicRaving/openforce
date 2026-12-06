@@ -1346,6 +1346,34 @@ impl World {
         learned
     }
 
+    /// The character-sheet sync the engine runs when the player's game begins (message `0x1F46`
+    /// from `CAppSession::Trigger` 0x005BB7E0 -> the session send -> dispatch 0x00630DA0 case
+    /// `0x1F46` -> 0x00628320 -> the sheet sync 0x00630340). The pass walks the character's ten
+    /// ability slots and calls the auto-learn for **every level from 1 to the slot's level**, so
+    /// a hero that starts with a trained combat line holds that line's level-1 art from the first
+    /// tick. Without it the art only arrived with the next level-up's sync, which is what the
+    /// owner saw (a level-1 heavy fighter's spell book empty until level 2). Idempotent: a book
+    /// that already holds an art gains nothing.
+    pub fn start_sheet_sync(&mut self, owner: u16) -> Vec<u16> {
+        self.learn_ability_spells(owner)
+    }
+
+    /// Whether a book that already holds an art its ability slots grant would gain nothing from
+    /// [`World::start_sheet_sync`] - what the shell asks before it reports a repaired save.
+    pub fn misses_ability_spells(&self, owner: u16) -> bool {
+        let known: BTreeSet<u16> = self.known_spell_items(owner).into_iter().collect();
+        self.xp
+            .abilities(owner)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|[ability, _spec, level]| *ability != 0xFF && *level != 0)
+            .any(|[ability, _spec, level]| {
+                (1..=*level).any(|reached| {
+                    combat_art_item(*ability, reached).is_some_and(|item| !known.contains(&item))
+                })
+            })
+    }
+
     // ---- the cast test -------------------------------------------------------------------
 
     /// The cast test of an order (0x006F8C06, SPELL-01-04): the spell is known and handled, the

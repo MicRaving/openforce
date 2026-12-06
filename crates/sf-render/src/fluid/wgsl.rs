@@ -769,6 +769,17 @@ fn vs_lake(in: VsIn, inst: Instance) -> WaterOut {
     return place(w.xz, w.y, true);
 }
 
+// A sea drawn at its **own** surface rather than on the camera-following grid (SF2-RENDER-WATER;
+// ours): the submesh's vertices at their height, with the sea's look. SF1's ocean keeps `vs_sea`
+// and its grid at the engine's own level (0x00893A70, `Ocean:SetLevel`); a scene whose ocean
+// bodies carry their own heights (SpellForce 2's 22 `Ocean*` records sit at 6.5..100 world units)
+// sets `Material::water_level` and the surface draws here, as a lake does, in the sea's shading.
+@vertex
+fn vs_sea_body(in: VsIn, inst: Instance) -> WaterOut {
+    let w = model_of(inst) * vec4<f32>(in.position, 1.0);
+    return place(w.xz, w.y, false);
+}
+
 fn tangent_normal(t: texture_2d<f32>, uv: vec2<f32>) -> vec3<f32> {
     return textureSample(t, wrap_sampler, uv).xyz * 2.0 - vec3<f32>(1.0);
 }
@@ -1846,9 +1857,37 @@ mod tests {
             assert!(c.contains(e), "{e}");
         }
         let r = render_source();
-        for e in ["fn vs_sea", "fn vs_lake", "fn fs_water"] {
+        for e in ["fn vs_sea", "fn vs_lake", "fn vs_sea_body", "fn fs_water"] {
             assert!(r.contains(e), "{e}");
         }
+    }
+
+    /// A sea body at its own height (SF2-RENDER-WATER): the submesh's vertices, at their own
+    /// height, in the sea's look - not the camera-following grid. SF1's `vs_sea` keeps its grid
+    /// at the engine's own level (`Ocean:SetLevel`, 0x00893A70), untouched.
+    #[test]
+    fn a_sea_body_of_its_own_draws_its_submesh_in_the_sea_look() {
+        let r = render_source();
+        let Some(start) = r.find("fn vs_sea_body") else {
+            panic!("the sea-body stage is missing");
+        };
+        let body = &r[start..start + r[start..].find("}\n").unwrap_or(0) + 2];
+        assert!(body.contains("model_of(inst)"), "{body}");
+        assert!(
+            body.contains("return place(w.xz, w.y, false);"),
+            "the sea body must stand at its submesh's own height, in the sea look: {body}"
+        );
+        let sf1_stage = ["vs", "sea("].concat();
+        assert!(
+            !body.contains("fluid.grid2.y") && !body.contains(&sf1_stage),
+            "the sea body must not read SF1's sea plane: {body}"
+        );
+        // SF1's own path is unchanged.
+        let Some(grid_start) = r.find("fn vs_sea(") else {
+            panic!("vs_sea is missing");
+        };
+        let grid = &r[grid_start..];
+        assert!(grid.contains("out = place(xz, fluid.grid2.y, false);"));
     }
 
     /// The near gate (water2, the owner's "the ocean stays the distant version until way

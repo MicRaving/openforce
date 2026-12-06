@@ -253,31 +253,31 @@ pub fn judge(kind: Kind, stamp: Option<&Stamp>) -> Verdict {
         version_of(&shipped, kind.family()),
     ) else {
         return Verdict::Older(format!(
-            "this {} pack names another converter ({}): convert instead or get the pack made for \
-             this setup",
+            "this {} pack names another converter ({}): get the newer pack, or build from your \
+             game files",
             kind.label(),
             stamp.tool
         ));
     };
     if theirs < ours {
         Verdict::Older(format!(
-            "this {} pack is older than this setup ({} against {shipped}): convert instead or get \
-             the newer pack",
+            "this {} pack is older than this setup ({} against {shipped}): get the newer pack, or \
+             build from your game files",
             kind.label(),
             stamp.tool
         ))
     } else if theirs > ours {
         Verdict::Newer(format!(
             "this {} pack is newer than this setup ({} against {shipped}): update the setup (the \
-             Update button) or convert instead",
+             Update button), or build from your game files",
             kind.label(),
             stamp.tool
         ))
     } else {
         // The same version number with other settings words (texfmt-7 with other options).
         Verdict::Older(format!(
-            "this {} pack was made with other converter settings ({} against {shipped}): convert \
-             instead or get the pack made for this setup",
+            "this {} pack was made with other converter settings ({} against {shipped}): get the \
+             pack made for this setup, or build from your game files",
             kind.label(),
             stamp.tool
         ))
@@ -299,6 +299,122 @@ pub fn stamp_from_manifest(manifest: &crate::manifest::Manifest, kind: Kind) -> 
         setup_version: manifest.setup_version.clone(),
     })
     .filter(|s| !s.tool.is_empty())
+}
+
+/// `<folder>.pack-info.json` beside a pack (`models_hd.pack-info.json` next to
+/// `models_hd.ofpak`) - the name the pack scanner reads ([`crate::packs::scan`], and the one
+/// docs/INSTALL.md asks an upload to carry).
+pub fn stamp_beside(pack: &Path, kind: Kind) -> PathBuf {
+    let dir = pack.parent().unwrap_or_else(|| Path::new("."));
+    dir.join(format!("{}.{STAMP_NAME}", kind.folder()))
+}
+
+/// Write a pack's `pack-info.json` **beside** it (owner 2026-12-05) so the owner can stamp a pack
+/// before uploading without rewriting a multi-gigabyte `.ofpak`. The stamp is the install
+/// manifest's own record for the pack's kind when `install` names such an install, else the
+/// converter this setup ships. The kind is read from the pack's entries. Returns the file written.
+pub fn write_stamp_beside(pack: &Path, install: Option<&Path>) -> Result<PathBuf, String> {
+    let archive = Archive::open(pack).map_err(|e| format!("{}: {e}", pack.display()))?;
+    let kind = kind_of_entries(&archive).ok_or_else(|| {
+        format!(
+            "{}: no textures_hd/, models_hd/ or faces/ entries to name the pack",
+            pack.display()
+        )
+    })?;
+    let stamp = install
+        .map(crate::manifest::Manifest::load)
+        .and_then(|manifest| stamp_from_manifest(&manifest, kind))
+        .unwrap_or_else(|| Stamp {
+            tool: kind.shipped_tool(),
+            settings: String::new(),
+            setup_version: crate::manifest::SETUP_VERSION.to_string(),
+        });
+    let out = stamp_beside(pack, kind);
+    std::fs::write(&out, stamp.to_json(kind))
+        .map_err(|e| format!("write {}: {e}", out.display()))?;
+    Ok(out)
+}
+
+/// Why an HD texture pack has to have its grounds converted again (ASSETS-02-7), in the ordered
+/// facts the check found; empty when every ground is up to date.
+///
+/// The reading, strongest first:
+///
+/// * the folder's own record (`textures_hd/manifest.json`) states a **source plan** below
+///   [`sf_assets::curated_textures::SOURCE_PLAN`] and holds grounds: it was made by the old plan.
+///   A record written before the field existed reads as plan 0 (the old one) - but only a record
+///   that actually holds grounds is judged this way, because a folder a repair wrote may carry no
+///   plan and still be current;
+/// * no usable plan: a ground the install ships a `.dds` for that the pack serves only as
+///   `<ground>_l<N>.ktx2` ([`sf_assets::curated_textures::grounds_from_levels_only`], the same
+///   rule the game reads).
+///
+/// `hd`: the stems the folder serves; `record`: its parsed `manifest.json`, when it has one;
+/// `dds`: the ground stems the install ships a `texture/<stem>.dds` for.
+pub fn old_ground_plan<'a>(
+    hd: &std::collections::HashSet<String>,
+    record: Option<&serde_json::Value>,
+    dds: impl IntoIterator<Item = &'a str>,
+) -> GroundPlan {
+    let plan = record.map(sf_assets::curated_textures::source_plan_of);
+    let grounds = hd
+        .iter()
+        .filter(|stem| sf_assets::curated_textures::is_ground_stem(stem))
+        .count();
+    let from_levels = sf_assets::curated_textures::grounds_from_levels_only(hd, dds);
+    let stale_by_stamp =
+        plan.is_some_and(|p| p < sf_assets::curated_textures::SOURCE_PLAN) && grounds > 0;
+    let stale = stale_by_stamp || !from_levels.is_empty();
+    GroundPlan {
+        stale,
+        plan,
+        stale_by_stamp,
+        grounds,
+        from_levels,
+    }
+}
+
+/// What [`old_ground_plan`] found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GroundPlan {
+    /// The pack draws at least one ground from the old plan: convert its grounds again.
+    pub stale: bool,
+    /// The source plan the folder's record states (`None`: no usable record).
+    pub plan: Option<u32>,
+    /// The record itself states the old plan and holds grounds.
+    pub stale_by_stamp: bool,
+    /// How many ground stems the folder serves.
+    pub grounds: usize,
+    /// The grounds served only from a chart level while the install has their `.dds`.
+    pub from_levels: Vec<String>,
+}
+
+impl GroundPlan {
+    /// One line for the log, or `None` when the folder is current.
+    pub fn line(&self) -> Option<String> {
+        if !self.stale {
+            return None;
+        }
+        let named = if self.from_levels.is_empty() {
+            // The stamp says old but no stem shows it (a partial repair left a stale plan): the
+            // repair re-stamps the record and writes nothing.
+            format!("{} ground(s)", self.grounds)
+        } else {
+            format!(
+                "{} ground(s), e.g. {}",
+                self.from_levels.len(),
+                self.from_levels.first().map(String::as_str).unwrap_or("")
+            )
+        };
+        Some(format!(
+            "the HD ground textures were made from the far chart's thumbnails ({named}; source \
+             plan {} against {}): they are rebuilt in full detail from the grounds' own .dds, and \
+             the rest of the HD set is kept",
+            self.plan
+                .map_or_else(|| "not recorded".to_string(), |p| p.to_string()),
+            sf_assets::curated_textures::SOURCE_PLAN,
+        ))
+    }
 }
 
 // ---- reading ------------------------------------------------------------------------------
@@ -1115,6 +1231,43 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The owner's tool (owner 2026-12-05): a pack is stamped beside it (`<pack>.pack-info.json`)
+    /// and the setup reads that stamp back and judges the pack; an older one is refused with the
+    /// words the owner chose.
+    #[test]
+    fn a_stamp_written_beside_a_pack_is_read_back_and_an_older_one_is_refused() {
+        let dir = scratch("stamp-beside");
+        let pack = build_ofpak(&dir, Kind::ModelsHd, &[]);
+        let beside = write_stamp_beside(&pack, None).unwrap();
+        assert_eq!(beside, stamp_beside(&pack, Kind::ModelsHd));
+        assert!(beside.is_file(), "the stamp is written beside the pack");
+        // Read back from beside the pack, it judges the pack current (this setup's tool).
+        let found = scan(&pack).unwrap();
+        let (written, verdict) = pick(&found, Kind::ModelsHd).unwrap();
+        assert_eq!(verdict, Verdict::Current, "{verdict:?}");
+        assert!(written.stamp.is_some());
+        // An older tool beside the pack is refused in the owner's words.
+        let older = Stamp {
+            tool: "sf-meshhd 9".to_string(),
+            ..Stamp::default()
+        };
+        std::fs::write(
+            stamp_beside(&pack, Kind::ModelsHd),
+            older.to_json(Kind::ModelsHd),
+        )
+        .unwrap();
+        let found = scan(&pack).unwrap();
+        let (_, verdict) = pick(&found, Kind::ModelsHd).unwrap();
+        assert!(
+            verdict
+                .refusal()
+                .is_some_and(|t| t.contains("older than this setup")
+                    && t.contains("get the newer pack, or build from your game files")),
+            "{verdict:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_stale_stamp_is_refused_in_words_and_a_newer_one_too() {
         let older = Stamp {
@@ -1126,7 +1279,7 @@ pub(crate) mod tests {
             verdict
                 .refusal()
                 .is_some_and(|t| t.contains("older than this setup")
-                    && t.contains("convert instead or get the newer pack")),
+                    && t.contains("get the newer pack, or build from your game files")),
             "{verdict:?}"
         );
         let newer = Stamp {
@@ -1171,6 +1324,95 @@ pub(crate) mod tests {
             ..Stamp::default()
         };
         assert!(judge(Kind::Faces, Some(&foreign)).refusal().is_some());
+    }
+
+    #[test]
+    fn an_hd_pack_built_by_the_old_ground_plan_is_recognised_by_its_stamp_or_its_stems() {
+        let set = |names: &[&str]| -> std::collections::HashSet<String> {
+            names.iter().map(|n| n.to_string()).collect()
+        };
+        let drives = ["landscape_island_005_grass", "landscape_island_008_rock"];
+        // The record's source plan below the current one, with grounds in the set: old.
+        let record = serde_json::json!({"version": 1, "source_plan": 1, "entries": {}});
+        let old_set = set(&[
+            "landscape_island_005_grass_l8",
+            "landscape_island_008_rock_l8",
+            "sword_01",
+        ]);
+        let plan = old_ground_plan(&old_set, Some(&record), drives);
+        assert!(plan.stale, "{plan:?}");
+        assert!(plan.stale_by_stamp);
+        assert!(plan
+            .from_levels
+            .contains(&"landscape_island_005_grass".to_string()));
+        assert!(plan.line().is_some_and(|l| l.contains("thumbnails")));
+        // The same grounds with their own copies and a record of this plan: current.
+        let current = serde_json::json!({
+            "version": 1,
+            "source_plan": sf_assets::curated_textures::SOURCE_PLAN,
+            "entries": {}
+        });
+        let current_set = set(&[
+            "landscape_island_005_grass",
+            "landscape_island_005_grass_l8",
+            "landscape_island_008_rock",
+            "sword_01",
+        ]);
+        let plan = old_ground_plan(&current_set, Some(&current), drives);
+        assert!(!plan.stale_by_stamp && !plan.stale, "{plan:?}");
+        assert_eq!(plan.plan, Some(sf_assets::curated_textures::SOURCE_PLAN));
+        assert!(plan.line().is_none());
+        // A record of the old plan whose stems look current is still judged old: the stamp is what
+        // a pack built by the old converter says about itself.
+        let plan = old_ground_plan(&current_set, Some(&record), drives);
+        assert!(plan.stale, "{plan:?}");
+        assert!(plan.stale_by_stamp);
+        // No usable record: the stems decide. A ground served only from a level while the install
+        // ships its `.dds` is old; one that has its own copy is current; a ground the install
+        // ships no `.dds` for is never named.
+        let level_names = [
+            "landscape_island_005_grass_l8",
+            "landscape_island_008_rock",
+            "landscape_island_011_moss_l3",
+        ];
+        let plan = old_ground_plan(
+            &set(&level_names),
+            None,
+            drives.iter().copied().chain(["landscape_island_011_moss"]),
+        );
+        assert!(plan.stale, "{plan:?}");
+        assert!(!plan.stale_by_stamp);
+        assert_eq!(plan.plan, None);
+        assert_eq!(
+            plan.from_levels,
+            vec![
+                "landscape_island_005_grass".to_string(),
+                "landscape_island_011_moss".to_string()
+            ]
+        );
+        assert!(plan.grounds >= 3);
+        // A set whose every ground has its own copy: nothing to do, and no grounds at all is
+        // nothing to do either (an install with the HD models but no textures).
+        let done = old_ground_plan(
+            &set(&[
+                "landscape_island_005_grass",
+                "landscape_island_005_grass_l8",
+                "sword_01",
+            ]),
+            None,
+            drives,
+        );
+        assert!(!done.stale && done.line().is_none(), "{done:?}");
+        let empty = old_ground_plan(&set(&[]), Some(&record), drives);
+        assert!(!empty.stale, "{empty:?}");
+    }
+
+    #[test]
+    fn the_plan_field_of_a_record_written_before_it_existed_reads_as_the_old_one() {
+        let before = serde_json::json!({"version": 1, "entries": {"hd:a": {"tool": "texfmt-8"}}});
+        assert_eq!(sf_assets::curated_textures::source_plan_of(&before), 0);
+        let after = serde_json::json!({"version": 1, "source_plan": 2, "entries": {}});
+        assert_eq!(sf_assets::curated_textures::source_plan_of(&after), 2);
     }
 
     #[test]

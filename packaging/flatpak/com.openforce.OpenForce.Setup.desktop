@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OpenForce Setup
+GenericName=Game installer
+Comment=Convert your own SpellForce: Platinum Edition installation for OpenForce
+Exec=openforce-setup
+Icon=com.openforce.OpenForce.Setup
+Terminal=false
+Categories=Game;
+Keywords=openforce;setup;install;convert;

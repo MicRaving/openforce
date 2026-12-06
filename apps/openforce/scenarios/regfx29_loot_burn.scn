@@ -1,0 +1,111 @@
+# regfx29_loot_burn: two owner-reported regressions of 0.2.2 (owner 2026-12-02).
+#
+# 1. "Loot lights are not aligned with the corpses anymore." A killed monster drops loot; its
+#    corpse carries the draw-time `Loot` shimmer (LOOT-01-10). The shimmer's anchor is the bone
+#    of the body **as the scene drew it** - with the corpse's rest transform (roll, slide, lift)
+#    laid on the held die frame (FIG-JOB-14). The base recomputed a rest of its own from the
+#    sim's `CorpsePose`, which the scene does not draw with the ragdolls off, so the light stood
+#    off the body. Captures: the corpse with its shimmer from two camera angles, close up.
+#
+# 2. "Activating bindstones and monuments now triggers their burn animation (regression)." Taking
+#    a stone writes the slot's power pair (the claim, 0x006B9D30 -> 0x00755740), and the flame
+#    was keyed to that bar, so an untouched stone read "a quarter down" and burned. The flame is
+#    now the blows' damage (RTS-01-66). Captures: the claimed stone right after the claim (dark),
+#    the claimed hero monument (dark), and the same stone after blows (burning).
+set covers sim,ui,render
+set window 1280 720
+set autostart on
+set daylight on
+set hour 11
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+
+# --- 1. a corpse with loot, its shimmer on the body ---
+# The quarry is spawned on the open lawn by the monument (loot_empty_r47's fixture): the map's
+# own monsters stand in bushes and behind a rise, where no frame shows the body the light is on.
+setup peace
+setup hero_at 186 303
+setup spawn 1082 184 303 0 1
+let m = nearest hostile
+setup hero_beside figure $m
+setup one_hit figure $m
+key space
+wait 1s
+rclick figure $m
+wait_until figure.$m.dead == true within 90s
+wait_until figure.$m.has_loot == true within 10s
+# The corpse settles; the shimmer rides the body it drew.
+setup hero_beside figure $m at 7
+wait 3s
+print figure.$m.drawn
+# The numbers first (LOOT-01-10). The sim derives a rest for every dead figure, so the figure
+# carries a roll and a slide - while the scene, with the ragdolls off, lays none on the body it
+# draws. The base anchored the shimmer on the *derived* rest (off the body); the fix copies the
+# drawn one, so the anchor's rest is the scene's own: no roll, no slide.
+print figure.$m.rest_roll
+print figure.$m.rest_slide
+print render.effects.loot
+expect figure.$m.rest_roll != 0
+expect render.effects.loot.0.slot == @figure.$m.slot
+expect render.effects.loot.0.rest_roll == 0
+expect render.effects.loot.0.rest_slide.0 == 0
+expect render.effects.loot.0.rest_slide.1 == 0
+# The camera is pinned on the corpse itself (renderer space, y up): the fixture's quarry lies on
+# the lawn at cell 184,303, its feet at 257.6, 424.2 game units on ground 23.12, its chest bone
+# (`render.effects.loot.0.chest`) at 256.57, 423.32, 23.27. Two oblique views from opposite sides,
+# steep enough to clear the plants around the body.
+view 259.6,32.0,426.3,256.57,23.2,423.32
+wait 2s
+capture 01_corpse_loot_angle_a
+view 260.6,30.0,419.0,256.57,23.2,423.32
+wait 2s
+capture 02_corpse_loot_angle_b
+view off
+expect render.effects.named contains Loot
+
+# --- 2. a claimed stone does not burn, a battered one does ---
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+# The real 0.2.2 case: a high-level avatar claims the stone (RTS-01-50: "a level-25 claim is 2625
+# with a current of 1000"), which moves the maximum above the current. The bar reads "38 % left",
+# far past the flame's 25 % line, while nothing hit the stone - so it stays dark.
+setup hero_level 25
+wait 1s
+pan_to cell 194 293
+wheel 3
+wait 2s
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+wait 3s
+print rts.monument_list
+expect render.effects.named lacks BuildingFire
+capture 03_claimed_monument_dark
+
+# The bindstone (1719..1721 are the map's bindstones; 1718 the human monument): taking one is the
+# claim that used to light the flame. It stays dark.
+setup claim 1721 for 1
+wait 3s
+print rts.monument_list
+expect render.effects.named lacks BuildingFire
+capture 04_claimed_bindstone_dark
+
+# A blow lights the flame (the rule the owner wanted kept: an attacked stone burns). Fixtures: the
+# stone's power is brought down through the real blow handler, the way a siege does, and the
+# `power`/`power_max` printed above say how far - over the 25 % line, short of emptying it.
+setup monument_hit 1718 100
+wait 2s
+print rts.monument_list
+expect render.effects.named contains BuildingFire
+capture 05_battered_monument_burns

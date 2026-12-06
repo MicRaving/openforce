@@ -15,12 +15,15 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use sf_assets::MsbDocument;
 use sf_io::vfs::Vfs;
 use sf_render::{err, ErrorKind, R};
+
+use crate::skin::Skin;
 
 /// A read-only byte source addressed by a relative, `/`-separated path
 /// (`mesh/ui_mainmenu_bg_sf1.msb`, `texture/ui_mainmenu0_l8.tga`).
@@ -886,6 +889,18 @@ impl SheetCache {
     }
 }
 
+/// Another set of art behind the same screens: a theme gives the skin drawn for an art name,
+/// so a caller with its own pictures (not SpellForce 1's `.msb` meshes) reuses the screens
+/// unchanged. [`Skin::load`] asks it before it reads the mesh.
+pub trait SkinTheme {
+    /// The skin for the art name `name`, spelled as the screen passes it to [`Skin::load`]
+    /// (with or without `.msb`), or `None` to read the mesh of that name from the loader's
+    /// source. `loader` serves the textures the skin is built from; a theme that wants the
+    /// mesh's own skin takes it with [`AssetLoader::mesh`] and [`Skin::from_document`], because
+    /// [`Skin::load`] of the same name would ask the theme again.
+    fn skin(&self, loader: &mut AssetLoader, name: &str) -> Option<Skin>;
+}
+
 /// Reads and caches the UI's meshes and textures.
 pub struct AssetLoader {
     source: Box<dyn AssetSource>,
@@ -893,6 +908,7 @@ pub struct AssetLoader {
     hd: Option<HdSheets>,
     skins: HashMap<String, Option<Arc<Texture>>>,
     shared: Option<SheetCache>,
+    theme: Option<Rc<dyn SkinTheme>>,
 }
 
 impl AssetLoader {
@@ -903,7 +919,21 @@ impl AssetLoader {
             hd: None,
             skins: HashMap::new(),
             shared: None,
+            theme: None,
         }
+    }
+
+    /// The same loader with `theme` answering [`Skin::load`] first. Without one (the default)
+    /// every skin is the mesh of its name.
+    #[must_use]
+    pub fn with_theme(mut self, theme: Rc<dyn SkinTheme>) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+
+    /// The theme [`Skin::load`] asks, if there is one.
+    pub fn theme(&self) -> Option<Rc<dyn SkinTheme>> {
+        self.theme.clone()
     }
 
     /// The same loader taking its skin sheets from `cache`.

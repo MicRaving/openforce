@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-render"
+description = "SpellForce 2 scenes for the OpenForce renderer: the SF2 axis conversion, the ground mesh, the map's colour texture and the headless scene build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# Layer 6: SF2 feeds the SF1 renderer's mesh builder, scene and offscreen path; it never edits it
+# (`docs/spec/SF2-RENDER.md`).
+sf-render = { path = "../sf-render" }
+# Layer 2: the map's chunks (terrain grid, colour texture, water, grass, impostors).
+sf2-map = { path = "../sf2-map" }
+# Layer 2: figure models (`draw::ModelData`) and unit assembly, and the DDS decoder.
+sf2-assets = { path = "../sf2-assets" }
+# Layer 2: the effect XML (elements, tracks, links) that `fx` plays.
+sf2-effects = { path = "../sf2-effects" }
+# Layer 2: DDS and TGA decode of the ground and effect textures.
+sf-image = { path = "../sf-image" }
+# Layer 2: the object, resource and building tables that name each placed thing's model.
+sf2-data = { path = "../sf2-data" }
+# Layer 3: the SF2 world, read only.
+sf2-game = { path = "../sf2-game" }
+
+[dev-dependencies]
+# The corpus tests mount the retail install; the library itself never reads a file.
+sf2-pak = { path = "../sf2-pak" }
+# The figure smoke reads the unit table of the install's database.
+sf2-data = { path = "../sf2-data" }
+# The stage test plays a new campaign on the retail maps and spawns through the script host.
+sf2-save = { path = "../sf2-save" }
+sf2-script = { path = "../sf2-script" }
+# The figure smoke builds the renderer itself, to hand it pose updates.
+wgpu = "30"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

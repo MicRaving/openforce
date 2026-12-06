@@ -51,6 +51,9 @@ pub struct Setup {
     /// the lobby assigned (0 for a closed seat), the race, and the seat's team (0 = no team,
     /// the seat is its own clan; `1..=team_limit` otherwise).
     pub slots: Vec<SeatByte>,
+    /// Each seat's computer difficulty, in seat order (0 Easy ..= 3 Extreme): what a computer
+    /// seat plays at. Version 11 of the protocol.
+    pub levels: Vec<u8>,
     /// The host's difficulty index (0 less, 1 normal, 2 more, 3 extreme - the screen's).
     pub difficulty: u8,
     /// The host's team limit (the engine's `cbTeamLimit_LANHost`, at most [`MAX_TEAMS`]).
@@ -77,7 +80,7 @@ impl Setup {
             .ok()
             .filter(|_| self.slots.len() <= MAX_SEATS);
         out.push(count.ok_or(bad("seat count"))?);
-        for seat in &self.slots {
+        for (i, seat) in self.slots.iter().enumerate() {
             if seat.kind > 2 {
                 return Err(bad("seat kind"));
             }
@@ -85,6 +88,15 @@ impl Setup {
             out.push(seat.owner);
             out.push(seat.race);
             out.push(seat.team);
+            let level = self
+                .levels
+                .get(i)
+                .copied()
+                .unwrap_or(self.difficulty.min(3));
+            if level > 3 {
+                return Err(bad("seat difficulty"));
+            }
+            out.push(level);
         }
         out.push(self.difficulty);
         out.push(self.team_limit);
@@ -116,6 +128,7 @@ impl Setup {
             return Err(bad("seat count"));
         }
         let mut slots = Vec::with_capacity(count.min(MAX_SEATS));
+        let mut levels = Vec::with_capacity(count.min(MAX_SEATS));
         for _ in 0..count {
             let kind = cur.u8()?;
             if kind > 2 {
@@ -127,6 +140,11 @@ impl Setup {
                 race: cur.u8()?,
                 team: cur.u8()?,
             });
+            let level = cur.u8()?;
+            if level > 3 {
+                return Err(bad("seat difficulty"));
+            }
+            levels.push(level);
         }
         let difficulty = cur.u8()?;
         let team_limit = cur.u8()?;
@@ -159,6 +177,7 @@ impl Setup {
         Ok(Setup {
             map_stem,
             slots,
+            levels,
             difficulty,
             team_limit,
             template,
@@ -363,7 +382,13 @@ impl Host {
                 slot.team = 0;
             }
         }
-        let setup = Setup { slots, ..setup };
+        let mut levels = setup.levels.clone();
+        levels.resize(slots.len(), setup.difficulty.min(3));
+        let setup = Setup {
+            slots,
+            levels,
+            ..setup
+        };
         let mut host = Host {
             players: vec![PlayerEntry {
                 name: clip_name(&name),
@@ -502,6 +527,23 @@ impl Host {
         }
         if let Some(slot) = self.setup.slots.get_mut(seat) {
             slot.team = team;
+            self.version += 1;
+            self.publish();
+            self.broadcast(&mut out);
+        }
+        out
+    }
+
+    /// The host sets a seat's computer difficulty (0 ..= 3).
+    pub fn set_seat_level(&mut self, seat: usize, level: u8) -> Vec<(PeerId, Vec<u8>)> {
+        let mut out = Vec::new();
+        if level > 3 {
+            return out;
+        }
+        let fill = self.setup.difficulty.min(3);
+        self.setup.levels.resize(self.setup.slots.len(), fill);
+        if let Some(slot) = self.setup.levels.get_mut(seat) {
+            *slot = level;
             self.version += 1;
             self.publish();
             self.broadcast(&mut out);

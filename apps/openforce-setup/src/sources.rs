@@ -111,36 +111,6 @@ impl Source {
     fn parse(text: &str) -> Option<Source> {
         Source::ALL.into_iter().find(|s| s.key() == text)
     }
-
-    /// What a choice means, for the hover text of an available button.
-    pub fn explain(self, asset: Asset) -> String {
-        match (self, asset) {
-            (Source::Download, Asset::Audio) => {
-                "The soundtrack pack hosted on Nexus Mods. It replaces only the soundtrack; the \
-                 sounds are still converted."
-                    .to_string()
-            }
-            (Source::Download, _) => {
-                format!("The {} pack hosted on Nexus Mods.", asset.label())
-            }
-            (Source::SevenZ, _) => {
-                "A local archive (.7z, .zip, .pak) or its folder, picked with the file dialog."
-                    .to_string()
-            }
-            (Source::Workshop, Asset::Audio) => {
-                "The soundtrack item from your Steam Workshop subscriptions. It replaces only the \
-                 soundtrack; the sounds are still converted."
-                    .to_string()
-            }
-            (Source::Workshop, _) => {
-                "The Steam Workshop item(s) found in your Steam libraries.".to_string()
-            }
-            (Source::Convert, _) => "Convert from the original game's files.".to_string(),
-            (Source::Copy, _) => {
-                "Take the original game's files as they are, without any conversion.".to_string()
-            }
-        }
-    }
 }
 
 /// What the Workshop scan found on this machine (folders to hand to the run).
@@ -172,8 +142,6 @@ pub struct Part {
 pub enum Reveal {
     /// The upscale dropdown (with "Don't upscale").
     UpscaleChoice,
-    /// The High-detail figures box.
-    FigureDetail,
     /// A path field with a browse button (a local archive).
     ArchivePath,
     /// The Nexus page button, the watched Downloads folder, the path of what was found.
@@ -216,6 +184,24 @@ pub struct Selection {
 
 impl Default for Selection {
     fn default() -> Self {
+        // Owner 2026-12-05 (lead follow-up): a part with a published pack starts on its
+        // ready-made pack. Videos have no pack and stay on Build. A pack row with no file yet
+        // blocks Install until the pack is got, the row is built, or the player skips it.
+        Selection {
+            textures: Source::Download,
+            models: Source::Download,
+            faces: Source::Download,
+            videos: Source::Convert,
+            audio: Source::Workshop,
+            ..Selection::build_default()
+        }
+    }
+}
+
+impl Selection {
+    /// Every row built from the game's files. The command line's base (its explicit flags set the
+    /// row sources) and the safe fallback for a stored choice a row cannot have any more.
+    pub fn build_default() -> Selection {
         Selection {
             textures: Source::Convert,
             models: Source::Convert,
@@ -228,6 +214,15 @@ impl Default for Selection {
             figure_high: false,
             archive: BTreeMap::new(),
         }
+    }
+
+    /// Whether a row takes its part from a ready-made pack (a download, a local pack or a
+    /// Workshop item) rather than building it.
+    pub fn on_pack(&self, asset: Asset) -> bool {
+        matches!(
+            self.source(asset),
+            Source::Download | Source::SevenZ | Source::Workshop
+        )
     }
 }
 
@@ -358,7 +353,6 @@ impl Selection {
         let mut out = Vec::new();
         match (asset, source) {
             (Asset::Textures, Source::Convert) => out.push(Reveal::UpscaleChoice),
-            (Asset::Models, Source::Convert) => out.push(Reveal::FigureDetail),
             (_, Source::SevenZ) => out.push(Reveal::ArchivePath),
             (_, Source::Download) => out.push(Reveal::DownloadRoute),
             (_, Source::Workshop) => out.push(Reveal::WorkshopParts),
@@ -408,19 +402,11 @@ impl Selection {
                     } else if let Some(why) = found.refused.get(&asset) {
                         out.push(format!("{}: {why}", asset.label()));
                     } else if path.is_empty() {
+                        // A pack row with no file is not silently built (owner 2026-12-05): the
+                        // player gets the pack, builds the row, or skips it.
                         out.push(format!(
-                            "{}: {} has no file yet - {}",
-                            asset.label(),
-                            if self.source(asset) == Source::SevenZ {
-                                "7z"
-                            } else {
-                                "Download"
-                            },
-                            if self.source(asset) == Source::SevenZ {
-                                "pick the archive"
-                            } else {
-                                "open the page and download it, or pick the file"
-                            }
+                            "{}: Get the pack first, or choose Build from my game files",
+                            asset.label()
                         ));
                     } else if asset == Asset::Faces && !found.packs.contains_key(&asset) {
                         out.push(format!(
@@ -542,7 +528,7 @@ impl Selection {
             allow_cpu_upscale: plan.allow_cpu_upscale,
             remove_hrt_patches: plan.remove_hrt_patches,
             figure_high: plan.figure_segments >= sf_meshhd::FIGURE_SEGMENTS_HIGH,
-            ..Selection::default()
+            ..Selection::build_default()
         };
         let mut put = |asset: Asset, source: Source, path: &Option<PathBuf>| {
             match asset {
@@ -741,7 +727,7 @@ mod tests {
         // A refused choice changes nothing.
         let mut sel = Selection::default();
         assert!(sel.set(Asset::Faces, Source::Workshop).is_err());
-        assert_eq!(sel.faces, Source::Convert);
+        assert_eq!(sel.faces, Source::Download, "the default pack row stays");
         // A file that is already there makes a Download choosable (a path from the command line).
         sel.archive.insert(Asset::Audio, "D:/music".to_string());
         assert!(sel.set(Asset::Audio, Source::Download).is_ok());
@@ -749,9 +735,11 @@ mod tests {
 
     #[test]
     fn a_choice_reveals_its_own_controls() {
-        let mut sel = Selection::default();
+        let mut sel = Selection::build_default();
         assert_eq!(sel.reveals(Asset::Textures), vec![Reveal::UpscaleChoice]);
-        assert_eq!(sel.reveals(Asset::Models), vec![Reveal::FigureDetail]);
+        // The figure detail and the other upscale levels moved to the Advanced section, so a Build
+        // row reveals nothing here.
+        assert!(sel.reveals(Asset::Models).is_empty());
         // Videos are converted to H.264 only: Convert reveals nothing.
         assert!(sel.reveals(Asset::Videos).is_empty());
         assert!(sel.reveals(Asset::Faces).is_empty());
@@ -776,7 +764,7 @@ mod tests {
 
     #[test]
     fn the_hd_textures_from_the_workshop_need_both_parts() {
-        let mut sel = Selection::default();
+        let mut sel = Selection::build_default();
         sel.set(Asset::Textures, Source::Workshop).unwrap();
         let mut found = found_all();
         assert!(sel.missing(Asset::Textures, &found).is_empty());
@@ -802,7 +790,7 @@ mod tests {
     /// with no placed pack behind it still blocks the run.
     #[test]
     fn a_kept_pack_blocks_nothing_and_plans_nothing_and_a_refused_archive_still_blocks() {
-        let mut sel = Selection::default();
+        let mut sel = Selection::build_default();
         sel.set(Asset::Textures, Source::SevenZ).unwrap();
         sel.set(Asset::Models, Source::SevenZ).unwrap();
         sel.set(Asset::Faces, Source::SevenZ).unwrap();
@@ -841,7 +829,7 @@ mod tests {
 
     #[test]
     fn a_seven_z_row_without_a_file_blocks_the_run() {
-        let mut sel = Selection::default();
+        let mut sel = Selection::build_default();
         sel.set(Asset::Models, Source::SevenZ).unwrap();
         assert_eq!(sel.blockers(&found_all()).len(), 1);
         sel.archive
@@ -849,11 +837,29 @@ mod tests {
         assert!(sel.blockers(&found_all()).is_empty());
     }
 
+    /// The UI default (owner 2026-12-05): a part with a published pack starts on its pack, a pack
+    /// row with no file blocks Install (never a silent build), and the command line's base is all
+    /// Build so its own flags read cleanly.
     #[test]
-    fn the_default_choices_are_the_default_plan() {
-        let mut plan = Plan::default();
-        Selection::default().apply_to(&mut plan, &Found::default());
-        assert_eq!(plan, Plan::default());
+    fn the_default_choices_are_the_pack_rows_and_a_build_base() {
+        let sel = Selection::default();
+        assert_eq!(sel.textures, Source::Download);
+        assert_eq!(sel.models, Source::Download);
+        assert_eq!(sel.faces, Source::Download);
+        assert_eq!(sel.audio, Source::Workshop);
+        assert_eq!(sel.videos, Source::Convert, "videos have no pack");
+        let blockers = sel.blockers(&Found::default());
+        let wants_pack = blockers
+            .iter()
+            .filter(|b| b.contains("Get the pack first"))
+            .count();
+        assert_eq!(wants_pack, 3, "{blockers:?}");
+        assert_eq!(
+            blockers.len(),
+            4,
+            "the soundtrack Workshop item too: {blockers:?}"
+        );
+        assert_eq!(Selection::build_default().textures, Source::Convert);
     }
 
     #[test]
@@ -879,7 +885,7 @@ mod tests {
         // Convert with the upscale dropdown: "Don't upscale" and a level.
         let mut sel = Selection {
             upscale: None,
-            ..Selection::default()
+            ..Selection::build_default()
         };
         let mut plan = Plan::default();
         sel.apply_to(&mut plan, &Found::default());
@@ -943,7 +949,7 @@ mod tests {
     #[test]
     fn the_command_line_maps_onto_the_rows() {
         let plan = Plan::default();
-        assert_eq!(Selection::from_plan(&plan), Selection::default());
+        assert_eq!(Selection::from_plan(&plan), Selection::build_default());
 
         let plan = Plan {
             textures: false,
@@ -1012,10 +1018,11 @@ mod tests {
         assert!(dir.join(crate::manifest::MANIFEST_NAME).is_file());
         let loaded = Selection::load(&dir).unwrap();
         assert_eq!(loaded, sel);
-        // A stored choice the row cannot have any more falls back to Convert.
+        // A stored choice the row cannot have any more falls back to the row's default (the pack
+        // for faces, Build for videos).
         let text = r#"{"faces":"workshop","videos":"7z","textures":"download","upscale":"4/2"}"#;
         let odd = Selection::from_json(text).unwrap();
-        assert_eq!(odd.faces, Source::Convert);
+        assert_eq!(odd.faces, Source::Download);
         assert_eq!(odd.videos, Source::Convert);
         assert_eq!(odd.textures, Source::Download);
         assert_eq!(odd.upscale, Some(Upscale::X4Halved));

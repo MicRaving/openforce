@@ -1042,8 +1042,8 @@ impl World {
 
     /// The highest army level a race's headquarters allows (0x00A46AC0): a **small**
     /// headquarters 4, a **medium** 6, a **large** 9; without one the upgrade is not offered.
-    /// The engine tests the player's best headquarters of the unit's race (`FUN_006C6960`,
-    /// `FUN_006C6900`, `FUN_006C68A0`) and compares the current level with 3, 5 or 8. A race's
+    /// The engine tests the player's best headquarters of the unit's race (`0x006C6960`,
+    /// `0x006C6900`, `0x006C68A0`) and compares the current level with 3, 5 or 8. A race's
     /// headquarters are its race-table row when the database carries one (RACE-NEW), else the
     /// engine's shipped table — a race neither knows stays at 0.
     pub fn army_level_limit(&self, player: u16, race: u8) -> u8 {
@@ -1867,7 +1867,7 @@ impl World {
     /// a release is (0x006BB6E0): owner cleared, board places unbound with their figures killed,
     /// productions cancelled. Only a blow on a slot whose power is above 0 is dealt
     /// (0x00755180 tests `+0xC != 0`), so a stone already at 0 takes nothing.
-    pub(crate) fn damage_monument(&mut self, object: u16, amount: u16) {
+    pub fn damage_monument(&mut self, object: u16, amount: u16) {
         let Some(m) = self.rts.monuments.get_mut(&object) else {
             return;
         };

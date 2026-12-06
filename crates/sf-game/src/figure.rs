@@ -14,26 +14,8 @@ use std::collections::VecDeque;
 /// Size of one figure record in the engine's figure table.
 pub const ENGINE_RECORD_SIZE: usize = 0x2B3;
 
-/// A grid cell.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Cell {
-    pub x: u16,
-    pub y: u16,
-}
-
-impl Cell {
-    pub const fn new(x: u16, y: u16) -> Self {
-        Self { x, y }
-    }
-
-    /// The neighbour in `direction`, if it is on the u16 grid.
-    pub fn step(self, direction: Direction) -> Option<Cell> {
-        let (dx, dy) = direction.delta();
-        let x = u16::try_from(i32::from(self.x) + dx).ok()?;
-        let y = u16::try_from(i32::from(self.y) + dy).ok()?;
-        Some(Cell { x, y })
-    }
-}
+/// A grid cell (moved to `sf-view`, re-exported here).
+pub use sf_view::Cell;
 
 /// Figure flag bits (record +20).
 pub mod figure_flags {

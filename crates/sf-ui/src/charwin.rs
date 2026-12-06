@@ -718,6 +718,47 @@ impl ItemArt {
         }
     }
 
+    /// The pictures of a caller's own items, for a game without SpellForce 1's database. Each
+    /// entry is `(item, art name, fitted)`: the art name is loaded with [`Skin::load`] (so the
+    /// loader's theme answers it first) and cut to its own texels; `fitted` draws it scaled
+    /// uniformly into the slot less four units a side instead of stretched over the slot
+    /// ([`ItemArt::draw_in_slot`]). An item without an art name, or whose art does not load, has
+    /// no picture. A later entry for the same item replaces an earlier one.
+    pub fn from_pictures(
+        loader: &mut AssetLoader,
+        items: impl Iterator<Item = (u16, Option<String>, bool)>,
+    ) -> ItemArt {
+        let mut loaded: HashMap<String, Option<Skin>> = HashMap::new();
+        let mut icons: HashMap<u16, Icon> = HashMap::new();
+        for (item, art, fitted) in items {
+            let base = art.and_then(|art| {
+                loaded
+                    .entry(art)
+                    .or_insert_with_key(|art| Skin::load(loader, art).ok().map(|s| s.cropped()))
+                    .clone()
+            });
+            match base {
+                Some(base) => {
+                    icons.insert(
+                        item,
+                        Icon {
+                            base: Some(base),
+                            fitted,
+                            ..Icon::default()
+                        },
+                    );
+                }
+                None => {
+                    icons.remove(&item);
+                }
+            }
+        }
+        ItemArt {
+            icons,
+            ..ItemArt::default()
+        }
+    }
+
     /// The last spell scroll's roll, relative to its slot `(dx, dy, w, h)`.
     pub fn last_roll_rect(&self) -> Option<Area> {
         self.last_roll.lock().ok().and_then(|l| *l)
@@ -3337,6 +3378,14 @@ impl CharWindow {
         &self.items
     }
 
+    /// Replace the item pictures ([`ItemArt::from_pictures`]); a window built without a database
+    /// has none until then. The kept paint holds the old pictures and is dropped.
+    pub fn set_item_art(&mut self, items: ItemArt) {
+        self.items = items;
+        *self.paint_cache.get_mut() = None;
+        self.dirty.set(true);
+    }
+
     fn glyphs_for(&self, height: u32) -> Option<&FontSet> {
         let want = match height {
             0..=480 => 480,
@@ -4487,6 +4536,61 @@ mod tests {
             left.0
         );
         assert!(super::doll_area(7).is_none(), "seven slots, 0..=6");
+    }
+
+    /// A caller without SpellForce 1's database gives its items' pictures by art name: they are
+    /// drawn fitted or stretched as asked, an item whose art is absent has none, and a window
+    /// built without a database takes them.
+    #[test]
+    fn item_pictures_from_art_names_are_drawn_and_set_on_a_window() {
+        use crate::skin::theme_tests::{meshes, Flat};
+        let red = [0, 0, 255];
+        let mut loader = AssetLoader::new(meshes(20.0, &[("ui_ring", red)]));
+        let items = [
+            (1u16, Some("ui_ring".to_string()), false),
+            (2, Some("ui_ring".to_string()), true),
+            (3, Some("ui_absent".to_string()), false),
+            (4, None, false),
+            (5, Some("ui_ring".to_string()), false),
+            (5, None, false),
+        ];
+        let art = super::ItemArt::from_pictures(&mut loader, items.into_iter());
+        assert_eq!(art.len(), 2);
+        let layout = crate::FontSet::new();
+        let draw = |item: u16| {
+            let mut surface = sf_render::hud::Surface::new(1024, 768).unwrap();
+            let mut p = crate::Paint::filling(&mut surface, &layout, &layout);
+            art.draw_in_slot(&mut p, item, (100, 100, 40, 40));
+            surface
+        };
+        let (stretched, fitted) = (draw(1), draw(2));
+        assert_eq!(stretched.pixel(101, 101), Some([255, 0, 0, 255]));
+        assert_eq!(stretched.pixel(120, 120), Some([255, 0, 0, 255]));
+        assert_ne!(fitted.pixel(101, 101), Some([255, 0, 0, 255]));
+        assert_eq!(fitted.pixel(120, 120), Some([255, 0, 0, 255]));
+        assert_ne!(draw(3).pixel(120, 120), Some([255, 0, 0, 255]));
+
+        // The window's own art comes from a theme: no SpellForce 1 file is read.
+        let mut themed = AssetLoader::new(meshes(20.0, &[]))
+            .with_theme(std::rc::Rc::new(Flat(None, [0, 255, 0, 255])));
+        let mut win = CharWindow::build(
+            &mut themed,
+            None,
+            &crate::text::UiStrings::default(),
+            &[6, 7],
+        )
+        .unwrap();
+        assert!(win.item_art().is_empty());
+        win.dirty.set(false);
+        win.set_item_art(super::ItemArt::from_pictures(
+            &mut themed,
+            [(7u16, Some("anything".to_string()), false)].into_iter(),
+        ));
+        assert_eq!(win.item_art().len(), 1);
+        assert!(win.dirty.get(), "the window asks for a new paint");
+        let mut surface = sf_render::hud::Surface::new(1024, 768).unwrap();
+        let mut p = crate::Paint::filling(&mut surface, &layout, &layout);
+        assert!(win.item_art().draw_item(&mut p, 7, super::loot_slot(0)));
     }
 
     #[test]

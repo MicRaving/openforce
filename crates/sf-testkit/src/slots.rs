@@ -382,6 +382,24 @@ fn take_of(home: &Path, count: usize, total: usize, force: bool) -> Vec<SlotGuar
 mod tests {
     use super::*;
 
+    /// Waits until a waiter has put its ticket into `home`'s queue: the tests order their takers by
+    /// the queue, not by a sleep that a loaded machine can outrun.
+    fn wait_for_a_ticket(home: &Path) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while std::time::Instant::now() < deadline {
+            let queued = std::fs::read_dir(queue_dir(home))
+                .map(|dir| {
+                    dir.flatten()
+                        .any(|e| e.file_name().to_string_lossy().ends_with(".ticket"))
+                })
+                .unwrap_or(false);
+            if queued {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sf-slots-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -474,7 +492,7 @@ mod tests {
             let _ = got.send(slots.len());
             std::thread::sleep(Duration::from_millis(500));
         });
-        std::thread::sleep(Duration::from_millis(700));
+        wait_for_a_ticket(&home);
         drop(first);
         // Asked at once: the one-slot taker came later, so it waits until the wide one is done.
         let again = take_of(&home, 1, 2, false);
@@ -495,7 +513,7 @@ mod tests {
         let first = take_of(&home, 1, 3, false);
         let h = home.clone();
         let waiter = std::thread::spawn(move || take_of(&h, 2, 3, false).len());
-        std::thread::sleep(Duration::from_millis(700));
+        wait_for_a_ticket(&home);
         let beside = take_of(&home, 1, 3, false);
         assert_eq!(beside.len(), 1);
         assert!(owner(&slot_file(&home, 2)).0.is_some());

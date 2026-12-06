@@ -98,6 +98,54 @@ fn refuse_unless(found: Option<&sf_install::Found>, config: Option<&Path>) -> sf
     }
 }
 
+/// The setup programme a packaged copy (Flatpak, macOS bundle) hands its first start to: `Some`
+/// when the exe stands in a package ([`sf_install::is_package_dir`]) that carries the setup and
+/// none of the places the converted data can be in holds any (`SETUP-01-R26-pack29-1`). A package
+/// has no folder to drop the exe into and no console for [`not_found_message`].
+fn first_start_setup(exe: Option<&Path>, converted: &[PathBuf]) -> Option<PathBuf> {
+    let exe = exe.filter(|dir| sf_install::is_package_dir(dir))?;
+    if converted.iter().any(|dir| sf_install::holds_converted(dir)) {
+        return None;
+    }
+    Some(exe.join(sf_install::program_file("openforce-setup"))).filter(|setup| setup.is_file())
+}
+
+/// On a start with no argument (a menu entry, a double click): when [`first_start_setup`] names
+/// the setup, this process becomes it (Unix) or waits for it, and `true` is returned; `false`
+/// goes on into the game, also when the setup could not be started.
+pub fn lead_to_setup() -> bool {
+    let exe = sf_install::exe_dir();
+    if !exe.as_deref().is_some_and(sf_install::is_package_dir) {
+        return false;
+    }
+    let found = install(None, None);
+    let config = sf_install::default_config_path();
+    let places = sf_install::gamedata_candidates(
+        found.as_ref().map(|f| f.root.as_path()),
+        exe.as_deref(),
+        config.as_deref(),
+    );
+    let Some(setup) = first_start_setup(exe.as_deref(), &places) else {
+        return false;
+    };
+    eprintln!(
+        "spellforce: no converted game data yet: starting OpenForce Setup ({}). To play the \
+         installation unconverted, start openforce with --install DIR",
+        setup.display()
+    );
+    let mut command = std::process::Command::new(&setup);
+    // `exec` keeps one process: a Flatpak sandbox and a macOS launch both follow it.
+    #[cfg(unix)]
+    let failed = std::os::unix::process::CommandExt::exec(&mut command);
+    #[cfg(not(unix))]
+    let failed = match command.status() {
+        Ok(_) => return true,
+        Err(e) => e,
+    };
+    eprintln!("spellforce: could not start {}: {failed}", setup.display());
+    false
+}
+
 /// Point the curated-folder lookups at what exists, once, before anything opens art or a model:
 /// the first of `OPENFORCE_GAMEDATA`, the settings file's `Game.Gamedata`, `<exe>/gamedata`,
 /// `<install>/gamedata` and the player's cache. A variable the caller already set is left alone.
@@ -118,6 +166,9 @@ pub fn point_at_gamedata(install: Option<&Path>, config: Option<&Path>) {
         std::env::set_var(sf_install::GAMEDATA_ENV, &dir);
         eprintln!("spellforce: curated game folder: {}", dir.display());
         if let Some(note) = stale_conversion_note(&dir) {
+            eprintln!("spellforce: {note}");
+        }
+        if let Some(note) = old_ground_plan_note(&dir) {
             eprintln!("spellforce: {note}");
         }
         sf_ui::options_levels::set_installed_figure_segments(installed_figure_segments(&dir));
@@ -234,6 +285,96 @@ fn stale_conversion_note(gamedata: &Path) -> Option<String> {
     ))
 }
 
+/// One line when the game folder's `textures_hd` was built by the **old ground plan** (ASSETS-02-7):
+/// its ground textures are 4x upscales of the far chart's 64 px thumbnails, not of the `.dds` the
+/// near ground draws, so the ground is soft. `None` when the folder is current, absent, or its
+/// grounds cannot be judged (the install serves no `.dds`).
+///
+/// The reading is the one rule the setup and the converter share
+/// ([`sf_assets::curated_textures::grounds_from_levels_only`]): a ground the install ships a
+/// `.dds` for that the folder serves only as `<ground>_l<N>.ktx2`. The folder's own record's
+/// source plan is not read here - a pack a player placed carries none, and the stems are what the
+/// renderer actually gets. One line, no dialog: the setup's HD stage converts the grounds again.
+fn old_ground_plan_note(gamedata: &Path) -> Option<String> {
+    // A cheap gate first: no HD folder and no HD pack, nothing to say (and no pack to open).
+    let hd_pack = gamedata.join(format!("textures_hd.{}", sf_pack::PACK_EXTENSION));
+    if !gamedata.join("textures_hd").is_dir() && !hd_pack.is_file() {
+        return None;
+    }
+    let dir = sf_assets::GamedataDir::at(gamedata.to_path_buf());
+    let hd = sf_assets::curated_textures::stems_in_sources(&dir.sources(), "textures_hd");
+    if hd.is_empty() {
+        return None;
+    }
+    // The ground stems the install ships a `.dds` for. The game reads the converted folder, not
+    // the original, so the shapes are taken from the folder's own `textures/` listing: the
+    // converter writes one file per install texture, and a ground's `.dds` is among them. A
+    // folder whose converted set is absent falls back to the install's tree.
+    let dds: Vec<String> = ground_dds_of(gamedata);
+    if dds.is_empty() {
+        return None;
+    }
+    let old =
+        sf_assets::curated_textures::grounds_from_levels_only(&hd, dds.iter().map(String::as_str));
+    if old.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "the HD ground textures are from the old plan ({} ground(s) upscaled from the far chart's \
+         thumbnails, e.g. {}); re-run openforce-setup - it rebuilds them from the grounds' own \
+         .dds",
+        old.len(),
+        old.first().map(String::as_str).unwrap_or("")
+    ))
+}
+
+/// The ground stems the game folder's install ships a `.dds` for (`texture/landscape_<n>_<kind>.dds`).
+/// The converted `textures/` listing names one file per install texture, so it answers without
+/// walking the original's tree; an install with no converted set is asked through its own mount.
+fn ground_dds_of(gamedata: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let sources = sf_assets::GamedataDir::at(gamedata.to_path_buf()).sources();
+    for name in sources.names_under("textures/") {
+        let Some(file) = name.strip_prefix("textures/") else {
+            continue;
+        };
+        let Some(stem) = file.strip_suffix(".ktx2") else {
+            continue;
+        };
+        if sf_assets::curated_textures::is_ground_stem(stem)
+            && !sf_assets::curated_textures::is_terrain_level_stem(stem)
+        {
+            out.push(stem.to_string());
+        }
+    }
+    if !out.is_empty() {
+        out.sort();
+        out.dedup();
+        return out;
+    }
+    // No converted tier: the install's own tree (`data/` of the install, the original's if the
+    // setup recorded one) names the grounds.
+    let mut vfs = sf_io::vfs::Vfs::new();
+    if sf_assets::gamedata::mount_install_base(&mut vfs, gamedata, "").is_err() {
+        return out;
+    }
+    for key in vfs.keys() {
+        let Some(file) = key.strip_prefix("texture/") else {
+            continue;
+        };
+        if file.contains('/') || !file.ends_with(".dds") {
+            continue;
+        }
+        let stem = sf_assets::curated_textures::texture_stem(file);
+        if sf_assets::curated_textures::is_ground_stem(&stem) {
+            out.push(stem);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -331,6 +472,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// SETUP-01-R26-pack29-1: a packaged copy with nothing converted hands its first start to the
+    /// setup it carries; converted data, or a copy that is no package, plays as before.
+    #[test]
+    fn a_packaged_first_start_without_converted_data_goes_to_the_setup() {
+        let root = std::env::temp_dir().join(format!("of-install-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let exe = root.join("OpenForce.app/Contents/MacOS");
+        let plain = root.join("folder");
+        let data = root.join("gamedata");
+        for dir in [&exe, &plain, &data] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let setup = sf_install::program_file("openforce-setup");
+        std::fs::write(plain.join(&setup), b"x").unwrap();
+        let places = vec![data.clone()];
+        assert_eq!(
+            first_start_setup(Some(&exe), &places),
+            None,
+            "no setup carried"
+        );
+        std::fs::write(exe.join(&setup), b"x").unwrap();
+        assert_eq!(
+            first_start_setup(Some(&exe), &places),
+            Some(exe.join(&setup))
+        );
+        assert_eq!(first_start_setup(Some(&plain), &places), None);
+        std::fs::write(data.join(SETUP_MANIFEST), b"{}").unwrap();
+        assert_eq!(first_start_setup(Some(&exe), &places), None, "converted");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_gamedata_pointer_is_never_written_twice() {
         // A value the caller set stands: the boot hook skips it (the fixtures' switch).
@@ -385,6 +557,51 @@ mod tests {
         assert!(!note.contains("models_hd"), "{note}");
         // A folder with no setup manifest (never converted by the setup) says nothing.
         assert!(stale_conversion_note(&root.join("absent")).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// ASSETS-02-7: an old-plan HD pack is named in one line, and a folder whose grounds were
+    /// rebuilt says nothing. The read is the shared rule, so the game names exactly the grounds
+    /// the setup converts again.
+    #[test]
+    fn an_old_ground_plan_is_named_in_one_line() {
+        let root = std::env::temp_dir().join(format!("of-install-grounds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("textures_hd")).unwrap();
+        std::fs::create_dir_all(root.join("textures")).unwrap();
+        // The converted tier names the grounds' pictures (one file per install texture).
+        for stem in [
+            "textures/landscape_island_005_grass.ktx2",
+            "textures/landscape_island_008_rock.ktx2",
+        ] {
+            std::fs::write(root.join(stem), b"ktx2").unwrap();
+        }
+        // The old plan's HD folder: each ground only as its chart level.
+        for stem in [
+            "textures_hd/landscape_island_005_grass_l8.ktx2",
+            "textures_hd/landscape_island_008_rock_l8.ktx2",
+        ] {
+            std::fs::write(root.join(stem), b"ktx2").unwrap();
+        }
+        let note = old_ground_plan_note(&root).expect("the old plan is named");
+        assert!(note.contains("2 ground(s)"), "{note}");
+        assert!(note.contains("openforce-setup"), "{note}");
+        assert!(note.contains("landscape_island_005_grass"), "{note}");
+        // The grounds rebuilt from their own `.dds`: nothing to say.
+        std::fs::write(
+            root.join("textures_hd/landscape_island_005_grass.ktx2"),
+            b"ktx2",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("textures_hd/landscape_island_008_rock.ktx2"),
+            b"ktx2",
+        )
+        .unwrap();
+        assert!(old_ground_plan_note(&root).is_none());
+        // No HD folder, or no converted tier to name the grounds by: nothing to say.
+        let _ = std::fs::remove_dir_all(root.join("textures_hd"));
+        assert!(old_ground_plan_note(&root).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

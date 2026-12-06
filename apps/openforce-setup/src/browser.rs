@@ -313,11 +313,6 @@ impl Extras {
         self.queue.running() || self.conv.is_some()
     }
 
-    /// Stop was pressed on the converting mod.
-    pub fn stopping(&self) -> bool {
-        self.conv.as_ref().is_some_and(|c| c.stopping)
-    }
-
     /// The window opened at this section: `true` once, for the section to scroll itself in view.
     pub fn take_scroll_to(&mut self, page: Page) -> bool {
         if self.scroll_to == Some(page) {
@@ -963,15 +958,6 @@ impl Extras {
         ui.label(egui::RichText::new(&conv.line).small().weak());
     }
 
-    /// The queue's own line and what the Import mods block says when idle.
-    pub fn queue_line(&self) -> String {
-        if self.queue.is_empty() {
-            "no mods queued".to_string()
-        } else {
-            self.queue.summary()
-        }
-    }
-
     /// The import queue, item by item with its state (nothing when empty).
     fn queue_ui(&mut self, ui: &mut egui::Ui) {
         if self.queue.is_empty() {
@@ -1134,9 +1120,13 @@ impl Extras {
         // off, and the Workshop list under it is reachable.
         if rows.is_empty() {
             ui.label(
-                "No mods yet. Import one (or a Workshop item below): it joins the queue, and \
-                 \"Import mods\" converts it into its own package in the mods folder, listed \
-                 switched off.",
+                egui::RichText::new(
+                    "No mods yet. Import one (or a Workshop item below): it joins the queue, and \
+                     Install / Apply changes converts it into its own package in the mods folder, \
+                     listed switched off.",
+                )
+                .small()
+                .weak(),
             );
         }
         for (i, row) in rows.iter().enumerate() {
@@ -1787,18 +1777,23 @@ fn item_line(item: &Item) -> String {
 }
 
 impl Extras {
-    /// A Download choice: open the Nexus files page of the asset's pack in the browser and watch
-    /// the Downloads folder for the new file (a free Nexus account downloads in the browser; the
-    /// file is picked up from there and recognised by what it holds). A pack with no published
-    /// URL does nothing.
-    pub fn open_download_page(&mut self, asset: Asset) {
-        let Some(url) = hdassets::pack_url(asset) else {
+    /// A Download choice: open the asset's pack page in the browser and watch the Downloads
+    /// folder for the new file (a free account downloads in the browser; the file is picked up
+    /// from there and recognised by what it holds). `host` is ModDB or Nexus; Steam hands the row
+    /// to its Workshop source instead (owner 2026-12-05).
+    pub fn open_pack_page(&mut self, asset: Asset, host: hdassets::PackHost) {
+        let Some(url) = host.url(asset) else {
             return;
         };
-        self.watch_since = Some(SystemTime::now());
-        self.textures_line =
-            "download the file in your browser; it is picked up from Downloads and read by its contents"
-                .to_string();
+        if host.watches_downloads() {
+            self.watch_since = Some(SystemTime::now());
+            self.textures_line = format!(
+                "download the {} pack from {} in your browser; it is picked up from Downloads \
+                 and read by its contents",
+                asset.label(),
+                host.label()
+            );
+        }
         hdassets::open_url(url);
     }
 

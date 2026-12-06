@@ -1046,7 +1046,7 @@ impl Pregame {
     /// selected one; the app owns the data. A second call replaces the list.
     pub fn open_import(&mut self, entries: Vec<ImportEntry>) {
         if entries.is_empty() {
-            // An empty list never opens the panel: 0x00A09870 answers 0 and `FUN_00a0acb0`
+            // An empty list never opens the panel: 0x00A09870 answers 0 and `0x00A0ACB0`
             // puts UI string 0x1CC2 in a confirm box (a `CUiConfirmAlt`), and the panel switch
             // 0x00A08A50 leaves the import panel for the load list (or the first-start window
             // when that is empty too). Ours shows the engine's text as the notice and keeps the

@@ -1,0 +1,85 @@
+# SF2 milestone M4: the cutscene camera in the window (`SF2-CUT-CAMERA`, `SF2-CUT-STILL`,
+# `SF2-CUT-HANDOVER`).
+#
+# The first Shadow Wars map (P301 Iron Fields) opens with a cutscene of seven camera takes
+# (`sf2-save`'s `p301_opening_carries_the_cutscene_takes`: Take06..Take12 then none). This run
+# follows four moments - the opening take, a later line's take, the last-but-one take, and the
+# handover back to the player's camera - and asserts that the drawn camera is each take's own
+# placement: its file name, its field of view and an eye that moves from shot to shot. It also
+# covers the screen and the input (`SF2-CUT-LETTERBOX`, `-SAY`, `-INPUT`, `-SKIP`): the bars are
+# in and the HUD is gone, the subtitle shows a line, one key press advances a line and a held key
+# runs the scene out to the handover.
+# Run it with
+#   cargo xtask slot -- cargo xtask sf2-scenarios --only sf2_m4_cutscene
+# `capture NAME` writes NN_NAME.png into the run directory; a failed `expect` ends the run with
+# exit 1 and the line; a timeout ends it with exit 2.
+set campaign shadowwars
+set seed 1
+set timeout 600
+
+wait_until phase == InGame within 240s
+expect errors == 0
+expect script.build_failures == 0
+# The stage resolves the map's trees from the mount's names (`SF2-RENDER-TREE-STAGE`): p301 places
+# 2,007 of them, and the window hands them the drawn camera's eye every frame.
+expect render.trees_drawn > 1900
+print render.trees_drawn
+print render.things_drawn
+
+# The scene begins at about 1.4 s on `CS_A_01_Take06` (`SF2-CUT-TRACK`); its source track carries
+# FoV 0.8 rad, so the drawn camera's vertical field of view is 45.84 degrees, not the standard
+# camera's.
+wait_until camera.take contains CS_A_01_Take06 within 60s
+expect camera.cutscene == true
+expect camera.still == false
+expect camera.fov > 45.5
+expect camera.fov < 46.2
+print camera.eye.x
+print camera.eye.y
+print camera.eye.z
+capture take06
+keep eye0 camera.eye.x
+
+# Each line cuts to its own take; nothing blends, so the picture's eye jumps (`SF2-CUT-TRACK`).
+wait_until camera.take contains CS_A_01_Take08 within 120s
+expect camera.eye.x != %eye0
+capture take08
+keep eye1 camera.eye.x
+
+# The screen (`SF2-CUT-LETTERBOX`, `SF2-CUT-SAY`): the bars are in while the scene runs and the
+# status/notice overlay is hidden; the line being shown fills the subtitle (speaker and text from
+# the world's event stream, wrapped at the text label's 850 units). `04_subtitle` is the HUD-off
+# half of the capture pair; `06_handover` below is the HUD-on half.
+expect cutscene.bars == true
+expect cutscene.hud == false
+
+wait_until camera.take contains CS_A_01_Take11 within 120s
+expect camera.eye.x != %eye1
+capture take11
+
+# A line is showing by the last-but-one shot (the 6th line starts at 34.1 s).
+wait_until cutscene.speaker contains Bor within 60s
+expect cutscene.text lacks [tag]
+capture subtitle
+
+# SF2-CUT-INPUT/SKIP: one press of the cutscene key (Space here) cuts the line being shown, and
+# the next line starts a step later.
+keep lines script.lines
+key space
+wait_until script.lines > %lines within 10s
+
+# A held key repeats: the line player's skip word is armed and the rest of the scene plays with no
+# hold, a line a step, out to the handover.
+hold space 3s
+
+# The ending sends CameraTrackClear, CameraStop and CutsceneEnd (`SF2-CUT-HANDOVER`): the player's
+# own camera draws again and is re-centred on the party the scene teleported.
+wait_until script.cutscene == false within 240s
+expect camera.cutscene == false
+expect camera.still == false
+expect camera.take lacks CS_A_01_Take
+expect cutscene.bars == false
+expect cutscene.hud == true
+keep a avatar.x
+expect camera.x == %a
+capture handover

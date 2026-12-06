@@ -185,6 +185,8 @@ mod tests {
             ]
             .map(str::to_string),
         );
+        labels.extend(crate::netbox::TEXTS.map(str::to_string));
+        labels.extend(crate::freegame::OWN_TEXTS.map(str::to_string));
         labels
     }
 

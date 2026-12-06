@@ -34,7 +34,9 @@ pub const MAGIC: u64 = 0x4F46_4D50_3136_3631; // "OFMP1661"
 /// Version 9 adds the capacity-free monument-place unbind command (0xFBF, RTS-01-44).
 /// Version 10 adds the lobby's difficulty to the `Announce`, so a browser can show a game's
 /// level of difficulty and apply the engine's "Extreme is not listed" rule (UI-01-292).
-pub const PROTOCOL_VERSION: u16 = 10;
+/// Version 11 gives every seat of the lobby's setup its own computer difficulty
+/// (UI-01-R26-netui29, owner 2026-12-02).
+pub const PROTOCOL_VERSION: u16 = 11;
 
 /// A chat line's recipient byte for every player (the engine's 0xFF, NET-01-20). Any other value
 /// is an alliance: the players whose alliance byte equals it.

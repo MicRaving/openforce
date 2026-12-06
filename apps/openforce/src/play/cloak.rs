@@ -19,8 +19,9 @@
 //! as inactive, so nothing is culled or darkened. The minimap's dots keep the fog in every mode.
 //!
 //! The port reads the level from the world's fog of the hero's seat, hides the scene nodes the
-//! rule cloaks (a node's label names its kind and anchor cell), and tells the veil
-//! (`sf_render::fogveil`) the level and whether the camera shows it.
+//! rule cloaks (a node's label names its kind and anchor cell), and makes the veil's state
+//! (`sf_render::fogveil::VeilState`: the level and whether the camera shows it) that travels
+//! with the frame.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -75,8 +76,9 @@ pub(super) struct Cloak {
     drawn: bool,
     /// The cells of the seat's own buildings (drawn whatever the level).
     own_buildings: BTreeSet<Cell>,
-    /// The ground went to the veil for this map.
-    veil_map: bool,
+    /// What the veil draws with the frame now being made: this map's ground, the level, the
+    /// camera's say. It is handed over with the frame (`LiveApp::fog_veil`).
+    veil: sf_render::fogveil::VeilState,
     /// Milliseconds the last lit level took to make (the probe reports it).
     light_ms: f32,
 }
@@ -132,9 +134,8 @@ impl Game {
         let enabled =
             self.world.visibility.is_enabled() && self.world.visibility.seat(seat).is_some();
         if !enabled {
-            if self.fog_cloak.light.take().is_some() {
-                sf_render::fogveil::clear();
-            }
+            self.fog_cloak.light = None;
+            self.fog_cloak.veil.light = None;
             self.fog_cloak.made_from = None;
             self.fog_cloak.drawn = false;
             return;
@@ -147,13 +148,13 @@ impl Game {
                 self.fog_cloak.light_ms = started.elapsed().as_secs_f32() * 1000.0;
                 self.fog_cloak.side = fog.side();
                 self.publish_veil_map();
-                sf_render::fogveil::set_light(light.clone());
+                self.fog_cloak.veil.light = Some(light.clone());
                 self.fog_cloak.light = Some(light);
             }
             self.fog_cloak.made_from = Some((rev, seat));
         }
         self.fog_cloak.drawn = !self.camera.third_person && !directed;
-        sf_render::fogveil::set_shown(self.fog_cloak.drawn);
+        self.fog_cloak.veil.shown = self.fog_cloak.drawn;
         self.fog_cloak.own_buildings = self
             .world
             .buildings
@@ -166,7 +167,7 @@ impl Game {
     /// Hand the veil the ground once per map (`OPENFORCE_FOG_LOOK=original` picks the
     /// original's look, `off` no veil).
     fn publish_veil_map(&mut self) {
-        if self.fog_cloak.veil_map {
+        if self.fog_cloak.veil.map.is_some() {
             return;
         }
         let side = self.world.grid.size();
@@ -179,14 +180,41 @@ impl Game {
                 heights.push(f32::from(self.world.grid.height(Cell::new(x, y))) * 0.01);
             }
         }
-        sf_render::fogveil::set_map(side, heights, sf_render::std_camera::CELL_SIZE);
+        // The water's own surface over the ground (FOG-01-WATER): the veil's height-aware edge
+        // must measure a lake or a sea pixel against the body's level, not the bed under it, or
+        // a lake under a dark veil keeps part of its picture. The engine binds the same fog
+        // texture on the water draws as on the terrain and reads only the cell's level
+        // (0x007B8C60, 0x007B8E20, 0x00898EC8).
+        let mut surface = heights.clone();
+        for (x, y, level) in sf_render::fluid::water_cells(&self.live.scene) {
+            if let Some(slot) = surface.get_mut(y * usize::from(side) + x) {
+                *slot = level.max(*slot);
+            }
+        }
+        let sea = sf_render::fluid::sea_level();
+        for (i, h) in heights.iter().enumerate() {
+            if let Some(slot) = surface.get_mut(i) {
+                // The open sea: a cell whose ground stands under the sea plane carries the sea's
+                // surface (the veil's own ocean-body test, `ocean_share`), and the void past the
+                // map's cells with it.
+                if *h < sea - 0.5 {
+                    *slot = slot.max(sea);
+                }
+            }
+        }
+        let map = sf_render::fogveil::VeilMap::with_surface(
+            side,
+            heights,
+            surface,
+            sf_render::std_camera::CELL_SIZE,
+        );
         let look = match std::env::var("OPENFORCE_FOG_LOOK").as_deref() {
             Ok("original") => sf_render::fogveil::Look::Original,
             Ok("off") => sf_render::fogveil::Look::Off,
             _ => sf_render::fogveil::Look::Modern,
         };
-        sf_render::fogveil::set_look(look);
-        self.fog_cloak.veil_map = true;
+        self.fog_cloak.veil.look = look;
+        self.fog_cloak.veil.map = map.map(Arc::new);
     }
 
     /// Hide what the fog cloaks this frame: figures by their slot, buildings and map objects by
@@ -280,6 +308,13 @@ impl Game {
             "veil_prepare_us": veil.prepare_us,
             "light_ms": self.fog_cloak.light_ms,
         })
+    }
+}
+
+impl sf_render::VeilSource for Game {
+    /// The veil of the frame just made.
+    fn fog_veil(&mut self) -> sf_render::fogveil::VeilState {
+        self.fog_cloak.veil.clone()
     }
 }
 

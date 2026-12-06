@@ -66,6 +66,8 @@ OWN_BINARY = [
     "crates/sf-render/tests/face_head_seam.rs",
     "crates/sf-render/tests/object_anim.rs",
     "crates/sf-render/tests/object_hd.rs",
+    # reads the process-wide fogveil::stats; a sibling that draws the veil changes its count
+    "crates/sf-render/tests/water_reflection.rs",
     # `sf_mod::runtime`'s layer list is process-global: overhaul_variant installs a campaign
     # layer, and sample_nightfall asserts the whole plan list it then sees.
     "apps/openforce/tests/overhaul_variant.rs",

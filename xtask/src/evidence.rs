@@ -9,7 +9,10 @@
 //!    (drafted, assumed, fitted, guess, workaround, verified on main, ...);
 //! 2. **special cases** - added rule code that compares against a string literal (a map, unit or
 //!    quest name standing in for a data-driven rule);
-//! 3. **KB gaps** - engine addresses cited in added spec lines or comments with no `docs/kb` entry;
+//! 3. **KB gaps** - engine addresses cited in added spec lines or comments with no entry in the
+//!    namespace they belong to: SF1's `SpellForce.exe` addresses against `docs/kb/*.jsonl`, the SF2
+//!    Gold addresses cited by an `SF2-*` spec or an `sf2-*` crate against `docs/kb/sf2/*.jsonl`. The
+//!    two never satisfy each other (`docs/kb/sf2/README.md`);
 //! 4. **unsourced commits** - commits that change rule code and name neither a spec id
 //!    (`SPELL-01-27`) nor an engine address.
 //!
@@ -53,6 +56,12 @@ const RULE_CODE: &[&str] = &[
     "crates/sf-render/src/",
     "crates/sf-ui/src/",
     "apps/openforce/src/",
+    // The SF2 script host: the GDS evaluator and the map-record loader are game rules, so their
+    // comments are held to the hedge and special-case rules too (`docs/kb/sf2/` answers their
+    // addresses; `is_sf2_source` already reads them for citations).
+    "crates/sf2-script/src/",
+    // The SF2 world: tick, RNG, walk-grid and flying-height rules.
+    "crates/sf2-game/src/",
 ];
 
 #[derive(Debug, Default)]
@@ -85,7 +94,7 @@ pub fn run(root: &Path, base: &str, strict: bool) -> i32 {
         return 1;
     };
     let diff = git(root, &["diff", "-U0", "--no-color", &mb]).unwrap_or_default();
-    let known = kb_addresses(root);
+    let known = KnowledgeBase::load(root);
     let mut f = scan_diff(&diff, &known);
     let log = git(
         root,
@@ -165,27 +174,98 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Every `addr` of `docs/kb/*.jsonl`, as 8 lowercase hex digits.
-fn kb_addresses(root: &Path) -> BTreeSet<String> {
+/// The two knowledge bases: SF1's `SpellForce.exe` 1.66 entries (`docs/kb/*.jsonl`) and the SF2
+/// Gold 2.01 entries (`docs/kb/sf2/*.jsonl`). A citation is answered by the namespace its file lives
+/// in and by no other — an SF1 address is not covered by an SF2 entry, and the reverse
+/// (`docs/kb/sf2/README.md`).
+#[derive(Debug, Default, Clone)]
+pub struct KnowledgeBase {
+    sf1: BTreeSet<String>,
+    sf2: BTreeSet<String>,
+}
+
+impl KnowledgeBase {
+    /// Read both namespaces under `root`.
+    pub fn load(root: &Path) -> Self {
+        let kb = root.join("docs").join("kb");
+        Self {
+            sf1: read_addresses(&kb),
+            sf2: read_addresses(&kb.join("sf2")),
+        }
+    }
+
+    /// A knowledge base for a test: the two sets of addresses, 8 lowercase hex digits, no `0x`.
+    #[cfg(test)]
+    pub fn from_sets(sf1: &[&str], sf2: &[&str]) -> Self {
+        Self {
+            sf1: sf1.iter().map(|a| normalised(a)).collect(),
+            sf2: sf2.iter().map(|a| normalised(a)).collect(),
+        }
+    }
+
+    /// Whether the entry that answers a citation of `addr` in `cited_in` exists.
+    fn covers(&self, cited_in: &str, addr: &str) -> bool {
+        if cites_sf2(cited_in) {
+            self.sf2.contains(addr)
+        } else {
+            self.sf1.contains(addr)
+        }
+    }
+}
+
+/// A KB `addr` as the scanner compares it: 8 lowercase hex digits, no `0x`.
+fn normalised(addr: &str) -> String {
+    addr.trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
+        .to_ascii_lowercase()
+}
+
+/// Every `addr` of the `.jsonl` files directly in `dir`, in scanner spelling.
+fn read_addresses(dir: &Path) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    let Ok(dir) = std::fs::read_dir(root.join("docs").join("kb")) else {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return out;
     };
-    for entry in dir.flatten() {
-        let p = entry.path();
-        if p.extension().is_some_and(|e| e == "jsonl") {
-            if let Ok(text) = std::fs::read_to_string(&p) {
-                for line in text.lines() {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                        if let Some(a) = v.get("addr").and_then(serde_json::Value::as_str) {
-                            out.insert(a.trim_start_matches("0x").to_ascii_lowercase());
-                        }
-                    }
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "jsonl") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+                if let Some(addr) = value.get("addr").and_then(serde_json::Value::as_str) {
+                    out.insert(normalised(addr));
                 }
             }
         }
     }
     out
+}
+
+/// Whether a file is SF2 **shipped source**: `crates/sf2-*/src/` or `apps/sf2-*/src/`. Its comments
+/// are scanned for engine addresses (a source citation is a source citation), while the hedge and
+/// special-case lists stay with the rule code they were written for (`RULE_CODE`): these crates are
+/// format readers, and "refuses rather than guesses" is their fidelity rule, not a hedge. Tests and
+/// examples are not scanned; they cite data, not rules.
+pub fn is_sf2_source(path: &str) -> bool {
+    let p = path.replace('\\', "/");
+    if !p.ends_with(".rs") || !p.contains("/src/") || p.contains("/tests/") {
+        return false;
+    }
+    p.starts_with("crates/sf2-") || p.starts_with("apps/sf2-")
+}
+
+/// Whether a citing file belongs to the SF2 namespace: the SF2 specs and the `sf2-*` crates and
+/// apps. Everything else (SF1's specs, its crates and apps) cites the SF1 knowledge base.
+pub fn cites_sf2(path: &str) -> bool {
+    let p = path.replace('\\', "/");
+    (p.starts_with("docs/spec/SF2-") && p.ends_with(".md"))
+        || p.starts_with("crates/sf2-")
+        || p.starts_with("apps/sf2-")
 }
 
 pub fn is_rule_code(path: &str) -> bool {
@@ -205,7 +285,7 @@ fn is_spec(path: &str) -> bool {
 }
 
 /// The diff's added lines, sorted into the four lists (commits aside).
-pub fn scan_diff(diff: &str, known: &BTreeSet<String>) -> Findings {
+pub fn scan_diff(diff: &str, known: &KnowledgeBase) -> Findings {
     let mut f = Findings::default();
     let mut file = String::new();
     let mut line_no: usize = 0;
@@ -236,7 +316,8 @@ pub fn scan_diff(diff: &str, known: &BTreeSet<String>) -> Findings {
         line_no += 1;
         let spec = is_spec(&file);
         let code = is_rule_code(&file);
-        if !spec && !code {
+        let sf2 = is_sf2_source(&file);
+        if !spec && !code && !sf2 {
             continue;
         }
         if code && added.contains("#[cfg(test)]") {
@@ -250,13 +331,17 @@ pub fn scan_diff(diff: &str, known: &BTreeSet<String>) -> Findings {
         } else {
             added.find("//").map(|i| &added[i..])
         };
+        // The hedge list stays with the specs and the rule code; SF2 source is read for addresses.
+        let hedged = spec || code;
         if let Some(text) = comment {
-            if let Some(w) = hedge(text) {
-                f.hedges
-                    .push(format!("{at}  [{w}]  {}", clip(added.trim())));
+            if hedged {
+                if let Some(w) = hedge(text) {
+                    f.hedges
+                        .push(format!("{at}  [{w}]  {}", clip(added.trim())));
+                }
             }
             for a in addresses(text) {
-                if !known.contains(&a) {
+                if !known.covers(&file, &a) {
                     f.kb_gaps
                         .push(format!("{at}  0x{}", a.to_ascii_uppercase()));
                 }
@@ -381,7 +466,7 @@ mod tests {
 @@ -1,0 +5,1 @@
 +- the claim (0x006B9D30) is assumed to persist
 ";
-        let known: BTreeSet<String> = ["006b9d30".to_string()].into_iter().collect();
+        let known = KnowledgeBase::from_sets(&["006b9d30"], &[]);
         let f = scan_diff(diff, &known);
         assert_eq!(f.hedges.len(), 2, "{:?}", f.hedges);
         assert_eq!(f.special_cases.len(), 1, "{:?}", f.special_cases);
@@ -406,7 +491,7 @@ mod tests {
 +mod tests {
 +    // assumed fixture: if name == \"Liannon\" {}
 ";
-        let f = scan_diff(diff, &BTreeSet::new());
+        let f = scan_diff(diff, &KnowledgeBase::default());
         assert!(f.hedges.is_empty() && f.special_cases.is_empty(), "{f:?}");
     }
 
@@ -419,6 +504,170 @@ mod tests {
             "r62 ui-r62: the monument picture is fitted, not stretched"
         ));
         assert!(!cites_source("round 62: merge ui-r62"));
+    }
+
+    #[test]
+    fn a_file_cites_one_namespace_only() {
+        assert!(cites_sf2("docs/spec/SF2-MAP.md"));
+        assert!(cites_sf2("crates/sf2-map/src/lib.rs"));
+        assert!(cites_sf2("apps/sf2-inspect/src/main.rs"));
+        assert!(!cites_sf2("docs/spec/RTS-01-01.md"));
+        assert!(!cites_sf2("crates/sf-map/src/lib.rs"));
+        assert!(!cites_sf2("apps/openforce/src/main.rs"));
+        // The SF2 process documents are not specs: they cite nothing the gate reads.
+        assert!(!cites_sf2("docs/sf2/MERGE.md"));
+    }
+
+    #[test]
+    fn sf2_shipped_source_is_scanned_but_its_tests_are_not() {
+        assert!(is_sf2_source("crates/sf2-map/src/world.rs"));
+        assert!(is_sf2_source("apps/sf2-inspect/src/main.rs"));
+        assert!(!is_sf2_source("crates/sf2-map/tests/corpus.rs"));
+        assert!(!is_sf2_source("crates/sf2-map/examples/terrain_png.rs"));
+        assert!(!is_sf2_source("crates/sf-map/src/lib.rs"));
+        assert!(!is_sf2_source("crates/sf2-map/Cargo.toml"));
+    }
+
+    #[test]
+    fn an_sf2_address_is_answered_by_the_sf2_kb_and_by_nothing_else() {
+        // 0x005190C0 is the SF2 terrain-object reader; 0x006B9D30 is an SF1 address.
+        let diff = "\
++++ b/docs/spec/SF2-MAP.md
+@@ -1,0 +2,2 @@
++- the terrain object (0x005190C0) and the SF1 one (0x006B9D30)
+";
+        let both = KnowledgeBase::from_sets(&["006b9d30"], &["005190c0"]);
+        let f = scan_diff(diff, &both);
+        assert_eq!(
+            f.kb_gaps,
+            vec!["docs/spec/SF2-MAP.md:2  0x006B9D30".to_string()],
+            "the SF1 entry must not answer an SF2 citation"
+        );
+        // The SF2 entry alone answers it.
+        let sf2_only = KnowledgeBase::from_sets(&[], &["005190c0"]);
+        assert_eq!(scan_diff(diff, &sf2_only).kb_gaps.len(), 1);
+    }
+
+    #[test]
+    fn an_sf1_address_is_never_answered_by_the_sf2_kb() {
+        let diff = "\
++++ b/docs/spec/RTS-01-01.md
+@@ -1,0 +2,1 @@
++- the job dispatch (0x006F0EF0)
+";
+        let sf2_only = KnowledgeBase::from_sets(&[], &["006f0ef0"]);
+        let f = scan_diff(diff, &sf2_only);
+        assert_eq!(
+            f.kb_gaps,
+            vec!["docs/spec/RTS-01-01.md:2  0x006F0EF0".to_string()]
+        );
+        let sf1_only = KnowledgeBase::from_sets(&["006f0ef0"], &[]);
+        assert!(scan_diff(diff, &sf1_only).kb_gaps.is_empty());
+    }
+
+    #[test]
+    fn an_sf2_crate_comment_cites_the_sf2_kb() {
+        let diff = "\
++++ b/crates/sf2-map/src/world.rs
+@@ -1,0 +3,1 @@
++    // the field the reader stores at world +0x138 (0x005190C0)
+";
+        let sf1 = KnowledgeBase::from_sets(&["005190c0"], &[]);
+        assert_eq!(scan_diff(diff, &sf1).kb_gaps.len(), 1);
+        let sf2 = KnowledgeBase::from_sets(&[], &["005190c0"]);
+        assert!(scan_diff(diff, &sf2).kb_gaps.is_empty());
+    }
+
+    /// The SF2 namespace on disk: four fields, an address spelling and uniqueness, `area` against
+    /// the file name, and every `spec` id present as a heading in `docs/spec/SF2-<AREA>.md`.
+    #[test]
+    fn the_sf2_namespace_on_disk_is_well_formed() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dir = root.join("docs").join("kb").join("sf2");
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut entries = 0usize;
+        let files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+            .collect();
+        assert!(!files.is_empty(), "docs/kb/sf2 holds no entry file");
+        for path in files {
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let mut previous = String::new();
+            for line in text.lines() {
+                let value: serde_json::Value = serde_json::from_str(line)
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                let object = value
+                    .as_object()
+                    .unwrap_or_else(|| panic!("{}: not an object", path.display()));
+                let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+                keys.sort_unstable();
+                assert_eq!(
+                    keys,
+                    vec!["addr", "area", "role", "spec"],
+                    "{}",
+                    path.display()
+                );
+                let addr = object["addr"].as_str().unwrap_or_default().to_string();
+                assert!(
+                    addr.len() == 10
+                        && addr.starts_with("0x")
+                        && addr[2..]
+                            .chars()
+                            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_lowercase()),
+                    "{}: address {addr}",
+                    path.display()
+                );
+                assert!(addr > previous, "{}: {addr} is not sorted", path.display());
+                previous = addr.clone();
+                assert!(seen.insert(addr.clone()), "{addr} appears twice");
+                assert_eq!(
+                    object["area"].as_str(),
+                    Some(name.as_str()),
+                    "{}",
+                    path.display()
+                );
+                let role = object["role"].as_str().unwrap_or_default();
+                assert!(
+                    !role.trim().is_empty(),
+                    "{}: {addr} has no role",
+                    path.display()
+                );
+                for spec in object["spec"].as_array().unwrap_or(&Vec::new()) {
+                    let id = spec.as_str().unwrap_or_default();
+                    // `SF2-DB-READ` resolves in `docs/spec/SF2-DB.md`, whichever area file holds
+                    // the entry (an address several specs cite lives in the first one's file).
+                    let mut area = id.split('-').nth(1).unwrap_or("").to_ascii_uppercase();
+                    // The effects lane keeps its own vocabulary: its ids are `SF2-FX-*`, and the
+                    // file they live in is `SF2-EFFECTS.md` (the merge's name).
+                    if area == "FX" {
+                        area = "EFFECTS".to_string();
+                    }
+                    let spec_path = root
+                        .join("docs")
+                        .join("spec")
+                        .join(format!("SF2-{area}.md"));
+                    let spec_text = std::fs::read_to_string(&spec_path)
+                        .unwrap_or_else(|e| panic!("{}: {e}", spec_path.display()));
+                    assert!(
+                        spec_text
+                            .lines()
+                            .any(|line| line.starts_with("## ") && line.contains(id)),
+                        "{}: {addr} cites {id}, which SF2-{area}.md has no heading for",
+                        path.display()
+                    );
+                }
+                entries += 1;
+            }
+        }
+        assert!(entries > 300, "the SF2 namespace holds {entries} entries");
     }
 
     #[test]

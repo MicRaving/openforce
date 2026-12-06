@@ -534,10 +534,20 @@ impl Game {
         }
     }
 
-    /// Where the middle of a figure's drawn body is: its silhouette's centre column, half the
-    /// body's height up (the point the box and the scenario harness aim at).
+    /// Where the middle of a figure's drawn body is: the centre of the body's own extent, half
+    /// way up it (the point the scenario harness aims at, INPUT-01-36).
+    ///
+    /// The body is the **drawn** one: the pose the frame applied (the same vertices
+    /// [`Game::posed_figure_hit`] tests), so the point stands on the body a player sees and not
+    /// on the bind pose the scene was built with - a creature whose idle swings its body (a
+    /// titan's wing, a worker's tools) leaves the bind-pose point in the air beside it, and a
+    /// click aimed there names no body at all. A figure no frame has posed yet, or one drawn as a
+    /// marker without a model, falls back to the bind silhouette the scene holds.
     pub(super) fn body_centre(&self, slot: u16, f: &Figure) -> Vec3 {
         let (x, y, ground) = self.drawn_at(slot, f);
+        if let Some((cx, cy, height)) = self.drawn_body_extent(slot) {
+            return Vec3::new(x + cx, y + cy, ground + height * 0.5);
+        }
         let solid = self
             .live
             .figures
@@ -548,6 +558,35 @@ impl Game {
             Some(s) => Vec3::new(x + s.cx, y + s.cy, ground + s.height * 0.5),
             None => Vec3::new(x, y, ground + self.head_of(slot) * 0.5),
         }
+    }
+
+    /// The drawn body's own horizontal centre (mesh render x and z) and height, read from the
+    /// frame's posed vertices ([`Game::posed_vertices`], the same vertices
+    /// [`Game::posed_figure_hit`] tests). `None` for a marker or a figure no frame has posed yet.
+    fn drawn_body_extent(&self, slot: u16) -> Option<(f32, f32, f32)> {
+        let view = self.live.figures.iter().find(|v| v.index == slot)?;
+        let model = self.live.models.get(view.model?)?;
+        let posed = self.posed_vertices(slot, model)?;
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut min_z = f32::INFINITY;
+        let mut max_z = f32::NEG_INFINITY;
+        for v in posed.iter() {
+            let p = v.position;
+            min_x = min_x.min(p[0]);
+            max_x = max_x.max(p[0]);
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+            min_z = min_z.min(p[2]);
+            max_z = max_z.max(p[2]);
+        }
+        let height = max_y - min_y;
+        if !height.is_finite() || height < 0.1 {
+            return None;
+        }
+        Some(((min_x + max_x) * 0.5, (min_z + max_z) * 0.5, height))
     }
     /// The screen rectangle of the fixed world box the original gives a figure for the dragged
     /// rectangle (`0x00894820`): `0x0086ED90`'s drawn position, half a world unit to each side,
@@ -741,7 +780,7 @@ impl Game {
     /// Which way a figure is drawn facing (game heading, radians).
     pub(super) fn drawn_heading(&self, slot: u16, f: &Figure) -> f32 {
         if slot == self.hero {
-            if let Some(yaw) = self.rpg_walk_yaw() {
+            if let Some(yaw) = self.walk_pull.facing() {
                 return yaw;
             }
         }
@@ -1035,6 +1074,45 @@ mod tests {
         game.view
             .project(Vec3::new(x, y, ground + 0.05), VIEWPORT.0, VIEWPORT.1)
             .expect("the feet are on screen")
+    }
+
+    /// UI-01-R26-rings29-1: of the plain map objects only a talk object takes a hover ring (the
+    /// original rings what a cursor behaviour accepts, 0x00A3F050 / 0x00A3E630), and it is one
+    /// ring of one colour however often the frame asks.
+    #[test]
+    fn a_prop_takes_no_hover_ring_and_a_talk_object_takes_one() {
+        let mut game = game_of(1, &[(1, 1, Cell::new(32, 32))]);
+        let prop = Cell::new(28, 36);
+        let talker = Cell::new(36, 36);
+        for (id, kind, cell, dialog) in [(1u16, 822u16, prop, false), (2, 2442, talker, true)] {
+            assert!(game.world.map_objects.place_at(
+                id,
+                sf_game::objects::MapObject {
+                    id,
+                    kind,
+                    cell,
+                    angle: 0,
+                    script_id: if dialog { 3322 } else { 0 },
+                    xdata: Default::default(),
+                    dialog,
+                },
+            ));
+        }
+        let point_at = |game: &mut Game, cell: Cell| {
+            game.cursor = game.screen_of_cell(cell, VIEWPORT);
+            assert!(game.cursor.is_some(), "the cell is on screen");
+            game.hover = game.hover_target(VIEWPORT);
+        };
+        point_at(&mut game, prop);
+        for _ in 0..3 {
+            assert_eq!(game.hover_ring_sides(), Vec::<String>::new());
+            assert_eq!(game.hovered_map_object(), None);
+        }
+        point_at(&mut game, talker);
+        for _ in 0..3 {
+            assert_eq!(game.hover_ring_sides(), ["Object"]);
+            assert_eq!(game.hovered_map_object(), Some((2442, talker)));
+        }
     }
 
     #[test]

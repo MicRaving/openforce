@@ -63,7 +63,18 @@ use crate::terrain_blend::{
 use crate::water::add_water;
 use sf_game::map::cell_flags;
 use sf_game::rts::SpecialObject;
-use sf_game::{Cell, World};
+use sf_game::World;
+use sf_view::{Cell, PlacedView, RenderWorld, TerrainView, NO_OWNER};
+
+/// A building kind as the SpellForce 1 art tables key it (a `u8`).
+fn kind8(kind: u32) -> u8 {
+    u8::try_from(kind).unwrap_or(u8::MAX)
+}
+
+/// A building id as the live scene's per-building tables key it (a `u16`).
+fn id16(id: u32) -> u16 {
+    u16::try_from(id).unwrap_or(u16::MAX)
+}
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The key a water cell shades under (tile ids are `0..=255`).
@@ -1034,17 +1045,21 @@ impl LiveScene {
     /// again (RENDER-01-73). Returns the vertices to re-upload (the span of terrain rows
     /// the cells touch first, then each re-laid decal mesh) and updates the height field the
     /// figures and camera read.
-    pub fn patch_terrain(&mut self, world: &World, cells: &[Cell]) -> Vec<MeshUpdate> {
-        let side = usize::from(world.grid.size());
+    pub fn patch_terrain<W: TerrainView + PlacedView + ?Sized>(
+        &mut self,
+        world: &W,
+        cells: &[Cell],
+    ) -> Vec<MeshUpdate> {
+        let side = usize::from(world.size());
         if side == 0 {
             return Vec::new();
         }
         let (mut lo, mut hi) = ((u16::MAX, u16::MAX), (0u16, 0u16));
         for cell in cells {
-            if cell.x >= world.grid.size() || cell.y >= world.grid.size() {
+            if cell.x >= world.size() || cell.y >= world.size() {
                 continue;
             }
-            let h = world.grid.height(*cell);
+            let h = world.height(*cell);
             self.heights.set_raw(cell.x, cell.y, h);
             if let Some(surface) = self.scene.terrain_surface.as_mut() {
                 let at = usize::from(cell.y) * side + usize::from(cell.x);
@@ -1066,7 +1081,7 @@ impl LiveScene {
         for y in lo.1..=hi.1 {
             for x in lo.0..=hi.0 {
                 let at = usize::from(y) * side + usize::from(x);
-                let h = world.grid.height(Cell::new(x, y));
+                let h = world.height(Cell::new(x, y));
                 if let Some(vertex) = mesh.vertices.get_mut(at) {
                     vertex.position[1] = crate::terrain::drawn_height(h);
                 }
@@ -1123,16 +1138,17 @@ pub fn record_scale(percent: u16) -> Option<f32> {
 
 /// The height field of a world as a [`HeightGrid`], with the map's per-cell terrain tile ids
 /// (the eye probe's smoothing skips "no tile" cells, CAM-01-05).
-pub fn height_grid(world: &World) -> HeightGrid {
-    let side = world.grid.size();
+pub fn height_grid<T: TerrainView + ?Sized>(world: &T) -> HeightGrid {
+    let side = world.size();
     let cells = usize::from(side) * usize::from(side);
     let mut heights = Vec::with_capacity(cells);
     let mut tiles = Vec::with_capacity(cells);
     for y in 0..side {
         for x in 0..side {
             let cell = Cell::new(x, y);
-            heights.push(world.grid.height(cell));
-            tiles.push(world.grid.cell(cell).map_or(0, |c| c.tile));
+            heights.push(world.height(cell));
+            // The tile id is a byte in the height grid; a tile off that range reads as none.
+            tiles.push(u8::try_from(world.tile(cell)).unwrap_or(0));
         }
     }
     HeightGrid::new(side, heights).with_tiles(tiles)
@@ -1495,12 +1511,16 @@ struct GroundPicture {
 
 impl GroundPicture {
     /// The picture as the arrays take it: a file whose sides are not one power of two (no shipped
-    /// or HRT ground) is resampled to the next one, and one past [`MAX_GROUND_SIDE`] to that.
+    /// or HRT ground) is resampled to the next one. The size itself is the file's own - the
+    /// original loads a ground at its own size with its own mips and v1.66 bounds none
+    /// (MAP-01-22) - and only the device bounds the array (`crate::ground_array::Stage::plan`,
+    /// ASSETS-02-R28-hdload30-2): a layer larger than the device's largest texture is written at
+    /// the level that fits, never resampled here.
     fn of(file: crate::art::GroundFile) -> GroundPicture {
         let crate::art::GroundFile { data, mirrored } = file;
         let side = (data.width.max(data.height) as usize)
             .next_power_of_two()
-            .clamp(4, MAX_GROUND_SIDE);
+            .max(4);
         let at_own_size = data.width as usize == side && data.height as usize == side;
         let image = if at_own_size {
             None
@@ -1561,12 +1581,63 @@ pub fn ground_files() -> Vec<GroundFileNote> {
     GROUND_FILES.lock().map(|f| f.clone()).unwrap_or_default()
 }
 
+/// One class of the textures a scene build uploaded: how many, the largest side, the bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextureClassNote {
+    pub class: &'static str,
+    pub files: usize,
+    pub max_side: u32,
+    pub bytes: u64,
+}
+
+/// The textures the last scene build holds, per class, and the environment's own art (the probe
+/// `render.textures`; lane hdload30). The ground's array is its separate note (`render.ground`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TextureClasses {
+    pub classes: Vec<TextureClassNote>,
+    /// `name side` of the scene environment's art: the water normals, the cloud layers, the sky
+    /// dome and star, the classic sky's atlas, the glare and the lake bump frames.
+    pub environment: Vec<String>,
+}
+
+static TEXTURE_CLASSES: std::sync::Mutex<Option<TextureClasses>> = std::sync::Mutex::new(None);
+
+/// The last scene build's textures per class and its environment's art ([`TextureClasses`]).
+pub fn texture_classes() -> TextureClasses {
+    TEXTURE_CLASSES
+        .lock()
+        .ok()
+        .and_then(|c| c.clone())
+        .unwrap_or_default()
+}
+
+/// The class of a texture stem, as the HD packs group them (the log line and the probe share it).
+fn texture_class(stem: &str) -> &'static str {
+    let s = stem.to_ascii_lowercase();
+    for (prefix, class) in [
+        ("landscape_island", "ground"),
+        ("landscape_", "landscape"),
+        ("building_", "building"),
+        ("figure_", "figure"),
+        ("equipment_", "equipment"),
+        ("armor_", "equipment"),
+        ("hero_", "equipment"),
+        ("worlditem_", "worlditem"),
+        ("nature_", "nature"),
+        ("effect_", "effect"),
+        ("sky_", "sky"),
+        ("wm_", "water"),
+    ] {
+        if s.starts_with(prefix) {
+            return class;
+        }
+    }
+    "other"
+}
+
 /// Where a material block keeps its flat colour (a `D3DCOLOR`, B G R then 0; the bytes the
 /// `.msb` reader calls uninitialised are this field in `landscape_island_textures.msb`).
 const BLOCK_COLOUR_AT: usize = 0xA2;
-/// The largest side a ground layer is kept at: HRT's `...d` maps are 2048 (the shipped maps are
-/// 256). Greyfell's layers at the HRT sizes are named in PERF-01-82.
-const MAX_GROUND_SIDE: usize = 2048;
 
 /// The art a live scene can use.
 pub struct LiveArt<'a> {
@@ -2332,7 +2403,12 @@ impl LiveScene {
     /// every selected bindstone/monument, and the set is rebuilt when the selection changes.
     /// A cell list equal to the one shown is free. Returns `true` when a node was added (the
     /// caller rebuilds the renderer); moving or hiding a flag only changes its transform.
-    pub fn show_rally_flags(&mut self, world: &World, art: &Art, cells: &[Cell]) -> bool {
+    pub fn show_rally_flags<T: TerrainView + ?Sized>(
+        &mut self,
+        world: &T,
+        art: &Art,
+        cells: &[Cell],
+    ) -> bool {
         self.place_rally_nodes(world, art, cells, false)
     }
 
@@ -2340,13 +2416,18 @@ impl LiveScene {
     /// flag as [`LiveScene::show_rally_flags`], on nodes of their own so the app can fade each
     /// ([`rally_fade_alpha`], through the renderer's per-node fade). The effect's ground wave is
     /// the effects pass's ([`SceneEffect`]). Returns `true` when a node was added.
-    pub fn show_rally_fades(&mut self, world: &World, art: &Art, cells: &[Cell]) -> bool {
+    pub fn show_rally_fades<T: TerrainView + ?Sized>(
+        &mut self,
+        world: &T,
+        art: &Art,
+        cells: &[Cell],
+    ) -> bool {
         self.place_rally_nodes(world, art, cells, true)
     }
 
-    fn place_rally_nodes(
+    fn place_rally_nodes<T: TerrainView + ?Sized>(
         &mut self,
-        world: &World,
+        world: &T,
         art: &Art,
         cells: &[Cell],
         fading: bool,
@@ -2376,7 +2457,7 @@ impl LiveScene {
         }
         let mut added = false;
         for (i, cell) in wanted.iter().enumerate() {
-            let ground = f32::from(world.grid.height(*cell)) * HEIGHT_UNIT;
+            let ground = f32::from(world.height(*cell)) * HEIGHT_UNIT;
             let transform = crate::objects::object_transform(*cell, ground, 0);
             let list = if fading {
                 &mut self.rally.fading
@@ -2441,9 +2522,9 @@ impl LiveScene {
     /// gains its poles, flags and pennants, the pennant follows [`crate::building_flag::flies_occupied`],
     /// and a building gone, unfinished or changed hands loses them (hidden; a new owner's are
     /// added). Returns `true` when nodes were added (the caller rebuilds the renderer).
-    pub fn sync_building_flags(
+    pub fn sync_building_flags<W: RenderWorld + ?Sized>(
         &mut self,
-        world: &World,
+        world: &W,
         art: &Art,
         library: &crate::objects::ObjectLibrary,
     ) -> bool {
@@ -2474,19 +2555,18 @@ impl LiveScene {
         }
         // The buildings that fly flags now, with what they were placed for.
         let wanted: BTreeMap<u16, (FlagKey, bool)> = world
-            .rts
-            .records
-            .iter()
-            .filter(|(_, r)| {
-                r.owner != sf_game::buildings::NO_OWNER && r.is_complete() && r.health > 0
-            })
-            .map(|(id, r)| {
+            .buildings()
+            .filter(|r| r.owner != NO_OWNER && r.is_complete() && r.health > 0)
+            .map(|r| {
                 (
-                    *id,
+                    id16(r.id),
                     (
-                        (r.kind, r.cell, r.angle, r.owner),
+                        (kind8(r.kind), r.cell, r.angle, r.owner),
                         // A faction's building flies its engine building's pennant (FACTION-01).
-                        bf::flies_occupied(world.engine_building(r.kind), r.workers),
+                        bf::flies_occupied(
+                            u8::try_from(world.engine_building(kind8(r.kind))).unwrap_or(u8::MAX),
+                            r.workers,
+                        ),
                     ),
                 )
             })
@@ -2605,20 +2685,18 @@ impl LiveScene {
     /// kind's effect bones once, and place or retire the farm animals' nodes (the lights and
     /// the smoke ride the effects pass, [`crate::building_effects::scene_effects`]). Returns
     /// `true` when nodes were added (the caller rebuilds the renderer).
-    pub fn sync_building_effects(
+    pub fn sync_building_effects<W: RenderWorld + ?Sized>(
         &mut self,
-        world: &World,
+        world: &W,
         art: &Art,
         library: &crate::objects::ObjectLibrary,
     ) -> bool {
         use crate::building_effects as be;
         // The kinds on show now, with their effect bones read once.
         let kinds: Vec<u8> = world
-            .rts
-            .records
-            .values()
-            .filter(|r| be::plays_slots(r))
-            .map(|r| r.kind)
+            .buildings()
+            .filter(be::snap_plays_slots)
+            .map(|r| kind8(r.kind))
             .collect();
         for kind in &kinds {
             if !self.building_bones.contains_key(kind) {
@@ -2648,17 +2726,20 @@ impl LiveScene {
         // The buildings that show animals now: standing, with animal bones. The animals play
         // unconditionally on the drawn building (the pass's tail); our standing records only.
         let wanted: BTreeMap<u16, be::AnimalKey> = world
-            .rts
-            .records
-            .iter()
-            .filter(|(_, r)| {
-                be::plays_slots(r)
+            .buildings()
+            .filter(|r| {
+                be::snap_plays_slots(r)
                     && self
                         .building_bones
-                        .get(&r.kind)
+                        .get(&kind8(r.kind))
                         .is_some_and(|b| !b.animal.is_empty())
             })
-            .map(|(id, r)| (*id, (r.kind, r.cell, r.angle, world.engine_race(r.race))))
+            .map(|r| {
+                (
+                    id16(r.id),
+                    (kind8(r.kind), r.cell, r.angle, world.engine_race(r.race)),
+                )
+            })
             .collect();
         let stale: Vec<u16> = self
             .building_animals
@@ -3330,6 +3411,74 @@ pub fn build_live_scene_with(
         .filter(|m| m.texture.is_some())
         .count();
     scene.stats.textures = scene.textures.len();
+    // The classes' sizes as uploaded (lane hdload30): one line per build, the largest side of the
+    // textures the scene holds per class, so a log says at a glance whether the HD art reached
+    // the GPU. The ground array's own shape is its separate line (`gpu::ground_array`).
+    if art.is_some() {
+        let mut per_class: std::collections::BTreeMap<&str, (usize, u32, u64)> =
+            std::collections::BTreeMap::new();
+        for t in &scene.textures {
+            let entry = per_class.entry(texture_class(&t.name)).or_default();
+            entry.0 += 1;
+            entry.1 = entry.1.max(t.width.max(t.height));
+            entry.2 = entry.2.saturating_add(t.bytes() as u64);
+        }
+        let classes: Vec<TextureClassNote> = per_class
+            .iter()
+            .map(|(class, (files, side, bytes))| TextureClassNote {
+                class,
+                files: *files,
+                max_side: *side,
+                bytes: *bytes,
+            })
+            .collect();
+        // The sky, cloud and water art lives in the scene's environment, not in `textures`.
+        let environment: Vec<String> = scene
+            .environment
+            .as_ref()
+            .map(|e| {
+                let mut parts: Vec<String> = Vec::new();
+                for (name, art) in [
+                    ("water_normals", e.water_normals[0].as_ref()),
+                    ("water_normals2", e.water_normals[1].as_ref()),
+                    ("clouds", e.clouds.as_ref()),
+                    ("sky_layer", e.sky_layer.as_ref()),
+                    ("star", e.star.as_ref()),
+                    ("classic_sky", e.classic_sky.as_ref()),
+                    ("glare", e.glare.as_ref()),
+                    ("lake_frames", e.lake_frames.as_ref()),
+                ] {
+                    if let Some(t) = art {
+                        parts.push(format!("{name} {}px", t.width.max(t.height)));
+                    }
+                }
+                parts
+            })
+            .unwrap_or_default();
+        eprintln!(
+            "textures by class: {}",
+            classes
+                .iter()
+                .map(|c| format!(
+                    "{} {} file(s) max {}px {:.1} MiB",
+                    c.class,
+                    c.files,
+                    c.max_side,
+                    c.bytes as f64 / 1048576.0
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        if !environment.is_empty() {
+            eprintln!("environment: {}", environment.join(", "));
+        }
+        if let Ok(mut held) = TEXTURE_CLASSES.lock() {
+            *held = Some(TextureClasses {
+                classes,
+                environment,
+            });
+        }
+    }
     // The loading log's texture phase (docs/spec/RENDER-01-22.md): what the scene's textures
     // cost as loaded — the shipped blocks the GPU takes natively against the decoded RGBA8.
     if let Some(a) = art {

@@ -1100,6 +1100,7 @@ fn route(wire: &mut Vec<(PeerId, Vec<u8>)>, host: &mut Host, clients: &mut [Clie
 #[test]
 fn three_clients_join_in_seat_order_and_start() {
     let setup = Setup {
+        levels: Vec::new(),
         map_stem: "Coop_02_light".into(),
         // Four human seats (the host and three clients) and one computer seat.
         slots: vec![
@@ -1219,6 +1220,7 @@ fn three_clients_join_in_seat_order_and_start() {
 #[test]
 fn a_wrong_version_or_a_full_lobby_is_refused_with_a_readable_reason() {
     let setup = Setup {
+        levels: Vec::new(),
         map_stem: "The_Pit".into(),
         slots: vec![
             SeatByte {
@@ -1357,6 +1359,7 @@ fn assign_owners_walks_the_open_seats_in_order() {
 #[test]
 fn chat_is_relayed_and_bounded() {
     let setup = Setup {
+        levels: Vec::new(),
         map_stem: "The_Pit".into(),
         slots: vec![
             SeatByte {
@@ -1423,6 +1426,7 @@ fn chat_is_relayed_and_bounded() {
 #[test]
 fn the_setup_round_trips_its_teams_and_the_hashes_gate_the_handshake() {
     let setup = Setup {
+        levels: vec![1, 1, 3],
         map_stem: "Coop_02_light".into(),
         slots: vec![
             SeatByte {
@@ -1581,6 +1585,7 @@ fn seat(kind: u8, race: u8, team: u8) -> SeatByte {
 
 fn two_v_two_setup() -> Setup {
     Setup {
+        levels: Vec::new(),
         map_stem: "lan/The_Pit".into(),
         slots: vec![seat(0, 1, 1), seat(0, 1, 1), seat(0, 5, 2), seat(1, 5, 2)],
         difficulty: 1,
@@ -1805,6 +1810,7 @@ fn the_host_sets_seat_kinds_only_while_alone_and_owners_follow_the_seat_order() 
         team: 0,
     };
     let setup = Setup {
+        levels: Vec::new(),
         map_stem: "The_Pit".into(),
         slots: vec![seat(0), seat(0), seat(2), seat(2)],
         difficulty: 1,

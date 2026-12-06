@@ -29,6 +29,8 @@ sf-map = { path = "../sf-map" }
 # Layer 3: the renderer reads the game world through its read-only accessors and never
 # mutates it (`docs/ARCHITECTURE.md` §4).
 sf-game = { path = "../sf-game" }
+# Layer 2: the read-only world view the renderer is generic over (SpellForce 1 and 2 implement it).
+sf-view = { path = "../sf-view" }
 # Layer 3: the figure library tables ship as Lua bytecode (`script/sql_item.lua`).
 sf-lua = { path = "../sf-lua" }
 # D5: the approved render backend, behind one abstraction layer so a second backend stays possible.
@@ -114,3 +116,7 @@ path = "tests/object_anim.rs"
 [[test]]
 name = "object_hd"
 path = "tests/object_hd.rs"
+
+[[test]]
+name = "water_reflection"
+path = "tests/water_reflection.rs"

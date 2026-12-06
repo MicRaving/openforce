@@ -975,6 +975,61 @@ pub fn newest_save_file(
         .cloned()
 }
 
+/// The character save a free game starts with (owner 2026-12-02, UI-01-R26-netui29): the newest
+/// by file time among the character saves (`char\` under any of `dirs`) that `readable` accepts.
+/// `None` when there is none.
+pub fn newest_character_save(
+    dirs: &[PathBuf],
+    readable: impl FnMut(&Path) -> bool,
+) -> Option<PathBuf> {
+    let files: Vec<PathBuf> = collect_sav_files_all(dirs)
+        .into_iter()
+        .filter(|f| in_char_folder(f, Path::new("")))
+        .collect();
+    newest_save_file(&files, readable)
+}
+
+#[cfg(test)]
+mod newest_character_tests {
+    #![allow(clippy::expect_used)]
+    use super::*;
+
+    /// The newest readable character save wins by file time, whatever its name; a map save beside
+    /// the folder and an unreadable newer file do not.
+    #[test]
+    fn the_free_game_takes_the_newest_readable_character_save() {
+        let root = std::env::temp_dir().join(format!("netui29-newest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let chars = root.join("char");
+        std::fs::create_dir_all(&chars).expect("the folder");
+        let file = |path: PathBuf, age_s: u64| {
+            std::fs::write(&path, b"x").expect("a file");
+            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(age_s);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.set_modified(when))
+                .expect("its time");
+            path
+        };
+        let dirs = [root.clone()];
+        assert_eq!(newest_character_save(&dirs, |_| true), None, "no save");
+        let older = file(chars.join("Zed~a.sav"), 300);
+        let newer = file(chars.join("Abe~b.sav"), 200);
+        file(root.join("Abe~game.sav"), 10);
+        let broken = file(chars.join("Bad~c.sav"), 5);
+        assert_eq!(
+            newest_character_save(&dirs, |p| p != broken),
+            Some(newer.clone())
+        );
+        assert_eq!(
+            newest_character_save(&dirs, |p| p != broken && p != newer),
+            Some(older)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 /// Whether a save file is a savegame the Quickload button may load: it parses, it is a map save
 /// (not a character save) and it is not marked damaged.
 pub fn is_loadable_game(path: &Path) -> bool {

@@ -75,6 +75,12 @@ pub struct AddonLayer {
 /// folder or package file.
 type HashCache = std::collections::HashMap<PathBuf, (u64, String, u64)>;
 
+/// A mod's corrections of OpenForce's own texts (`sf_ui::own_text::OVERRIDE_PATH`, `ui/text/
+/// own_text.json`): label strings only, never a game contribution. A mod whose only extra file is
+/// this one, with every option off, is still inert (`ModSet::counts`). sf-mod cannot depend on
+/// sf-ui (the layers), so the path is spelled here; keep it in step with `own_text::OVERRIDE_PATH`.
+const MOD_TEXT_OVERRIDE: &str = "ui/text/own_text.json";
+
 fn hash_cache() -> &'static std::sync::Mutex<HashCache> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashCache>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| std::sync::Mutex::new(HashCache::new()))
@@ -710,6 +716,7 @@ impl ModSet {
         all.iter().any(|rel| {
             let key = sf_io::vfs::normalise(rel);
             key != "sfmod.json"
+                && key != MOD_TEXT_OVERRIDE
                 && !scripts.contains(&key)
                 && !folders.iter().any(|f| key.starts_with(f))
         })

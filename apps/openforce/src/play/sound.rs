@@ -890,11 +890,11 @@ fn nearest_water(world: &World, hero: u16, radius: u16) -> Option<Cell> {
 }
 
 impl Game {
-    /// Read this tick's work, footsteps and notices into the sound queue.
-    pub(super) fn sound_tick(&mut self) {
-        // Drain the events first: the world is read immutably below.
+    /// The RTS events of the tick, turned into the window's own presentation state: a bindstone's
+    /// `MonumentBind` burst on its claim and the blows each stone took (RTS-01-66). Read by
+    /// [`Game::sound_tick`] each tick; split out so a test drives it without a sound system.
+    pub(super) fn note_rts_events(&mut self) -> Vec<sf_game::rts::RtsEvent> {
         let rts = self.world.rts.take_events();
-        let xp = self.world.xp.take_events();
         // A bindstone the player took plays its `MonumentBind` burst (worldfx-r47): the
         // claim event names the object; the burst rides the effects frame for its seconds.
         for event in &rts {
@@ -910,8 +910,35 @@ impl Game {
                 }
             }
         }
+        // The blows a stone took since it was last claimed or reset (RTS-01-66): the event is the
+        // only place the wound is told apart from the power a claim and a production write, so the
+        // burning flame reads it (see `Game::monument_flames`). `power`/`max` are the slot's after
+        // the blow, so their difference is everything it lost since the claim. A slot a blow
+        // emptied is reset (0x006BB6E0) and starts its count over; so does one given up.
+        for event in &rts {
+            match event {
+                sf_game::rts::RtsEvent::MonumentHit {
+                    object, power, max, ..
+                } => {
+                    self.monument_damage
+                        .insert(*object, max.saturating_sub(*power));
+                }
+                sf_game::rts::RtsEvent::SlotReset { object, .. } => {
+                    self.monument_damage.remove(object);
+                }
+                _ => {}
+            }
+        }
         let now = self.sim_tick() as f64;
         self.bind_fx.retain(|_, since| now - *since <= 40.0);
+        rts
+    }
+
+    /// Read this tick's work, footsteps and notices into the sound queue.
+    pub(super) fn sound_tick(&mut self) {
+        // Drain the events first: the world is read immutably below.
+        let rts = self.note_rts_events();
+        let xp = self.world.xp.take_events();
         let mut places = BTreeMap::new();
         let mut models = BTreeMap::new();
         for (slot, f) in self.figures() {

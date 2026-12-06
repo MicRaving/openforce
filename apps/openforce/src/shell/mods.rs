@@ -5,20 +5,29 @@
 
 use super::*;
 use sf_ui::modspage::{ModsEntry, ModsEvent, ModsPanel, OptionRow, RowKind};
+use sf_ui::options_mods::{OptionSpec, SectionSpec};
 
-/// Whether any active mod of the install offers an option (the settings page then shows its Mods
-/// button).
+/// A planned mod's manifest, read through [`sf_mod::ModFiles`] so a folder and an `.ofpak` package
+/// answer alike (MOD-OPT-01). The setup installs the restored-content mod as
+/// `<install>/mods/restored-content.ofpak`; reading `<directory>/sfmod.json` directly found no
+/// manifest for a package, so its options were invisible in the settings. `ModFiles::open` reads
+/// the package's index, not its payload, so this is cheap.
+fn mod_manifest(directory: &std::path::Path) -> Option<sf_mod::ModManifest> {
+    sf_mod::ModFiles::open(directory)
+        .ok()
+        .and_then(|files| files.manifest().ok().flatten())
+}
+
+/// Whether any active mod of the install offers an option (the settings page's Mods tab then lists
+/// its rows; MOD-OPT-01).
 pub(super) fn install_offers_mod_options(install: &std::path::Path) -> bool {
     let root = sf_mod::mods_root(install);
     let Ok(Ok(plan)) = sf_mod::LoadPlan::build(&root) else {
         return false;
     };
-    plan.mods.iter().any(|m| {
-        sf_mod::ModManifest::load(&m.directory)
-            .ok()
-            .flatten()
-            .is_some_and(|man| !man.options.is_empty())
-    })
+    plan.mods
+        .iter()
+        .any(|m| mod_manifest(&m.directory).is_some_and(|man| !man.options.is_empty()))
 }
 
 /// The page: its widget tree keeps the drawn picture (UI-TREE-12).
@@ -27,6 +36,47 @@ pub(super) struct ModsUi {
 }
 
 impl Shell {
+    /// The active mods as the settings' Mods tab shows them: one section per mod, in load order,
+    /// with its name, version and one option per row (a one-line label and the description its
+    /// tooltip shows; MOD-OPT-01).
+    pub(super) fn mod_sections(&self) -> Vec<SectionSpec> {
+        let root = sf_mod::mods_root(&self.options.install);
+        let Ok(Ok(plan)) = sf_mod::LoadPlan::build(&root) else {
+            return Vec::new();
+        };
+        plan.mods
+            .iter()
+            .map(|m| SectionSpec {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                version: m.version.to_string(),
+                options: mod_manifest(&m.directory)
+                    .map(|man| man.options)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|o| {
+                        let (_section, key) = o.setting_key(&m.id);
+                        let kind = match &o.kind {
+                            sf_mod::OptionKind::Bool => RowKind::Bool,
+                            sf_mod::OptionKind::Int { min, max } => RowKind::Int {
+                                min: *min,
+                                max: *max,
+                            },
+                            sf_mod::OptionKind::Choice(c) => RowKind::Choice(c.clone()),
+                        };
+                        OptionSpec {
+                            key,
+                            label: o.label.clone(),
+                            description: o.description.clone(),
+                            kind,
+                            default: o.default,
+                        }
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     /// The active mods with their options and the values now stored, in load order.
     pub(super) fn mod_entries(&self) -> Vec<ModsEntry> {
         let root = sf_mod::mods_root(&self.options.install);
@@ -36,7 +86,7 @@ impl Shell {
         plan.mods
             .iter()
             .map(|m| {
-                let manifest = sf_mod::ModManifest::load(&m.directory).ok().flatten();
+                let manifest = mod_manifest(&m.directory);
                 let options = manifest
                     .map(|man| man.options)
                     .unwrap_or_default()
@@ -69,6 +119,20 @@ impl Shell {
                 }
             })
             .collect()
+    }
+
+    /// The ids of the active mods that count towards the set's identity under the values now in
+    /// the settings file (not the boot snapshot, so a value switched on the Mods tab counts at
+    /// once). A scenario probe uses it to show that a switch set on the page makes a packaged mod
+    /// count (MOD-OPT-01).
+    pub(crate) fn mods_counted_ids(&self) -> Vec<String> {
+        let mut set = sf_mod::ModSet::resolve(&sf_mod::mods_root(&self.options.install));
+        for (key, value) in super::settings::stored_mod_options(&self.settings.to_text()) {
+            if let Some((id, option)) = key.split_once('.') {
+                set = set.with_option(id, option, value);
+            }
+        }
+        set.counted_ids()
     }
 
     /// The settings page's Mods button: show the page; closing it returns to where it came from.

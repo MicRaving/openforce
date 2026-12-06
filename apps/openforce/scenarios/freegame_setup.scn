@@ -12,12 +12,10 @@ set speed 6
 
 wait_until phase == MainMenu within 90s
 click button FreeGame
-# r60: the free game starts on the pre-load screen (free-game mode): New Character opens the creator.
-wait_until phase == PreGame within 30s
-click button NewCharacter
+# A run without a character save opens the creator at once (UI-01-R26-netui29, owner 2026-12-02): the free-game screen comes after Accept.
 # The hero comes first (UI-01-66): the creation screen in the free game's mode ("FREE GAME MODE"
 # title, no Skip Prologue box); Accept goes on to the lobby.
-wait_until phase == CharCreate within 15s
+wait_until phase == CharCreate within 90s
 repeat 15 click button StatUp(Charisma)
 repeat 15 click button StatUp(Wisdom)
 capture hero_step

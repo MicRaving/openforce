@@ -140,8 +140,92 @@ pub fn ground_options() -> GroundOptions {
 /// (56.6 degrees and steeper), above [`SLOPE_HI`] the top projection stands alone (41.4 degrees
 /// and flatter — every ground the owner walks on), between them the two blend. Flat ground
 /// (normal y above [`SLOPE_HI`]) samples exactly the planar mapping, unchanged.
+///
+/// These are SF1's approved round-46 band ([`GroundBand::DEFAULT`]); a scene may set its own with
+/// [`set_ground_band`] (SF2's request, round 28), which never touches SF1's look.
 pub const SLOPE_LO: f32 = 0.55;
 pub const SLOPE_HI: f32 = 0.75;
+
+/// A scene's triplanar slope band, as the ground normal's y: below [`GroundBand::lo`] the side
+/// projections stand alone, above [`GroundBand::hi`] the top projection stands alone, between
+/// them the two blend (`shaders.rs`'s `w_top = smoothstep(band.lo, band.hi, ground_n.y)`). The
+/// band travels into the frame uniform's `ground.y`/`ground.z`; it is independent of
+/// [`GroundOptions`], which only says whether the mapping runs at all.
+///
+/// [`GroundBand::DEFAULT`] is SF1's approved round-46 band and must never move: while a scene
+/// leaves it alone, SF1's ground is byte-identical. SF2 asked for a band of its own (its steep
+/// faces still smear where SF1's band keeps the planar projection,
+/// `docs/spec/SF2-RENDER.md`); it sets one with [`set_ground_band`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundBand {
+    lo: f32,
+    hi: f32,
+}
+
+impl GroundBand {
+    /// SF1's round-46 band (0.55/0.75). Never change this: SF1's look depends on it.
+    pub const DEFAULT: GroundBand = GroundBand {
+        lo: SLOPE_LO,
+        hi: SLOPE_HI,
+    };
+
+    /// A band whose bounds are finite, ordered (`lo < hi`) and inside the upward ground normal's
+    /// range `[0, 1]`. Anything else is refused (`None`) rather than reaching the shader's
+    /// `smoothstep` reversed or with a NaN; a caller that gets `None` keeps its old band.
+    #[must_use]
+    pub fn new(lo: f32, hi: f32) -> Option<Self> {
+        (lo.is_finite()
+            && hi.is_finite()
+            && (0.0..=1.0).contains(&lo)
+            && (0.0..=1.0).contains(&hi)
+            && lo < hi)
+            .then_some(Self { lo, hi })
+    }
+
+    /// The normal-y at or below which the side projections stand alone (the steep end).
+    #[must_use]
+    pub fn lo(&self) -> f32 {
+        self.lo
+    }
+
+    /// The normal-y at or above which the top projection stands alone (the flat end).
+    #[must_use]
+    pub fn hi(&self) -> f32 {
+        self.hi
+    }
+}
+
+impl Default for GroundBand {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The scene's slope band: the last [`set_ground_band`], else [`GroundBand::DEFAULT`]. A `Mutex`
+/// rather than the switch bits of [`GROUND_OPTIONS`] because a value pair does not pack into
+/// them; the two are independent.
+static GROUND_BAND: std::sync::Mutex<Option<GroundBand>> = std::sync::Mutex::new(None);
+
+/// Set the ground's triplanar slope band for this scene (the SF2 API): a scene that wants more of
+/// the 41-57 degree band handed to the side projections calls this with its own pair, e.g.
+/// `set_ground_band(GroundBand::new(0.25, 0.55)?)`. SF1 never calls it, so SF1 keeps
+/// [`GroundBand::DEFAULT`] and its approved look is byte-identical.
+pub fn set_ground_band(band: GroundBand) {
+    if let Ok(mut slot) = GROUND_BAND.lock() {
+        *slot = Some(band);
+    }
+}
+
+/// The scene's slope band: the last [`set_ground_band`], else [`GroundBand::DEFAULT`]. Read once
+/// per frame into the frame uniform's `ground.y`/`ground.z` (`gpu.rs`).
+#[must_use]
+pub fn ground_band() -> GroundBand {
+    GROUND_BAND
+        .lock()
+        .ok()
+        .and_then(|slot| *slot)
+        .unwrap_or_default()
+}
 
 /// The largest terrain grid the renderer will build, so a malformed map cannot ask for an
 /// unbounded allocation (`AGENTS.md`, rule "No panics on input"). This is [`MAX_GRID_SIDE`] squared.
@@ -336,6 +420,27 @@ pub fn terrain_mesh_from_height_field(size: u16, heights: &[u16], scale: Terrain
     terrain_mesh_from_heights(size, size, heights, scale, VOID_DRAWN_DEPTH)
 }
 
+/// Build the terrain mesh from an `f32` height grid of any `width × depth` (row-major,
+/// `heights[y * width + x]`): the same builder as [`terrain_mesh_from_height_field`]. Each height
+/// is multiplied by `scale.height_scale` (pass `1.0` for heights already in world units), there
+/// is no drawn void (a height of exactly 0 stays at 0), and only the cells `keep(x, y)` accepts
+/// are drawn.
+pub fn terrain_mesh_from_f32(
+    width: u16,
+    depth: u16,
+    heights: &[f32],
+    scale: TerrainScale,
+    keep: impl Fn(usize, usize) -> bool,
+) -> R<Mesh> {
+    let mut mesh = terrain_mesh_from_heights(width, depth, heights, scale, 0.0)?;
+    mesh.indices = grid_quad_indices(width, depth, keep);
+    let index_count = mesh.indices.len();
+    if let Some(sm) = mesh.submeshes.first_mut() {
+        sm.index_count = index_count;
+    }
+    Ok(mesh)
+}
+
 /// The triangles of a `width × height` grid of heights, two per cell whose cell `keep(x, y)`
 /// accepts, in row-major order: cell `y * (width - 1) + x`'s six indices start at
 /// `(y * (width - 1) + x) * 6` of the unfiltered list.
@@ -511,6 +616,178 @@ mod tests {
     }
     use super::*;
 
+    /// Round 28 (lane slopeband30): the slope band became a scene value so SF2 can set its own,
+    /// and the default must be exactly SF1's round-46 constants, or SF1's approved look moves.
+    /// This is the byte-identity proof at the value's source; the captures prove it end to end.
+    #[test]
+    fn the_default_slope_band_is_round_46s_constants() {
+        assert_eq!((SLOPE_LO, SLOPE_HI), (0.55, 0.75));
+        assert_eq!(
+            (GroundBand::DEFAULT.lo(), GroundBand::DEFAULT.hi()),
+            (SLOPE_LO, SLOPE_HI)
+        );
+        assert_eq!(GroundBand::default(), GroundBand::DEFAULT);
+        // An invalid band is refused rather than reaching the shader's smoothstep reversed or
+        // with a NaN (the crate's "no panics on input", and no silent black cliff).
+        assert!(GroundBand::new(0.75, 0.55).is_none(), "reversed");
+        assert!(GroundBand::new(0.5, 0.5).is_none(), "empty");
+        assert!(GroundBand::new(f32::NAN, 0.7).is_none(), "not a number");
+        assert!(
+            GroundBand::new(-0.1, 0.7).is_none(),
+            "outside the normal's range"
+        );
+        assert!(
+            GroundBand::new(0.4, 1.1).is_none(),
+            "outside the normal's range"
+        );
+        assert_eq!(
+            GroundBand::new(0.25, 0.55).map(|b| (b.lo(), b.hi())),
+            Some((0.25, 0.55))
+        );
+        // The scene's band is the default until a scene sets one, and reads back; restored at the
+        // end so the other tests in this binary see the default. (One test owns this global so
+        // the parallel test threads cannot race it.)
+        assert_eq!(ground_band(), GroundBand::DEFAULT);
+        let band = GroundBand::new(0.25, 0.55).expect("a valid band");
+        set_ground_band(band);
+        assert_eq!(ground_band(), band);
+        set_ground_band(GroundBand::DEFAULT);
+        assert_eq!(ground_band(), GroundBand::DEFAULT);
+    }
+
+    /// Item 2 of the brief (report only, no change to SF1): the ground mesh's vertex normals are
+    /// central differences over the two neighbouring samples (`terrain_mesh_from_heights`), so a
+    /// face only one sample wide — a channel wall — carries a normal averaged with the flat
+    /// ground on either side: far flatter than the face. The triplanar band then reads the
+    /// flatter value, keeps the planar projection on the wall and the texture smears. SF2
+    /// answers this by splitting such faces (`sf2_render::ground::split_steep_faces`, not in this
+    /// tree); SF1 is left as is, and this measures the gap the splits close.
+    #[test]
+    fn a_one_sample_wall_reads_flatter_than_its_face() {
+        // A 5x5 grid: columns x >= 2 rise 255 raw (2.55 world units) over the one cell between
+        // x = 1 and x = 2. Flat ground stands at 100 raw so the void's drawn drop is not in play.
+        let side = 5usize;
+        let mut heights = vec![100u16; side * side];
+        for y in 0..side {
+            for x in 2..side {
+                heights[y * side + x] = 355;
+            }
+        }
+        let mesh = terrain_mesh_from_height_field(side as u16, &heights, TerrainScale::ENGINE)
+            .expect("the grid builds");
+        // The wall's lower vertex (x = 2): its neighbours are the flat x = 1 and the raised x = 3.
+        let vertex_y = mesh.vertices[2 * side + 2].normal[1];
+        // The face's own normal: the full drop over the one cell between x = 1 and x = 2.
+        let rise = 2.55_f32;
+        let slope = rise / TerrainScale::ENGINE.cell_size;
+        let face_y = 1.0 / (1.0 + slope * slope).sqrt();
+        let band = GroundBand::DEFAULT;
+        let w_top = |n_y: f32| {
+            let t = ((n_y - band.lo()) / (band.hi() - band.lo())).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        // The averaged vertex normal is far flatter than the face (measured: 0.739 vs 0.481).
+        assert!(
+            (vertex_y - 0.739).abs() < 0.01,
+            "the averaged vertex normal is {vertex_y:.3}"
+        );
+        assert!(face_y < 0.49, "the face's normal is {face_y:.3}");
+        // The consequence: the wall's vertices keep almost the whole planar projection
+        // (w_top ~= 0.99) where the face's own normal would hand it wholly to the side (0.0).
+        assert!(
+            w_top(vertex_y) > 0.9,
+            "the wall vertex keeps the planar projection: w_top = {:.3}",
+            w_top(vertex_y)
+        );
+        assert_eq!(
+            w_top(face_y),
+            0.0,
+            "the face's own normal would be all side"
+        );
+    }
+
+    /// The same measurement on Greyfell's real height field (item 2): over every drawn face the
+    /// band reads as steep, how many carry a vertex normal flatter than the face by more than the
+    /// band's own resolution (`hi - lo`, SF2's split margin), and the worst gap. A smooth slope
+    /// two or more cells wide averages to the face and does not understate; one-sample walls do.
+    /// Skips without `SPELLFORCE_CORPUS`.
+    #[test]
+    fn greyfells_steep_faces_read_flatter_than_they_are() {
+        let Some(corpus) = std::env::var_os("SPELLFORCE_CORPUS").filter(|v| !v.is_empty()) else {
+            println!("skip: SPELLFORCE_CORPUS absent");
+            return;
+        };
+        let map = std::path::PathBuf::from(corpus).join("map/campaign/000_Greyfell.map");
+        if !map.is_file() {
+            println!("skip: Greyfell map absent from the corpus");
+            return;
+        }
+        let doc = sf_map::MapDocument::load(&map).expect("read Greyfell");
+        let side = doc.map_size().expect("a square map");
+        let heights = doc.height_field().expect("a height field");
+        let mesh = terrain_mesh_from_height_field(side, &heights, TerrainScale::ENGINE)
+            .expect("the grid builds");
+        let band = GroundBand::DEFAULT;
+        let margin = band.hi() - band.lo();
+        let (mut steep, mut understated, mut kept_planar, mut worst) =
+            (0usize, 0usize, 0usize, 0.0f32);
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = *tri;
+            let position = |i: u32| mesh.vertices[i as usize].position;
+            let normal = |i: u32| mesh.vertices[i as usize].normal;
+            let (pa, pb, pc) = (position(a), position(b), position(c));
+            let u = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+            let v = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+            let cross = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            let len = (cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]).sqrt();
+            if len <= 0.0 {
+                continue;
+            }
+            let face_y = (cross[1].abs() / len).clamp(0.0, 1.0);
+            if face_y >= band.hi() {
+                continue;
+            }
+            steep += 1;
+            let vertex_y = [normal(a)[1], normal(b)[1], normal(c)[1]]
+                .into_iter()
+                .fold(f32::MIN, f32::max);
+            let gap = vertex_y - face_y;
+            if gap > margin {
+                understated += 1;
+            }
+            worst = worst.max(gap);
+            // The face alone would take the side projection (below the band's low edge) while
+            // every vertex stays at or above the top: the shader draws it wholly planar.
+            if face_y < band.lo() && vertex_y >= band.hi() {
+                kept_planar += 1;
+            }
+        }
+        let pct = 100.0 * understated as f32 / steep.max(1) as f32;
+        println!(
+            "Greyfell: {steep} steep faces; {understated} ({pct:.2}%) have a vertex flatter than \
+             the face by more than the band's resolution {margin:.2}; worst gap {worst:.3}; \
+             {kept_planar} faces read wholly planar where the face alone would be all side"
+        );
+        assert!(steep > 1000, "a 512-cell map has plenty of steep faces");
+        // SF1's ground does average across steep faces and it shows on Greyfell: measured
+        // 2026-12-05, 72,088 steep faces, 8,040 (11.15 %) understate by more than the band's own
+        // resolution, the worst gap 0.806, and 1,601 faces read wholly planar though their own
+        // normal is at or below the band's low edge (all-side). A lane that changes SF1's normals
+        // (the split) retires this characterisation openly.
+        assert!(
+            understated > 0,
+            "SF1 averages its normals across some steep Greyfell faces: {understated} of {steep}"
+        );
+        assert!(
+            kept_planar > 0,
+            "some steep faces are drawn wholly planar although their own normal is all-side"
+        );
+    }
+
     #[test]
     fn a_two_by_two_grid_has_four_vertices_and_two_triangles() {
         let mesh =
@@ -519,6 +796,40 @@ mod tests {
         assert_eq!(mesh.vertices.len(), 4);
         assert_eq!(mesh.triangle_count(), 2);
         assert_eq!(mesh.submeshes.len(), 1);
+    }
+
+    /// The public `f32` entry builds a rectangular grid: vertex `(x, y)` stands at
+    /// `(x * cell, h, y * cell)`, a height of exactly 0 stays at 0 (no drawn void).
+    #[test]
+    fn the_f32_entry_builds_a_rectangular_grid() {
+        let scale = TerrainScale {
+            cell_size: 1.4,
+            height_scale: 1.0,
+        };
+        let heights = [0.0f32, 1.5, 2.0, 0.0, -3.0, 4.0];
+        let mesh = terrain_mesh_from_f32(3, 2, &heights, scale, |_, _| true).unwrap();
+        assert_eq!(mesh.vertices.len(), 6);
+        assert_eq!(mesh.triangle_count(), 4);
+        assert_eq!(mesh.vertices[0].position, [0.0, 0.0, 0.0]);
+        assert_eq!(mesh.vertices[1].position, [1.4, 1.5, 0.0]);
+        assert_eq!(mesh.vertices[4].position, [1.4, -3.0, 1.4]);
+        assert_eq!(mesh.vertices[5].position[1], 4.0);
+    }
+
+    /// The `keep` mask drops quads and the submesh range follows; with all quads kept the
+    /// result equals the shared core's.
+    #[test]
+    fn the_f32_entry_drops_masked_quads_and_matches_the_core() {
+        let scale = TerrainScale::ENGINE;
+        let heights: Vec<f32> = (0..9).map(|i| i as f32).collect();
+        let all = terrain_mesh_from_f32(3, 3, &heights, scale, |_, _| true).unwrap();
+        let core = terrain_mesh_from_heights::<f32>(3, 3, &heights, scale, 0.0).unwrap();
+        assert_eq!(all.vertices, core.vertices);
+        assert_eq!(all.indices, core.indices);
+        let kept = terrain_mesh_from_f32(3, 3, &heights, scale, |x, y| (x, y) == (0, 0)).unwrap();
+        assert_eq!(kept.indices.len(), 6);
+        assert_eq!(kept.submeshes[0].index_count, 6);
+        assert_eq!(kept.vertices.len(), 9);
     }
 
     #[test]

@@ -66,18 +66,17 @@ key space
 wait_until phase == MainMenu within 20s
 
 click button FreeGame
-wait_until phase == PreGame within 30s
-wait_until saveload.count >= 1 within 60s
-click button PredefinedCharacter
+wait_until phase == CharCreate within 30s
+repeat 15 click button StatUp(Charisma)
+repeat 15 click button StatUp(Wisdom)
+click button Accept
 wait_until phase == FreeGame within 60s
 wait 1s
 move frac 0.55 0.45
 wait 10f
 expect menu.cursor == true
 capture 07_free_game
-# The LAN lobby (the free game's hosted stage), from the stage a picked hero opens.
-click button PickHero(0)
-wait 1s
+# The LAN lobby (the free game's hosted stage).
 click button Box(Network)
 click button Pick(Network,1)
 wait_until mp.net == "lan" within 5s

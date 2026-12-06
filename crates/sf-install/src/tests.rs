@@ -746,3 +746,44 @@ fn program_names_follow_the_platform_and_still_accept_windows_spelling() {
     assert!(!is_program_file("openforce.txt", "openforce"));
     assert!(!is_program_file("openforce-editor.exe", "openforce"));
 }
+
+/// SETUP-01-R26-pack29-1: the Flatpak's and a macOS bundle's program folders are packages; a
+/// package keeps its settings per user, so separate bundles read one file, and its setup offers the
+/// per-user game folder, never a folder inside the package.
+#[test]
+fn a_packaged_copy_keeps_its_state_per_user() {
+    let game = Path::new("/Applications/OpenForce.app/Contents/MacOS");
+    let setup = Path::new("/Applications/OpenForce Setup.app/Contents/MacOS");
+    for dir in [game, setup, Path::new("/app/bin")] {
+        assert!(is_package_dir(dir), "{}", dir.display());
+        assert_eq!(state_dir(dir), per_user_data_dir());
+    }
+    for dir in [
+        "/usr/bin",
+        "/home/p/OpenForce",
+        "/x/Contents/MacOS",
+        "/x.app/MacOS",
+    ] {
+        assert!(!is_package_dir(Path::new(dir)), "{dir}");
+        assert_eq!(state_dir(Path::new(dir)), PathBuf::from(dir));
+        assert_eq!(
+            default_location(Some(Path::new(dir))),
+            Some(PathBuf::from(dir))
+        );
+    }
+    let named = Path::new("/elsewhere/openforce.cfg");
+    assert_eq!(
+        settings_file(Some(game), Some(named)),
+        Some(SettingsFile::Local(named.to_path_buf()))
+    );
+    let own = settings_file(Some(game), None);
+    assert_eq!(own, settings_file(Some(setup), None));
+    let local = config_file_beside(&per_user_data_dir());
+    assert!(matches!(
+        own,
+        Some(SettingsFile::Local(path) | SettingsFile::Adopt { local: path, .. }) if path == local
+    ));
+    // The machine's own record decides between the two answers; neither is inside the package.
+    let offered = default_location(Some(setup)).expect("a package offers a folder");
+    assert!(!offered.starts_with(setup), "{}", offered.display());
+}

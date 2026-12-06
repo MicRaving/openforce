@@ -36,7 +36,7 @@ const BUFF_BAR_FALLBACK: [u8; 4] = [70, 190, 60, 255];
 const DEBUFF_BAR_FALLBACK: [u8; 4] = [210, 50, 40, 255];
 const NUMBER: [u8; 3] = [255, 255, 255];
 const NUMBER_SHADOW: [u8; 3] = [12, 10, 8];
-const TICKS_PER_SECOND: u32 = sf_game::TICKS_PER_SECOND;
+const TICKS_PER_SECOND: u32 = sf_view::TICKS_PER_SECOND;
 
 /// How long a lasting effect still runs: the ticks left and its whole length (both > 0 when
 /// shown). Read from the sim's spell slot timers by the app; display only.

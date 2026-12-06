@@ -41,8 +41,8 @@ original, what got faster, what was fixed).
    | job | runner | artifact |
    |---|---|---|
    | `windows` | `windows-latest` | `openforce-<tag>-windows-x86_64.zip` - `openforce.exe`, `openforce-editor.exe`, `openforce-setup.exe`, `NOTICE.txt`, `LICENSE.txt`, `README.txt` (no third-party tool and no mod folder: the mod `assets/mods/restored-content` is embedded in the setup by its `build.rs` and written as one `.ofpak` by every install; Real-ESRGAN and ICT-FaceKit are downloaded by the setup from their own repositories when the player needs them); and, beside it, `openforce-<tag>-windows-x86_64-setup.exe` - the same `openforce-setup.exe` on its own (a lone setup fetches the game and the editor from the zip of its own version; its name is not the zip's, so the updater, which takes only the zip, never mistakes it for it) |
-   | `linux-flatpak` | the Flatpak GitHub Actions image (`freedesktop-26.08`) | `openforce-<tag>-linux-x86_64.flatpak` (runtime `org.freedesktop.Platform`) - `openforce`, `openforce-setup`, `openforce-editor` |
-   | `macos` | `macos-latest` | `openforce-<tag>-macos-universal.dmg` - one universal (`arm64` + `x86_64`) `OpenForce.app` with `openforce`, `openforce-setup` and `openforce-editor` |
+   | `linux-flatpak` | the Flatpak GitHub Actions image (`freedesktop-26.08`) | `openforce-<tag>-linux-x86_64.flatpak` (runtime `org.freedesktop.Platform`) - `openforce`, `openforce-setup`, `openforce-editor`, each with a menu entry and an icon |
+   | `macos` | `macos-latest` | `openforce-<tag>-macos-universal.dmg` - three universal (`arm64` + `x86_64`) apps: `OpenForce.app`, `OpenForce Setup.app`, `OpenForce Editor.app` |
 
    The `release` job waits for all three, writes `stages.json` from
    `packaging/windows/stages.json` (`tools/release_stages.py`), writes `SHA256SUMS` (`sha256sum` of
@@ -55,6 +55,11 @@ original, what got faster, what was fixed).
    names the setup stages the release changed; the launcher lists them and downloads none of them by
    itself. Keep the asset names, `SHA256SUMS` and `stages.json` stable - the updater matches them by
    name.
+
+**A rehearsal without publishing:** push the commit as a branch whose name has no `/` and run
+   `gh workflow run release.yml --ref <branch>`. The three build jobs run and check their packages;
+   the `release` job is skipped for anything but a `v*` tag. `gh run download <id>` fetches the
+   artifacts.
 
 3. Watch the run to completion (`gh run list`, `gh run watch <id>`). A failing job creates no
    release (`release` needs all three). Fix the workflow or the manifest and move the tag: delete
@@ -95,7 +100,7 @@ flatpak-builder --user --install --force-clean build packaging/flatpak/com.openf
 
 # macOS bundle, after both architectures are built:
 packaging/macos/make-app.sh 0.2.0
-hdiutil create -volname OpenForce -srcfolder dist/OpenForce.app -ov -format UDZO OpenForce.dmg
+hdiutil create -volname OpenForce -srcfolder dist/macos -ov -format UDZO OpenForce.dmg
 ```
 
 `packaging/flatpak/cargo-sources.json` is derived from `Cargo.lock` and **not committed**: it is
@@ -112,16 +117,19 @@ what to convert and press Convert; then run `openforce.exe`. To play without any
 `openforce.exe` into the `SpellForce Platinum` folder and run it there - the game finds the
 installation beside itself. `packaging/windows/README.txt` is the same text, shipped in the zip.
 
-**Linux (Flatpak).** `flatpak install openforce-<tag>-linux-x86_64.flatpak`, then run
-`openforce-setup` to convert an installation and `openforce` to play. The bundle asks for the
-home folder (Steam and the converted game folder live there) and the audio socket.
+**Linux (Flatpak).** `flatpak install openforce-<tag>-linux-x86_64.flatpak`, then the menu entry
+**OpenForce Setup** to convert an installation and **OpenForce** to play; **OpenForce Editor** is
+the third entry. The bundle asks for the home folder (Steam and the converted game folder live
+there), the network (the setup's downloads) and the audio socket.
 
-**macOS.** Open the `.dmg`, drag `OpenForce.app` to Applications, right-click and Open the first
-time (the bundle is ad-hoc signed, not notarised). Run the bundled `openforce-setup` once.
+**macOS.** Open the `.dmg`, drag the three apps to Applications, right-click and Open each the
+first time (ad-hoc signed, not notarised). Start **OpenForce Setup** first, then **OpenForce**.
+Details for both: `docs/INSTALL.md`, "Linux and macOS".
 
 In every case the player's own installation is only read; OpenForce's converted files go to its
 own game folder (`%LOCALAPPDATA%\OpenForce\gamedata` on Windows, `~/.local/share/OpenForce/gamedata`
-elsewhere, or `<exe>/gamedata` beside a portable copy).
+elsewhere, or `<exe>/gamedata` beside a portable copy; the Flatpak and the macOS apps keep their
+`openforce.cfg` in the per-user `OpenForce` folder, `sf_install::state_dir`).
 
 ## Open items
 

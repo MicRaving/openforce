@@ -22,6 +22,7 @@ mod packed;
 mod relevance;
 mod rundirs;
 mod scenarios;
+mod sf2_scenarios;
 mod testtargets;
 mod world_writes;
 
@@ -205,6 +206,14 @@ enum Cmd {
         /// Print which scenarios would play, and play nothing.
         #[arg(long)]
         list: bool,
+        /// Share one warm process per machine slot among the scenarios that start from Greyfell
+        /// (`docs/TESTING.md`, "Warm runner"): the map is booted and loaded once per slot. Off by
+        /// default until the proven list is complete; `OPENFORCE_SCENARIOS_WARM=1` does the same.
+        #[arg(long)]
+        warm: bool,
+        /// One process per scenario, as before (the default).
+        #[arg(long)]
+        cold: bool,
     },
     /// Play the editor's scenarios (apps/editor/scenarios) in the real editor window: an editor
     /// run's own `--script` and `capture:` steps, checked against the approved references
@@ -233,8 +242,27 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// The merge gate: ci, then the scenarios with the golden comparison (needs the corpus), then
-    /// the install-path set on the scratch ofpak-only install (`scenarios --packed`).
+    /// Play the SpellForce 2 scenarios (`apps/openforce-sf2/scenarios`) in the real game window
+    /// (`docs/TESTING.md`, "The SF2 scenarios"): the harness's own runner, at most two of the
+    /// machine's slots, no goldens before M5.
+    Sf2Scenarios {
+        /// Comma-separated scenario names (default: all; a lane worktree must pass it).
+        #[arg(long)]
+        only: Option<String>,
+        /// Build profile of the app: dev (the default here; a lane's) or release.
+        #[arg(long, default_value = "dev")]
+        profile: String,
+        /// The most windows at once, 1 to 2 (the SF2 runner never holds more slots).
+        #[arg(long, default_value_t = 2)]
+        max_slots: usize,
+        /// Print which scenarios would play, and play nothing.
+        #[arg(long)]
+        list: bool,
+        /// Take the machine's GPU slots from a stuck run.
+        #[arg(long)]
+        force: bool,
+    },
+    /// The merge gate: ci, then the scenarios with the golden comparison (needs the corpus), then    /// the install-path set on the scratch ofpak-only install (`scenarios --packed`).
     /// Full by default; `--changed <base>` narrows ci's tests and the scenarios to the change.
     Gate {
         /// Only what is relevant to the paths changed since this git ref (e.g. `main`).
@@ -246,6 +274,11 @@ enum Cmd {
         /// Skip the second scenario pass (the determinism check).
         #[arg(long)]
         once: bool,
+        /// The fast SpellForce 2 gate instead (`docs/TESTING.md`, "The SF2 gate"): fmt, clippy and
+        /// tests of the `sf2-*` packages and the shared crates SF2 depends on, the source scans
+        /// and the KB check. No scenarios, no goldens; under 10 minutes.
+        #[arg(long, conflicts_with_all = ["changed", "review", "once"])]
+        sf2: bool,
     },
     /// The heavy tests (`#[ignore = "heavy: ..."]`: corpus walks, video decodes, encoder runs)
     /// that `ci` never runs. Without `--changed` every registered binary is selected.
@@ -582,6 +615,8 @@ fn main() -> ExitCode {
             install,
             profile,
             list,
+            warm,
+            cold,
         } => {
             let Some(profile) = scenarios::Profile::parse(&profile) else {
                 eprintln!("[scenarios] unknown --profile '{profile}' (release or dev)");
@@ -608,6 +643,9 @@ fn main() -> ExitCode {
                     packed,
                     install: install.as_deref().and_then(|p| p.to_str()),
                     profile,
+                    warm: (warm
+                        || std::env::var_os("OPENFORCE_SCENARIOS_WARM").is_some_and(|v| v == "1"))
+                        && !cold,
                 },
             )
         }
@@ -637,11 +675,40 @@ fn main() -> ExitCode {
                 },
             )
         }
+        Cmd::Sf2Scenarios {
+            only,
+            profile,
+            max_slots,
+            list,
+            force,
+        } => {
+            let Some(profile) = scenarios::Profile::parse(&profile) else {
+                eprintln!("[sf2-scenarios] unknown --profile '{profile}' (dev or release)");
+                return ExitCode::from(2);
+            };
+            sf2_scenarios::run(
+                &rust_root(),
+                sf2_scenarios::Options {
+                    only: only.as_deref(),
+                    profile,
+                    max_slots,
+                    list,
+                    force,
+                },
+            )
+        }
         Cmd::Gate {
             changed,
             review,
             once,
-        } => gate(changed.as_deref(), review, once),
+            sf2,
+        } => {
+            if sf2 {
+                gate_sf2()
+            } else {
+                gate(changed.as_deref(), review, once)
+            }
+        }
         Cmd::Heavy {
             only,
             changed,
@@ -1073,6 +1140,7 @@ fn gate(changed: Option<&str>, review: bool, once: bool) -> i32 {
             packed: false,
             install: None,
             profile: scenarios::Profile::Release,
+            warm: std::env::var_os("OPENFORCE_SCENARIOS_WARM").is_some_and(|v| v == "1"),
         },
     );
     if code != 0 {
@@ -1098,6 +1166,9 @@ fn gate(changed: Option<&str>, review: bool, once: bool) -> i32 {
             packed: true,
             install: None,
             profile: scenarios::Profile::Release,
+            // The install-path set is its own kind of run: one process each (a scratch install
+            // never shares a world, and the set is five scenarios).
+            warm: false,
         },
     );
     if code != 0 {
@@ -1106,6 +1177,98 @@ fn gate(changed: Option<&str>, review: bool, once: bool) -> i32 {
     }
     println!("{}", gate_ok_line(scenarios::corpus_present(&rust_root())));
     code
+}
+
+/// The shared (SF1) crates the SF2 packages build on or extend; their tests run in the SF2 gate
+/// because SF2 work changes them (`sf-lua`'s Lua 5.0 dialect, `sf-io`'s ChunkFile v4). The seam
+/// batch adds the seam crates here (their `--lib` tests only).
+const SF2_SHARED_PACKAGES: &[&str] = &["sf-io", "sf-lua"];
+
+/// Every workspace package whose directory under `crates/` or `apps/` starts with `sf2-`, and the
+/// SF2 game window `openforce-sf2`, sorted.
+fn sf2_packages(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for dir in ["crates", "apps"] {
+        let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if (name.starts_with("sf2-") || name == "openforce-sf2")
+                && entry.path().join("Cargo.toml").is_file()
+            {
+                found.push(name);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The fast SF2 gate (`PLAN-SPEEDUP` test policy until milestone M5): fmt over the tree, clippy
+/// and tests of the SF2 packages plus `SF2_SHARED_PACKAGES`, the source scans (layers, clean
+/// room, test targets, ...) and the KB check. The SF1 gate still runs whenever a batch touches
+/// SF1 crates; this gate does not replace it.
+fn gate_sf2() -> i32 {
+    let root = rust_root();
+    let mut packages = sf2_packages(&root);
+    packages.extend(SF2_SHARED_PACKAGES.iter().map(|p| (*p).to_string()));
+    println!(
+        "[gate-sf2] root {}; {} package(s): {}",
+        root.display(),
+        packages.len(),
+        packages.join(", ")
+    );
+    let scans = std::thread::spawn(|| {
+        let mut lines = Vec::new();
+        let ok = source_scans(&mut lines);
+        (ok, lines)
+    });
+    let fmt_ok = fmt_check(&root);
+    report("fmt", if fmt_ok { "ok" } else { "failed" }, fmt_ok);
+    if !fmt_ok {
+        println!("[gate-sf2] FAIL at `cargo fmt --check`");
+        return 1;
+    }
+    let mut selection: Vec<&str> = Vec::new();
+    for p in &packages {
+        selection.push("-p");
+        selection.push(p);
+    }
+    let mut clippy: Vec<&str> = vec!["clippy"];
+    clippy.extend(&selection);
+    clippy.extend(["--all-targets", "--", "-D", "warnings"]);
+    let mut test: Vec<&str> = vec!["test"];
+    test.extend(&selection);
+    test.push("--no-fail-fast");
+    // The SF2 knowledge base on disk (`docs/kb/sf2/*.jsonl`: four fields, one address once across
+    // the namespace, every spec id a heading) is checked by xtask's own tests, not by `kb --check`.
+    let kb_sf2: Vec<&str> = vec!["test", "-p", "xtask", "--bin", "xtask", "sf2"];
+    for (name, args) in [("clippy", clippy), ("test", test), ("kb-sf2", kb_sf2)] {
+        let ok = cargo(&args);
+        report(name, if ok { "ok" } else { "failed" }, ok);
+        if !ok {
+            println!("[gate-sf2] FAIL at `cargo {}`", args.join(" "));
+            return 1;
+        }
+    }
+    let (mut ok, lines) = scans.join().unwrap_or_else(|_| {
+        (
+            false,
+            vec!["[scans] FAIL a source scan panicked".to_string()],
+        )
+    });
+    for line in lines {
+        println!("{line}");
+    }
+    ok &= kb::check(&root);
+    if ok {
+        println!("[gate-sf2] OK (heavy tests, scenarios and the SF1 gate not run)");
+        0
+    } else {
+        println!("[gate-sf2] FAIL");
+        1
+    }
 }
 
 /// The gate's final OK line: never a bare OK when the scenarios and goldens did not run.

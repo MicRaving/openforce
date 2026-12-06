@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-effects"
+description = "SpellForce 2 special effects: the effect XML (elements, tracks, keys, statics, links) and the references it names"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# The fleet's XML reader: the OpenForce tree already locks `quick-xml` 0.41 (through
+# `wayland-scanner`), so this crate adds no new family of dependency.
+quick-xml = "0.41"
+
+[dev-dependencies]
+# The corpus test mounts the retail PAKs; the library itself never reads a file.
+sf2-pak = { path = "../sf2-pak" }
+# The reference test reads the units' own effect records (`GameData.cff` chunk 9006/9049).
+sf2-data = { path = "../sf2-data" }
+# The corpus test's tag census and text-node check read the same files a second way, so that a tag
+# the parser ignores cannot pass unnoticed. Same version as the library's dependency.
+quick-xml = "0.41"
+# The anchor test reads the units' figures (skeleton bones) and their `.ams` slots. Test-only: the
+# library never depends on another layer-2 crate.
+sf2-assets = { path = "../sf2-assets" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

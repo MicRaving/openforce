@@ -322,15 +322,14 @@ impl Shell {
                         self.start_loading();
                     }
                     None => {
-                        // The hero comes first (UI-01-66): the creation screen in the free
-                        // game's mode, then the lobby.
-                        // r60: the character screen is the campaign's pre-load screen in the
-                        // free-game mode (create / saved / predefined), then the lobby.
+                        // The newest character save is the hero and the free-game screen
+                        // opens at once; without one the creation screen comes first (owner
+                        // 2026-12-02, UI-01-R26-netui29: no character load screen).
                         self.note("menu: Free game");
                         self.free_start = None;
                         self.free_predefined_first = false;
-                        if let Err(e) = self.open_pregame() {
-                            self.note(format!("cannot open the hero step: {e}"));
+                        if let Err(e) = self.open_free_game_hero() {
+                            self.note(format!("cannot open the free game: {e}"));
                         }
                     }
                 }

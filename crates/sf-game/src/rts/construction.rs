@@ -23,12 +23,8 @@ use crate::world::World;
 
 /// Building flag bits (record `@8`): 1 complete, 2 standing [T-001 saves: 3 complete, 2 under
 /// construction].
-pub mod building_flags {
-    pub const COMPLETE: u8 = 1;
-    pub const STANDING: u8 = 2;
-    /// Set while a production worker works in it (0x006C85A0 / 0x006C6170 with 4).
-    pub const WORKING: u8 = 4;
-}
+/// Moved to `sf-view` (verbatim) and re-exported here.
+pub use sf_view::building_flags;
 
 /// The highest building index (0x006D6A80 searches 1..999).
 pub const MAX_BUILDINGS: u16 = 999;

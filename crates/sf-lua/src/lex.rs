@@ -12,6 +12,14 @@
 //! The 5.5 dialect ([`Dialect::Lua55`]) adds the 5.x reserve words (`true`, `false`,
 //! `goto`, `global`), integer literals, the `\x`/`\z`/`\u{}` escapes and the operators
 //! `// & | ~ << >> ::`; the 4.0 dialect rejects them exactly as the reference does.
+//!
+//! The 5.0 dialect ([`Dialect::Lua50`], `lua.org/manual/5.0` §2.1) shares the 5.x
+//! reserve words `true`/`false` (but not `goto`/`global`), the `\[`/`\]` escapes, and the
+//! two lexical forms 5.1 removed: long strings and long comments **nest** on `[[`/`]]`,
+//! and `[=[` levels do not exist (so `[=[` opens a long string only through its inner
+//! `[[`). A chunk's first line is skipped when it starts with `#`. Hex literals do not
+//! exist in 5.0: `0x10` lexes as the numeral `0` and the name `x10`, as the reference
+//! does.
 
 use crate::error::{LuaError, R};
 use crate::num::string_to_number;
@@ -214,10 +222,17 @@ impl Token {
 
     /// Is this a name that the grammar treats as a keyword-ish token needing lookahead?
     fn keyword(text: &str, dialect: Dialect) -> Option<Token> {
-        if dialect == Dialect::Lua55 {
+        // 5.0 and 5.5 both have a boolean type: `true`/`false` are reserved words.
+        if dialect != Dialect::Lua40 {
             match text {
                 "true" => return Some(Token::True),
                 "false" => return Some(Token::False),
+                _ => {}
+            }
+        }
+        // `goto` (5.2+) and `global` (5.5) are ordinary names in 5.0.
+        if dialect == Dialect::Lua55 {
+            match text {
                 "goto" => return Some(Token::Goto),
                 "global" => return Some(Token::Global),
                 _ => {}
@@ -267,22 +282,47 @@ pub struct Lexed {
 
 /// Which language the source speaks. [`Dialect::Lua40`] is the engine's dialect and the
 /// default everywhere; [`Dialect::Lua55`] adds the 5.5 grammar and reserve words
-/// (`docs/spec/LUA-55-PLAN.md`).
+/// (`docs/spec/LUA-55-PLAN.md`); [`Dialect::Lua50`] is the 5.x grammar as it stood in
+/// Lua 5.0 (no integers, `#`, `//`, bitwise operators, labels or attributes; `...` fills
+/// the implicit `arg` table; long strings nest).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Dialect {
     #[default]
     Lua40,
+    Lua50,
     Lua55,
+}
+
+impl Dialect {
+    /// The grammar and precedence rules the 5.0 and 5.5 dialects share, as opposed to
+    /// Lua 4.0 (`and`/`or` on one level, `%name` upvalues, the table `for`).
+    pub fn is_5x(self) -> bool {
+        matches!(self, Dialect::Lua50 | Dialect::Lua55)
+    }
 }
 
 /// The marker comment the migration tool writes so a loader can pick the dialect by
 /// reading one line: the file's first non-blank text.
 pub const LUA55_MARKER: &str = "--!lua55";
 
+/// The marker a host may write so a loader can pick the 5.0 dialect by reading one line,
+/// exactly like [`LUA55_MARKER`]. Shipped 5.0 scripts carry no marker; a host that knows
+/// the dialect calls [`crate::run50`] directly.
+pub const LUA50_MARKER: &str = "--!lua50";
+
 /// Does a source chunk ask for the 5.5 dialect? The marker is recognised only as the
 /// first non-blank, non-comment content, so a script that merely *mentions* it in code
 /// or in a later comment is untouched.
 pub fn wants_lua55(src: &[u8]) -> bool {
+    starts_with_marker(src, LUA55_MARKER)
+}
+
+/// Does a source chunk ask for the 5.0 dialect ([`LUA50_MARKER`])?
+pub fn wants_lua50(src: &[u8]) -> bool {
+    starts_with_marker(src, LUA50_MARKER)
+}
+
+fn starts_with_marker(src: &[u8], marker: &str) -> bool {
     let mut i = 0usize;
     while matches!(
         src.get(i),
@@ -290,9 +330,7 @@ pub fn wants_lua55(src: &[u8]) -> bool {
     ) {
         i += 1;
     }
-    src.get(i..)
-        .unwrap_or(&[])
-        .starts_with(LUA55_MARKER.as_bytes())
+    src.get(i..).unwrap_or(&[]).starts_with(marker.as_bytes())
 }
 
 /// Lex `src` (bytes; the corpus is CP1252-ish ASCII source) into tokens.
@@ -357,6 +395,15 @@ impl<'a> Lexer<'a> {
     }
 
     fn run(&mut self) -> R<()> {
+        // Lua 5.0 skips a first line that starts with `#` (a `#!` interpreter line, §2.1).
+        if self.dialect == Dialect::Lua50 && self.peek() == Some(b'#') {
+            while let Some(b) = self.peek() {
+                if b == b'\n' {
+                    break;
+                }
+                self.bump();
+            }
+        }
         while let Some(b) = self.peek() {
             match b {
                 b' ' | b'\t' | b'\r' | b'\n' | 0x0c => {
@@ -380,8 +427,14 @@ impl<'a> Lexer<'a> {
                     self.push(Token::Hash);
                 }
                 b'"' | b'\'' => self.short_string(b)?,
-                b'[' if self.peek_at(1) == Some(b'[')
-                    || self.long_bracket_level().unwrap_or(0) > 0 =>
+                // 5.0 has one long-bracket form and it nests; `[=[` is not a delimiter
+                // there, so it never opens a long string.
+                b'[' if self.dialect == Dialect::Lua50 && self.peek_at(1) == Some(b'[') => {
+                    self.long_string50()?
+                }
+                b'[' if self.dialect != Dialect::Lua50
+                    && (self.peek_at(1) == Some(b'[')
+                        || self.long_bracket_level().unwrap_or(0) > 0) =>
                 {
                     self.long_string()?
                 }
@@ -416,6 +469,20 @@ impl<'a> Lexer<'a> {
     fn comment(&mut self) -> R<()> {
         self.bump();
         self.bump();
+        // 5.0: only `--[[` opens a long comment, and that one nests. Anything else after
+        // `--` (including `[=[`) is a short comment that ends with the line (§2.1).
+        if self.dialect == Dialect::Lua50 {
+            if self.peek() == Some(b'[') && self.peek_at(1) == Some(b'[') {
+                return self.skip_long_comment50();
+            }
+            while let Some(b) = self.peek() {
+                if b == b'\n' {
+                    break;
+                }
+                self.bump();
+            }
+            return Ok(());
+        }
         // A long comment opens with the same level syntax as a long string.
         let saved = self.pos;
         if self.peek() == Some(b'[') {
@@ -491,6 +558,35 @@ impl<'a> Lexer<'a> {
             self.bump();
         }
     }
+    /// Skip a 5.0 long comment: `[[` … the matching `]]`, where `[[`/`]]` pairs inside
+    /// nest (§2.1). The rest of the closing line is left to the lexer, unlike 4.0's.
+    fn skip_long_comment50(&mut self) -> R<()> {
+        self.bump();
+        self.bump();
+        let mut depth = 0usize;
+        loop {
+            let Some(b) = self.peek() else {
+                return self.err("unfinished long comment");
+            };
+            if b == b'[' && self.peek_at(1) == Some(b'[') {
+                depth = depth.saturating_add(1);
+                self.bump();
+                self.bump();
+                continue;
+            }
+            if b == b']' && self.peek_at(1) == Some(b']') {
+                self.bump();
+                self.bump();
+                if depth == 0 {
+                    return Ok(());
+                }
+                depth -= 1;
+                continue;
+            }
+            self.bump();
+        }
+    }
+
     fn short_string(&mut self, quote: u8) -> R<()> {
         self.bump();
         let mut out: Vec<u8> = Vec::new();
@@ -533,6 +629,9 @@ impl<'a> Lexer<'a> {
             b'\\' => out.push(b'\\'),
             b'"' => out.push(b'"'),
             b'\'' => out.push(b'\''),
+            // 5.0 escapes the brackets too; 4.0 and 5.1+ reject them.
+            b'[' if self.dialect == Dialect::Lua50 => out.push(b'['),
+            b']' if self.dialect == Dialect::Lua50 => out.push(b']'),
             b'\n' => out.push(b'\n'),
             // 5.1+ escapes, accepted in the 5.5 dialect only: `\xXX` (exactly two hex
             // digits), `\z` (skip the following whitespace span), `\u{XXX}` (a code
@@ -631,6 +730,50 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// A 5.0 long string: `[[` … the matching `]]`, nested pairs included in the value
+    /// (§2.1: "may contain nested [[ · · · ]] pairs"). No escape sequences are interpreted.
+    fn long_string50(&mut self) -> R<()> {
+        self.bump();
+        self.bump();
+        // A newline immediately after the opening `[[` is skipped.
+        if self.peek() == Some(b'\r') {
+            self.bump();
+        }
+        if self.peek() == Some(b'\n') {
+            self.bump();
+        }
+        let mut out: Vec<u8> = Vec::new();
+        let mut depth = 0usize;
+        loop {
+            let Some(b) = self.peek() else {
+                return self.err("unfinished long string");
+            };
+            if b == b'[' && self.peek_at(1) == Some(b'[') {
+                depth = depth.saturating_add(1);
+                self.bump();
+                self.bump();
+                out.push(b'[');
+                out.push(b'[');
+                continue;
+            }
+            if b == b']' && self.peek_at(1) == Some(b']') {
+                self.bump();
+                self.bump();
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+                out.push(b']');
+                out.push(b']');
+                continue;
+            }
+            self.bump();
+            out.push(b);
+        }
+        self.push(Token::Str(out));
+        Ok(())
+    }
+
     fn long_string(&mut self) -> R<()> {
         let level = self.long_bracket_level().ok_or_else(|| {
             LuaError::syntax(format!(
@@ -674,8 +817,12 @@ impl<'a> Lexer<'a> {
 
     fn number(&mut self) -> R<()> {
         let start = self.pos;
-        // Hexadecimal.
-        if self.peek() == Some(b'0') && matches!(self.peek_at(1), Some(b'x') | Some(b'X')) {
+        // Hexadecimal literals arrive in 5.1; 5.0 lexes `0x10` as the numeral `0` and the
+        // name `x10` (§2.1 lists only decimal constants).
+        if self.dialect != Dialect::Lua50
+            && self.peek() == Some(b'0')
+            && matches!(self.peek_at(1), Some(b'x') | Some(b'X'))
+        {
             self.bump();
             self.bump();
             let ds = self.pos;

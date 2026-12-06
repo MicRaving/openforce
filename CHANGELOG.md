@@ -1,5 +1,59 @@
 # Changelog
 
+## 0.2.3 - 2026-12-06
+
+Fixes for what players found in 0.2.2, a simpler setup, HD textures everywhere they exist, and a reworked
+free-game and network screen.
+
+### New
+- **A simpler setup:** one window. Each part (textures, HD models, faces, videos, audio) is either a
+  ready-made pack or built from your game files; **Get the pack** opens ModDB, Nexus or (textures and the
+  soundtrack) the Steam Workshop and picks the downloaded file up by itself. Expert options sit under
+  Advanced, an estimate shows how long the install takes, and the progress appears only while it runs. An
+  installed part shows as current or as an update.
+- **The Mods tab** lists every mod with options in its own folding section, one line per option, the full
+  text as a tooltip, and scrolls. The restored-content switches now appear in an installed (packaged) game.
+- **Character creation hints:** hovering a skill, a specialisation, an attribute or a button shows its name and
+  description at the bottom of the screen, as in the original (thanks for the report, #1).
+- **Free game and network:** Free Game opens your newest character directly (Change avatar goes to the
+  creation screen); the left bar holds difficulty, network type and that type's buttons; each computer player
+  has its own difficulty. The lobby's network box always shows the join code (with Copy), your addresses and
+  port, and plain advice when the router refuses to open the port (UDP only).
+- Extra voice languages are installed as one package per language.
+- **Linux:** the setup and the editor have their own menu entries, and all three have the OpenForce icon.
+- **macOS:** the disk image carries three apps: OpenForce, OpenForce Setup and OpenForce Editor.
+- **Linux and macOS:** a first start of the game with nothing converted opens the setup; the settings and the
+  conversion live in your user folder, not inside the package.
+
+### Fixed
+- Hover and selection rings: fences, rocks and decorations get none; a chest has one ring of one colour.
+- Gates and key chests whose dialog is used up no longer become talkable again after loading a save.
+- Loot lights sit on the corpse again; claiming a bindstone or monument no longer sets it burning.
+- Orc fishers fish (and every race's workers use their own work animations).
+- A new hero starts with the combat art of its level-1 skill.
+- The portrait in the lower left stays steady instead of playing every animation.
+- The avatar's auto-attack follows its setting at both ends of a fight.
+- RPG camera: steering with the keys no longer aims backwards or re-orders the walk; the camera no longer jumps
+  at height steps; grass, bushes and flowers are drawn twice as far, with a softer fade, so they no longer pop
+  into view.
+- HD textures: effects, sky, clouds, water, lava and the minimap use their HD copies; the HD ground uses each
+  ground's own full texture (the setup rebuilds an older pack's grounds once, about 1 h 45 min).
+- Lakes under the fog of war darken like the ground, as in the original.
+- Map previews sit on their pixel again.
+
+### For developers
+- The checkout's start script plays with the converted HD data (`..\OpenForce` or `target\goldendata`); the other
+  launch scripts are gone.
+- Scenario captures are drawn exactly once at their tick; the references were re-made from two identical runs.
+- `cargo xtask scenarios` always uses its own checkout's scenarios; an opt-in warm runner (`--warm`) exists.
+- Renderer additions: `Scene::set_visible`, a per-scene ground slope band, a sea at its own height, a lava
+  texture slot.
+
+### Known
+- The network protocol changed (per-player difficulty): 0.2.3 cannot join 0.2.2 games.
+- The ModDB packs are listed but await ModDB's approval; until then use Nexus or build from your game files.
+- The Linux and macOS packages are built but still were never played.
+
 ## 0.2.2 - 2026-12-02
 
 A short follow-up to 0.2.1: OpenForce's own texts in every language, faster map starts, less memory

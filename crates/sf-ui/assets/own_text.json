@@ -1587,6 +1587,263 @@
    "ita": "Eroe 5 incant. 3",
    "rus": "Герой 5 закл. 3",
    "pol": "Bohater 5 zakl. 3"
+  },
+  "Join code": {
+   "ger": "Beitrittscode",
+   "fra": "Code de connexion",
+   "spa": "Código de acceso",
+   "ita": "Codice di accesso",
+   "rus": "Код подключения",
+   "pol": "Kod dołączenia"
+  },
+  "Answer code": {
+   "ger": "Antwortcode",
+   "fra": "Code de réponse",
+   "spa": "Código de respuesta",
+   "ita": "Codice di risposta",
+   "rus": "Ответный код",
+   "pol": "Kod odpowiedzi"
+  },
+  "Copy code": {
+   "ger": "Code kopieren",
+   "fra": "Copier le code",
+   "spa": "Copiar código",
+   "ita": "Copia codice",
+   "rus": "Копировать код",
+   "pol": "Kopiuj kod"
+  },
+  "Details": {
+   "ger": "Details",
+   "fra": "Détails",
+   "spa": "Detalles",
+   "ita": "Dettagli",
+   "rus": "Подробно",
+   "pol": "Szczegóły"
+  },
+  "More...": {
+   "ger": "Mehr...",
+   "fra": "Suite...",
+   "spa": "Más...",
+   "ita": "Altro...",
+   "rus": "Ещё...",
+   "pol": "Więcej..."
+  },
+  "Join by direct IP": {
+   "ger": "Beitritt per IP",
+   "fra": "Connexion par IP",
+   "spa": "Unirse por IP",
+   "ita": "Accesso tramite IP",
+   "rus": "Подключение по IP",
+   "pol": "Dołączenie przez IP"
+  },
+  "The router did not open the port automatically.": {
+   "ger": "Der Router hat den Port nicht automatisch geöffnet.",
+   "fra": "Le routeur n'a pas ouvert le port automatiquement.",
+   "spa": "El router no ha abierto el puerto automáticamente.",
+   "ita": "Il router non ha aperto la porta automaticamente.",
+   "rus": "Маршрутизатор не открыл порт автоматически.",
+   "pol": "Router nie otworzył portu automatycznie."
+  },
+  "Automatic port forwarding is off (Net.Upnp: 0).": {
+   "ger": "Die automatische Portfreigabe ist aus (Net.Upnp: 0).",
+   "fra": "La redirection automatique des ports est désactivée (Net.Upnp: 0).",
+   "spa": "La apertura automática de puertos está desactivada (Net.Upnp: 0).",
+   "ita": "L'apertura automatica delle porte è disattivata (Net.Upnp: 0).",
+   "rus": "Автоматическое открытие порта выключено (Net.Upnp: 0).",
+   "pol": "Automatyczne przekierowanie portów jest wyłączone (Net.Upnp: 0)."
+  },
+  "Forward UDP {port} to {ip} in your router, or allow port sharing for this PC.": {
+   "ger": "Im Router UDP {port} an {ip} weiterleiten oder die Portfreigabe für diesen PC erlauben.",
+   "fra": "Redirigez UDP {port} vers {ip} dans votre routeur, ou autorisez l'ouverture de ports pour ce PC.",
+   "spa": "Redirige UDP {port} a {ip} en tu router, o permite que este PC abra puertos.",
+   "ita": "Inoltra UDP {port} a {ip} nel router, oppure consenti a questo PC di aprire porte.",
+   "rus": "Перенаправьте в маршрутизаторе UDP {port} на {ip} или разрешите этому ПК открывать порты.",
+   "pol": "Przekieruj w routerze UDP {port} na {ip} lub zezwól temu komputerowi otwierać porty."
+  },
+  "this PC's IPv4 address": {
+   "ger": "die IPv4-Adresse dieses PCs",
+   "fra": "l'adresse IPv4 de ce PC",
+   "spa": "la dirección IPv4 de este PC",
+   "ita": "l'indirizzo IPv4 di questo PC",
+   "rus": "IPv4-адрес этого ПК",
+   "pol": "adres IPv4 tego komputera"
+  },
+  "FRITZ!Box: Home Network > Network > Network Connections > edit this PC > 'Permit independent port sharing for this device' (on some models '... and clearing and restoring the internet connection ...'). By hand: Internet > Permit Access > Port Sharing > Add Device for Sharing.": {
+   "ger": "FRITZ!Box: Heimnetz > Netzwerk > Netzwerkverbindungen > diesen PC bearbeiten > 'Selbstständige Portfreigaben für dieses Gerät erlauben'. Von Hand: Internet > Freigaben > Portfreigaben > Gerät für Freigaben hinzufügen.",
+   "fra": "FRITZ!Box (menus en anglais) : Home Network > Network > Network Connections > modifier ce PC > 'Permit independent port sharing for this device' (sur certains modèles '... and clearing and restoring the internet connection ...'). À la main : Internet > Permit Access > Port Sharing > Add Device for Sharing.",
+   "spa": "FRITZ!Box (menús en inglés): Home Network > Network > Network Connections > editar este PC > 'Permit independent port sharing for this device' (en algunos modelos '... and clearing and restoring the internet connection ...'). A mano: Internet > Permit Access > Port Sharing > Add Device for Sharing.",
+   "ita": "FRITZ!Box (menu in inglese): Home Network > Network > Network Connections > modifica questo PC > 'Permit independent port sharing for this device' (su alcuni modelli '... and clearing and restoring the internet connection ...'). A mano: Internet > Permit Access > Port Sharing > Add Device for Sharing.",
+   "rus": "FRITZ!Box (меню на английском): Home Network > Network > Network Connections > изменить этот ПК > 'Permit independent port sharing for this device' (на некоторых моделях '... and clearing and restoring the internet connection ...'). Вручную: Internet > Permit Access > Port Sharing > Add Device for Sharing.",
+   "pol": "FRITZ!Box (menu po angielsku): Home Network > Network > Network Connections > edytuj ten komputer > 'Permit independent port sharing for this device' (w niektórych modelach '... and clearing and restoring the internet connection ...'). Ręcznie: Internet > Permit Access > Port Sharing > Add Device for Sharing."
+  },
+  "The router forwards UDP {port} to this PC ({rung}).": {
+   "ger": "Der Router leitet UDP {port} an diesen PC weiter ({rung}).",
+   "fra": "Le routeur redirige UDP {port} vers ce PC ({rung}).",
+   "spa": "El router redirige UDP {port} a este PC ({rung}).",
+   "ita": "Il router inoltra UDP {port} a questo PC ({rung}).",
+   "rus": "Маршрутизатор перенаправляет UDP {port} на этот ПК ({rung}).",
+   "pol": "Router przekierowuje UDP {port} na ten komputer ({rung})."
+  },
+  "Internet address: {ip}": {
+   "ger": "Internetadresse: {ip}",
+   "fra": "Adresse Internet : {ip}",
+   "spa": "Dirección de Internet: {ip}",
+   "ita": "Indirizzo Internet: {ip}",
+   "rus": "Интернет-адрес: {ip}",
+   "pol": "Adres internetowy: {ip}"
+  },
+  "The router has no internet (IPv4) address of its own (DS-Lite or carrier NAT): a forwarded port cannot be reached from the internet on this line.": {
+   "ger": "Der Router hat keine eigene Internetadresse (IPv4; DS-Lite oder Provider-NAT): ein weitergeleiteter Port ist an diesem Anschluss aus dem Internet nicht erreichbar.",
+   "fra": "Le routeur n'a pas d'adresse Internet (IPv4) propre (DS-Lite ou NAT de l'opérateur) : un port redirigé n'est pas joignable depuis Internet sur cette ligne.",
+   "spa": "El router no tiene dirección de Internet (IPv4) propia (DS-Lite o NAT del operador): en esta línea no se puede acceder desde Internet a un puerto redirigido.",
+   "ita": "Il router non ha un proprio indirizzo Internet (IPv4) (DS-Lite o NAT del provider): su questa linea una porta inoltrata non è raggiungibile da Internet.",
+   "rus": "У маршрутизатора нет своего интернет-адреса (IPv4; DS-Lite или NAT провайдера): перенаправленный порт на этой линии недоступен из интернета.",
+   "pol": "Router nie ma własnego adresu internetowego (IPv4; DS-Lite lub NAT operatora): na tym łączu przekierowany port nie jest dostępny z internetu."
+  },
+  "This PC's route is IPv6: the join code needs IPv4. A joiner on this LAN types the address above.": {
+   "ger": "Dieser PC ist nur über IPv6 verbunden: der Beitrittscode braucht IPv4. Ein Mitspieler im LAN tippt die Adresse oben ein.",
+   "fra": "Ce PC est connecté en IPv6 : le code de connexion nécessite IPv4. Un joueur du même réseau local saisit l'adresse ci-dessus.",
+   "spa": "Este PC se conecta por IPv6: el código de acceso necesita IPv4. Un jugador de la misma red local escribe la dirección de arriba.",
+   "ita": "Questo PC usa IPv6: il codice di accesso richiede IPv4. Un giocatore nella stessa rete locale digita l'indirizzo qui sopra.",
+   "rus": "Этот ПК подключён по IPv6: коду подключения нужен IPv4. Игрок в той же локальной сети вводит адрес выше.",
+   "pol": "Ten komputer łączy się przez IPv6: kod dołączenia wymaga IPv4. Gracz w tej samej sieci lokalnej wpisuje adres powyżej."
+  },
+  "no STUN server answered: internet play is unavailable; LAN and direct IP work": {
+   "ger": "Kein STUN-Server hat geantwortet: Spielen übers Internet ist nicht möglich; LAN und direkte IP gehen.",
+   "fra": "Aucun serveur STUN n'a répondu : le jeu par Internet est indisponible ; le réseau local et l'IP directe fonctionnent.",
+   "spa": "Ningún servidor STUN ha respondido: no se puede jugar por Internet; la red local y la IP directa funcionan.",
+   "ita": "Nessun server STUN ha risposto: il gioco via Internet non è disponibile; LAN e IP diretto funzionano.",
+   "rus": "Ни один STUN-сервер не ответил: игра через интернет недоступна; локальная сеть и прямой IP работают.",
+   "pol": "Żaden serwer STUN nie odpowiedział: gra przez internet jest niedostępna; sieć lokalna i bezpośredni IP działają."
+  },
+  "your router passes the join code's hole punch": {
+   "ger": "Der Router lässt den Verbindungsaufbau per Beitrittscode durch.",
+   "fra": "Votre routeur laisse passer la connexion par code.",
+   "spa": "Tu router deja pasar la conexión por código.",
+   "ita": "Il router lascia passare la connessione tramite codice.",
+   "rus": "Маршрутизатор пропускает подключение по коду.",
+   "pol": "Router przepuszcza połączenie przez kod."
+  },
+  "The forwarded port still works.": {
+   "ger": "Der freigegebene Port funktioniert trotzdem.",
+   "fra": "Le port redirigé fonctionne quand même.",
+   "spa": "El puerto redirigido sigue funcionando.",
+   "ita": "La porta inoltrata funziona comunque.",
+   "rus": "Перенаправленный порт всё равно работает.",
+   "pol": "Przekierowany port nadal działa."
+  },
+  "Send the code: the joiner pastes it into Join at.": {
+   "ger": "Code verschicken: der Mitspieler fügt ihn bei 'Join at' ein.",
+   "fra": "Envoyez le code : l'autre joueur le colle dans 'Join at'.",
+   "spa": "Envía el código: el otro jugador lo pega en 'Join at'.",
+   "ita": "Invia il codice: l'altro giocatore lo incolla in 'Join at'.",
+   "rus": "Отправьте код: другой игрок вставляет его в поле 'Join at'.",
+   "pol": "Wyślij kod: drugi gracz wkleja go w polu 'Join at'."
+  },
+  "If the join hangs, paste the joiner's answer code into the chat line.": {
+   "ger": "Hängt der Beitritt: Antwortcode des Mitspielers in die Chatzeile einfügen.",
+   "fra": "Si la connexion bloque, collez le code de réponse de l'autre joueur dans la ligne de discussion.",
+   "spa": "Si la conexión se queda colgada, pega el código de respuesta del otro jugador en la línea de chat.",
+   "ita": "Se l'accesso si blocca, incolla il codice di risposta dell'altro giocatore nella riga della chat.",
+   "rus": "Если подключение зависло, вставьте ответный код игрока в строку чата.",
+   "pol": "Jeśli dołączanie się zawiesza, wklej kod odpowiedzi gracza w linię czatu."
+  },
+  "If the join hangs, copy the answer code and send it to the host.": {
+   "ger": "Hängt der Beitritt: Antwortcode kopieren und an den Gastgeber schicken.",
+   "fra": "Si la connexion bloque, copiez le code de réponse et envoyez-le à l'hôte.",
+   "spa": "Si la conexión se queda colgada, copia el código de respuesta y envíalo al anfitrión.",
+   "ita": "Se l'accesso si blocca, copia il codice di risposta e invialo all'host.",
+   "rus": "Если подключение зависло, скопируйте ответный код и отправьте его хосту.",
+   "pol": "Jeśli dołączanie się zawiesza, skopiuj kod odpowiedzi i wyślij go gospodarzowi."
+  },
+  "Joining {target}": {
+   "ger": "Beitritt zu {target}",
+   "fra": "Connexion à {target}",
+   "spa": "Conectando a {target}",
+   "ita": "Accesso a {target}",
+   "rus": "Подключение к {target}",
+   "pol": "Dołączanie do {target}"
+  },
+  "Asking the router and the STUN servers ...": {
+   "ger": "Router und STUN-Server werden gefragt ...",
+   "fra": "Interrogation du routeur et des serveurs STUN ...",
+   "spa": "Consultando al router y los servidores STUN ...",
+   "ita": "Richiesta al router e ai server STUN ...",
+   "rus": "Запрос к маршрутизатору и STUN-серверам ...",
+   "pol": "Pytanie routera i serwerów STUN ..."
+  },
+  "Asking the STUN servers, then punching toward the host ...": {
+   "ger": "STUN-Server werden gefragt, dann Verbindung zum Gastgeber ...",
+   "fra": "Interrogation des serveurs STUN, puis connexion à l'hôte ...",
+   "spa": "Consultando los servidores STUN y conectando con el anfitrión ...",
+   "ita": "Richiesta ai server STUN, poi connessione all'host ...",
+   "rus": "Запрос к STUN-серверам, затем соединение с хостом ...",
+   "pol": "Pytanie serwerów STUN, potem łączenie z gospodarzem ..."
+  },
+  "Punching toward the joiner's answer code.": {
+   "ger": "Verbindung zum Antwortcode des Mitspielers wird aufgebaut.",
+   "fra": "Connexion vers le code de réponse en cours.",
+   "spa": "Conectando con el código de respuesta.",
+   "ita": "Connessione verso il codice di risposta in corso.",
+   "rus": "Устанавливается соединение по ответному коду.",
+   "pol": "Łączenie z kodem odpowiedzi."
+  },
+  "That answer code belongs to another lobby (another join code).": {
+   "ger": "Dieser Antwortcode gehört zu einem anderen Spiel (anderer Beitrittscode).",
+   "fra": "Ce code de réponse appartient à un autre salon (autre code de connexion).",
+   "spa": "Ese código de respuesta es de otra sala (otro código de acceso).",
+   "ita": "Quel codice di risposta appartiene a un'altra lobby (altro codice di accesso).",
+   "rus": "Этот ответный код от другой игры (другой код подключения).",
+   "pol": "Ten kod odpowiedzi należy do innej gry (inny kod dołączenia)."
+  },
+  "Windows firewall: allow OpenForce (inbound UDP {port}).": {
+   "ger": "Windows-Firewall: OpenForce zulassen (eingehend UDP {port}).",
+   "fra": "Pare-feu Windows : autorisez OpenForce (UDP {port} entrant).",
+   "spa": "Firewall de Windows: permite OpenForce (UDP {port} entrante).",
+   "ita": "Firewall di Windows: consenti OpenForce (UDP {port} in entrata).",
+   "rus": "Брандмауэр Windows: разрешите OpenForce (входящий UDP {port}).",
+   "pol": "Zapora Windows: zezwól na OpenForce (przychodzący UDP {port})."
+  },
+  "The code is on the clipboard.": {
+   "ger": "Der Code ist in der Zwischenablage.",
+   "fra": "Le code est dans le presse-papiers.",
+   "spa": "El código está en el portapapeles.",
+   "ita": "Il codice è negli appunti.",
+   "rus": "Код скопирован в буфер обмена.",
+   "pol": "Kod jest w schowku."
+  },
+  "Close": {
+   "ger": "Schließen",
+   "fra": "Fermer",
+   "spa": "Cerrar",
+   "ita": "Chiudi",
+   "rus": "Закрыть",
+   "pol": "Zamknij",
+   "row": 4411
+  },
+  "Change avatar": {
+   "ger": "Avatar wechseln",
+   "fra": "Changer d'avatar",
+   "spa": "Cambiar de avatar",
+   "ita": "Cambia avatar",
+   "rus": "Сменить аватара",
+   "pol": "Zmień awatara"
+  },
+  "{} - not built yet": {
+   "ger": "{} - noch nicht gebaut",
+   "fra": "{} - pas encore disponible",
+   "spa": "{} - aún no disponible",
+   "ita": "{} - non ancora disponibile",
+   "rus": "{} - ещё не готово",
+   "pol": "{} - jeszcze niedostępne"
+  },
+  "your router keeps a separate mapping for every destination (symmetric NAT): the join code may not get through; use LAN play or direct IP": {
+   "ger": "Der Router nutzt für jedes Ziel eine eigene Zuordnung (symmetrisches NAT): der Beitrittscode kommt womöglich nicht durch; im LAN spielen oder per IP beitreten.",
+   "fra": "Votre routeur utilise une correspondance différente par destination (NAT symétrique) : le code de connexion risque de ne pas passer ; jouez en réseau local ou par IP.",
+   "spa": "Tu router usa una asignación distinta para cada destino (NAT simétrico): puede que el código de acceso no pase; juega en red local o por IP.",
+   "ita": "Il router usa una mappatura diversa per ogni destinazione (NAT simmetrico): il codice di accesso potrebbe non passare; gioca in LAN o tramite IP.",
+   "rus": "Маршрутизатор задаёт для каждого адресата свой порт (симметричный NAT): код подключения может не пройти; играйте по локальной сети или по IP.",
+   "pol": "Router używa osobnego mapowania dla każdego celu (symetryczny NAT): kod dołączenia może nie przejść; graj w sieci lokalnej albo przez IP."
   }
  }
 }

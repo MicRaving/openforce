@@ -57,6 +57,7 @@ mod trails;
 mod travel;
 mod ui_link;
 mod voices;
+mod walkcam_probe;
 mod world;
 
 use self::figures::*;
@@ -316,6 +317,9 @@ pub struct Game {
     walk_ending: bool,
     /// How far off its motion curve the avatar is drawn (the close-up walk's line, CAM-01-14).
     walk_pull: camera::WalkPull,
+    /// The aim of a steer's leg left running when the steer ended at an obstacle: the key
+    /// release still has to stop it.
+    walk_left: Option<Cell>,
     /// The drawn hero, sampled once a tick for the scenario probes `hero.drawn_step*` (ours).
     hero_steps: camera::DrawnSteps,
     /// The sim time (ticks) of the last frame's figure placement, for the turn rate.
@@ -417,6 +421,12 @@ pub struct Game {
     /// monument's object id and the sim tick the bind happened at. Fed from the RTS events
     /// each tick; the effects frame plays the burst for the effect's own seconds.
     bind_fx: BTreeMap<u16, f64>,
+    /// The blows each monument slot has taken since it was last claimed or reset (ours, render
+    /// only): object id -> damage. `Monument::power` carries both the slot's wound and the rune
+    /// power a claim writes and a production spends, so it cannot say on its own whether a stone
+    /// burns; this counts what the `MonumentHit` events report and is cleared when the slot is
+    /// reset or marked lost (RTS-01-66).
+    monument_damage: BTreeMap<u16, u16>,
     /// The blows that hurt a figure recently, for the blood spray (EFFECT-02-09): the victim's
     /// slot and the sim tick the blow landed at. Fed from the tick's `GameEvent::FigureHurt`
     /// events (the engine's events 5/0x19/0x1F, 0x006F4A57); kept for [`BLOOD_KEEP_TICKS`] and
@@ -683,6 +693,7 @@ impl Game {
             walk_evade: None,
             walk_ending: false,
             walk_pull: camera::WalkPull::default(),
+            walk_left: None,
             hero_steps: camera::DrawnSteps::default(),
             motion_clock: 0.0,
             poses: BTreeMap::new(),
@@ -725,6 +736,7 @@ impl Game {
             fx: FightFx::default(),
             sound_fx: sound::SoundFx::default(),
             bind_fx: BTreeMap::new(),
+            monument_damage: BTreeMap::new(),
             hit_fx: Vec::new(),
             chest_order: None,
             corpse_order: None,
@@ -2559,6 +2571,7 @@ impl LiveApp for Game {
                 rebuild_ns as f64 / 1e6
             );
         }
+        self.walkcam_probe(viewport, dt);
         if self.longrun.is_none() {
             return frame;
         }
@@ -2667,14 +2680,15 @@ impl Game {
         // Where the hero's close-up walk draws it (CAM-01-14, ours), read once: the figure loop
         // holds the motions mutably.
         let guide = self.active_walk_guide();
+        let walk_yaw = self.rpg_walk_yaw();
         // The dialog camera's listener is not drawn (round 47, talk-r47 item 1): the two bottom
         // portraits show the two speakers, and the listener's own body would stand over the
         // dialog panel (the owner's "overlapping avatar portrait").
         let dialog_listener = self.dialog_listener_hidden();
         let tick = self.sim_tick();
-        // Where the hero is drawn this frame and the ground the close-up's pivot stands on: the
-        // third-person camera follows them (CAM-01-14). The pivot's base is the hero's **cell** raw
-        // terrain height, `0x0086E2F0`'s placement, not the drawn surface.
+        // Where the hero is drawn this frame, the ground there and the facing it is drawn with:
+        // the third-person camera follows them (CAM-01-14). They are the figure's drawn
+        // placement, which is what `0x0086E2F0` reads.
         let mut hero_at: Option<([f32; 2], f32, Option<[f32; 2]>)> = None;
         for fig in &self.live.figures {
             let Some(figure) = self.world.figure(fig.index) else {
@@ -2736,13 +2750,21 @@ impl Game {
             let z = motion.work_height().map_or(z, |h| h.max(z));
             if fig.index == self.hero {
                 // The pivot is the model placement plus 2.0 up and 0.22 back along the facing
-                // (0x007D9DF0); a hero drawn as a marker box has no model, so the mode's fallback
-                // (position + 2.0 straight up, 0x007E5230) applies and no facing is passed.
-                let ground = f32::from(self.world.grid.height(figure.cell))
-                    * sf_render::std_camera::HEIGHT_UNIT;
-                let heading = motion.heading();
-                let facing = fig.model.map(|_| [heading.cos(), heading.sin()]);
-                hero_at = Some(([x, y], ground, facing));
+                // (0x007D9DF0), the placement being where the figure is drawn: the walk's
+                // curve point, the terrain under it (0x007DD2E0 sets it with 0x0087BC50) and
+                // the drawn heading. A hero drawn as a marker box has no model, so the mode's
+                // fallback (position + 2.0 straight up, 0x007E5230) applies and no facing is
+                // passed.
+                let facing = if self.camera.third_person {
+                    let heading = self
+                        .walk_pull
+                        .face(walk_yaw.unwrap_or(motion.heading()), sim_dt);
+                    fig.model.map(|_| [heading.cos(), heading.sin()])
+                } else {
+                    self.walk_pull.forget_facing();
+                    None
+                };
+                hero_at = Some(([x, y], z, facing));
                 self.hero_steps.sample(tick, at, motion.position());
             }
             *slot = if fig.model.is_some() {
@@ -2760,6 +2782,7 @@ impl Game {
         // terrain smoothing reads it (CAM-01-05).
         self.camera.set_viewport(viewport.0, viewport.1);
         if !pinned {
+            // A wheel step that left or entered the close-up this frame is seen next frame.
             if let (true, Some((position, ground, facing))) = (self.camera.third_person, hero_at) {
                 self.camera.follow(position, ground, facing);
             }
@@ -2814,6 +2837,9 @@ impl Game {
             directed = true;
         }
         self.update_cloak(directed);
+        // The RPG camera draws ground foliage farther (RENDER-05-I6a, owner 2026-12-05); a directed
+        // shot and the top-down camera keep the engine's distances.
+        sf_render::objects::set_adorn_rpg(self.camera.third_person && !directed);
         // The chosen plan's preview under the pointer (RTS-01-18).
         self.place_preview(&mut transforms, viewport);
         crate::perf_probe::lap("camera");
@@ -2916,17 +2942,17 @@ impl Game {
         }
         if let Some(ui) = self.ui.as_mut() {
             ui.set_strip_state(strip);
-            // The bottom-left busts play the figure's own drawn movie (round 25, UIG-18): the
-            // same clip, variant and clip time the world figure shows (0x007D8B00 ->
-            // 0x007DC050 run for the detail view's drawer too, UI-01-34b).
-            let poses = &self.poses;
-            let drawn = |slot: u16| poses.get(&slot).and_then(|s| s.drawn).map(|d| d.to);
+            // The bottom-left bust draws job 1's own idle movie (round 29,
+            // UI-01-R29-portrait29-1): the detail view's own drawer stands on draw job 1
+            // (0x00A33A10 writes its +0x2C as 1) and its per-frame draw resolves that job's
+            // modifier-0 movie on the figure's library. The update that would hand it the figure's
+            // world job (0x007D8B00 -> 0x007DC050) has no caller in the UI layer, so the portrait
+            // never mimics a walk, swing or cast.
             ui.animate_busts(
                 &self.live,
                 self.figure_art.as_ref().map(|(a, _)| a),
                 self.hero,
                 bust_tick,
-                &drawn,
             );
             // A capture shows this frame's step: wait for the worker's picture of it (r47).
             if settle_busts {

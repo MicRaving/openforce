@@ -164,18 +164,6 @@ pub fn attach_parent_console() {
 #[cfg(not(windows))]
 pub fn attach_parent_console() {}
 
-/// Open a folder in the shell's file manager (the launcher's "Open folder").
-pub fn open_folder(path: &std::path::Path) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
-}
-
 /// Start this programme again as administrator, for an apply the install folder refuses (`runas`
 /// through the shell). The game never calls this: elevation is the launcher's alone.
 #[cfg(windows)]

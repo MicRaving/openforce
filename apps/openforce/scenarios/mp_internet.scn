@@ -22,7 +22,7 @@ click button Host
 wait_until mp.role == "host" within 60s
 # The internet step runs on a later pump (the screen draws first): the ladder and STUN take a
 # few seconds, then the notice carries the router line and the code.
-wait_until mp.notice contains "Join at" within 90s
-expect mp.notice contains "router:"
-expect mp.notice contains "join code:"
+wait_until mp.notice contains "Join code:" within 90s
+expect mp.notice contains "router"
+expect mp.notice contains "Join by direct IP:"
 capture mp_internet_lobby

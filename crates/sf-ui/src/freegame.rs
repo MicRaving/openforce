@@ -25,6 +25,7 @@ use sf_render::R;
 use crate::assets::{AssetLoader, Texture};
 use crate::charcreate::{trio, BUTTON_FONT, GOLD, LABEL_FONT};
 use crate::combo::{ComboArt, ComboBox, ENTRY_H};
+use crate::netbox::{self, NetBox, Tone};
 use crate::skin::Skin;
 use crate::text::{FontSet, UiStrings};
 use crate::tree::{Kept, Painted, Tree};
@@ -42,28 +43,57 @@ const SHOT_SIZE: u32 = 230;
 const INFO: (i32, i32, u32, u32) = (659, 468, 230, 174);
 const STAGE_SHOT: (i32, i32) = (740, 375);
 const STAGE_SHOT_SIZE: u32 = 200;
-/// `cbDifficulty`'s box y (the header's baseline 597 plus 4, `0x0098837B..0x00988476`) and the
-/// add-on 2 avatar row's.
-const DIFFICULTY_BOX_Y: i32 = 601;
-const AVATAR_BOX_Y: i32 = 481;
+/// The setup page's left column (OURS, owner 2026-12-02, UI-01-R26-netui29): the current
+/// avatar (its 3-D figure, name and level) with the Change avatar button, the enemies'
+/// difficulty, the network type and, under it and only for an online type, that type's buttons
+/// stacked. The boxes' header labels sit 4 px above them, as the engine's do.
+const SETUP_AVATAR: (i32, i32, u32, u32) = (80, 206, 175, 112);
+const SETUP_HERO_LINES: (i32, i32) = (94, 334);
+const CHANGE_AVATAR_AT: (i32, i32) = (88, 362);
+const DIFFICULTY_BOX_Y: i32 = 416;
+const ONLINE_TOP: i32 = 515;
+const ONLINE_PITCH: i32 = 36;
+/// A computer seat's own difficulty drop-down in the player column (OURS).
+const LEVEL_BOX: (i32, u32) = (170, 175);
 /// Where a seat's controller drop-down sits in the player grid (OURS): its right edge at the
 /// status column's (862 + 76).
 const SEAT_BOX_X: i32 = 789;
-/// A lobby seat's team drop-down (the engine's `cbTeamColor` column, x 425; OURS: its width).
-const TEAM_BOX_X: i32 = 425;
-/// The network row's box (OURS: in the free space between the player limit and the add-on
-/// rows of the settings column).
-const NETWORK_BOX_Y: i32 = 300;
-/// The lobby's chat: the lines' first baseline, how many show, and the field's place (OURS).
-const CHAT_LINES: (i32, usize) = (468, 5);
-const CHAT_FIELD: (i32, i32) = (266, 572);
-/// About how many characters fit a 260 px summary line and a 190 px chat line (the label
-/// font's average advance is near 7 px; long lines are wrapped at spaces).
-const SUMMARY_CHARS: usize = 36;
-/// The lobby summary's first line and how many it holds above [`CHAT_FIELD`].
-const LOBBY_SUMMARY_TOP: i32 = 390;
-const LOBBY_SUMMARY_LINES: usize = 9;
-const CHAT_CHARS: usize = 27;
+/// A lobby seat's team drop-down (the engine's `cbTeamColor` column, x 425; OURS: sized to
+/// "Team 4" and its arrow, ending before the race column at 501).
+const TEAM_BOX: (i32, u32) = (420, 79);
+/// The network row's box (OURS).
+const NETWORK_BOX_Y: i32 = 474;
+/// The lobby's chat in its own column between the hero's figure and the network box (OURS):
+/// the header's baseline, the lines' first baseline and how many show, the field's place and
+/// width (the name-field picture stretched to it).
+const CHAT_HEADER: i32 = 464;
+const CHAT_LINES: (i32, usize) = (484, 3);
+const CHAT_FIELD: (i32, i32) = (266, 540);
+const CHAT_FIELD_W: u32 = 196;
+/// About how many characters fit a 190 px chat line (the label font's average advance is near
+/// 7 px; long lines are wrapped at spaces).
+const CHAT_CHARS: usize = 25;
+/// The lower frame's width in a lobby: stretched from the chat window's own so that the network
+/// box lies inside it (OURS).
+const LOBBY_FRAME_W: u32 = 897;
+/// The lobby's network box (OURS, MP-01-R26-netui29, `crate::netbox`): in the lower frame, right
+/// of the chat, where the single game shows its summary and the map picture. The box's left edge
+/// and width, the join code's two baselines and width (beside the Copy button), the rows' first
+/// baseline under the code and without one, and their pitch.
+const NET_BOX: (i32, u32) = (470, 465);
+const NET_CODE: (i32, i32, u32) = (392, 409, 310);
+const NET_ROWS_TOP: i32 = 432;
+const NET_ROWS_TOP_NO_CODE: i32 = 392;
+const NET_PITCH: i32 = 17;
+const NET_COPY: (i32, i32) = (778, 378);
+/// The Details and More buttons, in the stage's button bar.
+/// The rows of the setup page's network line under the map preview.
+const SETUP_NOTICE_ROWS: usize = 8;
+const NET_DETAILS_X: i32 = 696;
+const NET_MORE_X: i32 = 52;
+/// The colours of a refusal and of the manual forward in the box.
+const WARNING: [u8; 3] = [255, 170, 90];
+const ADVICE: [u8; 3] = [250, 230, 120];
 
 /// The LAN browser page (`cntLANClient`, UI-01-292): the client frame
 /// `ui_bgr_multiplayer_client_border` (902 x 547) at the host page's setting (50, 162) and,
@@ -112,8 +142,6 @@ const TEAM_COLOURS: [[u8; 3]; 5] = [
 ];
 /// Caption ink of the gold buttons.
 const BLACK: [u8; 3] = [0, 0, 0];
-/// A label of a control that cannot be used.
-const DISABLED_LIGHT: [u8; 3] = [150, 140, 120];
 /// How far above a label's baseline its 16-px rectangle starts (the widget centres a line in
 /// its rectangle; the face's baseline sits 13 px below the rectangle's top).
 const BASELINE_UP: i32 = 13;
@@ -121,6 +149,11 @@ const BASELINE_UP: i32 = 13;
 /// The lobby's fourth level (OURS: the original's difficulty row has three, 0x1BC6..0x1BC8; the
 /// owner asked for Easy, Medium, Hard and Extreme, H14). No engine string exists for it.
 pub const EXTREME_LABEL: &str = "Extreme";
+
+/// Our own captions of the reworked screens (keys of `own_text`).
+pub const CHANGE_AVATAR: &str = "Change avatar";
+pub const NOT_BUILT: &str = "{} - not built yet";
+pub const OWN_TEXTS: [&str; 2] = [CHANGE_AVATAR, NOT_BUILT];
 
 /// The hero-choice page's pictures (`ui_btn_multiplayer_avatar_01..10`).
 const AVATAR_PICTURES: u32 = 10;
@@ -288,6 +321,10 @@ pub struct FreeGameSetup {
     /// 0 less, 1 normal, 2 more enemies (the engine's three, in the combo's order), 3 Extreme
     /// (ours): the computer players' level (AI-02-05: Easy, Medium, Hard, Extreme).
     pub difficulty: u8,
+    /// Each seat's computer difficulty (0 Easy ..= 3 Extreme), in seat order: what a computer
+    /// seat plays at (owner 2026-12-02, UI-01-R26-netui29). A seat nobody set takes
+    /// `difficulty`.
+    pub levels: Vec<u8>,
     /// The human's hero: empty for the avatar of the hero step, else a name under
     /// `figure_template\predefined\`.
     pub template: String,
@@ -310,8 +347,9 @@ pub struct LobbyView {
     pub teams: Vec<u8>,
     /// The host's team limit (0 before the lobby named one).
     pub team_limit: u8,
-    /// A line about the network: the join code, the router's kind, a refusal.
-    pub notice: Option<String>,
+    /// What the network box shows: the addresses, a refusal and what to do about it, the
+    /// router's kind (`crate::netbox`).
+    pub net: NetBox,
     /// The chat's last lines, oldest first.
     pub chat: Vec<String>,
     /// The `waiting for <name>` line, when a peer still has to arrive or ready up.
@@ -320,6 +358,8 @@ pub struct LobbyView {
     pub map_stem: Option<String>,
     /// One row per seat: the lobby's seat kind (0 open for a player, 1 computer, 2 closed).
     pub kinds: Vec<u8>,
+    /// One row per seat: the computer difficulty the lobby holds for it (0 ..= 3).
+    pub levels: Vec<u8>,
     /// The code this side hands the other player (the host's join code, the joiner's answer
     /// code), when internet play made one: the Copy button puts it on the clipboard.
     pub code: Option<String>,
@@ -416,6 +456,11 @@ pub enum FreeGameEvent {
         seat: usize,
         team: u8,
     },
+    /// The host sets a computer seat's difficulty (0 ..= 3).
+    SeatLevel {
+        seat: usize,
+        level: u8,
+    },
     /// The host changes a seat's kind (0 player, 1 computer, 2 closed).
     SeatKind {
         seat: usize,
@@ -438,8 +483,6 @@ pub enum FreeGameEvent {
 pub enum Combo {
     /// `cbDifficulty`: Enemies less / normal / more (and Extreme, ours).
     Difficulty,
-    /// `m_cbAvatarSelection` (add-on 2): Imported / Ready-made.
-    Avatar,
     /// `cbStartpoint`: the human's seat.
     Startpoint,
     /// A seat's controller in the player grid (ours): Computer / Closed (in a lobby, the
@@ -449,6 +492,8 @@ pub enum Combo {
     Network,
     /// A seat's team in a lobby (the engine's `cbTeamColor` column): none, Team 1..limit.
     Team(usize),
+    /// A computer seat's difficulty (ours, owner 2026-12-02).
+    Level(usize),
 }
 
 /// A click on a control.
@@ -490,6 +535,10 @@ pub enum FreeGameAction {
     Ready,
     /// The lobby's Copy-code button.
     CopyCode,
+    /// The network box's Details toggle.
+    NetDetails,
+    /// The More mark of network lines that do not fit: their next page.
+    NetMore,
     /// The hero-choice page's Create button: the app opens the creation screen (`0x1975` "New
     /// Character", `UI-01-90`) and the created hero comes back as the stage's.
     CreateHero,
@@ -514,11 +563,6 @@ struct Texts {
     /// The engine's three levels (0x1BC6..0x1BC8) and our fourth, Extreme (OURS: the original
     /// lobby has three; AI-02-05).
     levels: [String; 4],
-    yes: String,
-    phoenix: String,
-    avatar_choice: String,
-    /// Imported (the hero step's avatar) and Ready-made (a predefined hero), `0x1CE8`/`0x1CE9`.
-    avatar_kinds: [String; 2],
     /// A seat's controller (OURS): Computer, Closed.
     seat_kinds: [String; 2],
     /// The lobby's ready mark beside a remote player's name (the engine's `cbStatus` shows
@@ -530,8 +574,6 @@ struct Texts {
     start: String,
     cancel: String,
     level: String,
-    player_limit: String,
-    game: String,
     password: String,
     player: String,
     /// The other heading captions `0x19A5`, `0x19A6` (Team) and `0x19A8` (r60).
@@ -545,13 +587,12 @@ struct Texts {
     choose: String,
     /// The multiplayer controls' words (OURS: the engine's LAN screens are DirectPlay's, these
     /// controls have no text ids): the network row, its three modes, the join field's label,
-    /// the host's seat kinds, Ready / Not ready, Copy code, the chat field's label.
+    /// the host's seat kinds, Ready / Not ready, the chat field's label.
     network: String,
     net_modes: [String; 3],
     join_at: String,
     lobby_kinds: [String; 3],
     ready_button: [String; 2],
-    copy_code: String,
     chat: String,
     /// The creation screen's button caption (`0x1975`, the pre-load screen's "New Character").
     new_character: String,
@@ -595,6 +636,26 @@ struct Art {
     avatar_pictures: Vec<[Skin; 2]>,
 }
 
+/// What a rebuild of the screen keeps of the player's choices ([`FreeGamePanel::choices`]).
+#[derive(Clone, Debug)]
+pub struct Choices {
+    pub net: NetMode,
+    stem: Option<String>,
+    difficulty: u8,
+    fields: [String; 3],
+}
+
+/// `wanted` if that level can be picked, else the nearest built one below it, else above.
+pub fn pickable_level(built: &[bool; 4], wanted: u8) -> u8 {
+    let wanted = wanted.min(3);
+    let is = |level: &u8| built.get(usize::from(*level)).copied().unwrap_or(false);
+    (0..=wanted)
+        .rev()
+        .find(is)
+        .or_else(|| (wanted..4).find(is))
+        .unwrap_or(wanted)
+}
+
 /// The free-game setup screen.
 pub struct FreeGamePanel {
     art: Art,
@@ -625,11 +686,16 @@ pub struct FreeGamePanel {
     /// A line about the network on the setup page (a search's result, a join's refusal, the
     /// first-run firewall notice).
     net_notice: Option<String>,
+    /// The network box shows the details; the first row of the page of network lines shown.
+    net_details: bool,
+    net_first: usize,
     difficulty: u8,
     /// The drop-down whose list is open.
     open: Option<Combo>,
-    /// Add-on 2 is installed: its two rows (Phoenix features, avatar choice) are on the page.
-    addon2: bool,
+    /// The computer difficulty the player set per seat (`None`: the page's difficulty).
+    levels: Vec<Option<u8>>,
+    /// Which levels play differently from a lower one and can be picked for a seat.
+    levels_built: [bool; 4],
     /// The predefined hero chosen, `None` = the avatar of the hero step.
     template: Option<usize>,
     /// The character-save heroes the player can join with, beside the predefined ones: the
@@ -727,10 +793,6 @@ impl FreeGamePanel {
             settings: s(0x19C6),
             difficulty: s(0x1BC5),
             levels: [s(0x1BC6), s(0x1BC7), s(0x1BC8), EXTREME_LABEL.to_string()],
-            yes: s(0x11D2),
-            phoenix: s(0x1CE6),
-            avatar_choice: s(0x1CE7),
-            avatar_kinds: [s(0x1CE8), s(0x1CE9)],
             seat_kinds: ["Computer".to_string(), "Closed".to_string()],
             ready: "READY".to_string(),
             team: "Team".to_string(),
@@ -738,8 +800,6 @@ impl FreeGamePanel {
             start: s(0x19A0),
             cancel: s(0x19A1),
             level: s(0x1149),
-            player_limit: s(0x19C1),
-            game: s(0x19BF),
             password: s(0x19C0),
             player: s(0x19A4),
             heads: [s(0x19A5), s(0x19A6), s(0x19A8)],
@@ -761,7 +821,6 @@ impl FreeGamePanel {
                 "Closed".to_string(),
             ],
             ready_button: ["Ready".to_string(), "Not ready".to_string()],
-            copy_code: "Copy code".to_string(),
             chat: "Chat".to_string(),
             new_character: s(0x1975),
             browse_heads: [s(0x19A2), s(0x19A3), s(0x19A4), s(0x19A5), s(0x1C31)],
@@ -791,9 +850,12 @@ impl FreeGamePanel {
             found: Vec::new(),
             picked: None,
             net_notice: None,
+            net_details: false,
+            net_first: 0,
             difficulty: 1,
             open: None,
-            addon2: addons.addon2,
+            levels: Vec::new(),
+            levels_built: [true; 4],
             template: None,
             imported: Vec::new(),
             imported_pick: None,
@@ -820,8 +882,20 @@ impl FreeGamePanel {
     /// Where the 3-D hero is laid over the stage (the lower frame's left): `Some` on the
     /// stage while the hero of the hero step is the chosen one.
     pub fn avatar_rect(&self) -> Option<Rect> {
-        (self.page == Page::Stage && (self.template.is_some() || self.hero.is_some()))
-            .then_some(Rect::new(64, 372, 190, 245))
+        if self.template.is_none() && self.hero.is_none() {
+            return None;
+        }
+        // An open list over the setup page's figure would be painted over by it.
+        match self.page {
+            Page::Stage => Some(Rect::new(64, 372, 190, 204)),
+            Page::Setup if self.open.is_none() => Some(Rect::new(
+                SETUP_AVATAR.0,
+                SETUP_AVATAR.1,
+                SETUP_AVATAR.2,
+                SETUP_AVATAR.3,
+            )),
+            _ => None,
+        }
     }
 
     /// Open on the hero choice (the pre-load screen's "predefined" button): a pick goes on to the
@@ -938,6 +1012,8 @@ impl FreeGamePanel {
     /// Close the lobby view (the session ended or the screen left it).
     pub fn clear_lobby(&mut self) {
         self.lobby = None;
+        self.net_details = false;
+        self.net_first = 0;
         self.rebuild();
     }
 
@@ -958,6 +1034,49 @@ impl FreeGamePanel {
             _ => self.select_map(0),
         }
         self.rebuild();
+    }
+
+    /// What the player chose on this screen, to carry over a rebuild (the trip to the creation
+    /// screen and back).
+    pub fn choices(&self) -> Choices {
+        Choices {
+            net: self.net,
+            stem: self.maps.get(self.selected).map(|m| m.stem.clone()),
+            difficulty: self.difficulty,
+            fields: self.fields.clone(),
+        }
+    }
+
+    /// Take up [`FreeGamePanel::choices`] again. The caller sets the network mode's map list
+    /// first (its maps differ), then calls this.
+    pub fn restore(&mut self, choices: &Choices) {
+        self.net = choices.net;
+        self.difficulty = choices.difficulty.min(3);
+        self.fields = choices.fields.clone();
+        if let Some(stem) = &choices.stem {
+            self.select_stem(stem);
+        }
+        self.rebuild();
+    }
+
+    /// Which computer difficulties can be picked per seat (the others are greyed, "not built
+    /// yet").
+    pub fn set_levels_built(&mut self, built: [bool; 4]) {
+        self.levels_built = built;
+        self.rebuild();
+    }
+
+    /// The computer difficulty seat `seat` plays at: the lobby's, else what the player set, else
+    /// the page's difficulty - and a level that can be picked.
+    pub fn seat_level(&self, seat: usize) -> u8 {
+        let wanted = self
+            .lobby
+            .as_ref()
+            .and_then(|l| l.levels.get(seat).copied())
+            .or_else(|| self.levels.get(seat).copied().flatten())
+            .unwrap_or(self.difficulty)
+            .min(3);
+        pickable_level(&self.levels_built, wanted)
     }
 
     /// A text field's content.
@@ -1037,6 +1156,7 @@ impl FreeGamePanel {
     /// The setup page's network line.
     pub fn set_net_notice(&mut self, notice: Option<String>) {
         self.net_notice = notice;
+        self.net_first = 0;
         self.rebuild();
     }
 
@@ -1123,6 +1243,7 @@ impl FreeGamePanel {
             map_stem: map.stem.clone(),
             slots: self.slots.clone(),
             difficulty: self.difficulty,
+            levels: (0..self.slots.len()).map(|i| self.seat_level(i)).collect(),
             // Without a hero from the hero step or an imported character picked beside the
             // predefined ones (NET-04), the first predefined hero stands in.
             template: self
@@ -1152,6 +1273,7 @@ impl FreeGamePanel {
                 _ => SlotKind::Closed,
             })
             .collect();
+        self.levels = vec![None; self.slots.len()];
     }
 
     // ----- input ---------------------------------------------------------------------------
@@ -1176,6 +1298,14 @@ impl FreeGamePanel {
     pub fn wheel(&mut self, rows: i32) {
         if self.page == Page::Setup {
             self.scroll_by(rows);
+        } else if self.page == Page::Stage && self.lobby.is_some() {
+            let step = rows.signum();
+            self.net_first = if step < 0 {
+                self.net_first.saturating_sub(1)
+            } else {
+                self.net_first + usize::from(step > 0)
+            };
+            self.rebuild();
         }
     }
 
@@ -1278,17 +1408,16 @@ impl FreeGamePanel {
             FreeGameAction::Start => event = self.setup().map(FreeGameEvent::Start),
             FreeGameAction::Browse if multiplayer => {
                 self.picked = None;
+                self.net_first = 0;
                 self.page = if self.page == Page::Browser {
                     Page::Setup
                 } else {
+                    // The browser searches as it opens.
+                    event = Some(FreeGameEvent::Refresh);
                     Page::Browser
                 };
             }
             FreeGameAction::Browse => {}
-            FreeGameAction::Host if self.page == Page::Browser => {
-                // Create game: the map list's page hosts it (the engine's pre-main choice).
-                self.page = Page::Setup;
-            }
             FreeGameAction::Host if multiplayer && !self.maps.is_empty() => {
                 event = Some(FreeGameEvent::Host {
                     password: self.field(Field::Password).to_string(),
@@ -1332,6 +1461,11 @@ impl FreeGamePanel {
             }
             FreeGameAction::Ready => event = Some(FreeGameEvent::Ready),
             FreeGameAction::CopyCode => event = Some(FreeGameEvent::CopyCode),
+            FreeGameAction::NetDetails => {
+                self.net_details = !self.net_details;
+                self.net_first = 0;
+            }
+            FreeGameAction::NetMore => self.net_first = self.next_net_page(),
             FreeGameAction::SelectMap(i) => {
                 self.select_map(i);
                 return None;
@@ -1406,10 +1540,9 @@ impl FreeGamePanel {
                     return None;
                 }
                 self.net = mode;
-                if mode == NetMode::Single {
-                    self.found.clear();
-                    self.net_notice = None;
-                }
+                // The last type's search and its line are not the new one's.
+                self.found.clear();
+                self.net_notice = None;
                 return Some(FreeGameEvent::Network(mode));
             }
             Combo::Team(seat) => {
@@ -1417,6 +1550,24 @@ impl FreeGamePanel {
                     seat,
                     team: u8::try_from(n).unwrap_or(0),
                 })
+            }
+            Combo::Level(seat) => {
+                let level = u8::try_from(n).unwrap_or(0).min(3);
+                if !self
+                    .levels_built
+                    .get(usize::from(level))
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    return None;
+                }
+                if self.lobby.is_some() {
+                    return Some(FreeGameEvent::SeatLevel { seat, level });
+                }
+                if let Some(slot) = self.levels.get_mut(seat) {
+                    *slot = Some(level);
+                }
+                return None;
             }
             // In a lobby the host's seat controller is the lobby's kind (player, computer,
             // closed); the lobby's answer rewrites the rows.
@@ -1429,18 +1580,8 @@ impl FreeGamePanel {
             _ => {}
         }
         match which {
-            Combo::Network | Combo::Team(_) => {}
+            Combo::Network | Combo::Team(_) | Combo::Level(_) => {}
             Combo::Difficulty => self.difficulty = u8::try_from(n.min(3)).unwrap_or(1),
-            // Imported: the avatar of the hero step (when there is one); Ready-made: the first
-            // predefined hero (the stage's button goes on through the others).
-            Combo::Avatar => {
-                self.imported_pick = None;
-                self.template = match n {
-                    0 => None,
-                    _ if self.templates.is_empty() => None,
-                    _ => Some(self.template.unwrap_or(0)),
-                };
-            }
             Combo::Startpoint => self.set_human_seat(n),
             Combo::Seat(seat) => self.set_controller(seat, n),
         }
@@ -1622,32 +1763,30 @@ impl FreeGamePanel {
                     self.art.box_.clone(),
                     "cbNetwork".to_string(),
                 ));
-                if self.addon2 {
-                    // `m_cbAvatarSelection` (90, 481, 149, 29): Imported, Ready-made.
-                    let ready_made = self.template.is_some() || self.hero.is_none();
-                    out.push((
-                        Combo::Avatar,
-                        ComboBox::new(
-                            Rect::new(90, AVATAR_BOX_Y, 149, ENTRY_H),
-                            self.texts.avatar_kinds.to_vec(),
-                            usize::from(ready_made),
-                        ),
-                        self.art.box_.clone(),
-                        "cbAvatarSelection".to_string(),
-                    ));
-                }
             }
-            Page::Stage if self.lobby.is_some() => self.lobby_combos(&mut out),
+            Page::Stage if self.lobby.is_some() => {
+                self.lobby_combos(&mut out);
+                self.level_combos(&mut out);
+            }
             Page::Stage => {
-                // `cbStartpoint` (501, 113, 361, 29): the map's seats, the human's choice.
-                if let Some(map) = self.maps.get(self.selected) {
+                // `cbStartpoint`: the map's seats, the human's choice. The engine's box sat
+                // above the grid (501, 113, 361, 29); since owner 2026-12-03 it stands in the
+                // human's own row of the Startpoint column, like every other seat's control
+                // (ours, UI-01-R26-netui29-2).
+                if let (Some(map), Some(at)) = (self.maps.get(self.selected), self.human_seat()) {
                     out.push((
                         Combo::Startpoint,
                         ComboBox::new(
-                            Rect::new(501, 113, 361, ENTRY_H),
+                            Rect::new(
+                                501,
+                                seat_top(at, map.seats.len()),
+                                SEAT_BOX_X as u32 - 501 - 8,
+                                ENTRY_H,
+                            ),
                             map.seats.iter().map(|s| s.label.clone()).collect(),
-                            self.human_seat().unwrap_or(0),
-                        ),
+                            at,
+                        )
+                        .fitted(),
                         self.art.box_wide.clone(),
                         "cbStartpoint".to_string(),
                     ));
@@ -1668,6 +1807,7 @@ impl FreeGamePanel {
                         format!("cbSeat{i}"),
                     ));
                 }
+                self.level_combos(&mut out);
             }
         }
         for (which, combo, _, _) in &mut out {
@@ -1714,14 +1854,64 @@ impl FreeGamePanel {
                 out.push((
                     Combo::Team(i),
                     ComboBox::new(
-                        Rect::new(TEAM_BOX_X, seat_top(i, n), 72, ENTRY_H),
+                        Rect::new(TEAM_BOX.0, seat_top(i, n), TEAM_BOX.1, ENTRY_H),
                         teams.clone(),
                         usize::from(lobby.teams.get(i).copied().unwrap_or(0)).min(teams.len() - 1),
-                    ),
+                    )
+                    .fitted(),
                     self.art.box_.clone(),
                     format!("cbTeam{i}"),
                 ));
             }
+        }
+    }
+
+    /// The seats a computer plays whose difficulty this player may set: the single game's
+    /// computer seats, and the host's in a lobby.
+    fn level_seats(&self) -> Vec<usize> {
+        match &self.lobby {
+            Some(lobby) if !lobby.hosting => Vec::new(),
+            Some(lobby) => (0..self.slots.len())
+                .filter(|i| lobby.kinds.get(*i) == Some(&1))
+                .collect(),
+            None => (0..self.slots.len())
+                .filter(|i| self.slots.get(*i) == Some(&SlotKind::Computer))
+                .collect(),
+        }
+    }
+
+    /// The names of the four difficulties as a seat's list shows them: a level that is not built
+    /// says so.
+    fn level_names(&self) -> Vec<String> {
+        self.texts
+            .levels
+            .iter()
+            .zip(self.levels_built)
+            .map(|(name, built)| {
+                if built {
+                    name.clone()
+                } else {
+                    crate::own_text::tr_with(NOT_BUILT, name)
+                }
+            })
+            .collect()
+    }
+
+    fn level_combos(&self, out: &mut Vec<(Combo, ComboBox, Skin, String)>) {
+        let n = self.slots.len();
+        for i in self.level_seats() {
+            out.push((
+                Combo::Level(i),
+                ComboBox::new(
+                    Rect::new(LEVEL_BOX.0, seat_top(i, n), LEVEL_BOX.1, ENTRY_H),
+                    self.level_names(),
+                    usize::from(self.seat_level(i)),
+                )
+                .greyed(self.levels_built.iter().map(|b| !b).collect())
+                .fitted(),
+                self.art.box_.clone(),
+                format!("cbLevel{i}"),
+            ));
         }
     }
 
@@ -1738,20 +1928,6 @@ impl FreeGamePanel {
         let tag = self.tag();
         let action = which.map_or(FreeGameAction::CloseLists, FreeGameAction::Box);
         combo.push_box(w, &self.art.combo, border, name, LABEL_FONT, action, tag);
-    }
-
-    /// A box the single game builds but cannot use (the engine's greyed drop-down).
-    fn disabled_box(
-        &mut self,
-        w: &mut Vec<Widget<FreeGameAction>>,
-        rect: Rect,
-        border: &Skin,
-        name: &str,
-        value: &str,
-    ) {
-        let mut combo = ComboBox::new(rect, vec![value.to_string()], 0);
-        combo.set_enabled(false);
-        self.combo_box(w, &combo, border, name, None);
     }
 
     /// The open list, if any, over the rest of the screen.
@@ -1866,7 +2042,10 @@ impl FreeGamePanel {
                 }),
         };
         let first = detail.lines().next().unwrap_or_default();
-        let text = format!("{name}\n{first}");
+        // The column's own width: a long name is clipped with an ellipsis rather than running
+        // out of its box (the 150 px column is about 21 label characters at the smallest font).
+        let chars = usize::try_from(width / 7).unwrap_or(21).max(8);
+        let text = format!("{}\n{}", clip_chars(&name, chars), clip_chars(first, chars));
         Self::lines(w, "lbMaincharInfo", at, width, &text, WHITE);
     }
 
@@ -1897,45 +2076,34 @@ impl FreeGamePanel {
             self.art.settings_border.clone(),
             self.art.list_border.clone(),
         );
-        // The game name and the password (`cntLANHost` top: labels right-aligned to x = 347,
-        // baselines 90 and 134, the name fields at x = 351): the single game has no use for them.
-        // With a network mode (OURS, MP-01-19) they are the join target (`host:port` or a
-        // join code) and the lobby's password.
+        // The join target and the password (`cntLANHost` top: labels right-aligned to x = 347,
+        // baselines 90 and 134, the name fields at x = 351): only an online type has a use for
+        // them.
         let multiplayer = self.net != NetMode::Single;
-        let ink = if multiplayer { WHITE } else { DISABLED_LIGHT };
-        let game_caption = if multiplayer {
-            self.texts.join_at.clone()
-        } else {
-            self.texts.game.clone()
-        };
-        self.text_field(w, Field::Address, "Game_LANHost", (351, 67), multiplayer);
-        self.text_field(
-            w,
-            Field::Password,
-            "Password_LANHost",
-            (351, 112),
-            multiplayer,
-        );
-        Self::label(
-            w,
-            "lbSubHeaderGame",
-            147,
-            90,
-            200,
-            game_caption,
-            Align::Right,
-            ink,
-        );
-        Self::label(
-            w,
-            "lbSubHeaderPassword",
-            147,
-            134,
-            200,
-            self.texts.password.clone(),
-            Align::Right,
-            ink,
-        );
+        if multiplayer {
+            self.text_field(w, Field::Address, "Game_LANHost", (351, 67), true);
+            self.text_field(w, Field::Password, "Password_LANHost", (351, 112), true);
+            Self::label(
+                w,
+                "lbSubHeaderGame",
+                147,
+                90,
+                200,
+                self.texts.join_at.clone(),
+                Align::Right,
+                WHITE,
+            );
+            Self::label(
+                w,
+                "lbSubHeaderPassword",
+                147,
+                134,
+                200,
+                self.texts.password.clone(),
+                Align::Right,
+                WHITE,
+            );
+        }
         // The network row's header (OURS), above its box.
         Self::label(
             w,
@@ -1960,81 +2128,65 @@ impl FreeGamePanel {
             Align::Centre,
             GOLD,
         );
-        let box_ = self.art.box_.clone();
-        // `cbPlayerLimit_LANHost` (header 234, box 239): the single game's limit is disabled
-        // (`0x0098E6A0`: `SetEnabled(0)` for a single free game). It shows the seats in play
-        // (OURS: the original's single game has the human alone).
-        let in_play = self
-            .slots
-            .iter()
-            .filter(|k| **k != SlotKind::Closed)
-            .count();
-        Self::label(
+        // The current avatar and the way to another one (the creation screen).
+        self.hero_lines(w, SETUP_HERO_LINES, 150);
+        let gold = Arc::clone(&self.art.gold);
+        self.button(
             w,
-            "lbSubHeaderPlayerLimit",
-            94,
-            234,
-            190,
-            self.texts.player_limit.clone(),
-            Align::Left,
-            DISABLED_LIGHT,
+            "btChangeAvatar",
+            Rect::new(CHANGE_AVATAR_AT.0, CHANGE_AVATAR_AT.1, 154, 32),
+            &gold,
+            crate::own_text::tr(CHANGE_AVATAR),
+            FreeGameAction::CreateHero,
+            true,
         );
-        self.disabled_box(
-            w,
-            Rect::new(90, 239, 149, ENTRY_H),
-            &box_,
-            "cbPlayerLimit",
-            &in_play.to_string(),
-        );
-        // The hero of the hero step (`lbMaincharInfo`, x = 94, baseline 482). With add-on 2 its
-        // two rows take that place: ours moves the hero's lines under them.
-        let hero_base = if self.addon2 { 553 } else { 482 };
-        self.hero_lines(w, (94, hero_base), 190);
-        if self.addon2 {
-            // `m_cbPhoenixFeatures` (header 417, box 421; Yes first with the add-on): the add-on's
-            // content switch is not applied by the game start yet, so the box is drawn disabled.
-            Self::label(
-                w,
-                "lbSubHeaderPhoenixFeatures",
-                94,
-                417,
-                190,
-                self.texts.phoenix.clone(),
-                Align::Left,
-                DISABLED_LIGHT,
-            );
-            let yes = self.texts.yes.clone();
-            self.disabled_box(
-                w,
-                Rect::new(90, 421, 149, ENTRY_H),
-                &box_,
-                "cbPhoenixFeatures",
-                &yes,
-            );
-            // `m_cbAvatarSelection` (header 477, box 481): Imported (the hero step's avatar) or
-            // Ready-made (a predefined hero).
-            Self::label(
-                w,
-                "lbSubHeaderAvatarSelection",
-                94,
-                477,
-                190,
-                self.texts.avatar_choice.clone(),
-                Align::Left,
-                WHITE,
-            );
-        }
-        // `cbDifficulty` (header 597, box 601): the free game's own row.
+        // `cbDifficulty`'s header: the free game's own row.
         Self::label(
             w,
             "lbSubHeaderDifficulty",
             94,
-            597,
+            DIFFICULTY_BOX_Y - 4,
             190,
             self.texts.difficulty.clone(),
             Align::Left,
             WHITE,
         );
+        // An online type's buttons, stacked under the network row.
+        if multiplayer {
+            let lan = self.net == NetMode::Lan;
+            let buttons = [
+                (
+                    "btCreateGame_LANClient",
+                    self.texts.create.clone(),
+                    FreeGameAction::Host,
+                ),
+                (
+                    "btJoin_LANClient",
+                    self.texts.join.clone(),
+                    FreeGameAction::Join,
+                ),
+                (
+                    "btBrowse_LANClient",
+                    self.texts.browse.clone(),
+                    FreeGameAction::Browse,
+                ),
+            ];
+            // The browser lists the games of the local network only.
+            let shown = buttons
+                .into_iter()
+                .filter(|(_, _, a)| lan || *a != FreeGameAction::Browse);
+            for (n, (name, caption, action)) in shown.enumerate() {
+                self.button(
+                    w,
+                    name,
+                    Rect::new(88, ONLINE_TOP + n as i32 * ONLINE_PITCH, 154, 32),
+                    &gold,
+                    caption,
+                    action,
+                    true,
+                );
+            }
+        }
         for (which, combo, border, name) in self.interactive() {
             self.combo_box(w, &combo, &border, &name, Some(which));
         }
@@ -2097,7 +2249,7 @@ impl FreeGamePanel {
                 let skin = Skin::from_texture(&map.stem, Arc::clone(tex), SHOT_SIZE, SHOT_SIZE);
                 Self::image(w, "imgMapShot_LANHost", SHOT, &skin);
             }
-            if !multiplayer {
+            if !multiplayer || self.net_notice.is_none() {
                 let text = self.info_text(map);
                 Self::lines(
                     w,
@@ -2109,48 +2261,8 @@ impl FreeGamePanel {
                 );
             }
         }
-        // The lobby's multiplayer buttons (`cntLANClient`, y = 630): join a game found by the
-        // search, create (host) one, refresh the list. The single game uses none of them; a
-        // network mode enables them (MP-01-19).
-        let gold = Arc::clone(&self.art.gold);
-        for (x, name, caption, action) in [
-            (
-                211,
-                "btJoin_LANClient",
-                self.texts.join.clone(),
-                FreeGameAction::Join,
-            ),
-            (
-                415,
-                "btCreateGame_LANClient",
-                self.texts.create.clone(),
-                FreeGameAction::Host,
-            ),
-            (
-                619,
-                "btRefresh_LANClient",
-                self.texts.refresh.clone(),
-                FreeGameAction::Refresh,
-            ),
-            (
-                823,
-                "btBrowse_LANClient",
-                self.texts.browse.clone(),
-                FreeGameAction::Browse,
-            ),
-        ] {
-            self.button(
-                w,
-                name,
-                Rect::new(x, 630, 154, 32),
-                &gold,
-                caption,
-                action,
-                multiplayer,
-            );
-        }
         if multiplayer {
-            self.found_games(w);
+            self.setup_notice(w);
         }
         self.nav(w, true);
     }
@@ -2266,21 +2378,17 @@ impl FreeGamePanel {
                 true,
             );
         }
-        let mut bottom = BROWSER_TOP + found.len().min(BROWSER_ROWS) as i32 * ROW_H + 8;
+        let bottom = BROWSER_TOP + found.len().min(BROWSER_ROWS) as i32 * ROW_H + 8;
         if let Some(notice) = self.net_notice.clone() {
-            for (n, line) in wrap(&notice, 96).into_iter().take(3).enumerate() {
-                Self::label(
-                    w,
-                    &format!("lbBrowserNotice{n}"),
-                    BROWSER_FRAME.0 + BROWSER_X + BROWSER_X,
-                    bottom + 15,
-                    860,
-                    line,
-                    Align::Left,
-                    GREY,
-                );
-                bottom += 20;
-            }
+            let room = usize::try_from((BROWSER_NOTE - 8 - bottom) / ROW_H).unwrap_or(0);
+            self.paged_notice(
+                w,
+                "lbBrowserNotice",
+                &wrap(&notice, 96),
+                (BROWSER_FRAME.0 + BROWSER_X + BROWSER_X, bottom + 15),
+                860,
+                room,
+            );
         }
         for (n, line) in wrap(&self.texts.browse_note, 96)
             .into_iter()
@@ -2298,24 +2406,18 @@ impl FreeGamePanel {
                 GREY,
             );
         }
-        // The page's buttons: Join the picked game, Create game (the map page), Refresh, and the
-        // frame's own Back (the pre-main choice's, which returns to the setup page).
+        // The page's buttons: Join the picked game, Refresh, and the frame's own Back (which
+        // returns to the setup page, where Create game is).
         let gold = Arc::clone(&self.art.gold);
         for (x, name, caption, action) in [
             (
-                211,
+                313,
                 "btJoin_LANClientPage",
                 self.texts.join.clone(),
                 FreeGameAction::Join,
             ),
             (
-                415,
-                "btCreateGame_LANClientPage",
-                self.texts.create.clone(),
-                FreeGameAction::Host,
-            ),
-            (
-                619,
+                517,
                 "btRefresh_LANClientPage",
                 self.texts.refresh.clone(),
                 FreeGameAction::Refresh,
@@ -2334,60 +2436,196 @@ impl FreeGamePanel {
         self.nav(w, false);
     }
 
-    /// The setup page's network lines (OURS, MP-01-19): the LAN search's games as rows a
-    /// click puts into the join field, and the network line (a search's result, a join's
-    /// refusal, the first-run firewall notice) - in the map info's place under the preview
-    /// (the map list marks the chosen map).
-    fn found_games(&mut self, w: &mut Vec<Widget<FreeGameAction>>) {
-        let clear = Arc::clone(&self.art.clear);
-        let found = self.found.clone();
-        let top = INFO.1;
-        for (i, game) in found.iter().take(3).enumerate() {
-            let y = top + i as i32 * ROW_H;
-            let text = format!(
-                "{} - {} ({}/{}){}",
-                game.name,
-                game.map_stem,
-                game.seats_used,
-                game.seats_total,
-                if game.password { " *" } else { "" }
+    /// The setup page's network line (a join's refusal, the first-run firewall notice), in the
+    /// map info's place under the preview (the map list marks the chosen map).
+    fn setup_notice(&mut self, w: &mut Vec<Widget<FreeGameAction>>) {
+        if let Some(notice) = self.net_notice.clone() {
+            self.paged_notice(
+                w,
+                "lbNetNotice",
+                &wrap(&notice, 32),
+                (INFO.0, INFO.1 + 15),
+                INFO.2,
+                SETUP_NOTICE_ROWS,
             );
-            let colour = if self.field(Field::Address) == game.addr {
-                GOLD
-            } else {
-                WHITE
-            };
+        }
+    }
+
+    /// A network line's wrapped rows in `room` rows from the baseline `at.1`: all of them when they
+    /// fit, else a page of them over a More mark that goes on to the next (nothing is cut away,
+    /// MP-01-R26-netui29).
+    fn paged_notice(
+        &mut self,
+        w: &mut Vec<Widget<FreeGameAction>>,
+        name: &str,
+        lines: &[String],
+        at: (i32, i32),
+        width: u32,
+        room: usize,
+    ) {
+        let more = lines.len() > room;
+        let rows = if more { room.saturating_sub(1) } else { room };
+        let (shown, _) = netbox::page(lines.len(), self.net_first, rows);
+        let rows = rows.max(1);
+        let text: Vec<&str> = lines
+            .get(shown)
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        Self::lines(w, name, at, width, &text.join("\n"), GREY);
+        if more {
+            let base = at.1 + (if room > 1 { rows as i32 } else { 1 }) * ROW_H;
             Self::label(
                 w,
-                &format!("lbGame{i}"),
-                INFO.0,
-                y + 15,
-                INFO.2,
-                text,
+                &format!("{name}More"),
+                at.0,
+                base,
+                width,
+                crate::own_text::tr(netbox::MORE),
                 Align::Left,
-                colour,
+                GOLD,
             );
+            let clear = Arc::clone(&self.art.clear);
             self.button(
                 w,
-                &format!("btGame{i}"),
-                Rect::new(INFO.0, y, INFO.2, ROW_H as u32),
+                &format!("bt{name}More"),
+                Rect::new(at.0, base - BASELINE_UP, width, ROW_H as u32),
                 &clear,
                 "",
-                FreeGameAction::PickGame(i),
+                FreeGameAction::NetMore,
                 true,
             );
         }
-        if let Some(notice) = self.net_notice.clone() {
-            let room = 8 - found.len().min(3);
-            let lines = wrap(&notice, 32).into_iter().take(room).collect::<Vec<_>>();
-            let first = top + found.len().min(3) as i32 * ROW_H + 15;
-            Self::lines(
+    }
+
+    /// The first row of the page after the one shown (the first page after the last).
+    fn next_net_page(&self) -> usize {
+        match self.page {
+            Page::Stage => {
+                let Some(lobby) = &self.lobby else {
+                    return 0;
+                };
+                let rows = self.net_rows(lobby).len();
+                let room = Self::net_room(lobby);
+                netbox::page(rows, self.net_first, room).0.end % rows.max(1)
+            }
+            Page::Setup | Page::Browser => {
+                let Some(notice) = &self.net_notice else {
+                    return 0;
+                };
+                let (width, room) = if self.page == Page::Browser {
+                    let bottom =
+                        BROWSER_TOP + self.found.len().min(BROWSER_ROWS) as i32 * ROW_H + 8;
+                    (
+                        96,
+                        usize::try_from((BROWSER_NOTE - 8 - bottom) / ROW_H).unwrap_or(0),
+                    )
+                } else {
+                    (32, SETUP_NOTICE_ROWS)
+                };
+                let lines = wrap(notice, width).len();
+                netbox::page(lines, self.net_first, room.saturating_sub(1))
+                    .0
+                    .end
+                    % lines.max(1)
+            }
+            Page::Hero => 0,
+        }
+    }
+
+    /// The rows of the network box under the code: the box's own, with the lobby's role, map,
+    /// difficulty, team limit and waiting line between the router's lines and the notes.
+    fn net_rows(&self, lobby: &LobbyView) -> Vec<(String, Tone)> {
+        let mut game = format!(
+            "{} - {}, {}",
+            if lobby.hosting { "Hosting" } else { "Joined" },
+            lobby.map_stem.clone().unwrap_or_default(),
+            self.texts.levels[usize::from(self.difficulty.min(3))]
+        );
+        if lobby.team_limit > 0 {
+            game.push_str(&format!(", {}s: {}", self.texts.team, lobby.team_limit));
+        }
+        let mut status: Vec<String> = lobby.waiting.clone().into_iter().collect();
+        status.push(game);
+        lobby.net.rows(&status, self.net_details)
+    }
+
+    /// The rows one page of the network box holds.
+    fn net_room(lobby: &LobbyView) -> usize {
+        netbox::PAGE_ROWS + if lobby.code.is_some() { 0 } else { 2 }
+    }
+
+    /// The lobby's network box (MP-01-R26-netui29): the join code and its Copy button on top, the
+    /// rows under it, Details and More in the button bar.
+    fn network_box(&mut self, w: &mut Vec<Widget<FreeGameAction>>, lobby: &LobbyView) {
+        let gold = Arc::clone(&self.art.gold);
+        let (x, width) = NET_BOX;
+        let mut top = NET_ROWS_TOP_NO_CODE;
+        if let Some(code) = &lobby.code {
+            let caption = format!("{}:", lobby.net.code_label);
+            for (name, base, text, colour) in [
+                ("lbNetCodeCaption", NET_CODE.0, caption, GOLD),
+                ("lbNetCode", NET_CODE.1, code.clone(), WHITE),
+            ] {
+                Self::label(w, name, x, base, NET_CODE.2, text, Align::Left, colour);
+            }
+            self.button(
                 w,
-                "lbNetNotice",
-                (INFO.0, first),
-                INFO.2,
-                &lines.join("\n"),
-                GREY,
+                "btCopyCode_LANStage",
+                Rect::new(NET_COPY.0, NET_COPY.1, 154, 32),
+                &gold,
+                crate::own_text::tr(netbox::COPY_CODE),
+                FreeGameAction::CopyCode,
+                true,
+            );
+            top = NET_ROWS_TOP;
+        }
+        let rows = self.net_rows(lobby);
+        let (shown, more) = netbox::page(rows.len(), self.net_first, Self::net_room(lobby));
+        for (i, (text, tone)) in rows.get(shown).unwrap_or_default().iter().enumerate() {
+            let colour = match tone {
+                Tone::Plain => WHITE,
+                Tone::Warning => WARNING,
+                Tone::Advice => ADVICE,
+                Tone::Muted => GREY,
+            };
+            Self::label(
+                w,
+                &format!("lbNet{i}"),
+                x,
+                top + i as i32 * NET_PITCH,
+                width,
+                text.clone(),
+                Align::Left,
+                colour,
+            );
+        }
+        if !lobby.net.details.is_empty() {
+            let caption = crate::own_text::tr(if self.net_details {
+                netbox::CLOSE
+            } else {
+                netbox::DETAILS
+            });
+            self.button(
+                w,
+                "btNetDetails_LANStage",
+                Rect::new(NET_DETAILS_X, 631, 154, 32),
+                &gold,
+                caption,
+                FreeGameAction::NetDetails,
+                true,
+            );
+        }
+        if more {
+            self.button(
+                w,
+                "btNetMore_LANStage",
+                Rect::new(NET_MORE_X, 631, 154, 32),
+                &gold,
+                crate::own_text::tr(netbox::MORE),
+                FreeGameAction::NetMore,
+                true,
             );
         }
     }
@@ -2403,8 +2641,17 @@ impl FreeGamePanel {
         enabled: bool,
     ) {
         let skin = self.art.name_field.clone();
-        let (fw, fh) = skin.size();
-        Self::image(w, &format!("img{name}"), at, &skin);
+        let (mut fw, fh) = skin.size();
+        if field == Field::Chat {
+            fw = CHAT_FIELD_W;
+            w.push(Widget::Stretched(Image {
+                name: format!("img{name}"),
+                rect: Rect::new(at.0, at.1, fw, fh),
+                skin: skin.clone(),
+            }));
+        } else {
+            Self::image(w, &format!("img{name}"), at, &skin);
+        }
         if !enabled {
             return;
         }
@@ -2486,7 +2733,16 @@ impl FreeGamePanel {
     fn build_stage(&mut self, w: &mut Vec<Widget<FreeGameAction>>) {
         let (stage, info) = (self.art.stage_border.clone(), self.art.info_border.clone());
         Self::image(w, "imgBorderUpper_LANStage", (50, 61), &stage);
-        Self::image(w, "imgBorderLower_LANStage", (51, 363), &info);
+        if self.lobby.is_some() {
+            let (_, height) = info.size();
+            w.push(Widget::Stretched(Image {
+                name: "imgBorderLower_LANStage".to_string(),
+                rect: Rect::new(51, 363, LOBBY_FRAME_W, height),
+                skin: info.clone(),
+            }));
+        } else {
+            Self::image(w, "imgBorderLower_LANStage", (51, 363), &info);
+        }
         let Some(map) = self.maps.get(self.selected).cloned() else {
             return;
         };
@@ -2495,10 +2751,6 @@ impl FreeGamePanel {
         // The "predefined Avatar" button (`btSelectPredefMainchar_LANStage`) is not drawn in the
         // single game (r60 owner order): the character screen before the stage chooses the hero
         // and the nav Back returns to it.
-        let human = self.human_seat();
-        let seat_name = human
-            .and_then(|i| map.seats.get(i))
-            .map_or(String::new(), |s| s.label.clone());
         // `cbTeamColor` and `cbStatus` (Ready) are multiplayer elements: the single game builds
         // them unusable (and the status one spills the frame at our scale), so r60 draws neither,
         // nor the Team column or the per-row READY text. `cbStartpoint` is the interactive box.
@@ -2508,8 +2760,20 @@ impl FreeGamePanel {
         // Startpoint 361, `0x19A4..0x19A8`): the single game shows the Player and Startpoint
         // columns (the others are multiplayer's), inert here.
         let [first, other, third] = self.art.column.clone();
-        // Ping (`0x19A5`) and Team (`0x19A6`) head empty columns in the single game and are left out.
-        let [_ping, _team, status] = self.texts.heads.clone();
+        // Ping (`0x19A5`) and Team (`0x19A6`) head empty columns in the single game and are left
+        // out; a lobby has teams (`0x19A6`, x = 425).
+        let [_ping, team, status] = self.texts.heads.clone();
+        if self.lobby.is_some() {
+            self.button(
+                w,
+                "btHead_LANStageTeam",
+                Rect::new(425, 73, 76, 26),
+                &other,
+                team,
+                FreeGameAction::CloseLists,
+                false,
+            );
+        }
         for (i, (x, width, skins, text)) in [
             (62, 287, first.clone(), self.texts.player.clone()),
             (501, 361, third.clone(), self.texts.startpoint.clone()),
@@ -2577,7 +2841,10 @@ impl FreeGamePanel {
                 {
                     "(open)".to_string()
                 }
-                SlotKind::Closed => "-".to_string(),
+                // A closed seat's Player cell stays empty: the Status column already says
+                // "Closed" and the Startpoint column names the seat, so a label here would be the
+                // third copy of the same thing (owner 2026-12-03, UI-01-R26-netui29-2).
+                SlotKind::Closed => String::new(),
                 SlotKind::Remote { .. } => {
                     let name = name_of(i);
                     let ready = self
@@ -2586,7 +2853,7 @@ impl FreeGamePanel {
                         .and_then(|l| l.ready.get(i).copied())
                         .unwrap_or(false);
                     if name.is_empty() {
-                        "-".to_string()
+                        seat.label.clone()
                     } else if ready {
                         format!("{name} ({})", self.texts.ready)
                     } else {
@@ -2599,26 +2866,50 @@ impl FreeGamePanel {
             } else {
                 WHITE
             };
+            let level_box = self.level_seats().contains(&i);
             Self::label(
                 w,
                 &format!("lbRow{i}"),
                 65,
                 base,
-                300,
+                if kind == SlotKind::Computer {
+                    LEVEL_BOX.0 as u32 - 65 - 6
+                } else {
+                    300
+                },
                 who,
                 Align::Left,
                 colour,
             );
-            Self::label(
-                w,
-                &format!("lbSeat{i}"),
-                501,
-                base,
-                SEAT_BOX_X as u32 - 501 - 8,
-                seat.label.clone(),
-                Align::Left,
-                colour,
-            );
+            // A computer seat the player cannot set (the joiner's view) names its difficulty.
+            if kind == SlotKind::Computer && !level_box {
+                Self::label(
+                    w,
+                    &format!("lbLevel{i}"),
+                    LEVEL_BOX.0,
+                    base,
+                    LEVEL_BOX.1,
+                    self.texts.levels[usize::from(self.seat_level(i))].clone(),
+                    Align::Left,
+                    colour,
+                );
+            }
+            // The start point column: the human's is the drop-down drawn below (in its own row,
+            // UI-01-R26-netui29-2); a closed seat shows its seat's label greyed (owner 2026-12-03),
+            // so every row says which seat it is.
+            let startpoint_box = kind == SlotKind::Human;
+            if !startpoint_box {
+                Self::label(
+                    w,
+                    &format!("lbSeat{i}"),
+                    501,
+                    base,
+                    SEAT_BOX_X as u32 - 501 - 8,
+                    seat.label.clone(),
+                    Align::Left,
+                    colour,
+                );
+            }
             let team_box = combo_seats.contains(&i);
             if let Some(lobby) = self.lobby.as_ref().filter(|_| !team_box) {
                 // The lobby's team column (the engine's `cbTeamColor` at x 425, MP-01-19).
@@ -2631,7 +2922,7 @@ impl FreeGamePanel {
                 Self::label(
                     w,
                     &format!("lbTeam{i}"),
-                    425,
+                    TEAM_BOX.0 + 11,
                     base,
                     70,
                     text,
@@ -2660,41 +2951,16 @@ impl FreeGamePanel {
             GOLD,
         );
         self.hero_lines(w, (270, 420), 190);
-        let mut summary = format!(
-            "{}\n{}: {}\n{}: {}",
+        let summary = format!(
+            "{}\n{}: {}",
             self.info_text(&map),
             self.texts.difficulty,
             self.texts.levels[usize::from(self.difficulty.min(3))],
-            self.texts.startpoint,
-            seat_name,
         );
         if let Some(lobby) = self.lobby.clone() {
-            // The lobby's own lines (MP-01-19): the role and the map, the team limit, the
-            // waiting line and the network notice (the join code, the router, a refusal),
-            // wrapped to the column; the chat has its own column under the hero.
-            let mut lines = vec![
-                format!(
-                    "{} - {}",
-                    if lobby.hosting { "Hosting" } else { "Joined" },
-                    lobby.map_stem.clone().unwrap_or_default()
-                ),
-                format!(
-                    "{}: {}",
-                    self.texts.difficulty,
-                    self.texts.levels[usize::from(self.difficulty.min(3))]
-                ),
-            ];
-            if lobby.team_limit > 0 {
-                lines.push(format!("{}s: {}", self.texts.team, lobby.team_limit));
-            }
-            if let Some(waiting) = &lobby.waiting {
-                lines.extend(wrap(waiting, SUMMARY_CHARS));
-            }
-            if let Some(notice) = &lobby.notice {
-                lines.extend(wrap(notice, SUMMARY_CHARS));
-            }
-            lines.truncate(LOBBY_SUMMARY_LINES);
-            summary = lines.join("\n");
+            // The network box takes the summary's and the map picture's place; the chat has its
+            // own column under the hero.
+            self.network_box(w, &lobby);
             let mut chat: Vec<String> = lobby
                 .chat
                 .iter()
@@ -2706,19 +2972,19 @@ impl FreeGamePanel {
                 w,
                 "lbChat",
                 (270, CHAT_LINES.0),
-                190,
+                CHAT_FIELD_W - 4,
                 &chat.join("\n"),
                 GREY,
             );
             Self::label(
                 w,
                 "lbChatHeader",
-                CHAT_FIELD.0 - 60,
-                CHAT_FIELD.1 + 20,
-                56,
+                270,
+                CHAT_HEADER,
+                CHAT_FIELD_W - 4,
                 self.texts.chat.clone(),
-                Align::Right,
-                WHITE,
+                Align::Left,
+                GOLD,
             );
             self.text_field(w, Field::Chat, "Chat_LANStage", CHAT_FIELD, true);
             // The joiner's Ready toggle (the engine's `cbStatus`); the host is ready by
@@ -2735,31 +3001,17 @@ impl FreeGamePanel {
                     lobby.me != 0,
                 );
             }
-            if lobby.code.is_some() {
-                let caption = self.texts.copy_code.clone();
-                self.button(
-                    w,
-                    "btCopyCode_LANStage",
-                    Rect::new(52, 631, 154, 32),
-                    &gold,
-                    caption,
-                    FreeGameAction::CopyCode,
-                    true,
-                );
-            }
-        }
-        // The lobby's lines start at the lower frame's top so that they end above the chat
-        // field under them.
-        let top = if self.lobby.is_some() {
-            LOBBY_SUMMARY_TOP
         } else {
-            420
-        };
-        Self::lines(w, "lbSummary", (470, top), 260, &summary, WHITE);
-        if let Some(tex) = &map.preview {
-            let skin =
-                Skin::from_texture(&map.stem, Arc::clone(tex), STAGE_SHOT_SIZE, STAGE_SHOT_SIZE);
-            Self::image(w, "imgMapShot_LANStage", STAGE_SHOT, &skin);
+            Self::lines(w, "lbSummary", (470, 420), 260, &summary, WHITE);
+            if let Some(tex) = &map.preview {
+                let skin = Skin::from_texture(
+                    &map.stem,
+                    Arc::clone(tex),
+                    STAGE_SHOT_SIZE,
+                    STAGE_SHOT_SIZE,
+                );
+                Self::image(w, "imgMapShot_LANStage", STAGE_SHOT, &skin);
+            }
         }
         let (start, cancel) = (self.texts.start.clone(), self.texts.cancel.clone());
         // In a lobby only the host starts (MP-01-19).
@@ -2992,6 +3244,16 @@ mod tree_proof {
         FontSet::load(loader, height, &[6, 7]).expect("fonts")
     }
 
+    #[test]
+    fn a_level_that_is_not_built_is_not_offered() {
+        assert_eq!(pickable_level(&[true; 4], 3), 3);
+        let one = [false, true, false, false];
+        for wanted in 0..4 {
+            assert_eq!(pickable_level(&one, wanted), 1);
+        }
+        assert_eq!(pickable_level(&[true, false, true, false], 3), 2);
+    }
+
     fn maps() -> Vec<MapEntry> {
         let rgba: Vec<u8> = (0..128 * 128)
             .flat_map(|i: u32| [(i % 251) as u8, (i / 128 % 199) as u8, 90, 255])
@@ -3056,13 +3318,20 @@ mod tree_proof {
             ready: vec![true, !hosting, false],
             teams: vec![1, 2, 0],
             team_limit: 2,
-            notice: Some("join code: AB12-CD34, the router opened the port by UPnP".into()),
+            net: NetBox {
+                code_label: netbox::JOIN_CODE.into(),
+                addresses: vec!["192.0.2.1:25000".into()],
+                warning: Some(netbox::REFUSED.into()),
+                details: vec![netbox::FRITZ_HINT.into()],
+                ..NetBox::default()
+            },
             chat: (0..chat)
                 .map(|i| format!("Ann: line {i} of the chat"))
                 .collect(),
             waiting: Some("waiting for Ann".into()),
             map_stem: Some("Test_Map_01".into()),
             kinds: vec![0, 0, 1],
+            levels: vec![1, 1, 2],
             code: hosting.then(|| "AB12-CD34".to_string()),
             ready_me: false,
         }
@@ -3103,7 +3372,9 @@ mod tree_proof {
         p.act(FreeGameAction::Pick(Combo::Network, 1));
         p.set_found(found());
         p.set_net_notice(Some(
-            "3 game(s) found: click one, then Join. The firewall may ask once.".into(),
+            "3 game(s) found: click one, then Join. The firewall may ask once, and a longer line \
+             than the page holds goes on to a second page behind the More mark."
+                .repeat(3),
         ));
         p.set_field(Field::Address, "192.168.0.11:7777");
         p.set_field(Field::Password, "secret");
@@ -3290,6 +3561,151 @@ mod tree_proof {
         assert!(!p.browsing());
     }
 
+    /// UI-01-R26-netui29-2 (owner 2026-12-03): the stage's Player and Startpoint columns line up
+    /// row by row. The human's start-point drop-down stands in its own row of the Startpoint
+    /// column (not in the band under the headers); each row's Player cell says what the seat is -
+    /// "Player N" for the human, "Computer" for a computer seat - and a closed seat's cell stays
+    /// empty, because its Status box already says "Closed" and the Startpoint column names it.
+    #[test]
+    fn the_stage_rows_say_what_a_seat_is_and_the_start_point_stands_in_its_row() {
+        let Some((mut loader, strings)) = setup() else {
+            return;
+        };
+        let mut p = panel(&mut loader, &strings, true);
+        p.select_map(0);
+        p.act(FreeGameAction::Accept);
+        // A coop map: the human at seat 0, the others closed.
+        assert_eq!(p.slots()[0], SlotKind::Human);
+        let seats = p.maps()[p.selected()].seats.clone();
+        let rows = seats.len();
+        // The start point's box sits in the human's row, at the Startpoint column's x.
+        let (_, combo, ..) = p
+            .interactive()
+            .into_iter()
+            .find(|(which, ..)| *which == Combo::Startpoint)
+            .expect("the start point is a drop-down");
+        let rect = combo.rect();
+        assert_eq!(rect.x, 501, "the Startpoint column");
+        assert_eq!(
+            rect.y,
+            seat_top(0, rows),
+            "the human's own row, not the band under the headers"
+        );
+        // Every row's Player cell, and every non-human start point, is drawn.
+        for (i, seat) in seats.iter().enumerate() {
+            let row = p
+                .tree()
+                .find(&format!("lbRow{i}"))
+                .and_then(|n| n.text().map(str::to_string))
+                .unwrap_or_default();
+            let seat_cell = p
+                .tree()
+                .find(&format!("lbSeat{i}"))
+                .and_then(|n| n.text().map(str::to_string));
+            if i == 0 {
+                assert_eq!(row, "Player 1", "the human's row names the player");
+                assert!(
+                    seat_cell.is_none(),
+                    "the human's start point is the drop-down itself, not a label over it"
+                );
+            } else {
+                // A closed seat's Player cell is empty: its Status box says "Closed" and the
+                // Startpoint column names the seat, and the label would be the same name twice
+                // in one row (owner 2026-12-03).
+                assert_eq!(row, "", "seat {i} is closed: its Player cell stays empty");
+                assert_eq!(
+                    seat_cell.as_deref(),
+                    Some(seat.label.as_str()),
+                    "seat {i}'s start point names its seat"
+                );
+            }
+        }
+        // A computer seat keeps its kind word, and its difficulty follows it.
+        p.toggle_slot(1);
+        assert_eq!(p.slots()[1], SlotKind::Computer);
+        let row = p
+            .tree()
+            .find("lbRow1")
+            .and_then(|n| n.text().map(str::to_string))
+            .unwrap_or_default();
+        assert_eq!(row, "Computer");
+    }
+
+    /// MP-01-R26-netui29: at 1280x720 and 1920x1080, in the real fonts, a hosting player behind
+    /// a refusing router sees the join code, the addresses, the refusal and the whole advice on
+    /// the first page, and no caption of the reworked screens runs out of its rectangle.
+    #[test]
+    fn nothing_of_the_network_box_is_cut_at_the_lobbys_sizes() {
+        let Some((mut loader, strings)) = setup() else {
+            return;
+        };
+        let code = "JFKAI4TQGAEKKQ7KAGB2QAAAAUAAACQ6".to_string();
+        let advice = netbox::MANUAL_FORWARD
+            .replace("{port}", "25000")
+            .replace("{ip}", "192.168.178.165");
+        let mut view = lobby(true, 3);
+        view.code = Some(code.clone());
+        view.chat = vec!["Ann: the port is open now, try the join code".into(); 3];
+        view.net = NetBox {
+            code_label: netbox::JOIN_CODE.into(),
+            addresses: vec![
+                "192.168.178.165:25000".into(),
+                "[2001:db8:1234:5678:9abc:def0:1234:5678]:25000".into(),
+            ],
+            warning: Some(netbox::REFUSED.into()),
+            advice: Some(advice.clone()),
+            nat: Some(netbox::NAT_SYMMETRIC.into()),
+            notes: vec![netbox::SEND_CODE.into(), netbox::HOST_HANGS.into()],
+            details: vec![netbox::FRITZ_HINT.into()],
+        };
+        let mut p = panel(&mut loader, &strings, true);
+        p.select_map(1);
+        p.act(FreeGameAction::Accept);
+        p.set_slots(vec![SlotKind::Human, SlotKind::Closed, SlotKind::Computer]);
+        p.set_lobby(view);
+        let mut online = panel(&mut loader, &strings, true);
+        online.act(FreeGameAction::Pick(Combo::Network, 1));
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            let fonts = fonts(&mut loader, h);
+            let scale = crate::skin::UiScale::filling(w, h);
+            let shown: Vec<String> = (0..netbox::PAGE_ROWS)
+                .filter_map(|i| {
+                    p.tree()
+                        .find(&format!("lbNet{i}"))?
+                        .text()
+                        .map(str::to_string)
+                })
+                .collect();
+            let shown = shown.join(" ");
+            assert!(shown.contains(&advice), "{w}x{h}: {shown}");
+            assert!(shown.contains(netbox::REFUSED), "{shown}");
+            assert!(shown.contains("192.168.178.165:25000"), "{shown}");
+            assert_eq!(
+                p.tree().find("lbNetCode").and_then(|n| n.text()),
+                Some(code.as_str())
+            );
+            for panel in [&p, &online] {
+                let cut: Vec<_> = panel
+                    .screen()
+                    .overflowing(&fonts, scale)
+                    .into_iter()
+                    .filter(|o| {
+                        [
+                            "lbNet", "lbChat", "lbLevel", "cbLevel", "cbTeam", "btNet", "btChange",
+                            "lbRow",
+                        ]
+                        .iter()
+                        .any(|prefix| {
+                            o.name.trim_start_matches("lb").starts_with(prefix)
+                                || o.name.starts_with(prefix)
+                        })
+                    })
+                    .collect();
+                assert!(cut.is_empty(), "{w}x{h}: {cut:?}");
+            }
+        }
+    }
+
     /// NET-04: the imported characters are chosen beside the predefined heroes - the same page,
     /// the same pick - and the hero-choice page's Create button raises the creation screen's
     /// event. The picked imported hero is the stage's, and the setup asks for no template (its
@@ -3402,6 +3818,7 @@ mod tree_proof {
         (r.x + r.w as i32 / 2, r.y + r.h as i32 / 2)
     }
 
+    #[allow(clippy::large_enum_variant)]
     enum Ev {
         Hover(FreeGameAction),
         Click(FreeGameAction),
@@ -3446,13 +3863,15 @@ mod tree_proof {
             Ev::Back,
             Ev::Found(found()),
             Ev::Notice("3 game(s) found: click one, then Join"),
+            Ev::Click(A::Browse),
             Ev::Click(A::PickGame(1)),
             Ev::Click(A::Focus(Field::Password)),
             Ev::Type('x'),
+            Ev::Click(A::Back),
             Ev::Wheel(3),
             Ev::Click(A::ScrollDown),
             Ev::Click(A::ScrollUp),
-            Ev::Click(A::Box(Combo::Avatar)),
+            Ev::Click(A::Box(Combo::Difficulty)),
             Ev::Away,
             Ev::Click(A::Accept),
             Ev::Hover(A::Start),

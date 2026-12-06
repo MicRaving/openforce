@@ -320,6 +320,77 @@ fn v2_and_v3_descriptor_widths_are_what_the_document_says() {
 }
 
 #[test]
+fn v4_reads_the_v3_descriptor_and_keeps_its_header_word() {
+    // The three FiD DLC maps (`docs/spec/SF2-MAP.md`, SF2-MAP-CONTAINER): version 4, x 1, a nonzero
+    // fourth header word, and the version-3 16-byte descriptor - measured there by 25 chunks closing
+    // to the exact end and all 25 zlib payloads inflating to the declared length.
+    let plain = pattern(700);
+    let stored = stored_compressed(&plain);
+    let image = assemble(
+        4,
+        1,
+        0x22C,
+        0xECEC_20AF,
+        &[ChunkSpec {
+            id: 1000,
+            subtype: 0,
+            flags: FLAG_COMPRESSED,
+            version: 2,
+            decompressed_size: plain.len() as u32,
+            stored: stored.clone(),
+        }],
+    );
+    let file = ChunkFile::parse(&image).unwrap();
+    assert_eq!(file.header().version, 4);
+    assert_eq!(file.header().pad, 0xECEC_20AF);
+    assert_eq!(file.len(), 1);
+    let descriptor = file.chunks()[0];
+    assert_eq!(descriptor.id, 1000);
+    assert_eq!(descriptor.version, 2);
+    assert_eq!(file.payload_at(0, &image).unwrap(), plain);
+    // Re-emitting keeps the version and the word, so a v4 image round-trips byte for byte.
+    assert_eq!(file.write(&[stored]), image);
+}
+
+#[test]
+fn v4_key_matches_the_three_dlc_maps() {
+    // The three FiD DLC maps' header words decode to the keys their payloads are transformed with
+    // (SF2-MAP-CONTAINER-V4, measured from the maps and read in the FiD editor).
+    assert_eq!(sf_io::chunkfile::v4_key(0xECEC_20AF), 0x0003_742E);
+    assert_eq!(sf_io::chunkfile::v4_key(0xACEC_20B1), 0x0003_7442);
+    assert_eq!(sf_io::chunkfile::v4_key(0x6CEC_20B0), 0x0003_7456);
+}
+
+#[test]
+fn v4_payloads_are_decoded_with_the_header_word() {
+    let plain = pattern(4096);
+    let stored = stored_compressed(&plain);
+    let image = assemble(
+        4,
+        1,
+        0x22C,
+        0xECEC_20AF,
+        &[ChunkSpec {
+            id: 1000,
+            subtype: 0,
+            flags: FLAG_COMPRESSED | 4,
+            version: 2,
+            decompressed_size: plain.len() as u32,
+            stored,
+        }],
+    );
+    let mut file = ChunkFile::parse(&image).unwrap();
+    // The chunk is flagged as transformed, so the edit path encodes before compressing ...
+    let stored = file.set_payload(0, &plain).unwrap();
+    let out = file.write(&[stored]);
+    // ... and the read path decodes after inflating.
+    let reparsed = ChunkFile::parse(&out).unwrap();
+    assert_eq!(reparsed.payload_at(0, &out).unwrap(), plain);
+    assert_eq!(reparsed.header().version, 4);
+    assert_eq!(reparsed.header().pad, 0xECEC_20AF);
+}
+
+#[test]
 fn descriptors_are_parsed_to_eof_in_file_order() {
     let mut specs = Vec::new();
     for i in 0..24u32 {
@@ -410,13 +481,14 @@ fn bad_magic_is_a_parse_error() {
 
 #[test]
 fn bad_version_is_a_parse_error() {
-    for version in [0u32, 1, 4, 0xFFFF_FFFF] {
+    // 4 is accepted for the FiD DLC maps (SF2-MAP-CONTAINER); 5 is the next version no reader knows.
+    for version in [0u32, 1, 5, 0xFFFF_FFFF] {
         let file = assemble(version, 1, 0, 0, &[chunk(1, 0, 0, 1, 4)]);
         let err = ChunkFile::parse(&file).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Parse);
         let msg = err.to_string();
         assert!(msg.contains("error 9"), "version {version}: {msg}");
-        assert!(msg.contains("is not 2 or 3"), "version {version}: {msg}");
+        assert!(msg.contains("is not 2, 3 or 4"), "version {version}: {msg}");
     }
 }
 

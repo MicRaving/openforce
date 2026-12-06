@@ -23,6 +23,12 @@ build/
 *.bin
 *.dds
 *.tga
+# SF2 formats (docs/spec/SF2-ASSETS.md, SF2-DB.md): figures, animations, effects, path fields.
+*.drs
+*.ska
+*.ams
+*.spt
+*.dft
 *.bik
 *.mp3
 *.wav
@@ -71,3 +77,7 @@ __pycache__/
 
 # The owner's local mods folder (third-party checkouts, IDE caches); never committed.
 /mods/
+
+# SF2 research tools and the GDS trace rig stay local (the rig's override is a modified copy of a
+# shipped game script; owner 2026-12-02: tools/sf2/ is never committed).
+tools/sf2/

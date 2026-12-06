@@ -73,12 +73,18 @@ enum Selection {
     /// The cut-out mask rule: outputs recorded below [`MASK_RULE`] whose shipped source is a
     /// cut-out and whose copy draws texels the source leaves empty.
     Rule,
+    /// The ground rule (ASSETS-02-7): every ground the install ships a `.dds` for and the HD
+    /// folder serves only from a chart level. The copies are made again from the ground's own
+    /// `.dds`; the rest of the set is kept.
+    Grounds,
     /// Explicit stems (an output name, `textures_hd/<stem>.ktx2`, or `hd:<stem>`).
     List(Vec<String>),
 }
 
 /// The mask rule a repair applies: the first one, and the only one today.
 const RULE_MASK: &str = "cut-out-mask";
+/// The ground rule (ASSETS-02-7): re-make the grounds made from a chart level.
+const RULE_GROUNDS: &str = "grounds";
 
 /// Read the selection from the params: `rule` and `list` are mutually exclusive, and one of them
 /// is required (a repair that names nothing would either guess or redo everything).
@@ -101,11 +107,12 @@ fn selection(params: &Value) -> R<Selection> {
         .unwrap_or_default();
     match (rule.as_deref(), list.is_empty()) {
         (Some("mask" | "cut-out-mask" | "cutout-mask"), true) => Ok(Selection::Rule),
+        (Some("grounds" | "ground" | "ground-plan"), true) => Ok(Selection::Grounds),
         (Some(_), false) => Err(schema(
             "assets.repair: rule and list are alternatives; name one of them",
         )),
         (Some(other), true) => Err(schema(format!(
-            "assets.repair: unknown rule '{other}'; the rules are: {RULE_MASK}"
+            "assets.repair: unknown rule '{other}'; the rules are: {RULE_MASK}, {RULE_GROUNDS}"
         ))),
         (None, false) => Ok(Selection::List(list)),
         (None, true) => Err(schema(
@@ -236,8 +243,44 @@ fn derive_factor(copy: (u32, u32), source: (u32, u32)) -> Option<u32> {
     (kx == ky && kx >= 1).then_some(kx)
 }
 
+/// One progress line of a repair: `done` of `total` outputs re-made, the pack's rewrite not yet
+/// begun (the stage's first half).
+fn progress_of(total: usize, done: usize, written: usize) -> crate::jobs::Progress {
+    crate::jobs::Progress {
+        written,
+        work: (total.max(1) * 2) as u64,
+        done_work: done as u64,
+        ..crate::jobs::Progress::counted(crate::jobs::Stage::TexturesHd, done, total)
+    }
+}
+
+/// One progress line while the pack is rewritten: the copies are the stage's second half, so the
+/// fraction moves from one half to the next (`bytes` of `total` copied, written and checked).
+fn progress_of_pack(total: usize, bytes: u64, total_bytes: u64) -> crate::jobs::Progress {
+    let work = (total.max(1) * 2) as u64;
+    let pack_done = (bytes.min(total_bytes) * (total.max(1) as u64))
+        .checked_div(total_bytes)
+        .unwrap_or(0);
+    let done = (total.max(1) as u64) + pack_done;
+    crate::jobs::Progress {
+        work,
+        done_work: done.min(work),
+        ..crate::jobs::Progress::counted(crate::jobs::Stage::TexturesHd, total, total)
+    }
+}
+
 /// `assets.repair`: re-make the outputs a rule or a list names, from the shipped textures.
 pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<Value> {
+    cmd_assets_repair_with(_ctx, params, &crate::jobs::Watcher::silent())
+}
+
+/// [`cmd_assets_repair`] with a watcher: the setup's bar follows the entries as they are re-made,
+/// and a stop is obeyed between batches.
+pub fn cmd_assets_repair_with(
+    _ctx: &crate::commands::Context,
+    params: &Value,
+    watcher: &crate::jobs::Watcher,
+) -> R<Value> {
     let started = Instant::now();
     let root = gamedata_root(params)?;
     let selection = selection(params)?;
@@ -415,6 +458,84 @@ pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<V
                 });
             }
         }
+        Selection::Grounds => {
+            // The rule (ASSETS-02-7): a ground the install ships a `.dds` for whose HD copy is
+            // only a chart level's. The list is the shared detection the game and the setup read
+            // (`sf_assets::curated_textures::grounds_from_levels_only`), so all three agree on
+            // what is old and never disagree on a filename.
+            let sources = sf_assets::GamedataDir::at(root.clone()).sources();
+            let hd: std::collections::HashSet<String> =
+                sf_assets::curated_textures::stems_in_sources(&sources, "textures_hd");
+            let dds: Vec<String> = install
+                .keys()
+                .iter()
+                .filter_map(|key| {
+                    let file = key.strip_prefix("texture/")?;
+                    if file.contains('/') || !file.ends_with(".dds") {
+                        return None;
+                    }
+                    let stem = texture_stem(file);
+                    sf_assets::curated_textures::is_ground_stem(&stem).then_some(stem)
+                })
+                .collect();
+            let grounds = sf_assets::curated_textures::grounds_from_levels_only(
+                &hd,
+                dds.iter().map(String::as_str),
+            );
+            for stem in grounds {
+                if targets.len() >= limit {
+                    break;
+                }
+                let key = format!("hd:{stem}");
+                let entry = manifest.entries.get(&key);
+                let output = format!("{stem}.ktx2");
+                // The copy is made from the ground's own `.dds` - the picture the near ground
+                // draws (MAP-01-22) - whatever its old record named as the source.
+                let Some(source_key) = install_stems.get(&stem).cloned() else {
+                    missing.push(format!("{stem}: the install serves no .dds of that ground"));
+                    continue;
+                };
+                if !source_key.ends_with(".dds") {
+                    missing.push(format!(
+                        "{stem}: {source_key} is not the ground's own picture"
+                    ));
+                    continue;
+                }
+                let Some(source_bytes) = read_source(&install, &source_key) else {
+                    missing.push(format!("{stem}: {source_key} cannot be read"));
+                    continue;
+                };
+                let Some(source) = sf_image::decode(&source_bytes).ok() else {
+                    missing.push(format!("{stem}: {source_key} is not a picture"));
+                    continue;
+                };
+                let bytes = files.read(&output);
+                let holes = bytes
+                    .as_deref()
+                    .map(|b| spilled_of(b, &source))
+                    .unwrap_or(0);
+                let spilled = bytes
+                    .as_deref()
+                    .map(|b| mask_changes_of(b, &source))
+                    .unwrap_or(0);
+                // The recipe: the old entry's if it names one, else the pack's usual x4 (a
+                // 256 px ground at 1024, the size the owner's pack holds).
+                let (factor, downscale) = entry
+                    .map(|e| settings_of(&e.upscale_settings))
+                    .unwrap_or((None, 1));
+                let factor = force_factor.or(factor).unwrap_or(4);
+                targets.push(Target {
+                    stem,
+                    output,
+                    source: Some(source_key),
+                    source_bytes: Some(source_bytes),
+                    factor,
+                    downscale,
+                    holes_before: holes,
+                    mask_texels_before: spilled,
+                });
+            }
+        }
         Selection::List(list) => {
             let mut named: BTreeSet<String> = BTreeSet::new();
             for name in list {
@@ -513,6 +634,7 @@ pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<V
     }
     let backend_line = backend.describe();
     eprintln!("[assets.repair] backend: {backend_line}; {target_count} output(s) to repair");
+    watcher.report(progress_of(target_count, 0, 0));
 
     // ---- the work ---------------------------------------------------------------------------
     let mut repaired = 0usize;
@@ -584,10 +706,15 @@ pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<V
                     });
                 }
                 let results = gpu_upscale::upscale_batch(tool, &items_in, 4, &scratch);
+                // The GPU pass does the whole batch in one launch: the bar is moved by the
+                // encodes below (one report per output written), not by the launch.
                 // The GPU pass runs at the tool's own x4; the target's factor may be 2 or 8, so
                 // the native result is resampled to it. A failed texture keeps the CPU resize and
                 // is a warning, never a silent hole in the set.
                 for ((&index, item), result) in gpu_index.iter().zip(&items_in).zip(results) {
+                    if watcher.cancelled() {
+                        break;
+                    }
                     let Some(target) = targets.get(index) else {
                         continue;
                     };
@@ -614,6 +741,9 @@ pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<V
                             log.commit(target, done, UPSCALE_CPU, true);
                         }
                     }
+                    // The re-made outputs are the first half, the pack's rewrite the second: the
+                    // bar follows the grounds as they are written.
+                    watcher.report(progress_of(target_count, log.repaired, log.repaired));
                 }
                 for index in cpu_index {
                     let Some(target) = targets.get(index) else {
@@ -625,9 +755,14 @@ pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<V
             }
             // The whole-run CPU backend, only with the owner's explicit flag.
             gpu_upscale::Backend::Lanczos(_) => {
-                for target in &targets {
+                for (at, target) in targets.iter().enumerate() {
+                    if watcher.cancelled() {
+                        break;
+                    }
                     let done = cpu_upscale_target(target, &hd_dir);
                     log.commit(target, done, UPSCALE_CPU, true);
+                    // A ground is ~1.2 MiB of BC7: the setup's bar moves as they are written.
+                    watcher.report(progress_of(target_count, at + 1, log.repaired));
                 }
             }
         }
@@ -645,8 +780,20 @@ pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<V
     }
 
     // ---- the record and the pack -----------------------------------------------------------
+    // The rewrite copies the pack's other payloads by byte range; it is the long half of the
+    // stage, so the bar reports its bytes (a repack of 4.5 GiB reads and writes all of it).
     let mut pack_report = Value::Null;
     if !dry {
+        // The ground rule's result is the folder's plan (ASSETS-02-7): every ground it named was
+        // made from its own `.dds` (or none did), so the record states the current plan and the
+        // next setup run has nothing to do. A ground that failed keeps the old plan, honestly.
+        if matches!(selection, Selection::Grounds) {
+            manifest.source_plan = if repaired == target_count {
+                sf_assets::curated_textures::SOURCE_PLAN
+            } else {
+                sf_assets::curated_textures::SOURCE_PLAN_CHART_LEVELS
+            };
+        }
         // The record through the converter's own save (a temporary then a rename): a crash must
         // never leave a half-written record in front of the pack (an unreadable one makes the
         // next run treat the whole folder as unconverted).
@@ -659,6 +806,9 @@ pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<V
             }
             replaced.insert("manifest.json".to_string(), record);
             let mut bytes = 0u64;
+            // The pack's own bytes bound the copy+write+check (three passes over it): the bar's
+            // last half follows that work, the first half was the upscales.
+            let total_bytes = std::fs::metadata(&pack_path).map_or(0, |m| m.len()) * 3;
             let rewritten = packwrite::rewrite_folder_pack(
                 &root,
                 "textures_hd",
@@ -666,6 +816,7 @@ pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<V
                 &BTreeSet::new(),
                 &mut |n| {
                     bytes += n;
+                    watcher.report(progress_of_pack(target_count, bytes, total_bytes));
                     true
                 },
             )?;
@@ -691,7 +842,8 @@ pub fn cmd_assets_repair(_ctx: &crate::commands::Context, params: &Value) -> R<V
         "gamedata": root.display().to_string(),
         "seconds": started.elapsed().as_secs_f64(),
         "dry": dry,
-        "rule": match selection { Selection::Rule => RULE_MASK, Selection::List(_) => "list" },
+        "cancelled": watcher.cancelled(),
+        "rule": match selection { Selection::Rule => RULE_MASK, Selection::Grounds => RULE_GROUNDS, Selection::List(_) => "list" },
         "record_present": record_present,
         "record_created": record_created && !dry,
         "record_would_be_written": record_created && dry,
@@ -1001,9 +1153,34 @@ pub fn adopt_placed_hd_pack(
             "the placed pack holds no textures_hd/*.ktx2 to record",
         ));
     }
+    // The plan the pack honestly is (ASSETS-02-7): a ready-made set may hold its grounds only as
+    // chart levels, and the record must not claim the current plan for them - the next setup run
+    // reads the stamp and converts them again. The ground stems the install ships a `.dds` for
+    // decide, the same rule the game and the repair read.
+    let grounds_dds: Vec<String> = install
+        .keys()
+        .iter()
+        .filter_map(|key| {
+            let file = key.strip_prefix("texture/")?;
+            if file.contains('/') || !file.ends_with(".dds") {
+                return None;
+            }
+            let stem = texture_stem(file);
+            sf_assets::curated_textures::is_ground_stem(&stem).then_some(stem)
+        })
+        .collect();
+    let served: std::collections::HashSet<String> = entries
+        .keys()
+        .filter_map(|key| key.strip_prefix("hd:").map(str::to_string))
+        .collect();
+    let source_plan = sf_assets::curated_textures::record_plan_of(
+        &served,
+        grounds_dds.iter().map(String::as_str),
+    );
     let mask_rule = entries.values().next().map_or(0, |e| e.mask_rule);
     let manifest = Manifest {
         version: MANIFEST_VERSION,
+        source_plan,
         entries,
     };
     manifest.save(&root.join("textures_hd"))?;
@@ -1026,6 +1203,12 @@ pub fn adopt_placed_hd_pack(
         "status": "recorded",
         "entries": manifest.entries.len(),
         "with_source": with_source,
+        "source_plan": manifest.source_plan,
+        "grounds_to_convert": sf_assets::curated_textures::grounds_from_levels_only(
+            &served,
+            grounds_dds.iter().map(String::as_str),
+        )
+        .len(),
         "tool": manifest.entries.values().next().map(|e| e.tool.clone()).unwrap_or_default(),
         "mask_rule": mask_rule,
         "pack_entries": rewritten.entries,
@@ -1035,9 +1218,15 @@ pub fn adopt_placed_hd_pack(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::useless_vec
+)]
 mod tests {
     use super::*;
+    use sf_image::ktx2::{AlphaClass, Ktx2Format, Ktx2Image};
 
     #[test]
     fn the_settings_of_an_entry_are_read_back() {
@@ -1059,12 +1248,165 @@ mod tests {
             Selection::Rule
         ));
         assert!(matches!(
+            selection(&json!({"rule": "grounds"})).unwrap(),
+            Selection::Grounds
+        ));
+        assert!(matches!(
+            selection(&json!({"rule": "ground-plan"})).unwrap(),
+            Selection::Grounds
+        ));
+        assert!(matches!(
             selection(&json!({"list": ["a", "hd:b"]})).unwrap(),
             Selection::List(_)
         ));
         assert!(selection(&json!({})).is_err());
         assert!(selection(&json!({"rule": "nope"})).is_err());
         assert!(selection(&json!({"rule": "mask", "list": ["a"]})).is_err());
+    }
+
+    /// ASSETS-02-7 from a **packed** HD folder with no PNGs: a ground the pack holds only as its
+    /// chart level is made again from the install's own `.dds`, at the ground's own stem, and the
+    /// record states the current plan afterwards. A ground that already has its own copy, and a
+    /// ground the install ships as a level only, are left alone.
+    #[test]
+    fn a_ground_made_from_a_chart_level_is_made_again_from_its_own_dds() {
+        let root = std::env::temp_dir().join(format!("of-hd-grounds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let install = root.join("install");
+        let gamedata = root.join("gamedata");
+        std::fs::create_dir_all(install.join("texture")).unwrap();
+        std::fs::create_dir_all(install.join("pak")).unwrap();
+        std::fs::create_dir_all(&gamedata).unwrap();
+        // A 32x32 ground `.dds` (the shipped shape, a quarter of the 1024 the pack must hold),
+        // a `...D` strip map with no `.dds` in the install, and a plain texture.
+        let picture = |seed: u8| -> Vec<u8> {
+            let mut px = Vec::with_capacity(32 * 32 * 4);
+            for i in 0..32 * 32 {
+                px.extend_from_slice(&[seed, (i % 251) as u8, (i % 7) as u8, 255]);
+            }
+            sf_image::write_dds(
+                &px,
+                32,
+                32,
+                sf_image::dds_write::DdsWriteFormat::Bgra8,
+                true,
+            )
+            .unwrap()
+        };
+        std::fs::create_dir_all(install.join("texture/terrain")).unwrap();
+        std::fs::write(
+            install.join("texture/landscape_island_005_grass.dds"),
+            picture(40),
+        )
+        .unwrap();
+        std::fs::write(
+            install.join("texture/landscape_island_008_rock.dds"),
+            picture(90),
+        )
+        .unwrap();
+        std::fs::write(
+            install.join("texture/terrain/landscape_island_011_moss_l8.tga"),
+            b"a chart level of a ground shipped without a .dds",
+        )
+        .unwrap();
+        // The pack: the two grounds as their chart levels (the old plan), one ground already at
+        // its own stem, and the level-only ground.
+        let mut old = vec![0u8; 64 * 64 * 4];
+        for (i, b) in old.iter_mut().enumerate() {
+            *b = [7, 30, 200, 255][i % 4];
+        }
+        let old_image = |w: u32| {
+            let mut levels = vec![(w, w, old.clone())];
+            levels[0].2.truncate(w as usize * w as usize * 4);
+            Ktx2Image {
+                format: Ktx2Format::Bc7Srgb,
+                width: w,
+                height: w,
+                levels: vec![sf_assets::bc_encode::encode_bc7(
+                    &levels[0].2,
+                    w,
+                    w,
+                    false,
+                    |_, _, _| None,
+                )],
+                alpha: AlphaClass::Opaque,
+                verdicts: None,
+            }
+        };
+        let mut writer = sf_pack::PackWriter::new();
+        for stem in [
+            "landscape_island_005_grass_l8",
+            "landscape_island_008_rock",
+            "landscape_island_011_moss_l8",
+        ] {
+            writer.add(sf_pack::EntryInput::new(
+                format!("textures_hd/{stem}.ktx2"),
+                old_image(64).write(3).unwrap(),
+            ));
+        }
+        writer.add(sf_pack::EntryInput::new(
+            "textures_hd/manifest.json",
+            br#"{"version":1,"entries":{}}"#.to_vec(),
+        ));
+        std::fs::write(gamedata.join("textures_hd.ofpak"), writer.finish().unwrap()).unwrap();
+
+        let params = json!({
+            "gamedata": gamedata.display().to_string(),
+            "install": install.display().to_string(),
+            "rule": "grounds",
+            "allow_cpu_upscale": true,
+        });
+        let ctx = crate::commands::Context::new(&gamedata);
+        // A dry run names the one ground that needs it and writes nothing.
+        let dry = crate::hdrepair::cmd_assets_repair(&ctx, &{
+            let mut p = params.clone();
+            if let Some(obj) = p.as_object_mut() {
+                obj.insert("dry".to_string(), Value::Bool(true));
+            }
+            p
+        })
+        .expect("the dry run plans");
+        assert_eq!(dry["targets"], 1, "{dry}");
+        assert_eq!(
+            dry["items"][0]["source"], "texture/landscape_island_005_grass.dds",
+            "{dry}"
+        );
+        // The real run: one ground re-made, from its own `.dds`.
+        let report = crate::hdrepair::cmd_assets_repair(&ctx, &params).expect("the repair runs");
+        assert_eq!(report["targets"], 1, "{report}");
+        assert_eq!(report["repaired"], 1, "{report}");
+        assert_eq!(
+            report["items"][0]["stem"], "landscape_island_005_grass",
+            "{report}"
+        );
+        assert_eq!(
+            report["items"][0]["source"], "texture/landscape_island_005_grass.dds",
+            "{report}"
+        );
+        let files = FolderFiles::open(&gamedata, "textures_hd");
+        // The new copy is the ground's own stem, at its own picture's factor.
+        let bytes = files
+            .read("landscape_island_005_grass.ktx2")
+            .expect("the ground's own copy is in the pack");
+        let copy = Ktx2Image::parse(&bytes).unwrap();
+        assert_eq!((copy.width, copy.height), (128, 128));
+        // The other two are untouched: the ground that had its own copy, and the level-only one.
+        assert!(files.read("landscape_island_008_rock.ktx2").is_some());
+        assert!(files.read("landscape_island_011_moss_l8.ktx2").is_some());
+        assert!(files.read("landscape_island_011_moss.ktx2").is_none());
+        // The record states the current plan: a second run has nothing to do.
+        let manifest = Manifest::load_in(&files);
+        assert_eq!(
+            manifest.source_plan,
+            sf_assets::curated_textures::SOURCE_PLAN
+        );
+        assert!(manifest
+            .entries
+            .get("hd:landscape_island_005_grass")
+            .is_some_and(|e| e.source.ends_with("landscape_island_005_grass.dds")));
+        let again = crate::hdrepair::cmd_assets_repair(&ctx, &params).expect("the second run");
+        assert_eq!(again["targets"], 0, "{again}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

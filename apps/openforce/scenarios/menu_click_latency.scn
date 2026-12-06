@@ -27,13 +27,7 @@ wait 5f
 
 # Free game: the creation screen (its hero step, UI-01-66), and Back.
 click button FreeGame
-# r60: the free game starts on the pre-load screen (free-game mode): New Character opens the creator.
-wait_until phase == PreGame within 30s
-click button NewCharacter
-wait_until phase == CharCreate within 15s
-wait 5f
-click button Back
-wait_until phase == PreGame within 15s
+wait_until phase == CharCreate within 90s
 wait 5f
 click button Back
 wait_until phase == MainMenu within 15s

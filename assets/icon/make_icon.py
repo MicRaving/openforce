@@ -77,7 +77,8 @@ def flame(draw, cx, base, height, width, color):
     draw.polygon(right + list(reversed(left)) + list(reversed(bottom))[1:-1], fill=color)
 
 
-def main():
+def draw_icon():
+    """The icon at SIZE pixels (also used by `packaging/icons/make_icons.py`)."""
     img = Image.new("RGBA", (SIZE, SIZE), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
 
@@ -116,6 +117,11 @@ def main():
     flame(d, SIZE / 2, SIZE * 0.71, SIZE * 0.33, SIZE * 0.10, (255, 226, 120, 255))
     flame(d, SIZE / 2, SIZE * 0.72, SIZE * 0.18, SIZE * 0.05, (255, 252, 230, 255))
 
+    return img
+
+
+def main():
+    img = draw_icon()
     here = Path(__file__).resolve().parent
     sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
     frames = [img.resize((n, n), Image.LANCZOS) for n in sizes]

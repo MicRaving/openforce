@@ -537,8 +537,7 @@ pub fn fault_text(code: u16) -> Option<&'static str> {
         402 => "the router rejected the request's arguments",
         403 => {
             "the router does not allow applications to open ports - its UPnP port sharing is \
-             off (FRITZ!Box: Home Network > Network > Network settings > 'Allow applications to \
-             configure the network' / 'Zugriff fuer Anwendungen zulassen')"
+             off"
         }
         501 => "the router could not carry the action out",
         606 => {

@@ -286,7 +286,7 @@ impl World {
             let flags = self.grid.flags(cell);
             if radius == 1 {
                 // The single-cell test has no horizon and no sector: a free cell at least the
-                // minimum distance away is seen (0x0075083D's `param_6 == 1` branch).
+                // minimum distance away is seen (0x0075083D's `argument 6 == 1` branch).
                 if flags & cf::BLOCKED == 0 && dist >= u32::from(min_distance) {
                     field.mark(cell);
                 }

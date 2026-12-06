@@ -34,6 +34,19 @@ wait_until ui.dialog == false within 90s
 wait 1s
 capture 02_unlocked
 
+# The dialog is spent (`RemoveDialogFromNpc` on the chest, DIALOG-01-07) and stays spent across a
+# save and a load (UI-01-R30-talkstate30-1): the load re-marked every object whose machine waits on
+# a dialog begin, so the chest talked again. Base: after the load the click below opens the dialog.
+quicksave
+wait 2s
+load quick
+wait_until phase == InGame within 600s
+wait 3s
+move cell 184 174
+wait 1s
+print rts.hover_object
+expect rts.hover_object == null
+
 # Now a click loots it.
 pan_to cell 184 174
 wait 10f

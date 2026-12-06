@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use crate::figure::Cell;
 
 /// Owner value of an unused building slot.
-pub const NO_OWNER: u16 = 0xFFFF;
+pub use sf_view::NO_OWNER;
 
 /// One building.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

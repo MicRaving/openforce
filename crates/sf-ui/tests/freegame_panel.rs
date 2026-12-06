@@ -309,24 +309,25 @@ fn the_difficulty_drop_down_opens_lists_and_picks_with_the_mouse() {
     };
     // The engine's default is entry 1 (normal).
     assert_eq!(panel.difficulty(), 1);
-    // The box (90, 601, 149, 29) opens its list; the entries stack below it.
-    click(&mut panel, 120, 615);
+    // The difficulty box (90, DIFFICULTY_BOX_Y, 149, 29) opens its list; the entries stack below
+    // it (owner 2026-12-02's setup page).
+    click(&mut panel, 120, 430);
     assert_eq!(panel.open_combo(), Some(Combo::Difficulty));
-    // Entry 2 ("more") is the third box below: y = 630 + 2 * 29.
-    click(&mut panel, 120, 630 + 2 * 29 + 10);
+    // Entry 2 ("more") is the third box below: y = DIFFICULTY_BOX_Y + 29 + 2 * 29.
+    click(&mut panel, 120, 430 + 3 * 29 + 10);
     assert_eq!(panel.open_combo(), None);
     assert_eq!(panel.difficulty(), 2);
     // Extreme (ours) is the fourth.
-    click(&mut panel, 120, 615);
-    click(&mut panel, 120, 630 + 3 * 29 + 10);
+    click(&mut panel, 120, 430);
+    click(&mut panel, 120, 430 + 4 * 29 + 10);
     assert_eq!(panel.difficulty(), 3);
     assert_eq!(panel.setup().unwrap().difficulty, 3);
     // A click outside closes the list without picking; Escape does too and stays on the page.
-    click(&mut panel, 120, 615);
+    click(&mut panel, 120, 430);
     click(&mut panel, 700, 100);
     assert_eq!(panel.open_combo(), None);
     assert_eq!(panel.difficulty(), 3);
-    click(&mut panel, 120, 615);
+    click(&mut panel, 120, 430);
     assert_eq!(panel.escape(), None);
     assert_eq!(panel.open_combo(), None);
 }
@@ -344,10 +345,11 @@ fn the_stage_drop_downs_set_the_start_point_and_the_controllers() {
         panel.slots(),
         &[SlotKind::Human, SlotKind::Closed, SlotKind::Closed]
     );
-    // `cbStartpoint` (501, 113, 361, 29): the third seat.
-    click(&mut panel, 600, 125);
+    // `cbStartpoint` stands in the human's own row of the Startpoint column
+    // (501, seat_top, ..; owner 2026-12-03, UI-01-R26-netui29-2): click it, then the third seat.
+    click(&mut panel, 600, 195);
     assert_eq!(panel.open_combo(), Some(Combo::Startpoint));
-    click(&mut panel, 600, 142 + 2 * 29 + 10);
+    click(&mut panel, 600, 209 + 2 * 29 + 10);
     assert_eq!(panel.human_seat(), Some(2));
     // The human took a closed seat, so the seat it left stays closed (the table keeps its
     // opponents); the other seat keeps its controller.

@@ -64,6 +64,8 @@ impl OptionsWindow {
             self.rebind,
             self.restart_note,
             self.epoch,
+            self.mods_scroll,
+            &self.mods_fold,
         )
             .hash(&mut h);
         let mut rows = Vec::new();
@@ -90,8 +92,7 @@ impl OptionsWindow {
                         _ => String::new(),
                     };
                     let state = format!("{}|{}|{head}", self.work.value(spec), self.greyed(spec));
-                    let o = self.origin();
-                    let la = super::shift(super::label_rect_in(self.mode, i), o);
+                    let la = self.label_area(i);
                     let ra = self.row_area(i);
                     let (x0, y0) = (la.0.min(ra.0), la.1.min(ra.1));
                     let x1 = (la.0 + la.2 as i32).max(ra.0 + ra.2 as i32);

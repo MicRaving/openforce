@@ -69,6 +69,8 @@ mod effects_corpus;
 mod effects_coverage;
 #[path = "effects_dump.rs"]
 mod effects_dump;
+#[path = "fogveil_water.rs"]
+mod fogveil_water;
 #[path = "fonts.rs"]
 mod fonts;
 #[path = "fonts_languages.rs"]
@@ -81,6 +83,8 @@ mod gpu_skinning;
 mod ground_files;
 #[path = "lake_kinds_corpus.rs"]
 mod lake_kinds_corpus;
+#[path = "lava_slot.rs"]
+mod lava_slot;
 #[path = "live_corpus.rs"]
 mod live_corpus;
 #[path = "metal_corpus.rs"]
@@ -97,6 +101,8 @@ mod scale_corpus;
 mod scene;
 #[path = "scene_effects.rs"]
 mod scene_effects;
+#[path = "sea_body.rs"]
+mod sea_body;
 #[path = "shadow_edge.rs"]
 mod shadow_edge;
 #[path = "skinning.rs"]
@@ -139,8 +145,6 @@ mod vram_soak;
 mod walk_clip;
 #[path = "walk_group_movies.rs"]
 mod walk_group_movies;
-#[path = "water_reflection.rs"]
-mod water_reflection;
 #[path = "window.rs"]
 mod window;
 #[path = "work_clips_race.rs"]

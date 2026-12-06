@@ -160,11 +160,11 @@ pub use live::{
     LiveBanner, LiveFigure, LiveScene, MeshUpdate,
 };
 pub use live_window::{
-    frame_log_app, frame_tick_budget, hand_over_to_player, hardware_cursor, hdr_setting,
-    late_poses, request_window, run_live, scenario_camera, set_frame_tick_budget, set_hdr,
-    set_late_poses, set_scenario_view, thumbnail_before_ui, window_request, CursorImage,
-    ImagePatch, LiveApp, LiveButton, LiveEvent, LiveFrame, LiveKey, LiveReport, PointerLock,
-    WindowMode, WindowRequest,
+    forget_temporal_state_before_next_frame, frame_log_app, frame_tick_budget, hand_over_to_player,
+    hardware_cursor, hdr_setting, late_poses, request_window, run_live, scenario_camera,
+    set_frame_tick_budget, set_hdr, set_late_poses, set_scenario_view, thumbnail_before_ui,
+    window_request, CursorImage, ImagePatch, LiveApp, LiveButton, LiveEvent, LiveFrame, LiveKey,
+    LiveReport, PointerLock, VeilSource, WindowMode, WindowRequest,
 };
 pub use math::{Mat4, Quat, Vec3};
 pub use motion_spline::{
@@ -191,9 +191,10 @@ pub use std_camera::{
     View, ZoomOutcome,
 };
 pub use terrain::{
-    contact_map, grid_quad_indices, ground_options, set_ground_options,
-    terrain_mesh_from_height_field, ContactPatch, ContactShape, GroundOptions, TerrainScale,
-    CONTACT_DEPTH, CONTACT_REACH, CONTACT_TEXELS_PER_CELL, SLOPE_HI, SLOPE_LO,
+    contact_map, grid_quad_indices, ground_band, ground_options, set_ground_band,
+    set_ground_options, terrain_mesh_from_height_field, ContactPatch, ContactShape, GroundBand,
+    GroundOptions, TerrainScale, CONTACT_DEPTH, CONTACT_REACH, CONTACT_TEXELS_PER_CELL, SLOPE_HI,
+    SLOPE_LO,
 };
 /// The terrain surface (its agent reads it back for the water's plane selection); public from
 /// RENDER-01-23's field own rule (its `Scene` field carries it).

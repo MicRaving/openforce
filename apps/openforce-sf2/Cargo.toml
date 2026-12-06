@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "openforce-sf2"
+description = "The SpellForce 2 game window: boots a campaign on the player's own install and plays it in OpenForce's renderer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[lib]
+name = "openforce_sf2"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openforce-sf2"
+path = "src/main.rs"
+
+[dependencies]
+# Layer 0: the camera and pan/rotate tuning keys.
+sf-config = { path = "../../crates/sf-config" }
+# Layer 1: the machine's window slots (`docs/TESTING.md`, "GPU memory").
+sf-testkit = { path = "../../crates/sf-testkit" }
+# Layers 1 and 2: mounting an SF2 install, its database and maps.
+sf2-pak = { path = "../../crates/sf2-pak" }
+sf2-data = { path = "../../crates/sf2-data" }
+sf2-map = { path = "../../crates/sf2-map" }
+# Layer 2: the tree library the stage resolves a map's trees against (`Names`).
+sf2-assets = { path = "../../crates/sf2-assets" }
+# Layers 3 to 5: the world, the script host and the campaign driver with its saves.
+sf2-game = { path = "../../crates/sf2-game" }
+sf2-script = { path = "../../crates/sf2-script" }
+sf2-save = { path = "../../crates/sf2-save" }
+# Layer 6: the window, the renderer, the standard camera and the 2-D surface.
+sf-render = { path = "../../crates/sf-render" }
+# Layer 7: SpellForce 2 scenes for that renderer.
+sf2-render = { path = "../../crates/sf2-render" }
+# Layer 7: the speech tree, the one-voice queue and the cutscene take names (`SF2-AUDIO-SPEECH-*`).
+sf2-audio = { path = "../../crates/sf2-audio" }
+# Layer 6: the output device and the mixer the window plays speech through.
+sf-sound = { path = "../../crates/sf-sound" }
+# Layer 2: the MP3 decode the speech resolver feeds the mixer with.
+sf-audio = { path = "../../crates/sf-audio" }
+# Layer 0: the error type the cue loader answers with.
+sf-core = { path = "../../crates/sf-core" }
+# The scenario harness's logs (`log.json`, `probe.json`) and its step grammar.
+serde_json = "1"
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

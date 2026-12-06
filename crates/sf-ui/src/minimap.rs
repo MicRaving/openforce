@@ -34,8 +34,8 @@
 //! * The fog's three-cell soft rim is not modelled (FOG-01).
 //! * The quads' opacities (0.7 outer, 0.8 inner) are the stray floats the draw call carries.
 
-use sf_game::fog::{FogOfWar, FogState};
 use sf_render::hud::{Rect, Surface};
+use sf_view::{Cell, FogState, FogView};
 
 /// The time-of-day veil's colour (`0xFF00000A`, `0x00A2FAC0`).
 const VEIL: [u32; 3] = [0, 0, 10];
@@ -243,7 +243,13 @@ impl MinimapView {
 
     /// Draw the map into `rect` (surface pixels). `fog` darkens what the player has not seen;
     /// `brightness` is the time-of-day factor ([`day_brightness`]).
-    pub fn draw(&self, surface: &mut Surface, rect: Rect, fog: Option<&FogOfWar>, brightness: f32) {
+    pub fn draw(
+        &self,
+        surface: &mut Surface,
+        rect: Rect,
+        fog: Option<&dyn FogView>,
+        brightness: f32,
+    ) {
         let n = usize::from(self.side);
         let veil = ((1.0 - brightness.clamp(0.0, 1.0)) * 255.0) as u32;
         // Only the part inside the surface's clip is worked out.
@@ -268,7 +274,11 @@ impl MinimapView {
             .collect();
         let colour_of = |x: usize, y: usize| {
             let mut rgb = self.raster.get(y * n + x).copied().unwrap_or([0; 3]);
-            lit(&mut rgb, fog.map(|f| f.state(x as u16, y as u16)), veil);
+            lit(
+                &mut rgb,
+                fog.map(|f| f.state(Cell::new(x as u16, y as u16))),
+                veil,
+            );
             rgb
         };
         let mut shown: (Option<Option<usize>>, Vec<[u8; 3]>) = (None, Vec::new());
@@ -640,11 +650,11 @@ impl MinimapView {
 /// orange-red, a friendly or neutral one light blue (white with the main-quest mark).
 pub fn dot_colour(
     own: bool,
-    standing: sf_game::Standing,
+    standing: sf_view::Standing,
     hero_kind: bool,
     talking: bool,
 ) -> [u8; 3] {
-    use sf_game::Standing;
+    use sf_view::Standing;
     if own {
         return if hero_kind { DOT_OWN_HERO } else { DOT_OWN };
     }
@@ -796,7 +806,7 @@ mod tests {
         view: &MinimapView,
         surface: &mut Surface,
         rect: Rect,
-        fog: Option<&FogOfWar>,
+        fog: Option<&dyn FogView>,
         brightness: f32,
     ) {
         let n = usize::from(view.side);
@@ -811,7 +821,11 @@ mod tests {
                 {
                     let (x, y) = (cx as usize, cy as usize);
                     rgb = view.raster.get(y * n + x).copied().unwrap_or([0; 3]);
-                    lit(&mut rgb, fog.map(|f| f.state(x as u16, y as u16)), veil);
+                    lit(
+                        &mut rgb,
+                        fog.map(|f| f.state(Cell::new(x as u16, y as u16))),
+                        veil,
+                    );
                 }
                 surface.blend(
                     (rect.x + col as i32) as u32,
@@ -837,12 +851,13 @@ mod tests {
             playable: &playable,
         })
         .unwrap();
-        let mut fog = FogOfWar::new(side);
-        let unexplored = FogOfWar::new(side);
+        let mut fog = sf_game::fog::FogOfWar::new(side);
+        let unexplored = sf_game::fog::FogOfWar::new(side);
         fog.reveal_all();
         for (w, h) in [(169, 163), (634, 460), (97, 211)] {
             let rect = Rect::new(7, 5, w, h);
-            for fog in [None, Some(&fog), Some(&unexplored)] {
+            let fogs: [Option<&dyn FogView>; 3] = [None, Some(&fog), Some(&unexplored)];
+            for fog in fogs {
                 let mut a = Surface::new(w + 20, h + 20).unwrap();
                 let mut b = a.clone();
                 view.draw(&mut a, rect, fog, 0.7);
@@ -986,7 +1001,7 @@ mod tests {
 
     #[test]
     fn dots_take_the_colour_of_their_side() {
-        use sf_game::Standing;
+        use sf_view::Standing;
         assert_eq!(
             dot_colour(true, Standing::Friendly, true, false),
             DOT_OWN_HERO

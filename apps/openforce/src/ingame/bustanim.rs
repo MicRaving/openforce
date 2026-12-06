@@ -11,6 +11,10 @@
 //! Only the single selected unit's detail portrait animates (the owner's round-47 finding): the
 //! multi-selection panel's small portraits hold the pose their bust was built with (idle, first
 //! frame) and are rendered once per selection change and size, never per step.
+//!
+//! **Only the idle** (round 29, UI-01-R29-portrait29-1): the view's own drawer stands on draw job
+//! 1 (the "nothing" group) whatever the figure's world job is, so the portrait never walks, swings
+//! or casts - the owner's "shaky and active, mimicking every real animation" was ours.
 
 use super::*;
 use sf_render::figure_anim::ClipKind;
@@ -125,35 +129,63 @@ pub(crate) fn model_of(
     live.models.get(figure.model?)
 }
 
-/// The clip the detail portrait shows for a figure (round 25, UIG-18): the figure's own drawn
-/// movie (`drawn`: clip, variant and clip time from the world pose pass), or, while a dialog's
-/// hero speaks, the talk movie (`talk`: its variant and the line's time). `None` for `drawn`
-/// (a figure the pose pass has not reached yet) keeps the idle loop at `idle_seconds`.
+/// The clip the detail portrait shows for a figure (UI-01-R29-portrait29-1).
+///
+/// **The portrait is on draw job 1, the "nothing" group, and nothing hands it the figure's world
+/// job.** The view builds its own figure drawer (`0x00A33A10` -> `0x007D8790`) and writes the
+/// drawer's job word `+0x2C` as **1** right after it (`0x00A33A10`, `mov word ptr [eax+0x2c], 1`).
+/// That word is the drawer's draw job (`0x007DB510` compares it against `0x47`/`0x4A`, the shot
+/// jobs, and `0x008ACBA0` reads it on the view's per-frame draw). The per-frame update that would
+/// set it from the figure's sim job and run the job's movie pick (`0x007D8B00` -> `0x007DC050` ->
+/// `0x007DBE10` -> `0x007DB5F0`) has **no caller in the UI layer**: its only callers are
+/// `0x007D95B0`, `0x007DA0C0`, `0x007DA730`, `CDrwFigureObject_vt8` (`0x008AC410`) and
+/// `CDrwFigureObject_vt14` (`0x008AAF50`) - the world's figure objects and the placement helpers.
+/// So the portrait never takes a walk, fight, cast or die movie, and never the pick's talk, war
+/// idle or hashed `Special1..6` either: it stands in job 1, the nothing group, whose library
+/// registration (`object_figure_init.lua`) is the plain `idle`.
+///
+/// Ours before round 29 fed it the world's drawn movie, so the portrait mimicked every real
+/// animation and jumped by the attack's crouch (measured: ink 13/156 idle against 49/156 attack,
+/// UI-01-241). That made the picture "shaky and active" while the original's stands still.
+/// `idle_seconds` is the bust step clock: the idle breathes at [`BUST_FPS`]. Which engine function
+/// turns draw job 1 into the drawer's movie and clip time is this item's open part (UI-01-235).
 pub(crate) fn portrait_clip(
-    drawn: Option<(ClipKind, u8, f32)>,
     speaker: Option<sf_ui::Speaker>,
     talk: (u8, f32),
     idle_seconds: f32,
 ) -> (ClipKind, u8, f32) {
     match speaker {
+        // A speaking figure plays its talk movie (`0x007DB5F0`'s IS_TALKING branch).
         Some(sf_ui::Speaker::Hero) => (ClipKind::Talk, talk.0, talk.1),
-        _ => drawn.unwrap_or((ClipKind::Idle, 0, idle_seconds)),
+        // Job 1's modifier-0 movie: the library's `idle` (see the doc comment above).
+        _ => {
+            let (clip, variant) = portrait_idle();
+            (clip, variant, idle_seconds)
+        }
     }
+}
+
+/// The movie job 1's portrait stands in (UI-01-R29-portrait29-1): the plain `idle`. Job 1 is the
+/// library's `kGdJobGroupNothing`, and every figure family registers its `kDrwAnimDefault` as
+/// `idle` (`object_figure_init.lua`, lines 283-290 / 419-427 / 544-550); a library that ships no
+/// idle ends on `kGdJobDefault` = `idle` (line 283). No step and no hash reach it: the pick that
+/// would hash `slot + step` into `Special1..6` runs only from the world update `0x007D8B00`, which
+/// no UI code calls. Passing the figure's job flags or a step here would invent a variant the
+/// engine's portrait never shows.
+pub(crate) fn portrait_idle() -> (ClipKind, u8) {
+    (ClipKind::Idle, 0)
 }
 
 impl GameUi {
     /// Pose the visible busts into the current step of their idle loop. Called every frame; it
-    /// works once per step. `drawn` answers what the figure draws in the world right now (its
-    /// clip, variant and clip time, [`PoseState::drawn`]); the detail portrait plays the same
-    /// movie (round 25, UIG-18: the engine's detail view runs the world figure's own per-frame
-    /// movie update, so a fighting unit's portrait fights).
+    /// works once per step. The detail portrait draws job 1's own idle movie whatever the figure's
+    /// world job is (UI-01-R29-portrait29-1), so it needs nothing from the sim beyond the figure.
     pub fn animate_busts(
         &mut self,
         live: &sf_render::live::LiveScene,
         art: Option<&sf_render::Art>,
         hero: u16,
         tick: u64,
-        drawn: &dyn Fn(u16) -> Option<(ClipKind, u8, f32)>,
     ) {
         // A bust keeps the triangles of the model it was built from. When the live scene builds
         // a new model for the figure (the hero equipped a helmet), posing the new vertices into
@@ -258,12 +290,8 @@ impl GameUi {
         let multi = self.selection_portraits() > 0;
         if let (false, Some(bust), Some(model)) = (multi, self.bust.as_ref(), model_of(live, hero))
         {
-            let (clip, variant, t) = portrait_clip(
-                drawn(hero),
-                speaker,
-                (talk_variant(model), talk_seconds),
-                seconds,
-            );
+            let (clip, variant, t) =
+                portrait_clip(speaker, (talk_variant(model), talk_seconds), seconds);
             self.detail_clip = Some((hero, clip));
             self.bust = Some(bust.reposed_variant(model, clip, variant, t, yaw));
         }
@@ -281,7 +309,7 @@ impl GameUi {
         }
         if let Some((slot, bust)) = self.sel_bust.as_mut().filter(|(s, _)| *s != hero) {
             if let Some(model) = model_of(live, *slot) {
-                let (clip, variant, t) = portrait_clip(drawn(*slot), None, (0, 0.0), seconds);
+                let (clip, variant, t) = portrait_clip(None, (0, 0.0), seconds);
                 self.detail_clip = Some((*slot, clip));
                 *bust = bust.reposed_variant(model, clip, variant, t, yaw);
             }
@@ -291,10 +319,10 @@ impl GameUi {
         // head), so no pose or picture is renewed per step here.
     }
 
-    /// The clip the detail portrait was last posed in, and the figure it showed (round 25,
-    /// UIG-18; the scenario probe `ui.portrait` reads it): the figure's own drawn movie (the
-    /// engine's detail view runs the world figure's movie update, so a fighting unit's portrait
-    /// fights), or the talk movie while a dialog's speaker is that figure.
+    /// The clip the detail portrait was last posed in, and the figure it showed (the scenario
+    /// probe `ui.portrait` reads it): job 1's idle movie (UI-01-R29-portrait29-1; the engine's
+    /// detail view draws its own drawer on draw job 1, so a fighting unit's portrait stands), or
+    /// the talk movie while a dialog's speaker is that figure.
     pub fn detail_clip(&self) -> Option<(u16, ClipKind)> {
         self.detail_clip
     }
@@ -707,35 +735,40 @@ mod tests {
         assert_eq!(line_seconds(&mut started, 7, 2.0), 0.0);
     }
 
-    /// Round 25 (UIG-18): the detail portrait plays the figure's own drawn movie. The engine's
-    /// detail view runs the world figure's per-frame movie update (0x007D8B00 -> 0x007DC050), so
-    /// a swinging unit's portrait shows the swing; only a dialog's speaker is overridden by the
-    /// talk movie, and a figure the pose pass has not reached keeps the idle loop.
+    /// Round 29 (UI-01-R29-portrait29-1): the detail portrait draws job 1, the nothing group, and
+    /// never the world movie. The view builds its own drawer (0x00A33A10 -> 0x007D8790) and
+    /// writes its job word +0x2C as 1 (0x00A33A10, `mov word ptr [eax+0x2c], 1`); the only
+    /// per-frame writer of that word is 0x007D8B00 -> 0x007DC050 -> 0x007DBE10 -> the pick
+    /// 0x007DB5F0, and 0x007D8B00 has no UI caller - its callers are the world figure objects
+    /// 0x008AC410 / 0x008AAF50 and the placement helpers. So a walking, fighting or casting
+    /// figure still stands in the portrait (job 1 is `kGdJobGroupNothing`, whose registration in
+    /// every family's `object_figure_init.lua` is the plain `idle`), and only a dialogue's speaker
+    /// takes the talk movie.
     #[test]
-    fn the_portrait_plays_the_figures_drawn_movie() {
-        use super::{portrait_clip, ClipKind};
-        let attack = (ClipKind::Attack, 0, 0.42);
+    fn the_portrait_stands_in_the_idle_whatever_the_figure_does() {
+        use super::{portrait_clip, portrait_idle, ClipKind};
+        // Job 1's modifier-0 movie is the plain idle for every figure.
+        assert_eq!(portrait_idle(), (ClipKind::Idle, 0));
+        // The world cannot reach it: an attack in progress is not the portrait's clip, and the
+        // idle breathes at the bust clock, never at a world clip's phase.
         assert_eq!(
-            portrait_clip(Some(attack), None, (0, 0.0), 3.0),
-            attack,
-            "a fighting figure's portrait fights, in the world's own phase"
+            portrait_clip(None, (0, 0.0), 2.5),
+            (ClipKind::Idle, 0, 2.5),
+            "a walking or fighting figure's portrait still stands, at the bust step clock"
         );
-        let walk = (ClipKind::Walk, 0, 1.25);
-        assert_eq!(portrait_clip(Some(walk), None, (0, 0.0), 3.0), walk);
-        // No drawn pose yet: the idle loop.
+        assert_eq!(portrait_clip(None, (0, 0.0), 0.0), (ClipKind::Idle, 0, 0.0));
+        // A figure that talks keeps its talk movie (the pick's IS_TALKING branch).
         assert_eq!(
-            portrait_clip(None, None, (0, 0.0), 3.0),
-            (ClipKind::Idle, 0, 3.0)
-        );
-        // The dialog's speaker keeps its talk movie, whatever the figure draws.
-        assert_eq!(
-            portrait_clip(Some(attack), Some(sf_ui::Speaker::Hero), (4, 0.75), 3.0),
+            portrait_clip(Some(sf_ui::Speaker::Hero), (4, 0.75), 2.5),
             (ClipKind::Talk, 4, 0.75)
         );
-        // The listener of a dialog is drawn through the NPC path, not this one.
+        // ...and an NPC speaker's own portrait is drawn through the NPC path, not this one.
         assert_eq!(
-            portrait_clip(Some(attack), Some(sf_ui::Speaker::Npc), (4, 0.75), 3.0),
-            attack
+            portrait_clip(Some(sf_ui::Speaker::Npc), (4, 0.75), 2.5),
+            (ClipKind::Idle, 0, 2.5)
         );
+        // The pick takes no step: every call answers the same clip, so a scenario's captures
+        // cannot drift to another special the way a hashed step would.
+        assert_eq!(portrait_idle(), portrait_idle(), "the pick takes no clock");
     }
 }

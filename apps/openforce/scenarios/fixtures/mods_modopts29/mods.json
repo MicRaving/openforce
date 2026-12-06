@@ -1,0 +1,4 @@
+{ "mods": [
+  { "id": "restored-content", "path": "../../../../../assets/mods/restored-content", "enabled": true },
+  { "id": "modopts29-test", "path": "test", "enabled": true }
+] }

@@ -334,9 +334,10 @@ fn sealed_in_pack(
         .unwrap_or(false)
 }
 
-/// OpenForce's programs beside `here` (the setup's folder), to copy into `location`.
+/// OpenForce's programs beside `here` (the setup's folder), to copy into `location`. A package
+/// ([`sf_install::is_package_dir`]) carries its programs and updates them itself: none is copied.
 pub fn plan_programs(here: &Path, location: &Path) -> Vec<Item> {
-    if same_place(here, location) {
+    if sf_install::is_package_dir(here) || same_place(here, location) {
         return Vec::new();
     }
     let mut out: Vec<Item> = Vec::new();
@@ -533,6 +534,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// SETUP-01-R26-pack29-1: a packaged setup copies no program, misses none, and plays the
+    /// location with the game beside itself.
+    #[test]
+    fn a_packaged_setup_uses_the_packages_programs() {
+        let root = scratch("package");
+        let here = root.join("OpenForce Setup.app/Contents/MacOS");
+        let location = root.join("gamedata");
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::write(here.join(sf_install::program_file("openforce")), b"G").unwrap();
+        assert!(plan_programs(&here, &location).is_empty());
+        assert!(crate::missing::programs_missing(&location, Some(&here)).is_empty());
+        assert_eq!(
+            crate::launcher::game_path(&location, Some(&here)),
+            here.join(crate::launcher::GAME)
+        );
+        assert_eq!(
+            crate::launcher::game_path(&location, Some(&root)),
+            location.join(crate::launcher::GAME)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -64,6 +64,7 @@ pub mod minimap;
 pub mod mod_layout;
 pub mod modelcam;
 pub mod modspage;
+pub mod netbox;
 pub mod options;
 pub mod options_cloth;
 pub mod options_collapse;

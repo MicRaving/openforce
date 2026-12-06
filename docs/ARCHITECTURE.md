@@ -29,7 +29,7 @@ what is still open, in players' words, is [`MISSING.md`](MISSING.md).
 
 ```
 Rust\
-  Cargo.toml                 workspace (28 crates, 4 apps, xtask)
+  Cargo.toml                 workspace (39 crates, 5 apps, xtask)
   xtask\                     dev automation: ci, gate, scenarios, layers, cleanroom, assets,
                              kb, evidence, corpus, heavy, rundirs, determinism, test-targets,
                              self-test
@@ -40,12 +40,19 @@ Rust\
     sf-io          L1  VFS, PAK archives, ChunkFile v2/v3, zlib, encodings, byte cursors
     sf-testkit     L1  corpus access, scenario/replay types, trace diff, review tooling
     sf-pack        L1  the `.ofpak` asset archive over sf-io's readers
+    sf2-pak        L1  the SF2 PAK archive reader and mount overlay (the SF2 merge)
     sf-data        L2  GameData.cff typed tables, strings/localisation, mod db
     sf-map         L2  .map reader/writer, terrain, placements, world state model
     sf-assets      L2  MSB, .msh, .bob/.bor/.bsi, .des, materials
     sf-image       L2  texture decoding (DDS/TGA) to RGBA8
     sf-audio       L2  audio decode + census (WAV/MP3); the playback front is L6
+    sf2-data       L2  the SF2 `GameData.cff`: the ChunkFile v3 walk and 44 closed record layouts
+    sf2-map        L2  the SF2 `.map`: container, chunk inventory, terrain, materials
+    sf2-assets     L2  the SF2 figures: `.drs`/`.srrd`, meshes, skeletons, skins, `.ams`, `.ska`, assembly
+    sf2-effects    L2  the SF2 effect XML: elements, tracks, keys, statics, links, the references they name
+    sf-view        L2  shared vocabulary (Cell, Direction, day clock) + read-only world view traits (render/UI/AI); sf-game implements them
     sf-lua         L3  Lua 4.0 VM + stdlib + script loader
+    sf2-game       L3  the SF2 world: map + database in, 100 ms tick, RNG, walk grids, path adapter
     sf-game        L3  the deterministic game world (figures, jobs, pathing, combat, buildings,
                        resources, spells, effects, visibility, weather, RTS), built from the
                        rules read off the original
@@ -58,6 +65,8 @@ Rust\
     sf-ai          L4  the computer player (reads sf-game, sends it commands)
     sf-luamigrate  L4  the Lua 4.0 → 5.5 source migrator
     sf-facefit     L4  offline face-insert fitting (used by sfkit, never by the game)
+    sf2-save       L5  OpenForce's own save format of the SF2 world and script host, plus the
+                       computer player's seats and brain state (reads sf2-game, sf2-script, sf2-ai)
     sf-scriptapi   L5  the script API bound onto sf-game (pump, handlers, conditions)
     sf-render      L6  wgpu renderer: terrain, water, sky, objects, skinned figures, effects,
                        shadows, cloth, particles
@@ -67,22 +76,27 @@ Rust\
                        mod settings (native .asi plugins are never loaded - docs/MODS.md)
     sf-ui          L7  the screen framework and every screen (menu, options, HUD, dialogs,
                        inventory, character sheet, save window, editor widgets)
+    sf2-render     L7  the SF2 scene producer: SF2 -> OpenForce basis, ground mesh, colour map (headless)
     sf-walk        L8  the headless campaign walker and its non-cheating player
+    sf2-ui         L8  SpellForce 2's screens and art over sf-ui (the SF2 branch's crate; may
+                       use sf-ui and the sf2-* readers, never sf-game)
   apps\
     openforce\         the game (windowed, `--headless`, `--control <port>`, `--scenario <file>`)
     sfkit\             CLI: verify · convert · inspect · scenario · corpus · game.* commands · mcp
     editor\            the modding suite (`openforce-editor`; docs/EDITOR-GUIDE.md)
     openforce-setup\   the setup programme (install, conversion, mods, updates)
+    sf2-inspect\       SF2 install inspector: mounts the PAK archives, prints a map or the DB
   docs\              the user, modder and maintainer guides
 ```
 
 Layer rule: a crate may only depend on **strictly lower** layers. `sf-game` sees *interfaces* for
 render (feedback events) and audio (sound cues), never the reverse. `sf-render` may read sim state
 through a read-only view type. The 12 layers are `sf-core`/`sf-config`/`sf-install` 0 →
-`sf-io`/`sf-testkit`/`sf-pack` 1 → `sf-data`/`sf-map`/`sf-assets`/`sf-image`/`sf-audio` 2 →
-`sf-lua`/`sf-game`/`sf-save`/`sf-convert`/`sf-face`/`sf-meshhd` 3 → `sf-script`/`sf-gamesave`/
-`sf-ai`/`sf-luamigrate`/`sf-facefit` 4 → `sf-scriptapi` 5 → `sf-render`/`sf-sound`/`sf-net`/
-`sf-mod` 6 → `sf-ui` 7 → `sf-walk` 8 → the apps 9 → `openforce-setup` 10 → `xtask` 11.
+`sf-io`/`sf-testkit`/`sf-pack`/`sf2-pak` 1  `sf-data`/`sf-map`/`sf-assets`/`sf-image`/`sf-audio`/
+`sf2-data`/`sf2-map`/`sf2-assets`/`sf2-effects` 2 
+`sf-lua`/`sf-game`/`sf2-game`/`sf-save`/`sf-convert`/`sf-face`/`sf-meshhd` 3  `sf-script`/`sf-gamesave`/
+`sf-ai`/`sf-luamigrate`/`sf-facefit`/`sf2-script`/`sf2-ai` 4  `sf-scriptapi`/`sf2-save` 5  `sf-render`/`sf-sound`/`sf-net`/
+`sf-mod` 6  `sf-ui`/`sf2-render`/`sf2-audio` 7  `sf-walk`/`sf2-ui` 8  the apps (incl. `openforce-sf2`, `sf2-inspect`) 9  `openforce-setup` 10  `xtask` 11.
 
 ---
 

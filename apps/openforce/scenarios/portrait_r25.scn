@@ -1,13 +1,19 @@
 # portrait_r25: the two round-25 UI items that show in the window.
-# 1. UIG-18: the detail portrait plays the figure's own drawn movie, so a fighting unit's
-#    portrait takes the combat pose (the engine's detail view runs the world figure's per-frame
-#    movie update, 0x007D8B00 -> 0x007DC050; UI-01-34b). The probe `ui.portrait` reads the clip
-#    the picture was last posed in.
+# 1. UIG-18: the detail portrait's clip through a fight. **Corrected in round 29 (portrait29):
+#    the engine's detail view keeps its own drawer on draw job 1 and resolves that job's
+#    modifier-0 movie on the figure's library (0x008ACBA0 -> 0x008AEC50), which is the plain
+#    idle in every family's object_figure_init.lua; the update that would hand the drawer the
+#    world's job and run the job-1 pick (0x007D8B00 -> 0x007DC050 -> 0x007DB5F0) has no UI
+#    caller.** So the portrait stands through a swing. The round-25 expectation of this section
+#    (`wait_until ui.portrait.clip == Attack`, `ink_share > 0.2`) asserted the defect the owner
+#    reported as "shaky and active, mimicking every real animation" and is retracted; the fuller
+#    proof is `portrait_r29` (walk, fight, cast, 13 captures). The probe `ui.portrait` reads the
+#    clip the picture was last posed in.
 # 2. UIG-20: the quick bar's hotkeys reach every cell - the avatar column's ten rows (Alt +
 #    Numpad 1..0) and the five hero columns' three cells each (the modifier layer names the
 #    hero, the digit its row).
-# Base: the portrait stays in its idle clip while the hero swings, and rows 6..10 and the hero
-# columns have no key, so both waits/expects fail.
+# Base: the portrait takes the hero's Run/Attack clip through the fight (ink's top row leaves the
+# top fifth), and rows 6..10 and the hero columns have no key, so both waits/expects fail.
 set covers sim,ui,input
 set window 1280 720
 set autostart on
@@ -79,14 +85,15 @@ capture hotkey_hero5
 key escape
 expect armed_spell == null
 
-# --- UIG-18, the portrait in combat. A weak monster beside the hero; the hero attacks it.
+# --- UIG-18, the portrait through a fight (corrected round 29). A weak monster beside the hero;
+# the hero attacks it and the portrait keeps standing in job 1's idle.
 setup spawn 1202 200 300 0 1
 let m = nearest hostile
 setup hero_beside figure $m
 key space
 speed 1
 wait 20f
-expect ui.portrait.clip != Attack
+expect ui.portrait.clip == Idle
 expect ui.portrait.figure == @hero.slot
 capture portrait_idle
 print ui.portrait
@@ -97,22 +104,20 @@ expect ui.portrait.shown.0 == 1.323
 expect ui.portrait.shown.1 == 1.997
 expect ui.portrait.ink_share < 0.2
 rclick figure $m
-# The swing's own job (40, FIG-JOB-T4) is what the portrait draws while the hero fights.
-wait_until ui.portrait.clip == Attack within 30s
+# The hero swings (job 40, FIG-JOB-T4); the portrait must not take the swing's movie.
+wait_until hero.job == 40 within 30s
+wait 500ms
 capture portrait_attack
 print ui.portrait
-# The attack's crouch moves the figure DOWN inside the same frame - the head lands about a third
-# of the way down - and the camera does not follow it: a portrait that re-framed on the posed
-# head (or zoomed out to the whole body) would keep the ink's top in the top fifth.
+expect ui.portrait.clip == Idle
 expect ui.portrait.shown.0 == 1.323
 expect ui.portrait.shown.1 == 1.997
-expect ui.portrait.ink_share > 0.2
-expect ui.portrait.ink_share < 0.6
-# End the fight and check the portrait comes back to the idle.
+expect ui.portrait.ink_share < 0.2
+# End the fight and check the portrait is still the idle.
 setup one_hit figure $m
 wait_until figure.$m.dead == true within 90s
-wait_until ui.portrait.clip != Attack within 10s
 capture portrait_idle_after
+expect ui.portrait.clip == Idle
 
 # The scripted checks are over: the window is yours (`handover`, docs/TESTING.md). The harness
 # ends the run here (OPENFORCE_HANDOVER=end).

@@ -82,8 +82,6 @@ fn free_game_screen(no_scripts: bool) -> Option<Shell> {
     });
     shell.boot().unwrap();
     shell.menu_action(MenuAction::FreeGame);
-    assert_eq!(shell.phase(), Phase::PreGame);
-    shell.pregame_action(sf_ui::PregameAction::NewCharacter);
     shell.creation_outcome(Some(
         sf_ui::CharOutcome::Start(AvatarChoice::engine_start()),
     ));
@@ -108,7 +106,7 @@ fn free_game_shell_with(stem: &str, no_scripts: bool, difficulty: i32) -> Option
         usize::try_from(difficulty).unwrap_or(0),
     ));
     // The playtester's hero: the lobby's Ready-made avatar, not the created level-1 hero.
-    panel.act(sf_ui::FreeGameAction::Pick(Combo::Avatar, 1));
+    panel.act(sf_ui::FreeGameAction::PickHero(0));
     let Some(sf_ui::FreeGameEvent::Start(setup)) = panel.act(sf_ui::FreeGameAction::Start) else {
         panic!("the free game starts");
     };
@@ -1264,6 +1262,15 @@ fn the_free_games_seat_stays_on_its_own_side_and_knows_its_enemy() {
 ///
 /// The live defect it pins (pt-free6): no wave ever left, so none of this was ever true.
 ///
+/// The avatar is played as a **single game plays it**: `AvatarAutoAttack` 1 gives mode 1 *and* the
+/// chase (the app's own coupling, `mp_play_tests.rs` "a single game keeps the player's row: the
+/// avatar answers, and it chases"). `free_game_shell_with` sets mode 1 with the chase *off* to keep
+/// the chase out of the other side tests, and this test turns it back on: with the chase off the
+/// idle avatar stands (the engine's rule, COMBAT-01-33/-40) and the seat's own ranger, which the
+/// avatar used to chase down, holds it in the corridor so the wave never reaches the player's side.
+/// That is what round 29's `chase29` exposed: on 0.2.2 `battle.rs::may_move` walked the avatar
+/// whatever the setting, so the avatar chased and the ranger died.
+///
 /// The survivors' way home is bounded from their **last fight**, not from the tick the seat's mode
 /// leaves Attack (`home_at <= ended + 5000`, AI-02-35's first form of this test): what brings a wave
 /// member home is the seat's gather order to an *idle* figure (AI-02-02 `gather_at`), and a member
@@ -1280,6 +1287,21 @@ fn a_free_games_wave_leaves_reaches_the_players_side_fights_and_comes_home() {
     let Some(mut shell) = free_game_shell_with("Coop_08_light", false, 3) else {
         return;
     };
+    // The avatar played **as a single game plays it** (the app's own coupling, mp_play_tests.rs:457
+    // "a single game keeps the player's row: the avatar answers, and it chases"): `AvatarAutoAttack`
+    // 1 gives mode 1 *and* the chase. `free_game_shell_with` sets mode 1 with the chase off - a pair
+    // no app run produces - to keep the avatar's chase out of the other side tests; this test's
+    // crossing was measured with the avatar answering the seat's shooter as that game does, so it
+    // turns the chase back on. With the chase off the idle avatar stands (the engine's rule,
+    // COMBAT-01-33/-40) and the seat's own ranger holds it in the corridor, so the wave never
+    // reaches the player's side (that is what chase29's round-29 fix exposed: on 0.2.2 the avatar
+    // chased whatever the setting).
+    shell
+        .game
+        .as_deref_mut()
+        .unwrap()
+        .world_for_script()
+        .set_avatar_chase(true);
     let (human_start, seat_home) = {
         let game = shell.game.as_deref().unwrap();
         let world = game.world_ref();
@@ -1441,8 +1463,9 @@ fn a_free_games_wave_leaves_reaches_the_players_side_fights_and_comes_home() {
         }
     }
     assert!(
-        !shell.game.as_deref().unwrap().world_ref().avatar_chase,
-        "this test pins the engine's avatar: the chase flag is still off at the end"
+        shell.game.as_deref().unwrap().world_ref().avatar_chase,
+        "this test plays the avatar as a single game does at `AvatarAutoAttack` 1: the chase stays \
+         on for the whole run (the app's own coupling, mp_play_tests.rs:457)"
     );
     let (left, target, members) = wave.expect("a wave left the seat's pool");
     assert_eq!(
@@ -1493,9 +1516,14 @@ fn a_free_games_wave_leaves_reaches_the_players_side_fights_and_comes_home() {
         home_at <= last_fight + 5_000,
         "the survivors took {} ticks to come home from their last fight at t{last_fight} (the \
          seat's attack ended at t{ended}, target ({})); the second wave left before they did",
-        home_at - last_fight,
+        home_at.saturating_sub(last_fight),
         target.x
     );
+    // The delta is signed: a survivor that reaches the muster may engage again before the run
+    // ends (the seat's second wave), so its last fight can lie after t{home_at} (`home_at` is the
+    // tick the last survivor stood at the rally). The bound above only measures a walk home from a
+    // fight before the muster.
+    let home_delta = home_at as i64 - last_fight as i64;
     // The next wave follows the engine's `AttackFrequency` (3000 ticks). The launch rule is
     // `surplus * 100 / MaximalHomePointCrew + waited * 100 / AttackFrequency >= 101`
     // (AI-01-34, 0x007708E0): with a pool of seven and a maximal crew of 20 the time term needs
@@ -1548,11 +1576,10 @@ fn a_free_games_wave_leaves_reaches_the_players_side_fights_and_comes_home() {
     println!(
         "wave of {} left t{left} for ({}, {}), fought ({fighting:?}, one hurt {hurt:?}, building \
          {target_hit:?}), ended t{ended}, last fight t{last_fight}, survivors home t{home_at} \
-         (+{}), waves at {times:?}",
+         (home minus last fight {home_delta:+}), waves at {times:?}",
         members.len(),
         target.x,
-        target.y,
-        home_at - last_fight
+        target.y
     );
 }
 

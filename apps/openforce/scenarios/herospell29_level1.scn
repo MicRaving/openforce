@@ -1,0 +1,64 @@
+# herospell29: a new hero's level-1 combat arts are in its spell book from the first tick
+# (owner 2026-12-02, released 0.2.2: "Hero abilities that are learned on level 1 / preset are
+# missing - heavy combat arts lacks spells in the spellbook on level 1 and has the level 1 and
+# level 2 spell after leveling up to level 2").
+#
+# Cause: the start's character-sheet sync was never run. The engine sends message 0x1F46 when
+# the session begins (CAppSession::Trigger 0x005BB7E0 -> 0x005FA310; dispatch 0x00630DA0 case
+# 0x1F46 -> 0x00628320 -> the sheet sync 0x00630340 -> the auto-learn 0x00624630), which installs
+# the art of every ability level the character has, level 1 included. Ours only ran the pass from
+# a level-up, so a level-1 hero's book stayed empty until it reached level 2 and the sync caught
+# the lower levels up (SPELL-01-52).
+#
+# The proof, through the app's own start path: create a heavy fighter on Greyfell (its school's
+# first kit sk_0201 has no [Spells], so the book is exactly the start's arts), then read the
+# character window's spell book at level 1 - War Cry (item 3207, spell 1584) is in the book and on
+# the memory row. The level-up half (the next sync adds only the level-2 art, Benefaction 3208) is
+# `crates/sf-game/tests/levelup_spells.rs`
+# `a_level_up_adds_only_the_art_of_the_level_it_reaches`, and the app-level book of all three
+# combat schools is `shell::tests::a_new_fighter_starts_with_its_level_1_combat_art`.
+set covers sim,ui
+set window 1280 720
+set intro off
+set timeout 600
+set speed 4
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign(OrderOfDawn)
+wait_until phase == PreGame within 40s
+click button NewCharacter
+wait_until phase == CharCreate within 90s
+# The heavy fighter (Archetype 2) - the owner's character.
+click button Archetype(HeavyFighter)
+repeat 15 click button StatUp(Strength)
+repeat 15 click button StatUp(Stamina)
+wait 1s
+capture creator
+click button ToggleSkipPrologue
+click button Accept
+wait_until phase == Loading within 20s
+wait_until phase == InGame within 300s
+expect hero.exists == true
+# The opening cutscene flies the camera before the HUD; let it finish so the captures show the
+# game and the character window, not the cinematic.
+speed 12
+wait_until cutscene == true within 60s
+wait_until cutscene == false within 240s
+speed 3
+expect hero.level == 1
+wait 2s
+
+# The start's sheet sync put the school's level-1 art in the book (heavy combat 1 -> War Cry,
+# item 3207 = spell 1584) and on the bar, before any level-up.
+expect known.len == 1
+expect known.0 == 3207
+expect memory.0 == 3207
+expect spells.0 == 1584
+capture bar_level1
+
+# The character window's spell book at level 1: the art's icon in the book and on the memory row.
+click hud Inventory
+wait_until ui.inventory == true within 30s
+click charwin page spellbook
+wait 2s
+capture spellbook_level1

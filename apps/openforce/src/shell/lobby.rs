@@ -26,6 +26,8 @@ use crate::play::mp::{HostInfo, MpParts};
 use sf_net::Link;
 use sf_net::PeerId;
 use sf_ui::freegame::{FreeGameEvent, NetMode};
+use sf_ui::netbox::{self, NetBox};
+use sf_ui::own_text::tr;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 /// The host's id for a datagram from an address no player holds yet (a `Hello`).
@@ -59,6 +61,12 @@ const DROP_SILENT_FRAMES: u64 = 600;
 const LOBBY_HEARTBEAT_FRAMES: u64 = 30;
 /// How long a STUN server or the router may take to answer, ms.
 const NET_WAIT_MS: u64 = 1200;
+/// The recorded network of a forced router refusal (`set mp_router_refuses`): this PC, the
+/// endpoint the internet sees (documentation addresses, RFC 5737) and the session's nonce, so
+/// the join code is the same on every run and no router or STUN server is asked.
+const FORCED_LOCAL: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
+const FORCED_MAPPED: (Ipv4Addr, u16) = (Ipv4Addr::new(203, 0, 113, 9), 40_000);
+const FORCED_NONCE: u32 = 0x4F46_2929;
 
 /// The lobby's options: the scenario's `set mp_*` lines.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -109,6 +117,13 @@ pub struct MpOptions {
     /// machines run different files, which this machine has only one of; the tilt is the
     /// second install the way `mp.udp`'s tilt is the second build.
     pub alter: Option<String>,
+    /// Stand in for a router that refuses the port (`set mp_router_refuses 403|606`): the
+    /// internet step takes the recorded refusal and a recorded symmetric NAT instead of asking
+    /// the router and the STUN servers.
+    pub router_refuses: Option<u16>,
+    /// A scenario's free game takes its character from the import folders too
+    /// (`set freegame_saves sources`; a run without it reads its own save root alone).
+    pub character_sources: bool,
     /// The placement fixture (NET-01-34): this many workers per human seat, added by
     /// every peer to its own world before the first tick.
     pub workers: u8,
@@ -156,6 +171,36 @@ fn seat_fixture(
         }
     }
     added
+}
+
+/// What the internet step found about the way in, kept apart from the screen's words (the
+/// network box composes them, [`LobbyNet::net_box`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NetFacts {
+    /// The addresses a joiner can type, as the box shows them.
+    pub shown: Vec<String>,
+    /// No port was opened: whether the player had switched the asking off, and the address the
+    /// manual forward names (`None`: this PC has no IPv4 address to name).
+    refused: Option<(bool, Option<String>)>,
+    /// A port was opened: the protocol, the external port, the router's internet address.
+    mapped: Option<(&'static str, u16, Option<Ipv4Addr>)>,
+    /// The router has no IPv4 address of its own; this PC's route is IPv6.
+    no_wan: bool,
+    ipv6_only: bool,
+    nat: Option<sf_net::punch::NatKind>,
+    /// A joiner's target address.
+    target: Option<String>,
+    /// The long technical reason, the router hint and the ladder's stages.
+    details: Vec<String>,
+}
+
+/// The router's kind in the player's language.
+fn nat_text(kind: sf_net::punch::NatKind) -> String {
+    tr(match kind {
+        sf_net::punch::NatKind::Unknown => netbox::NAT_UNKNOWN,
+        sf_net::punch::NatKind::Cone => netbox::NAT_CONE,
+        sf_net::punch::NatKind::Symmetric => netbox::NAT_SYMMETRIC,
+    })
 }
 
 /// Which side of the lobby this shell is.
@@ -233,8 +278,12 @@ pub(crate) struct LobbyNet {
     pub password: String,
     /// The joiner's refusal, readable (the host's reason and text).
     pub refusal: Option<String>,
-    /// A line about the network: the join code, the router's kind.
+    /// A passing line about the network (a step in progress, an answer to what the player did).
     pub notice: Option<String>,
+    /// What the internet step found.
+    pub facts: NetFacts,
+    /// The scenario's stand-in for a refusing router ([`MpOptions::router_refuses`]).
+    pub router_refuses: Option<u16>,
     /// The first-run firewall line (shown under the notice until the lobby closes).
     pub firewall: Option<String>,
     /// This player's hero blob (`sf_net::hero`).
@@ -347,6 +396,8 @@ impl LobbyNet {
             password: String::new(),
             refusal: None,
             notice: None,
+            facts: NetFacts::default(),
+            router_refuses: None,
             firewall: None,
             hero: Vec::new(),
             team_wish: 0,
@@ -411,7 +462,7 @@ impl LobbyNet {
     pub fn want_internet(&mut self, stun_servers: Vec<String>, upnp: bool) {
         self.stun_servers = stun_servers;
         self.upnp = upnp;
-        self.notice = Some("asking the router and the STUN servers ...".to_string());
+        self.notice = Some(tr(netbox::ASKING_ROUTER));
         let step = match self.role {
             Role::Host => InternetStep::Host,
             Role::Join => return,
@@ -431,99 +482,130 @@ impl LobbyNet {
     pub fn join_code(&mut self, endpoints: Endpoints, stun_servers: Vec<String>) {
         self.stun_servers = stun_servers;
         self.nonce = endpoints.nonce;
-        self.notice =
-            Some("asking the STUN servers, then punching toward the host ...".to_string());
+        self.notice = Some(tr(netbox::ASKING_STUN));
         self.internet = Some((InternetStep::Join(endpoints), self.frames + 2));
     }
 
     /// The host's internet step: the port ladder (UPnP, then PCP/NAT-PMP, then the manual
     /// forward), the STUN survey on the session socket, and the join code the players copy.
-    /// The router's kind is named in plain words; a symmetric NAT gets the line that says
-    /// what to do instead. Every stage goes to the log with its result (lane upnp19: the
-    /// owner's report was a silent failure at the first stage).
+    /// What it found goes into [`NetFacts`] (the lobby's network box); every stage, the advice
+    /// and the code go to the log (lane upnp19: the owner's report was a silent failure at the
+    /// first stage; netui29: the advice and the code were cut off the screen).
     fn open_internet(&mut self, seed: u64) -> Vec<String> {
         let port = self.link.local_addr().port();
-        let mut lines = Vec::new();
         let mut log = Vec::new();
-        if self.upnp {
-            let report = sf_net::portmap::map_udp(
-                port,
-                &sf_net::portmap::Config {
-                    upnp: true,
-                    pcp: true,
-                    gateway: self.portmap_gateway,
-                    ms: NET_WAIT_MS * 2,
-                },
-            );
-            // Every stage of the ladder, with its result: a player reads why it stopped.
-            for line in report.lines() {
-                log.push(format!("port map: {line}"));
-            }
-            match report.mapping.clone() {
-                Some(mapping) => {
-                    lines.push(mapping.line());
-                    self.port_guard = Some(sf_net::portmap::PortGuard::new(mapping));
+        let forced = self
+            .router_refuses
+            .and_then(|code| sf_net::portmap::recorded_refusal(code, port, FORCED_LOCAL));
+        if forced.is_some() {
+            self.nonce = FORCED_NONCE;
+        }
+        let is_forced = forced.is_some();
+        let report = forced.or_else(|| {
+            self.upnp.then(|| {
+                sf_net::portmap::map_udp(
+                    port,
+                    &sf_net::portmap::Config {
+                        upnp: true,
+                        pcp: true,
+                        gateway: self.portmap_gateway,
+                        ms: NET_WAIT_MS * 2,
+                    },
+                )
+            })
+        });
+        let internal = match &report {
+            Some(report) => report.internal,
+            None => sf_net::upnp::local_ipv4().ok(),
+        };
+        // A scenario's capture holds nothing of this machine (`screenpin`).
+        let pinned = crate::scenario::screenpin::pinned();
+        let shown = internal.map(|ip| if pinned { FORCED_LOCAL } else { ip }.to_string());
+        let hide = |line: String| match (internal, &shown) {
+            (Some(ip), Some(shown)) => line.replace(&ip.to_string(), shown),
+            _ => line,
+        };
+        self.facts.refused = None;
+        self.facts.mapped = None;
+        self.facts.details.clear();
+        match &report {
+            Some(report) => {
+                // Every stage of the ladder, with its result: a player reads why it stopped.
+                for line in report.lines() {
+                    log.push(format!("port map: {line}"));
                 }
-                None => {
-                    // Where it stopped, then what to do instead: the player's two lines.
-                    if let Some(why) = report.failure() {
-                        lines.push(format!("router: {why}"));
+                match report.mapping.clone() {
+                    Some(mapping) => {
+                        self.facts.mapped =
+                            Some((mapping.rung(), mapping.external, mapping.address));
+                        self.port_guard = Some(sf_net::portmap::PortGuard::new(mapping));
                     }
-                    if let Some(advice) = report.advice.clone() {
-                        lines.push(advice);
+                    None => {
+                        self.facts.refused = Some((false, shown.clone()));
+                        if let Some(why) = report.failure() {
+                            self.facts.details.push(hide(format!("router: {why}")));
+                        }
+                        self.facts.details.push(tr(netbox::FRITZ_HINT));
                     }
                 }
+                self.facts
+                    .details
+                    .extend(report.lines().into_iter().map(hide));
             }
-        } else {
-            lines.push("router: automatic port forwarding is off (Net.Upnp: 0)".to_string());
-            log.push("port map: skipped (Net.Upnp is off)".to_string());
+            None => {
+                log.push("port map: skipped (Net.Upnp is off)".to_string());
+                self.facts.refused = Some((true, shown.clone()));
+            }
+        }
+        if self.facts.refused.is_some() {
+            log.push(format!(
+                "port map: advice: {}",
+                sf_net::portmap::manual_forward(port, internal)
+            ));
+            log.push(format!("port map: hint: {}", sf_net::portmap::FRITZ_HINT));
         }
         // A machine whose only route is IPv6 (MP-01-23): UPnP, PCP and the join code carry
         // IPv4 endpoints, so no join code can name a reachable one; the LAN address still
         // works and IPv6 needs no forwarded port.
-        if sf_net::upnp::local_ipv4().is_err() {
+        if !is_forced && sf_net::upnp::local_ipv4().is_err() {
             if let Ok(addr) = sf_net::upnp::local_address() {
-                lines.push(format!(
-                    "router: this machine's route is {addr}, an IPv6 address: UPnP, PCP and the \
-                     join code are IPv4, so internet play needs an IPv4 route; a joiner on this \
-                     LAN types the host address shown by the lobby (IPv6 needs no forwarded port)"
+                self.facts.ipv6_only = true;
+                log.push(format!(
+                    "port map: this machine's route is {addr}, an IPv6 address: UPnP, PCP and \
+                     the join code are IPv4"
                 ));
             }
         }
-        let servers = self.stun_servers.clone();
-        let (mapped, kind) = self.link.stun_survey(&servers, NET_WAIT_MS, seed);
-        let mut text = kind.notice().to_string();
+        let (mapped, kind) = if is_forced {
+            (
+                Some(SocketAddr::new(
+                    IpAddr::V4(FORCED_MAPPED.0),
+                    FORCED_MAPPED.1,
+                )),
+                sf_net::punch::NatKind::Symmetric,
+            )
+        } else {
+            let servers = self.stun_servers.clone();
+            self.link.stun_survey(&servers, NET_WAIT_MS, seed)
+        };
+        self.facts.nat = Some(kind);
         log.push(format!(
-            "STUN: {} ({kind:?})",
-            mapped.map_or_else(|| "no server answered".to_string(), |a| a.to_string())
+            "STUN: {} ({kind:?}): {}",
+            mapped.map_or_else(|| "no server answered".to_string(), |a| a.to_string()),
+            kind.notice()
         ));
         // A mapping on a line without an IPv4 address of its own (DS-Lite / carrier NAT)
         // forwards to the carrier's CGNAT, which the internet cannot reach: say so instead of
         // letting the player wonder why the code times out.
-        let no_wan_address = self
+        self.facts.no_wan = self
             .port_guard
             .as_ref()
             .and_then(sf_net::portmap::PortGuard::mapping)
             .is_some_and(|m| m.address.is_none());
-        if no_wan_address {
-            lines.push(
-                "router: the router has no internet (IPv4) address of its own - DS-Lite or \
-                 carrier NAT: a forwarded port cannot be reached from the internet on this line"
-                    .to_string(),
-            );
-        } else if kind == sf_net::punch::NatKind::Symmetric && self.port_guard.is_some() {
-            // The router forwarded the port: the code's address works without a punch.
-            text.push_str(" - the forwarded port still works");
-        }
-        lines.push(text);
         let code = self.make_code(mapped);
-        lines.push(format!("join code: {code}"));
-        lines.push("Copy code, send it; the joiner pastes it into Join at.".to_string());
-        lines.push(
-            "If the join hangs, paste the joiner's answer code into the chat line.".to_string(),
-        );
+        log.push(format!("join code: {code}"));
         self.code = Some(code);
-        self.notice = Some(lines.join("\n"));
+        self.notice = None;
         log
     }
 
@@ -551,10 +633,9 @@ impl LobbyNet {
         self.code = Some(code.clone());
         self.punch = Some((host, PUNCH_ROUNDS));
         self.link.punch(&host, PUNCH_PROBES);
-        self.notice = Some(format!(
-            "{}\njoining {target}\nanswer code: {code}\nIf the join hangs, Copy code and send it to the host.",
-            kind.notice()
-        ));
+        self.facts.nat = Some(kind);
+        self.facts.target = Some(target.to_string());
+        self.notice = None;
         self.join_addr = Some(target);
         self.join_targets.clear();
         self.join_try = 0;
@@ -566,9 +647,13 @@ impl LobbyNet {
     /// This side's code: what STUN saw (or nothing) and the session socket's LAN address.
     fn make_code(&self, mapped: Option<SocketAddr>) -> String {
         let port = self.link.local_addr().port();
-        let local = sf_net::upnp::local_ipv4()
-            .map(|ip| ip.octets())
-            .unwrap_or([0; 4]);
+        let local = if self.router_refuses.is_some() {
+            FORCED_LOCAL.octets()
+        } else {
+            sf_net::upnp::local_ipv4()
+                .map(|ip| ip.octets())
+                .unwrap_or([0; 4])
+        };
         let (external, external_port) = match mapped {
             Some(SocketAddr::V4(v4)) => (v4.ip().octets(), v4.port()),
             _ => ([0; 4], 0),
@@ -1014,14 +1099,9 @@ impl LobbyNet {
                 if endpoints.nonce == self.nonce {
                     self.punch = Some((endpoints, PUNCH_ROUNDS));
                     self.link.punch(&endpoints, PUNCH_PROBES);
-                    self.notice = Some(format!(
-                        "{}\npunching toward the joiner's answer code",
-                        self.notice.clone().unwrap_or_default()
-                    ));
+                    self.notice = Some(tr(netbox::PUNCHING));
                 } else {
-                    self.notice = Some(
-                        "that answer code belongs to another lobby (another join code)".to_string(),
-                    );
+                    self.notice = Some(tr(netbox::OTHER_LOBBY));
                 }
                 return;
             }
@@ -1058,6 +1138,14 @@ impl LobbyNet {
                     self.send(&Message::Team { player: me, team });
                 }
             }
+        }
+    }
+
+    /// A computer seat's difficulty from the host's screen.
+    pub fn set_level(&mut self, seat: usize, level: u8) {
+        if let Some(host) = self.host.as_mut() {
+            let out = host.set_seat_level(seat, level);
+            self.send_all(out);
         }
     }
 
@@ -1151,23 +1239,88 @@ impl LobbyNet {
         self.setup().map_or(0, |s| s.players.len())
     }
 
-    /// The line the screen shows under the summary: a refusal first, else the network
-    /// notice, with the first-run firewall line after it.
-    fn view_notice(&self) -> Option<String> {
-        let main = self.refusal.clone().or_else(|| self.notice.clone());
-        match (main, &self.firewall) {
-            (Some(m), Some(f)) => Some(format!("{m}\n{f}")),
-            (Some(m), None) => Some(m),
-            (None, Some(f)) => Some(f.clone()),
-            (None, None) => None,
+    /// What the lobby's network box shows, in the player's language: the addresses, a refusal
+    /// with what to do about it, the router's kind, then every other line. The code is the
+    /// view's own ([`LobbyNet::code`]).
+    pub(crate) fn net_box(&self) -> NetBox {
+        let facts = &self.facts;
+        let host = self.role == Role::Host;
+        let port = self.link.local_addr().port();
+        let mut net = NetBox {
+            code_label: tr(if host {
+                netbox::JOIN_CODE
+            } else {
+                netbox::ANSWER_CODE
+            }),
+            addresses: facts.shown.clone(),
+            warning: self.refusal.clone(),
+            nat: facts.nat.map(nat_text),
+            details: facts.details.clone(),
+            ..NetBox::default()
+        };
+        if let Some((off, internal)) = &facts.refused {
+            if net.warning.is_none() {
+                net.warning = Some(tr(if *off {
+                    netbox::UPNP_OFF
+                } else {
+                    netbox::REFUSED
+                }));
+            }
+            let to = internal.clone().unwrap_or_else(|| tr(netbox::THIS_PC));
+            net.advice = Some(
+                tr(netbox::MANUAL_FORWARD)
+                    .replace("{port}", &port.to_string())
+                    .replace("{ip}", &to),
+            );
         }
+        if facts.mapped.is_some()
+            && !facts.no_wan
+            && facts.nat == Some(sf_net::punch::NatKind::Symmetric)
+        {
+            if let Some(nat) = net.nat.as_mut() {
+                nat.push(' ');
+                nat.push_str(&tr(netbox::PORT_STILL_WORKS));
+            }
+        }
+        net.notes.extend(self.notice.clone());
+        if facts.no_wan {
+            net.notes.push(tr(netbox::NO_WAN));
+        }
+        if facts.ipv6_only {
+            net.notes.push(tr(netbox::IPV6_ONLY));
+        }
+        if let Some((rung, external, address)) = facts.mapped {
+            net.notes.push(
+                tr(netbox::MAPPED)
+                    .replace("{port}", &external.to_string())
+                    .replace("{rung}", rung),
+            );
+            if let Some(ip) = address {
+                net.notes
+                    .push(tr(netbox::INTERNET_ADDRESS).replace("{ip}", &ip.to_string()));
+            }
+        }
+        if let (false, Some(target)) = (host, &facts.target) {
+            net.notes
+                .push(tr(netbox::JOINING).replace("{target}", target));
+        }
+        if self.code.is_some() {
+            if host {
+                net.notes.push(tr(netbox::SEND_CODE));
+                net.notes.push(tr(netbox::HOST_HANGS));
+            } else if self.client.player().is_none() {
+                net.notes.push(tr(netbox::JOINER_HANGS));
+            }
+        }
+        net.notes.extend(self.firewall.clone());
+        net
     }
 }
 
-/// The join addresses the lobby screen shows, one per line: the first two that a joiner can
-/// type as they are. An IPv6 link-local address (`fe80::`, with an interface scope that means
-/// something on this machine only) is left to the log, unless nothing else exists.
-fn screen_addresses(all: &[String]) -> String {
+/// The join addresses the lobby screen shows: the first two that a joiner can type as they
+/// are. An IPv6 link-local address (`fe80::`, with an interface scope that means something on
+/// this machine only) is left to the log, unless nothing else exists.
+fn screen_addresses(all: &[String]) -> Vec<String> {
     let typable: Vec<&str> = all
         .iter()
         .map(String::as_str)
@@ -1178,9 +1331,7 @@ fn screen_addresses(all: &[String]) -> String {
     } else {
         typable
     };
-    // No "or" between them: an IPv6 address fills its line by itself, and the word took one
-    // more, which cut the firewall line's port.
-    shown.into_iter().take(2).collect::<Vec<_>>().join("\n")
+    shown.into_iter().take(2).map(str::to_string).collect()
 }
 
 /// The `waiting for` line from a setup (the joiner's view of the host's rule,
@@ -1427,6 +1578,7 @@ impl Shell {
             map_stem: setup.map_stem.clone(),
             slots: seats_to_slots(&setup, me),
             difficulty: setup.difficulty,
+            levels: setup.levels.clone(),
             template,
         };
         self.note(format!(
@@ -1843,7 +1995,7 @@ impl Shell {
     /// rule. Shown once per install (a marker beside the user's tuning file); a scenario run
     /// always shows it and writes no marker.
     fn firewall_notice(&self, port: u16) -> Option<String> {
-        let line = format!("Windows firewall: allow OpenForce (inbound UDP {port}).");
+        let line = tr(netbox::FIREWALL).replace("{port}", &port.to_string());
         if self.options.run_dir.is_some() {
             return Some(line);
         }
@@ -1923,6 +2075,7 @@ impl Shell {
             .clamp(2, sf_net::lobby::MAX_TEAMS);
         let wire_setup = Setup {
             map_stem: setup.map_stem.clone(),
+            levels: setup.levels.clone(),
             slots: seats,
             difficulty: setup.difficulty,
             team_limit,
@@ -1991,19 +2144,20 @@ impl Shell {
                 // scope, both when the machine has both. Worked out once, not per frame.
                 net.host_addrs = sf_net::addrs::host_addresses(bound);
                 if !net.host_addrs.is_empty() {
-                    // The screen's summary has room for a few lines ([`screen_addresses`]);
-                    // all of them are in the log and in `lobby.addresses` (MP-01-23).
+                    // The network box names the first two ([`screen_addresses`]); all of them
+                    // are in the log and in `lobby.addresses` (MP-01-23).
                     let shown = crate::scenario::screenpin::shown_addresses(
                         crate::scenario::screenpin::pinned(),
                         &net.host_addrs,
                         bound,
                     );
-                    net.notice = Some(format!("join at {}", screen_addresses(&shown)));
+                    net.facts.shown = screen_addresses(&shown);
                     self.note(format!(
                         "LAN: a joiner types {} into Join at",
                         net.host_addrs.join(" or ")
                     ));
                 }
+                net.router_refuses = self.options.mp.router_refuses;
                 if internet {
                     net.want_internet(stun_servers(), sf_config::bool(sf_config::keys::net::UPNP));
                 }
@@ -2169,9 +2323,9 @@ impl Shell {
         }
         let mut line = match (games.len(), failure) {
             (0, Some(e)) => format!("the search failed: {e}"),
-            (0, None) => format!(
-                "no games found on UDP {port} over IPv4 broadcast or IPv6 multicast; for a game over the internet paste its join code into Join at"
-            ),
+            (0, None) => {
+                format!("no games found on UDP {port} over IPv4 broadcast or IPv6 multicast")
+            }
             (n, _) => format!("{n} game(s) found: click one, then Join"),
         };
         if let Some(fw) = self.firewall_notice(port) {
@@ -2221,6 +2375,11 @@ impl Shell {
                     lobby.set_team(*seat, *team);
                 }
             }
+            FreeGameEvent::SeatLevel { seat, level } => {
+                if let Some(lobby) = self.lobby.as_mut() {
+                    lobby.set_level(*seat, *level);
+                }
+            }
             FreeGameEvent::SeatKind { seat, kind } => {
                 let refused = self
                     .lobby
@@ -2244,7 +2403,7 @@ impl Shell {
                 let code = self.lobby.as_ref().and_then(|l| l.code.clone());
                 if let Some(code) = code {
                     let line = match copy_to_clipboard(&code) {
-                        Ok(()) => "the code is on the clipboard".to_string(),
+                        Ok(()) => tr(netbox::ON_CLIPBOARD),
                         Err(e) => e,
                     };
                     self.note(format!("LAN: {line}"));
@@ -2466,6 +2625,7 @@ impl Shell {
         let setup = lobby.setup().unwrap_or_else(|| Setup {
             map_stem: lobby.map_stem.clone(),
             slots: Vec::new(),
+            levels: Vec::new(),
             difficulty: 1,
             team_limit: 0,
             template: String::new(),
@@ -2503,7 +2663,7 @@ impl Shell {
                 .collect(),
             teams: setup.slots.iter().map(|s| s.team).collect(),
             team_limit: setup.team_limit,
-            notice: lobby.view_notice(),
+            net: lobby.net_box(),
             chat: lobby
                 .chat
                 .iter()
@@ -2516,6 +2676,7 @@ impl Shell {
             },
             map_stem: Some(setup.map_stem.clone()).filter(|s| !s.is_empty()),
             kinds: setup.slots.iter().map(|s| s.kind).collect(),
+            levels: setup.levels.clone(),
             code: lobby.code.clone(),
             ready_me: lobby.ready_wish,
         };
@@ -2574,7 +2735,7 @@ pub(crate) fn probe<'a>(
             return Some(json!(panel
                 .and_then(|p| p
                     .lobby()
-                    .and_then(|l| l.notice.clone())
+                    .map(|l| l.net.flat(l.code.as_deref()))
                     .or(p.net_notice().map(str::to_string)))
                 .unwrap_or_default()))
         }
@@ -2837,6 +2998,7 @@ mod tests {
         };
         Setup {
             map_stem: "The_Pit".into(),
+            levels: vec![1; 4],
             slots: vec![seat(0, 1), seat(0, 0), seat(1, 2), seat(1, 2)],
             difficulty: 1,
             team_limit: 2,
@@ -3142,14 +3304,29 @@ mod tests {
             log.extend(host.pump());
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let notice = host.notice.clone().unwrap_or_default();
-        // The cause reaches both the log and the screen, in words a player can act on.
-        assert!(
-            notice.contains("does not allow applications to open ports"),
-            "{notice}"
-        );
-        assert!(notice.contains("port sharing"), "{notice}");
-        assert!(notice.contains("forward UDP"), "{notice}");
+        let net = host.net_box();
+        let notice = net.flat(host.code.as_deref());
+        // The refusal and what to do about it are on the screen; the router's own reason and
+        // the hint are behind Details and in the log.
+        assert_eq!(net.warning.as_deref(), Some(netbox::REFUSED), "{notice}");
+        assert!(notice.contains("Forward UDP"), "{notice}");
+        assert!(!notice.contains("TCP"), "{notice}");
+        let details = net.details.join("\n");
+        // The router's own reason is the ladder's, not a copy of it (PCP's result 2,
+        // NOT_AUTHORIZED: the code the recorded refusal answers with).
+        let reason = sf_net::natpmp::result_text(2);
+        assert!(details.contains(reason), "{details}");
+        assert!(details.contains("port sharing"), "{details}");
+        for want in [
+            "port map: advice: Forward UDP",
+            "port map: hint: FRITZ!Box",
+            "join code: ",
+        ] {
+            assert!(
+                log.iter().any(|l| l.starts_with(want)),
+                "{want} is in the log: {log:?}"
+            );
+        }
         assert!(
             log.iter()
                 .any(|l| l.contains("PCP map") && l.contains("failed")),
@@ -3185,11 +3362,9 @@ mod tests {
         for _ in 0..5 {
             host.pump();
         }
-        let notice = host.notice.clone().unwrap_or_default();
-        assert!(
-            notice.contains("automatic port forwarding is off"),
-            "{notice}"
-        );
+        let notice = host.net_box().flat(host.code.as_deref());
+        assert!(notice.contains(netbox::UPNP_OFF), "{notice}");
+        assert!(notice.contains("Forward UDP"), "{notice}");
         assert!(notice.contains("passes the join code"), "{notice}");
         let code = host.code.clone().unwrap_or_default();
         assert!(!code.is_empty(), "the host's join code");
@@ -3227,11 +3402,24 @@ mod tests {
         // The host takes the answer code from its chat line as a punch, not as a chat line.
         host.say(&answer);
         assert!(host.chat.is_empty());
-        assert!(host
-            .notice
-            .clone()
-            .unwrap_or_default()
-            .contains("punching toward"));
+        assert_eq!(host.notice.as_deref(), Some(netbox::PUNCHING));
+        assert!(
+            host.net_box().flat(host.code.as_deref()).contains(&code),
+            "the join code stays on the screen"
+        );
+    }
+
+    /// The network box's keys are sf-net's own sentences (the log's), so a changed sentence
+    /// cannot leave the translated one behind.
+    #[test]
+    fn the_network_texts_are_sf_nets_own() {
+        use sf_net::punch::NatKind;
+        assert_eq!(NatKind::Unknown.notice(), netbox::NAT_UNKNOWN);
+        assert_eq!(NatKind::Cone.notice(), netbox::NAT_CONE);
+        assert_eq!(NatKind::Symmetric.notice(), netbox::NAT_SYMMETRIC);
+        assert_eq!(sf_net::portmap::MANUAL_FORWARD, netbox::MANUAL_FORWARD);
+        assert_eq!(sf_net::portmap::THIS_PC, netbox::THIS_PC);
+        assert_eq!(sf_net::portmap::FRITZ_HINT, netbox::FRITZ_HINT);
     }
 
     /// Two STUN servers that see different ports (a symmetric NAT): the host's notice says
@@ -3248,7 +3436,7 @@ mod tests {
         for _ in 0..5 {
             host.pump();
         }
-        let notice = host.notice.clone().unwrap_or_default();
+        let notice = host.net_box().flat(host.code.as_deref());
         assert!(notice.contains("symmetric NAT"), "{notice}");
         assert!(notice.contains("use LAN play"), "{notice}");
     }

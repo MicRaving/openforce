@@ -1,0 +1,60 @@
+# modopts29_pack: the settings' Mods tab as a scrollable list of collapsible sections (owner
+# 2026-12-03: the mod tab has to be cleaned up). Two active mods (the shipped restored-content and a
+# small test mod) give two sections; a header folds its options, the list scrolls with the wheel and
+# the scroll bar, an option row shows its full text as a tooltip, and a switch is stored.
+# env OPENFORCE_MODS_ROOT=fixtures/mods_modopts29
+set covers ui
+set window 1280 720
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+# Mode 4 is the Mods tab (the options the loaded mods offer).
+click options mode 4
+wait 3f
+expect options.mode == 4
+expect options.mods_sections == 2
+expect options.mods_folded.0 == false
+expect options.mods_folded.1 == false
+capture mods_sections
+# Fold the first section (restored-content), then unfold it.
+click options modheader 0
+wait 3f
+expect options.mods_folded.0 == true
+capture mods_folded
+click options modheader 0
+wait 3f
+expect options.mods_folded.0 == false
+# Hover an option row: its full description is the tooltip.
+move options row 1
+wait 3f
+expect options.tip == true
+capture mods_tooltip
+# Scroll down with the scroll bar's arrow, then back up with the wheel.
+click options moddownscroll
+wait 3f
+expect options.mods_scroll > 0
+capture mods_scrolled
+move options row 6
+wheel 3
+wait 3f
+expect options.mods_scroll == 0
+# Toggle dwarf-traders (the sixth restored-content option, row 6).
+click options row 6
+wait 3f
+expect options.value.mods_stored contains "restored-content.dwarf-traders=1"
+capture dwarf_traders_on
+click options accept
+wait_until phase == MainMenu within 10s
+# The value is written to the settings file (what a next start reads into the runtime snapshot),
+# and under it the packaged mod counts.
+expect settings.mods_stored contains "restored-content.dwarf-traders=1"
+expect settings_file.mods_stored contains "restored-content.dwarf-traders=1"
+click button Options
+wait_until phase == Options within 10s
+click options mode 4
+wait 3f
+expect options.mods_counted contains "restored-content"
+capture mods_tab_reopened

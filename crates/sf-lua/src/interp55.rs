@@ -22,6 +22,7 @@ use std::rc::Rc;
 use crate::ast55::*;
 use crate::error::{LuaError, LuaErrorKind, R};
 use crate::interp::charge_step;
+use crate::lex::Dialect;
 use crate::value::{
     clone_of, truthy, values_equal, LuaFn, LuaString, Table, Value, TABLE_CELL_BYTES,
 };
@@ -69,6 +70,9 @@ enum Flow {
 struct Frame {
     varargs: Vec<Value>,
     ov: Rc<RefCell<Table>>,
+    /// The dialect the running chunk speaks: 5.0 and 5.5 differ in how a number becomes
+    /// text (5.0's `LUAI_NUMFMT` is `%.14g`, 5.5's spelling here is the 4.0 one).
+    dialect: Dialect,
 }
 
 /// A 5.5 function value.
@@ -78,6 +82,7 @@ pub struct Closure55 {
     ov: Rc<RefCell<Table>>,
     /// The function's name as a call frame shares it (built once per closure, not per call).
     frame_name: Rc<str>,
+    dialect: Dialect,
 }
 
 impl LuaFn for Closure55 {
@@ -121,19 +126,27 @@ impl Closure55 {
         if let Some(n) = &f.vararg_name {
             let t = Table::shared();
             st.charge_alloc(TABLE_CELL_BYTES.saturating_mul(varargs.len() as u64 + 1))?;
+            // 5.0 has no integer subtype: `arg[1]` .. `arg[n]` and `arg.n` are all doubles.
+            let lua50 = self.dialect == Dialect::Lua50;
+            let index = |i: usize| -> Value {
+                if lua50 {
+                    Value::Number(i as f64)
+                } else {
+                    Value::Int(i as i64)
+                }
+            };
             for (i, v) in varargs.iter().enumerate() {
-                let _ = t
-                    .borrow_mut()
-                    .raw_set(Value::Int(i as i64 + 1), clone_of(v));
+                let _ = t.borrow_mut().raw_set(index(i + 1), clone_of(v));
             }
             let _ = t
                 .borrow_mut()
-                .raw_set(Value::str("n"), Value::Int(varargs.len() as i64));
+                .raw_set(Value::str("n"), index(varargs.len()));
             env = push(&env, n, Value::Table(t)).0;
         }
         let fr = Frame {
             varargs,
             ov: Rc::clone(&self.ov),
+            dialect: self.dialect,
         };
         match run_stats(st, &mut env, &fr, &f.body)? {
             Flow::Return(v) => Ok(v),
@@ -186,14 +199,39 @@ fn expr_line(e: &Expr) -> Option<usize> {
 
 /// Run a parsed 5.5 chunk.
 pub fn run_chunk55(st: &mut State, chunk: &Chunk) -> R<Vec<Value>> {
-    let ov = crate::stdlib55::overlay(st);
+    run_chunk_in(st, chunk, Dialect::Lua55)
+}
+
+/// Run a parsed Lua 5.0 chunk, with the 5.0 standard library (`stdlib50`).
+pub fn run_chunk50(st: &mut State, chunk: &Chunk) -> R<Vec<Value>> {
+    run_chunk_in(st, chunk, Dialect::Lua50)
+}
+
+fn run_chunk_in(st: &mut State, chunk: &Chunk, dialect: Dialect) -> R<Vec<Value>> {
+    let ov = overlay_for(st, dialect);
     let c = Closure55 {
         func: Rc::clone(&chunk.main),
         env: None,
         ov,
         frame_name: Rc::from(chunk.main.name.as_str()),
+        dialect,
     };
     c.call(st, &[])
+}
+
+fn overlay_for(st: &mut State, dialect: Dialect) -> Rc<RefCell<Table>> {
+    if dialect == Dialect::Lua50 {
+        crate::stdlib50::overlay50(st)
+    } else {
+        crate::stdlib55::overlay(st)
+    }
+}
+
+/// The main function of a parsed chunk as a value, ready to call: the `loadstring` form.
+/// Its environment is the state's globals plus the dialect's library overlay.
+pub fn chunk_function(st: &mut State, chunk: &Chunk, dialect: Dialect) -> Value {
+    let ov = overlay_for(st, dialect);
+    closure(&chunk.main, &None, &ov, dialect)
 }
 
 // ------------------------------------------------------------------ statements
@@ -337,7 +375,7 @@ fn exec_stat(
         Stat::LocalFunction(name, f) => {
             let (scope, cell) = push(env, name, Value::Nil);
             *env = scope;
-            *cell.borrow_mut() = closure(f, env, &fr.ov);
+            *cell.borrow_mut() = closure(f, env, &fr.ov, fr.dialect);
         }
         Stat::Local(names, es) => {
             let vals = eval_list(st, env, fr, es)?;
@@ -392,12 +430,13 @@ fn exec_stat(
     Ok(Flow::Normal)
 }
 
-fn closure(f: &Rc<Func>, env: &Scope, ov: &Rc<RefCell<Table>>) -> Value {
+fn closure(f: &Rc<Func>, env: &Scope, ov: &Rc<RefCell<Table>>, dialect: Dialect) -> Value {
     Value::Function(Rc::new(Closure55 {
         func: Rc::clone(f),
         env: env.clone(),
         ov: Rc::clone(ov),
         frame_name: Rc::from(f.name.as_str()),
+        dialect,
     }))
 }
 
@@ -525,6 +564,14 @@ fn gen_for(
         // A 4.0 `for k,v in t do`: iterate the table like `pairs`.
         let t = vals.into_iter().next().unwrap_or(Value::Nil);
         vals = vec![crate::stdlib55::next_fn(), t];
+    } else if fr.dialect == Dialect::Lua50 {
+        // Lua 5.0's `OP_TFORPREP` keeps one compatibility form: when the iterator
+        // expression is a table, the loop iterates it with `next` (`for k,v in t do`).
+        if let Some(Value::Table(t)) = vals.first().cloned() {
+            let next = lookup(st, env, fr, "next");
+            let ctl = vals.get(2).cloned().unwrap_or(Value::Nil);
+            vals = vec![next, Value::Table(t), ctl];
+        }
     }
     let mut it = vals.into_iter();
     let mut next = || it.next().unwrap_or(Value::Nil);
@@ -697,7 +744,7 @@ fn eval(st: &mut State, env: &Scope, fr: &Frame, e: &Expr) -> R<Value> {
             .into_iter()
             .next()
             .unwrap_or(Value::Nil),
-        Expr::Function(f) => closure(f, env, &fr.ov),
+        Expr::Function(f) => closure(f, env, &fr.ov, fr.dialect),
         Expr::Paren(inner) => eval(st, env, fr, inner)?,
         Expr::Bin(BinOp::And, a, b, _) => {
             let l = eval(st, env, fr, a)?;
@@ -719,7 +766,7 @@ fn eval(st: &mut State, env: &Scope, fr: &Frame, e: &Expr) -> R<Value> {
             let l = eval(st, env, fr, a)?;
             let r = eval(st, env, fr, b)?;
             st.set_line(u32::try_from(*line).unwrap_or(0));
-            binary(st, *op, l, r).map_err(|e| at_line(e, *line))?
+            binary_in(st, *op, l, r, fr.dialect).map_err(|e| at_line(e, *line))?
         }
         Expr::Un(op, a, line) => {
             let v = eval(st, env, fr, a)?;
@@ -910,7 +957,25 @@ fn first(v: Vec<Value>) -> Value {
     v.into_iter().next().unwrap_or(Value::Nil)
 }
 
+/// A value as the bytes `..` and `tostring` produce. Lua 5.0 prints a number with
+/// `LUAI_NUMFMT "%.14g"` (`luaconf.h`), so `1/3` is `0.33333333333333` there and
+/// `0.3333333333333333` in this runtime's 5.5 spelling; every other value converts the
+/// same way in both dialects.
+pub fn to_bytes_in(v: &Value, dialect: Dialect) -> Option<LuaString> {
+    match v {
+        Value::Number(n) if dialect == Dialect::Lua50 => {
+            Some(crate::value::lstr(&crate::num::format_number_prec(*n, 14)))
+        }
+        other => other.to_bytes(),
+    }
+}
+
 pub fn binary(st: &mut State, op: BinOp, l: Value, r: Value) -> R<Value> {
+    binary_in(st, op, l, r, Dialect::Lua55)
+}
+
+/// [`binary`] in the given dialect: only number-to-text conversion in `..` differs.
+pub fn binary_in(st: &mut State, op: BinOp, l: Value, r: Value, d: Dialect) -> R<Value> {
     match op {
         BinOp::Eq | BinOp::Ne => {
             let mut eq = values_equal(&l, &r);
@@ -928,8 +993,8 @@ pub fn binary(st: &mut State, op: BinOp, l: Value, r: Value) -> R<Value> {
         BinOp::Concat => {
             let ok = |v: &Value| matches!(v, Value::Str(_) | Value::Int(_) | Value::Number(_));
             if ok(&l) && ok(&r) {
-                let mut out: Vec<u8> = l.to_bytes().map(|s| (*s).clone()).unwrap_or_default();
-                if let Some(b) = r.to_bytes() {
+                let mut out: Vec<u8> = to_bytes_in(&l, d).map(|s| (*s).clone()).unwrap_or_default();
+                if let Some(b) = to_bytes_in(&r, d) {
                     out.extend_from_slice(&b);
                 }
                 st.charge_alloc(out.len() as u64)?;
@@ -1132,6 +1197,11 @@ pub fn unary(st: &mut State, op: UnOp, v: Value) -> R<Value> {
 
 /// `tostring`: honours `__tostring`; numbers keep the 4.0 spelling.
 pub fn tostr(st: &mut State, v: &Value) -> R<LuaString> {
+    tostr_in(st, v, Dialect::Lua55)
+}
+
+/// [`tostr`] in the given dialect (5.0 prints numbers with `%.14g`).
+pub fn tostr_in(st: &mut State, v: &Value, d: Dialect) -> R<LuaString> {
     if let Some(h) = meta(v, "__tostring") {
         let r = first(call(st, &h, vec![clone_of(v)])?);
         return r
@@ -1141,7 +1211,7 @@ pub fn tostr(st: &mut State, v: &Value) -> R<LuaString> {
     Ok(match v {
         Value::Nil => crate::value::lstr("nil"),
         Value::Bool(b) => crate::value::lstr(if *b { "true" } else { "false" }),
-        Value::Int(_) | Value::Number(_) | Value::Str(_) => v.to_bytes().unwrap_or_default(),
+        Value::Int(_) | Value::Number(_) | Value::Str(_) => to_bytes_in(v, d).unwrap_or_default(),
         // The 4.0 spelling, with no address: log and message text stay reproducible.
         other => crate::value::lstr(&crate::value::short_describe(other)),
     })

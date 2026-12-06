@@ -1118,6 +1118,71 @@ fn the_close_up_walk_never_stops_on_a_held_key() {
     );
 }
 
+/// walkzig29: the held-key walk's drawn pace is the walk's own, not a per-cell zig-zag. The
+/// brief's measurement had the key walk at drawn-speed sd 0.030 against a right-click walk's
+/// 0.017; re-measured on the same flat ground, the click walk's 0.017 comes from its path being a
+/// straight axis run (the planner's A* to a far cell), while any walk that follows the same
+/// slanted line - a held key, or a click on the same line - draws at sd ~0.029 whichever way it
+/// is told to go. The line's projection adds nothing to that: the drawn body's per-tick speed sd
+/// equals the sim's own curve's (0.0294 against 0.0296 here). What is left is the cell-step
+/// drawing itself: the engine walks its avatar sub-cell, this port's walk is whole-tick cell
+/// steps, so a diagonal step's 5-or-6 ticks and a straight step's 4-or-5 change the drawn pace
+/// cell by cell. That is the same for every slanted walk (not a key-walk defect); fixing it means
+/// sub-cell drawn timing, which is not this lane's file. The test pins what the held key must
+/// keep: the body moves every tick, never steps off the line, and the line adds no pace
+/// variation of its own.
+#[test]
+fn the_close_up_walks_drawn_pace_is_the_walks_own() {
+    // Yaw 0.4: a line no cell step draws straight, so the sim's path is a staircase and the line
+    // projection has something to do.
+    let mut game = close_up_walker(1024, Cell::new(512, 512), 0.4, &[]);
+    forward(&mut game, true);
+    let mut last = game.drawn_point(1, game.motion_of(1).unwrap().position());
+    let mut last_curve = last;
+    let (mut drawn, mut curve) = (Vec::new(), Vec::new());
+    let mut worst_off = 0.0f32;
+    let mut stalls = 0u32;
+    for _ in 0..400 {
+        game.step_once();
+        game.frame(VIEWPORT);
+        let c = game.motion_of(1).unwrap().position();
+        let d = game.drawn_point(1, c);
+        if (d[0] - last[0]).hypot(d[1] - last[1]) < 1e-4 {
+            stalls += 1;
+        }
+        drawn.push((d[0] - last[0]).hypot(d[1] - last[1]));
+        curve.push((c[0] - last_curve[0]).hypot(c[1] - last_curve[1]));
+        worst_off = worst_off.max(game.walk_off_line().unwrap_or(1.0));
+        last = d;
+        last_curve = c;
+    }
+    assert_eq!(
+        stalls, 0,
+        "a held key left the drawn body standing on open ground"
+    );
+    assert!(
+        worst_off < 1e-3,
+        "the drawn body stepped off the line: {worst_off}"
+    );
+    let sd = |v: &[f32]| {
+        let m = v.iter().sum::<f32>() / v.len() as f32;
+        (v.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / v.len() as f32).sqrt()
+    };
+    let (sd_drawn, sd_curve) = (sd(&drawn), sd(&curve));
+    println!(
+        "walkzig29: drawn sd {sd_drawn:.4}, curve sd {sd_curve:.4}, worst_off {worst_off:.2e}"
+    );
+    // The drawn pace is the walk's own cell-step pace (measured ~0.030-0.034 cells/tick for a
+    // run over a staircase; a right-click walk over the *same* line draws the same curve, so this
+    // is not the held key's own zig-zag). A regression that added a per-cell sideways step or a
+    // pace spike would push this well past the bound.
+    assert!(
+        sd_drawn < 0.04,
+        "the held-key drawn pace regressed past the walk's own cell-step pace: drawn {sd_drawn:.4} \
+         (curve {sd_curve:.4})"
+    );
+}
+
 /// Releasing the walk key stands the avatar down at once (the owner's round-35 finding): the leg
 /// used to keep running to its aim, which read as a lingering walk pose. The step in progress
 /// finishes (`order_stop`, FIG-JOB-04's `may_switch`), then the figure idles and the guide is
@@ -1970,6 +2035,145 @@ fn the_close_up_walk_stops_at_a_wall_without_being_drawn_through_it() {
     );
 }
 
+/// walkcam29: an obstacle met far from where the walk's line began is steered round forwards.
+/// The steer's aim was sampled from the line's origin, so after a long walk it ordered a step
+/// back toward the start and the avatar swung about "every now and then" (Greyfell, a one-tick
+/// steer every eight ticks).
+#[test]
+fn a_steer_met_far_along_a_walk_never_aims_backwards() {
+    let mut game = close_up_walker(256, Cell::new(100, 100), 0.0, &[]);
+    forward(&mut game, true);
+    for _ in 0..80 {
+        game.step_once();
+        game.frame(VIEWPORT);
+    }
+    let me = game.world().figure(1).unwrap().cell;
+    assert!(me.y > 110, "the walk went south: {me:?}");
+    // A tree on the walk's line two cells ahead.
+    let tree = Cell::new(me.x, me.y + 2);
+    let c = game.world().grid.cell(tree).copied().unwrap();
+    game.world_for_script().grid.set_dynamic(
+        tree,
+        c.flags | sf_game::map::cell_flags::BLOCKED,
+        c.sector,
+        c.path_bits,
+    );
+    game.world_for_script().blocking_changed(tree, tree);
+    let mut steered = false;
+    let mut last = me;
+    for tick in 0..60 {
+        game.step_once();
+        game.frame(VIEWPORT);
+        steered |= game.walk_evading();
+        let f = game.world().figure(1).unwrap();
+        assert!(
+            f.job.id != sf_game::JobId::GOTO || f.job.walk_to.1 >= f.cell.y,
+            "tick {tick}: the walk aims behind the walker: {:?} from {:?}",
+            f.job.walk_to,
+            f.cell
+        );
+        assert!(
+            f.cell.y >= last.y,
+            "tick {tick}: stepped back {last:?} -> {:?}",
+            f.cell
+        );
+        last = f.cell;
+    }
+    assert!(
+        steered,
+        "the tree was never steered round: the fixture proves nothing"
+    );
+    assert!(
+        last.y > tree.y,
+        "the walk never got past the tree: {last:?}"
+    );
+}
+
+/// walkcam29: a view turned while the walk key is held re-aims the running walk job (round 30's
+/// rule). Every turn past the line's tolerance used to order a new job, one a tick of mouse look,
+/// each replacing the job at the end of the step; only the keys do that, not a right-click walk.
+#[test]
+fn a_view_turned_under_a_held_key_never_orders_a_new_walk() {
+    let mut game = close_up_walker(256, Cell::new(100, 100), 0.0, &[]);
+    forward(&mut game, true);
+    for _ in 0..12 {
+        game.step_once();
+        game.frame(VIEWPORT);
+    }
+    for tick in 0..60 {
+        game.camera.yaw += 0.05;
+        game.step_once();
+        game.frame(VIEWPORT);
+        let f = game.world().figure(1).unwrap();
+        assert!(
+            f.job.id == sf_game::JobId::GOTO
+                && f.next_job.flags & sf_game::job::job_flags::MANUAL_JOB_CHANGE == 0,
+            "tick {tick}: a new job {:?} -> {:?}",
+            f.job,
+            f.next_job
+        );
+    }
+    forward(&mut game, false);
+    for _ in 0..12 {
+        game.step_once();
+        game.frame(VIEWPORT);
+    }
+    let f = game.world().figure(1).unwrap();
+    assert_ne!(f.job.id, sf_game::JobId::GOTO, "the release stops the walk");
+}
+
+/// walkcam29: the close-up's pivot stands on the terrain under the drawn avatar (`0x007DD2E0`
+/// sets the placement's height with `0x0087BC50`; `0x0086E2F0` reads it), so it does not step
+/// when the avatar crosses into another cell. The ramp rises 630 raw per cell, the steepest
+/// Greyfell relief near the start (scenario `camera25_slope`, (82,277): 1260 over two cells).
+#[test]
+fn the_close_up_pivot_does_not_step_at_a_cell_crossing_on_a_steep_slope() {
+    const RISE: u16 = 630;
+    let mut game = close_up_walker(128, Cell::new(40, 40), 0.0, &[]);
+    for y in 0..128u16 {
+        for x in 0..128u16 {
+            let raw = 1000 + RISE * y.saturating_sub(40).min(60);
+            game.live.heights.set_raw(x, y, raw);
+        }
+    }
+    game.frame(VIEWPORT);
+    forward(&mut game, true);
+    let sample = |game: &Game| {
+        let (drawn, _) = drawn_and_curve(game);
+        let (_, _, ground) = sf_render::drawn_position(&game.live.heights, drawn);
+        (drawn, ground, game.camera.pivot_z)
+    };
+    let slope = f32::from(RISE) * sf_render::std_camera::HEIGHT_UNIT;
+    let mut last = sample(&game);
+    let mut crossings = 0;
+    let mut cell = game.world().figure(1).unwrap().cell;
+    for frame in 0..300 {
+        // Three frames a tick, as a window draws them.
+        if frame % 3 == 0 {
+            game.step_once();
+        }
+        game.frame(VIEWPORT);
+        let now = sample(&game);
+        let moved = (now.0[0] - last.0[0]).hypot(now.0[1] - last.0[1]);
+        assert!(
+            (now.2 - now.1 - 2.0).abs() < 1e-3,
+            "frame {frame}: pivot {} over ground {}",
+            now.2,
+            now.1
+        );
+        assert!(
+            (now.2 - last.2).abs() <= slope * moved * 1.5 + 1e-3,
+            "frame {frame}: the pivot jumped {} while the avatar moved {moved} cells",
+            now.2 - last.2
+        );
+        let at = game.world().figure(1).unwrap().cell;
+        crossings += u32::from(at != cell);
+        cell = at;
+        last = now;
+    }
+    assert!(crossings > 10, "only {crossings} cells crossed");
+}
+
 /// An obstacle in the close-up walk's way is steered around, not ground into (ours, the owner's
 /// round-33 finding): on contact the leg turns off the obstacle at walk pace - the run clip
 /// drops to the walk - and once the obstacle is rounded the walk resumes at run pace along the
@@ -2013,6 +2217,7 @@ fn the_close_up_walk_steers_around_an_obstacle_at_walk_pace() {
     let mut steered = false;
     let mut walked = false;
     let mut resumed = false;
+    let mut trace = Vec::new();
     for _ in 0..240 {
         game.step_once();
         game.frame(VIEWPORT);
@@ -2022,6 +2227,13 @@ fn the_close_up_walk_steers_around_an_obstacle_at_walk_pace() {
         // The drawn clip follows the job's run flag (FIG-JOB-T4 rule 7): the steer drops it
         // (walk pace, the slower walk animation), the resume brings it back.
         let running = f.job.flags & sf_game::job::job_flags::RUN_MODE != 0;
+        trace.push(format!(
+            "{:?} ev {} to {:?} run {running} t {}",
+            f.cell,
+            game.walk_evading(),
+            f.job.walk_to,
+            game.sim_tick()
+        ));
         if game.walk_evading() {
             steered = true;
             walked |= f.job.id == sf_game::JobId::GOTO && !running;
@@ -2039,7 +2251,10 @@ fn the_close_up_walk_steers_around_an_obstacle_at_walk_pace() {
         f.cell,
         f.job.id.0
     );
-    assert!(resumed, "the steer never resumed the run along the view");
+    assert!(
+        resumed,
+        "the steer never resumed the run along the view {trace:#?}"
+    );
     assert!(
         f.cell.x > 37,
         "the hero never got past the trees: {:?}",
@@ -3267,6 +3482,124 @@ fn a_stone_another_player_holds_offers_the_claim_and_the_click_takes_it() {
         900,
         "a claim of an intact slot keeps its current power and moves only the maximum"
     );
+}
+
+/// RTS-01-66 (owner 2026-12-02: "activating bindstones and monuments now triggers their burn
+/// animation"): **taking** a stone never lights its flame. `Monument::power` is the rune power a
+/// claim writes and a production spends as well as the slot's wound, so a freshly claimed stone
+/// sits "a quarter down" the bar with nothing ever hitting it; the flame reads the blows the
+/// `MonumentHit` events report instead, so the claim, the slot's healing and a production are all
+/// dark and only a blow lights it.
+#[test]
+fn claiming_or_working_a_stone_never_lights_its_flame() {
+    use sf_game::rts::objects::SpecialObject;
+    use sf_game::rts::Monument;
+
+    let mut game = drill();
+    game.world_for_script().figure_mut(1).unwrap().job.task = sf_game::figure::KIND_AVATAR;
+    // A stone of the player's, its bar below its maximum: the state every claim leaves - the
+    // map's 1000 current against the claim's 2250 maximum is "44 % left", far past the 25 % line.
+    let mut stone = Monument::placed(&SpecialObject {
+        id: 7,
+        kind: 0x303,
+        cell: Cell::new(34, 32),
+        angle: 0,
+        capacity: 1,
+    });
+    stone.owner = 1;
+    stone.power = 1000;
+    stone.power_max = 2250;
+    game.world_for_script().rts.monuments.insert(7, stone);
+    game.note_rts_events();
+    assert_eq!(
+        game.monument_flames().len(),
+        0,
+        "a bar under its maximum is no wound: the claim lights nothing"
+    );
+
+    // The slot's healing (0x006BE750) puts the bar back up and still lights nothing.
+    {
+        let m = game.world_for_script().rts.monuments.get_mut(&7).unwrap();
+        m.power = m.power_max;
+    }
+    game.note_rts_events();
+    assert_eq!(game.monument_flames().len(), 0);
+
+    // A blow is: the sim posts `RtsEvent::MonumentHit` for it (0x006B7D70) and the render side
+    // counts the loss against the maximum.
+    game.world_for_script().damage_monument(7, 1800);
+    game.note_rts_events();
+    let flames = game.monument_flames();
+    assert_eq!(flames.len(), 1, "a stone 80 % down burns: {flames:?}");
+    assert!((flames[0].power - 0.8).abs() < 1e-6, "{:?}", flames[0]);
+    assert_eq!(flames[0].cell, Cell::new(34, 32));
+
+    // The bar heals (2 % a step) but the blows stay: the flame goes out only with the wound the
+    // blows made, which is the buildings' own rule for a life half back.
+    let m = game.world_for_script().rts.monuments.get_mut(&7).unwrap();
+    m.power = m.power_max;
+    game.note_rts_events();
+    assert_eq!(
+        game.monument_flames().len(),
+        1,
+        "a healed bar leaves the wound and its flame"
+    );
+
+    // A reset (the stone given up) clears it.
+    game.world_for_script().release_monument(1, 7);
+    game.note_rts_events();
+    assert_eq!(game.monument_flames().len(), 0, "no flame on a free stone");
+}
+
+/// LOOT-01-10 / FIG-JOB-14 (owner 2026-12-02: "loot lights are not aligned with the corpses
+/// anymore"): the effect anchor copies the pose **the scene drew** - the yaw and rest `pose_updates`
+/// laid on the held die frame - and never recomputes a rest of its own. The base did recompute it
+/// from `Figure::corpse_pose()`, which every dead figure answers while the scene lays a rest only
+/// for a ragdoll, so with the ragdolls off the shimmer was lifted and turned off a body drawn as
+/// the plain die frame.
+#[test]
+fn the_loot_anchor_copies_the_pose_the_scene_drew() {
+    use crate::play::figures::{anchor_pose, DrawnPose};
+
+    // A body drawn as the plain die frame: no rest, the drawn yaw only. A recomputed corpse rest
+    // (a roll and a slide) would have moved the shimmer off it.
+    let plank = DrawnPose {
+        to: (sf_render::ClipKind::Die, 0, 1.0),
+        outgoing: None,
+        yaw: 1.25,
+        carry: None,
+        rest: sf_render::RestPose::default(),
+    };
+    let (turn, rest) = anchor_pose(0.0, Some(plank));
+    assert!((turn - (1.25 - sf_render::figure_model::MESH_FORWARD_YAW)).abs() < 1e-6);
+    assert_eq!(
+        rest,
+        sf_render::RestPose::default(),
+        "the shimmer stays on the plank"
+    );
+
+    // A ragdoll the scene did lay a rest on: the anchor takes exactly that rest and yaw.
+    let laid = sf_render::RestPose {
+        roll: 0.4,
+        slide: [0.12, -0.07],
+        ground: true,
+        lift: 0.02,
+    };
+    let ragdoll = DrawnPose {
+        to: (sf_render::ClipKind::Die, 0, 1.0),
+        outgoing: None,
+        yaw: -0.5,
+        carry: None,
+        rest: laid,
+    };
+    let (turn, rest) = anchor_pose(9.9, Some(ragdoll));
+    assert_eq!(rest, laid, "the shimmer rides the drawn rest");
+    assert!((turn - (-0.5 - sf_render::figure_model::MESH_FORWARD_YAW)).abs() < 1e-6);
+
+    // A figure no frame has posed yet keeps the scene's facing and no rest.
+    let (turn, rest) = anchor_pose(0.75, None);
+    assert!((turn - 0.75).abs() < 1e-6);
+    assert_eq!(rest, sf_render::RestPose::default());
 }
 
 /// T10: a rune hero's selection cell shows its **face**, not the red-X dummy. The engine's cell

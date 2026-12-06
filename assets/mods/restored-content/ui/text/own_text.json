@@ -1,0 +1,85 @@
+{
+  "format": 1,
+  "texts": {
+    "Script flags (Shadow Sword)": {
+      "ger": "Skript-Flags (Shadow Sword)",
+      "fra": "Flags de script (Shadow Sword)",
+      "spa": "Flags de script (Shadow Sword)",
+      "ita": "Flag di script (Shadow Sword)",
+      "rus": "Флаги скрипта (Shadow Sword)",
+      "pol": "Flagi skryptu (Shadow Sword)"
+    },
+    "Hirin's epilogue (City of Souls)": {
+      "ger": "Hirins Epilog (City of Souls)",
+      "fra": "Épilogue de Hirin (City of Souls)",
+      "spa": "Epílogo de Hirin (City of Souls)",
+      "ita": "Epilogo di Hirin (City of Souls)",
+      "rus": "Эпилог Хирина (City of Souls)",
+      "pol": "Epilog Hirina (City of Souls)"
+    },
+    "Uru's answer (Kathai)": {
+      "ger": "Urus Antwort (Kathai)",
+      "fra": "Réponse d'Uru (Kathai)",
+      "spa": "Respuesta de Uru (Kathai)",
+      "ita": "Risposta di Uru (Kathai)",
+      "rus": "Ответ Уру (Kathai)",
+      "pol": "Odpowiedź Uru (Kathai)"
+    },
+    "Coldmark lore (Windwalls)": {
+      "ger": "Coldmark-Wissen (Windwalls)",
+      "fra": "Savoir de Coldmark (Windwalls)",
+      "spa": "Saber de Coldmark (Windwalls)",
+      "ita": "Sapere di Coldmark (Windwalls)",
+      "rus": "Знание Coldmark (Windwalls)",
+      "pol": "Wiedza Coldmark (Windwalls)"
+    },
+    "Homunculus steps (Howling Mounds)": {
+      "ger": "Homunkulus-Schritte (Howling Mounds)",
+      "fra": "Étapes du homoncule (Howling Mounds)",
+      "spa": "Pasos del homúnculo (Howling Mounds)",
+      "ita": "Passi homunculus (Howling Mounds)",
+      "rus": "Шаги гомункула (Howling Mounds)",
+      "pol": "Kroki homunkulusa (Howling Mounds)"
+    },
+    "Dwarf traders": {
+      "ger": "Zwergenhändler",
+      "fra": "Marchands nains",
+      "spa": "Comerciantes enanos",
+      "ita": "Mercanti nani",
+      "rus": "Гномы-торговцы",
+      "pol": "Kupcy krasnoludów"
+    },
+    "Defend your mage": {
+      "ger": "Verteidige deinen Magier",
+      "fra": "Défendez votre mage",
+      "spa": "Defiende a tu mago",
+      "ita": "Difendi il tuo mago",
+      "rus": "Защитите мага",
+      "pol": "Broń swojego maga"
+    },
+    "Skerg's way (Raven Pass)": {
+      "ger": "Skergs Weg (Raven Pass)",
+      "fra": "Le chemin de Skerg (Raven Pass)",
+      "spa": "El camino de Skerg (Raven Pass)",
+      "ita": "La via di Skerg (Raven Pass)",
+      "rus": "Путь Skerg (Raven Pass)",
+      "pol": "Droga Skerga (Raven Pass)"
+    },
+    "Play versus maps solo": {
+      "ger": "Versus-Karten allein spielen",
+      "fra": "Jouer les cartes versus en solo",
+      "spa": "Jugar mapas versus en solitario",
+      "ita": "Gioca le mappe versus da solo",
+      "rus": "Играть карты versus в одиночку",
+      "pol": "Graj sam na mapach versus"
+    },
+    "Rare goods at merchants": {
+      "ger": "Seltene Waren bei Händlern",
+      "fra": "Objets rares chez les marchands",
+      "spa": "Objetos raros en comerciantes",
+      "ita": "Oggetti rari dai mercanti",
+      "rus": "Редкие товары у торговцев",
+      "pol": "Rzadkie towary u kupców"
+    }
+  }
+}

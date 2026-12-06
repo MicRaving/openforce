@@ -342,7 +342,7 @@ pub mod flag {
     /// The union of the six named bits.
     pub const NAMED: u16 = BUILDING_FIELD | BLOCKED | FIGURE | WATER | WORK | SHORE;
 
-    /// The two corpus-present bits the rewrite records as unnamed (`FUN_006C2B20` sets them
+    /// The two corpus-present bits the rewrite records as unnamed (`0x006C2B20` sets them
     /// from the neighbour terrain group). Named as constants so the exclusion above is
     /// checkable; they carry no meaning here.
     pub const UNNAMED_EDGE: u16 = 0x0200;

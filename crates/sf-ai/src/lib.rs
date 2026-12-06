@@ -18,9 +18,12 @@ pub mod brain;
 pub mod building_roles;
 pub mod command;
 pub mod difficulty;
+pub mod obs;
 pub mod observe;
 pub mod profile;
 pub mod referee;
+mod sf1;
+pub mod world;
 
 use std::collections::VecDeque;
 
@@ -30,9 +33,10 @@ use sf_game::{Cell, World};
 pub use brain::{ArmyMode, Brain};
 pub use building_roles::{BuildingRole, BuildingRoles};
 pub use command::Command;
-pub use difficulty::{Defence, Difficulty, Params};
-pub use observe::{Knowledge, Memory, Observation, SeatSight};
+pub use difficulty::{offered, offered_levels, Defence, Difficulty, Params};
+pub use obs::{Knowledge, Memory, Observation, SeatSight};
 pub use profile::{AiProfile, AiProfileSet, ArmyWeight};
+pub use world::AiWorld;
 
 /// How a seat is set up.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,15 +158,15 @@ impl Skirmish {
 
     /// Add a seat; `enemy_seats` are the map's other start cells (the lobby shows them). The seat
     /// plays the Automatic profile (AI-02-40): its difficulty and its race's data alone.
-    pub fn add_seat(&mut self, world: &World, setup: SeatSetup, enemy_seats: Vec<Cell>) {
+    pub fn add_seat<W: AiWorld>(&mut self, world: &W, setup: SeatSetup, enemy_seats: Vec<Cell>) {
         self.add_seat_with_profile(world, setup, AiProfile::default(), enemy_seats);
     }
 
     /// Add a seat whose race carries a profile (AI-02-40; the loader hands it the section's entry
     /// for the seat's engine race, D1). An Automatic profile is exactly [`Skirmish::add_seat`].
-    pub fn add_seat_with_profile(
+    pub fn add_seat_with_profile<W: AiWorld>(
         &mut self,
-        world: &World,
+        world: &W,
         setup: SeatSetup,
         profile: AiProfile,
         enemy_seats: Vec<Cell>,
@@ -175,18 +179,13 @@ impl Skirmish {
             }
         }
         self.seats.push(Seat {
-            sight: SeatSight::new(world.grid.size()),
+            sight: SeatSight::new(world.map_size()),
             memory: Memory::default(),
             // The free game's raid constants are the script's (`script/AiFreeGame.lua`, as the
             // engine's goal 7 reads them, AI-04), so a mod's copy reaches this seat.
-            brain: Brain::with_raid(
-                difficulty,
-                profile,
-                world.ai.script.free_raid(),
-                enemy_seats,
-            ),
+            brain: Brain::with_raid(difficulty, profile, world.free_raid(), enemy_seats),
             stats: SeatStats::default(),
-            next_step: world.tick + 1 + u64::from(setup.owner % 3),
+            next_step: world.tick() + 1 + u64::from(setup.owner % 3),
             sent: VecDeque::new(),
             setup,
         });
@@ -195,34 +194,28 @@ impl Skirmish {
 
     /// Start the match: the seed sets the sim's stream, and the world keeps a fog grid for
     /// every seat (FOG-01), which is all a seat sees.
-    pub fn start(&self, world: &mut World) {
-        world.rng = match_stream(self.seed);
+    pub fn start<W: AiWorld>(&self, world: &mut W) {
+        world.set_stream(match_stream(self.seed));
         self.watch(world);
     }
 
     /// The world keeps a fog grid for every seat (a game already running keeps its stream).
-    pub fn watch(&self, world: &mut World) {
+    pub fn watch<W: AiWorld>(&self, world: &mut W) {
         let owners: Vec<u16> = self.seats.iter().map(|s| s.setup.owner).collect();
-        let side = world.grid.size();
-        world.visibility.enable(&owners, side);
+        world.watch_seats(&owners);
     }
 
     /// The tick boundary: every seat whose step is due looks, decides and sends its commands,
     /// in ascending owner order.
-    pub fn before_tick(&mut self, world: &mut World) {
-        let now = world.tick;
+    pub fn before_tick<W: AiWorld>(&mut self, world: &mut W) {
+        let now = world.tick();
         for seat in &mut self.seats {
             if seat.next_step > now {
                 continue;
             }
             let owner = seat.setup.owner;
             // The step's dice from the sim's stream.
-            let words = [
-                world.rng.draw(u16::MAX),
-                world.rng.draw(u16::MAX),
-                world.rng.draw(u16::MAX),
-                world.rng.draw(u16::MAX),
-            ];
+            let words = [world.draw(), world.draw(), world.draw(), world.draw()];
             let mut dice = brain::Dice::from_words(words);
             let commands = {
                 let obs = Observation::build(
@@ -265,7 +258,7 @@ impl Skirmish {
                 seat.sent.push_back(now);
                 seat.stats.commands += 1;
                 *seat.stats.by_kind.entry(cmd.name()).or_default() += 1;
-                if command::apply(world, owner, &cmd) {
+                if world.apply(owner, &cmd) {
                     seat.brain.sent(&cmd, now);
                 } else {
                     seat.stats.refused += 1;

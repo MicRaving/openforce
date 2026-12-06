@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-save"
+description = "OpenForce's own save format for the SpellForce 2 world and script host (not the original's .sav)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# The loader rebuilds the world from the same map and layer stack, then patches the saved state in
+# (`SF2-SAVE-REBUILD`, `docs/spec/SF2-SAVE.md`). `sf-save` is not used: its container is the first
+# game's retail format.
+sf2-data = { path = "../sf2-data" }
+sf2-map = { path = "../sf2-map" }
+sf2-game = { path = "../sf2-game" }
+sf2-script = { path = "../sf2-script" }
+# Layer 4: the computer player's state travels beside the world's (`SF2-SAVE-AI`, `SF2-AI-CLAN`).
+sf2-ai = { path = "../sf2-ai" }
+# Layer 1: the campaign registry the campaign driver starts from (`SF2-PRODUCTS-CAMPAIGNS`); the
+# corpus tests mount an install with it.
+sf2-pak = { path = "../sf2-pak" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

@@ -116,6 +116,10 @@ fn dispatch() -> R<()> {
         return Ok(());
     }
     if argv.is_empty() {
+        // A Flatpak or macOS first start with nothing converted opens the setup instead.
+        if install::lead_to_setup() {
+            return Ok(());
+        }
         return game_run(&Args::default());
     }
     let args = Args::parse(&argv)?;

@@ -62,6 +62,7 @@ pub fn line_violation(line: &str) -> Option<String> {
                     | '>'
                     | '"'
                     | '\''
+                    | '`'
                     | '='
                     | '+'
                     | '-'

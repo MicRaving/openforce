@@ -78,8 +78,10 @@ pub enum ClipKind {
     CarryFront,
     CarryShoulder,
     CarryMagic,
-    /// The fisher's `carryfishnet_full`: the job's own movie (`kGdJobFisherWalkHome`,
-    /// `object_figure_init.lua`), not a walk-group variant.
+    /// The fisher's walk-home movie (`kGdJobFisherWalkHome`, `carryfishnet_full`) is a **job**
+    /// movie of the human library, not a walk-group variant: a carried fish selects the walk
+    /// group's `kDrwAnimFish` subtype (13), which no library registers, so the pick falls back to
+    /// the walk group's default - the plain walk ([`ClipKind::candidates_for`], `0x008AEDD0`).
     CarryFish,
     /// The economy job `n`'s movie (`object_figure_init.lua`, "economy global job animations":
     /// `kGdJobBuilderBuild` -> `build`, `kGdJobWoodCutterCutTree` -> `cuttreeworker`, ...);
@@ -87,13 +89,17 @@ pub enum ClipKind {
     Work(u16),
 }
 
-/// The economy jobs with a movie of their own (`object_figure_init.lua`, the human worker's
-/// library and the other races' variants): `(job, names, looped)`. The names are every library's,
-/// in the order the clip loader tries them; `looped` is the **human** library's mode, the job's
-/// default. A stretched movie plays once over the job's time (`kDrwPlayStretched`), a looped one
-/// runs on the clock. The building jobs' modes differ per library: [`WORK_MOVIES`] holds the
-/// exact rows and decides ([`ClipKind::loops_for`]).
-pub const WORK_CLIPS: [(u16, &[&str], bool); 21] = [
+/// Every economy job of `object_figure_init.lua` and the **union** of the movie names its rows
+/// register, in library order: `(job, names, looped)`. `looped` is the human worker's mode, the
+/// job's default. A stretched movie plays once over the job's time (`kDrwPlayStretched`), a looped
+/// one runs on the clock.
+///
+/// This list is only the fallback for a base we cannot place - a mod's library, a bare mesh stem,
+/// an NPC or hero library (the data registers no economy row there). For the six worker libraries
+/// [`WORK_MOVIES`] holds the exact rows: a library plays **its own** row and nothing else, and a
+/// worker library with no row for a job plays its idle (RACE-01-40, the engine's lookup
+/// `0x008AEDD0`: the job's subtype 0, then `kGdJobDefault` 0, the idle).
+pub const WORK_CLIPS: [(u16, &[&str], bool); 22] = [
     // kGdJobCarpenterWork
     (
         5,
@@ -133,7 +139,8 @@ pub const WORK_CLIPS: [(u16, &[&str], bool); 21] = [
     (85, &["seed"], true),
     // (the dark elf slave's harvest is `pickmushroom`)
     (90, &["harvest", "pickmushroom"], true),
-    (98, &["fish"], true),
+    // kGdJobFisherWork: the human's `fish`, the orc's `work_smeltingworks` (RACE-01-40)
+    (98, &["fish", "work_smeltingworks"], true),
     // kGdJobMinerWork
     (113, &["cutstonepike", "cutstoneworker"], false),
     // kGdJobSmithWork (looped: `smithhold`, `smithhammer`; the elves' `work_armory`, the
@@ -155,6 +162,18 @@ pub const WORK_CLIPS: [(u16, &[&str], bool); 21] = [
     (78, &["eviscerate"], false),
     // kGdJobCorpseCollectorCutCorpse (RTS-01-30, the same movie)
     (87, &["eviscerate"], false),
+    // kGdJobHunterHitTarget, `kDrwPlayStretched`: each library registers its own ranged movie
+    // (`attackcrossbow2`, `attackbow1`, `attackleftweapon2`, `attackbothmace1`)
+    (
+        128,
+        &[
+            "attackcrossbow2",
+            "attackbow1",
+            "attackleftweapon2",
+            "attackbothmace1",
+        ],
+        false,
+    ),
     // kGdJobCattleBreederFeed (RTS-01-27)
     // (the dwarf's swine farm, the orc's boar breeding, the dark elf slave's `workbreeder`)
     (
@@ -172,10 +191,10 @@ pub const WORK_CLIPS: [(u16, &[&str], bool); 21] = [
 ];
 
 /// One library's economy movie: the figure library, the job, the movie names in the engine's
-/// variant order and the play mode (`object_figure_init.lua`, the "Economy local building
-/// animations" rows of every `CreateMovieLib`). RACE-01-39: the modes are per library - the elf's
-/// sawmill loops while the human's sawmill, the dwarf's and orc's forge and the troll's club
-/// maker stretch over the stroke - and a library that registers no row for a job plays its idle.
+/// variant order and the play mode (`object_figure_init.lua`, the economy rows of every
+/// `CreateMovieLib`). RACE-01-39: the modes are per library - the elf's sawmill loops while the
+/// human's sawmill, the dwarf's and orc's forge and the troll's club maker stretch over the
+/// stroke - and a library that registers no row for a job plays its idle (RACE-01-40).
 pub struct WorkMovie {
     pub library: &'static str,
     pub job: u16,
@@ -183,10 +202,14 @@ pub struct WorkMovie {
     pub looped: bool,
 }
 
-/// Every shipped economy-movie row, by library (`object_figure_init.lua` lines 404-412 human, 531-534
-/// elf, 635-639 dwarf, 774-779 orc, 989-997 dark elf worker, 1140-1141 troll). Only the six worker
-/// libraries register one; the smith's `{{smithhold, smithhammer}}` is one movie of two variants.
-pub const WORK_MOVIES: [WorkMovie; 29] = [
+/// Every economy-movie row of the six worker libraries (`object_figure_init.lua`: the "economy
+/// global job animations" and "Economy local building animations" rows of each `CreateMovieLib`;
+/// the dwarf rows share `DwarfAnims`, the dark elf slave's its own block with its compact names).
+/// Row for row the data's, generated from the Lua and checked against it by
+/// `tests/work_clips_race.rs`. Only these six libraries register one; every other library (a
+/// hero, an NPC, an animal) has none and plays its idle for an economy job.
+pub const WORK_MOVIES: [WorkMovie; 71] = [
+    // figure_human
     WorkMovie {
         library: "figure_human",
         job: 5,
@@ -195,8 +218,32 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
     },
     WorkMovie {
         library: "figure_human",
+        job: 18,
+        names: &["build"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_human",
+        job: 26,
+        names: &["cuttreeworker"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_human",
+        job: 35,
+        names: &["cutstonepike"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_human",
         job: 48,
         names: &["work_smeltingworks"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_human",
+        job: 54,
+        names: &["pickaria"],
         looped: false,
     },
     WorkMovie {
@@ -213,9 +260,45 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
     },
     WorkMovie {
         library: "figure_human",
+        job: 85,
+        names: &["seed"],
+        looped: true,
+    },
+    WorkMovie {
+        library: "figure_human",
+        job: 90,
+        names: &["harvest"],
+        looped: true,
+    },
+    WorkMovie {
+        library: "figure_human",
+        job: 98,
+        names: &["fish"],
+        looped: true,
+    },
+    WorkMovie {
+        library: "figure_human",
+        job: 113,
+        names: &["cutstonepike"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_human",
         job: 120,
         names: &["smithhold", "smithhammer"],
         looped: true,
+    },
+    WorkMovie {
+        library: "figure_human",
+        job: 122,
+        names: &["eviscerate"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_human",
+        job: 128,
+        names: &["attackcrossbow2"],
+        looped: false,
     },
     WorkMovie {
         library: "figure_human",
@@ -223,11 +306,36 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
         names: &["work_cattlebreeding"],
         looped: false,
     },
+    // figure_elf
     WorkMovie {
         library: "figure_elf",
         job: 5,
         names: &["work_sawmill"],
         looped: true,
+    },
+    WorkMovie {
+        library: "figure_elf",
+        job: 18,
+        names: &["build"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_elf",
+        job: 26,
+        names: &["cuttreeaxe"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_elf",
+        job: 35,
+        names: &["cutstonepike"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_elf",
+        job: 54,
+        names: &["picklenya"],
+        looped: false,
     },
     WorkMovie {
         library: "figure_elf",
@@ -237,9 +345,27 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
     },
     WorkMovie {
         library: "figure_elf",
+        job: 60,
+        names: &["pickfruits"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_elf",
         job: 63,
         names: &["work_ailantary"],
         looped: true,
+    },
+    WorkMovie {
+        library: "figure_elf",
+        job: 78,
+        names: &["eviscerate"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_elf",
+        job: 113,
+        names: &["cutstonepike"],
+        looped: false,
     },
     WorkMovie {
         library: "figure_elf",
@@ -248,9 +374,34 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
         looped: true,
     },
     WorkMovie {
+        library: "figure_elf",
+        job: 122,
+        names: &["eviscerate"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_elf",
+        job: 128,
+        names: &["attackbow1"],
+        looped: false,
+    },
+    // figure_dwarf
+    WorkMovie {
         library: "figure_dwarf",
         job: 5,
         names: &["work_stonemasonhut"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_dwarf",
+        job: 18,
+        names: &["build"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_dwarf",
+        job: 35,
+        names: &["cutstoneworker"],
         looped: false,
     },
     WorkMovie {
@@ -267,6 +418,12 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
     },
     WorkMovie {
         library: "figure_dwarf",
+        job: 113,
+        names: &["cutstoneworker"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_dwarf",
         job: 120,
         names: &["work_forge"],
         looped: false,
@@ -275,6 +432,19 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
         library: "figure_dwarf",
         job: 135,
         names: &["work_swinefarm"],
+        looped: false,
+    },
+    // figure_orc
+    WorkMovie {
+        library: "figure_orc",
+        job: 18,
+        names: &["build"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_orc",
+        job: 26,
+        names: &["cuttreeworker"],
         looped: false,
     },
     WorkMovie {
@@ -291,6 +461,12 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
     },
     WorkMovie {
         library: "figure_orc",
+        job: 54,
+        names: &["picklenya"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_orc",
         job: 57,
         names: &["work_foodstore"],
         looped: false,
@@ -303,8 +479,32 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
     },
     WorkMovie {
         library: "figure_orc",
+        job: 98,
+        names: &["work_smeltingworks"],
+        looped: true,
+    },
+    WorkMovie {
+        library: "figure_orc",
+        job: 113,
+        names: &["cutstoneworker"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_orc",
         job: 120,
         names: &["work_forge"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_orc",
+        job: 122,
+        names: &["eviscerate"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_orc",
+        job: 128,
+        names: &["attackleftweapon2"],
         looped: false,
     },
     WorkMovie {
@@ -313,20 +513,62 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
         names: &["work_boarbreeding"],
         looped: false,
     },
+    // figure_troll
+    WorkMovie {
+        library: "figure_troll",
+        job: 18,
+        names: &["build"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_troll",
+        job: 26,
+        names: &["cuttreeworker"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_troll",
+        job: 35,
+        names: &["cutstonepike"],
+        looped: false,
+    },
     WorkMovie {
         library: "figure_troll",
         job: 57,
         names: &["work_foodstore"],
         looped: false,
     },
-    // The troll's library registers the food store and the club maker - the club maker is its
-    // **smith's** building (job 120, line 1141); the troll has no `kGdJobClubMakerWork` row.
+    WorkMovie {
+        library: "figure_troll",
+        job: 87,
+        names: &["eviscerate"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_troll",
+        job: 113,
+        names: &["cutstonepike"],
+        looped: false,
+    },
     WorkMovie {
         library: "figure_troll",
         job: 120,
         names: &["work_clubmaker"],
         looped: false,
     },
+    WorkMovie {
+        library: "figure_troll",
+        job: 122,
+        names: &["eviscerate"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_troll",
+        job: 128,
+        names: &["attackbothmace1"],
+        looped: false,
+    },
+    // figure_darkelf_worker
     WorkMovie {
         library: "figure_darkelf_worker",
         job: 5,
@@ -335,8 +577,26 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
     },
     WorkMovie {
         library: "figure_darkelf_worker",
+        job: 18,
+        names: &["build"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_darkelf_worker",
+        job: 35,
+        names: &["cutstonepike"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_darkelf_worker",
         job: 48,
         names: &["worksmeltingworks"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_darkelf_worker",
+        job: 54,
+        names: &["pickaria"],
         looped: false,
     },
     WorkMovie {
@@ -349,6 +609,24 @@ pub const WORK_MOVIES: [WorkMovie; 29] = [
         library: "figure_darkelf_worker",
         job: 63,
         names: &["workonyxtower"],
+        looped: false,
+    },
+    WorkMovie {
+        library: "figure_darkelf_worker",
+        job: 85,
+        names: &["seed"],
+        looped: true,
+    },
+    WorkMovie {
+        library: "figure_darkelf_worker",
+        job: 90,
+        names: &["pickmushroom"],
+        looped: true,
+    },
+    WorkMovie {
+        library: "figure_darkelf_worker",
+        job: 113,
+        names: &["cutstonepike"],
         looped: false,
     },
     WorkMovie {
@@ -392,21 +670,25 @@ pub fn work_looped(job: u16, library: &str) -> bool {
 /// job's fallback name list carries the human library's play mode, which the table test checks.
 pub const DEFAULT_WORK_LIBRARY: &str = "figure_human";
 
-/// The seven economy jobs whose rows are per library ([`WORK_MOVIES`]): the inside jobs of the
-/// seven (search, work) pairs (FIG-JOB-05). Every other economy job's registration is not in that
-/// table and keeps the job-level fallback list.
-pub const INSIDE_WORK_JOBS: [u16; 7] = [5, 37, 48, 57, 63, 120, 135];
+/// Whether `library` is one of the six worker libraries of [`WORK_MOVIES`]: those play only their
+/// own rows, every other library (a hero, an NPC, an animal, a mod's) the union fallback.
+fn is_worker_library(library: &str) -> bool {
+    WORK_MOVIES.iter().any(|m| m.library == library)
+}
 
-/// The movie names `base` registers for a Work job: its own row where the library has one, no
-/// name for one of the seven inside jobs on a worker library that has no row for it (the engine
-/// then plays the idle), and every library's names for a base we do not know (a mod's library, a
-/// mesh stem) - the same fallback order as [`ClipKind::candidates`].
+/// The movie names `base` registers for a Work job, from the library's own `CreateMovieLib` rows
+/// (`object_figure_init.lua`, RACE-01-40). A worker library that registers no row for the job
+/// yields **no name**: the engine's lookup (`0x008AEDD0`) tries the job's subtype 0, then the
+/// job id 0 - `kGdJobDefault`, the idle - and never another library's file, so the model falls to
+/// the idle (this is the orc fisher, job 98: its library registers `work_smeltingworks`, not the
+/// human's `fish`). A base we cannot place (a hero, an NPC, a mod's library, a bare mesh stem)
+/// keeps the job's union list, [`WORK_CLIPS`].
 fn work_candidates(job: u16, base: &str) -> &'static [&'static str] {
-    if let Some(m) = work_movie(job, base) {
+    let stem = library_stem(base);
+    if let Some(m) = work_movie(job, stem) {
         return m.names;
     }
-    let stem = library_stem(base);
-    if INSIDE_WORK_JOBS.contains(&job) && WORK_MOVIES.iter().any(|m| m.library == stem) {
+    if is_worker_library(stem) {
         return &[];
     }
     WORK_CLIPS
@@ -415,16 +697,9 @@ fn work_candidates(job: u16, base: &str) -> &'static [&'static str] {
         .map_or(&[], |(_, names, _)| *names)
 }
 
-/// The hunter's shot (`kGdJobHunterHitTarget`: `attackcrossbow2`, stretched).
-const HUNTER_SHOT: (u16, &[&str], bool) = (128, &["attackcrossbow2"], false);
-
-/// The movie entry of an economy job.
+/// The movie entry of an economy job, library-free: the union row of [`WORK_CLIPS`].
 fn work_clip(job: u16) -> Option<(u16, &'static [&'static str], bool)> {
-    WORK_CLIPS
-        .iter()
-        .copied()
-        .chain(std::iter::once(HUNTER_SHOT))
-        .find(|(j, _, _)| *j == job)
+    WORK_CLIPS.iter().copied().find(|(j, _, _)| *j == job)
 }
 
 impl ClipKind {
@@ -588,8 +863,9 @@ impl ClipKind {
             ClipKind::CarryFront => &["carryfront", "walk", "walk2"],
             ClipKind::CarryShoulder => &["carryshoulder", "walk", "walk2"],
             ClipKind::CarryMagic => &["carrymagic", "carryfront", "walk", "walk2"],
-            // The fisher's own walk-home movie (`kGdJobFisherWalkHome`), then the walk group.
-            ClipKind::CarryFish => &["carryfishnet_full", "carryfront", "walk", "walk2"],
+            // The fish carry has no row anywhere (`kDrwAnimFish` is registered by no library):
+            // the walk group's default decides, i.e. the plain walk ([`walk_group_candidates`]).
+            ClipKind::CarryFish => &["walk", "walk2"],
             // The generic strike: the engine's last fallback is the default Strike movie, whose
             // first variants are the plain sword and mace blows. Names are bare; the clip
             // loader tries `attack<name>` before `<name>` (the library's own rule).
@@ -838,10 +1114,20 @@ fn walk_group_candidates(base: &str, kind: ClipKind) -> Option<&'static [&'stati
     // The carry walks (kDrwAnimShoulder / Front / Magic): the movie the walk group registers
     // for the variant, else the library's walk movie - the same rule as the limp. 16 rows register
     // one (CARRY_REGISTERED); every other library carries on its walk.
+    //
+    // The fish carry is the fourth modifier (`kDrwAnimFish`, 13) and **no** `CreateMovieLib`
+    // registers a row for subtype 13 (`kDrwAnimFish` appears in no Lua source). The engine's movie
+    // lookup takes the subtype, then the walk group's default (`0x008AEDD0`: the exact key, then
+    // job + subtype 0), so a carried fish plays the walk group's `kDrwAnimDefault` - the plain walk
+    // - in every library, the human's included. The human's `carryfishnet_full` is the fisher's
+    // *job* movie (`kGdJobFisherWalkHome`, job 99), not a walk-group variant, and job 99's draw
+    // job is the walk (`0x007E3DE0`), so it is never selected here.
     let carry = match kind {
         CarryShoulder => Some("Shoulder"),
         CarryFront => Some("Front"),
         CarryMagic => Some("Magic"),
+        // The walk group's default, before the library's fallbacks: the same answer as `Walk`.
+        CarryFish => return walk_group_candidates(base, Walk).or_else(|| Some(Walk.candidates())),
         _ => None,
     };
     if let Some(variant) = carry {
@@ -1088,7 +1374,8 @@ pub use crate::walk_cycles::walk_cycle;
 ///
 /// * nothing (0) -> no carry movie, the plain walk;
 /// * log (3, `kGdGoodLog`) -> `kDrwAnimShoulder`, the walk group's `carryshoulder`;
-/// * fish (11, `kGdGoodFish`) -> `kDrwAnimFish`, the fisher's `carryfishnet_full` job movie;
+/// * fish (11, `kGdGoodFish`) -> `kDrwAnimFish` (13), which **no** library registers: the pick
+///   falls back to the walk group's default, the plain walk;
 /// * aria (18, `kGdGoodManaElixir`) and lenya (19, `kGdGoodManaHerb`) -> `kDrwAnimMagic`
 ///   (`carrymagic`, falling back to `carryfront` in libraries without it);
 /// * every other good -> `kDrwAnimFront`, `carryfront`.
@@ -1981,11 +2268,25 @@ mod tests {
         assert_eq!(ClipKind::Work(18).candidates(), &["build"]);
         assert_eq!(clip_for_job(26, 0).candidates()[0], "cuttreeworker");
         assert_eq!(clip_for_job(122, 0).candidates(), &["eviscerate"]);
-        assert_eq!(clip_for_job(128, 0).candidates(), &["attackcrossbow2"]);
-        // The farmers', fishers' and breeder's work (RTS-01-23, -24, -27).
+        // The hunter's shot is each library's own ranged movie (RACE-01-40); the union leads with
+        // the human's crossbow clip.
+        assert_eq!(clip_for_job(128, 0).candidates()[0], "attackcrossbow2");
+        assert_eq!(
+            ClipKind::Work(128).candidates_for("figure_orc"),
+            &["attackleftweapon2"]
+        );
         assert_eq!(clip_for_job(85, 0).candidates(), &["seed"]);
         assert_eq!(clip_for_job(90, 0).candidates()[0], "harvest");
-        assert_eq!(clip_for_job(98, 0).candidates(), &["fish"]);
+        // Job 98's union holds both the human's `fish` and the orc's `work_smeltingworks`; each
+        // library plays only its own (RACE-01-40).
+        assert_eq!(
+            clip_for_job(98, 0).candidates(),
+            &["fish", "work_smeltingworks"]
+        );
+        assert_eq!(
+            ClipKind::Work(98).candidates_for("figure_orc"),
+            &["work_smeltingworks"]
+        );
         assert_eq!(clip_for_job(135, 0).candidates()[0], "work_cattlebreeding");
         assert!(!ClipKind::Work(18).loops());
         assert!(ClipKind::Work(120).loops());
@@ -2045,14 +2346,41 @@ mod tests {
         assert_eq!(clip_for_job(37, 0), Work(37));
         assert_eq!(Work(37).candidates_for("figure_orc"), &["work_macecarver"]);
         assert!(!Work(37).loops_for("figure_orc"));
-        // A worker library that registers no row for one of the seven inside jobs plays its idle:
-        // the names of other libraries must not leak in.
+        // A worker library that registers no row for a job plays its idle: the names of other
+        // libraries must not leak in, whichever job (RACE-01-40).
         assert!(Work(37).candidates_for("figure_human").is_empty());
         assert!(Work(5).candidates_for("figure_orc").is_empty());
-        // The global economy jobs (the farmer, the woodcutter, the builder, ...) are not in the
-        // per-library table: they keep the job's name list in every library.
-        assert_eq!(Work(85).candidates_for("figure_human"), &["seed"]);
-        assert_eq!(Work(26).candidates_for("figure_human")[0], "cuttreeworker");
+        assert!(Work(98).candidates_for("figure_troll").is_empty());
+        // The orc fisher: its own library registers `work_smeltingworks` for job 98, looped - the
+        // one row the old table lacked, so the orc fell through to the human's unshipped `fish`
+        // and drew the idle (the owner's report).
+        assert_eq!(
+            Work(98).candidates_for("figure_orc"),
+            &["work_smeltingworks"]
+        );
+        assert!(Work(98).loops_for("figure_orc"));
+        assert_eq!(Work(98).candidates_for("figure_human"), &["fish"]);
+        // A library the data does not place (a hero, an NPC) keeps the union list.
+        assert_eq!(
+            Work(98).candidates_for("figure_npc_gargoyle_normal"),
+            &["fish", "work_smeltingworks"]
+        );
+        // The elf's woodcutter cuts with `cuttreeaxe`, the orc's with `cuttreeworker`, the
+        // dwarf's mine with `cutstoneworker`: the rows differ per library even where the jobs
+        // share a column.
+        assert_eq!(Work(26).candidates_for("figure_elf"), &["cuttreeaxe"]);
+        assert_eq!(Work(26).candidates_for("figure_orc"), &["cuttreeworker"]);
+        assert_eq!(
+            Work(113).candidates_for("figure_dwarf"),
+            &["cutstoneworker"]
+        );
+        assert_eq!(Work(113).candidates_for("figure_elf"), &["cutstonepike"]);
+        // The hunter's shot of job 128 is each library's own ranged movie.
+        assert_eq!(
+            Work(128).candidates_for("figure_orc"),
+            &["attackleftweapon2"]
+        );
+        assert_eq!(Work(128).candidates_for("figure_elf"), &["attackbow1"]);
         // The union list still finds a name for a base the table does not know.
         assert_eq!(clip_for_job(5, 0).candidates()[0], "work_sawmill");
         assert_eq!(clip_for_job(37, 0).candidates(), &["work_macecarver"]);
@@ -2079,6 +2407,17 @@ mod tests {
                     m.looped, looped,
                     "job {}: the human row is the job's default",
                     m.job
+                );
+            }
+        }
+        // One row per (library, job), and the six worker libraries are the only ones listed.
+        for (i, a) in super::WORK_MOVIES.iter().enumerate() {
+            for b in &super::WORK_MOVIES[i + 1..] {
+                assert!(
+                    a.library != b.library || a.job != b.job,
+                    "two rows for {} job {}",
+                    a.library,
+                    a.job
                 );
             }
         }
@@ -2798,6 +3137,24 @@ mod tests {
         for kind in [CarryFront, CarryShoulder, CarryMagic, CarryFish] {
             assert!(kind.loops(), "{kind:?}");
             assert!((kind.cycle_cells() - 1.4).abs() < 1e-6);
+        }
+        // The fish carry selects `kDrwAnimFish` (13), which no library registers: the pick falls
+        // back to the walk group's default, the plain walk - not the human's `carryfishnet_full`
+        // (that is job 99's movie, drawn as a walk job, never as a walk-group variant).
+        for lib in [
+            "figure_human",
+            "figure_orc",
+            "figure_troll",
+            "figure_dwarf",
+            "figure_elf",
+            "figure_darkelf_worker",
+        ] {
+            let names = CarryFish.candidates_for(lib);
+            assert!(
+                !names.contains(&"carryfishnet_full"),
+                "{lib}: the fish carry is not the job movie"
+            );
+            assert_eq!(names[0], "walk", "{lib}");
         }
         // The library lookup falls back to the plain walk, never to the idle.
         assert!(CarryShoulder.candidates().contains(&"walk"));

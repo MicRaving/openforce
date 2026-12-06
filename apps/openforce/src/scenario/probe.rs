@@ -323,6 +323,9 @@ fn figure_json(game: &Game, slot: u16) -> Value {
         .map(|m| m.name.clone());
     json!({
         "exists": true,
+        // The figure's own slot, so a scenario ties a probe row to it without the literal
+        // (`expect render.effects.loot.0.slot == @figure.$m.slot`).
+        "slot": slot,
         "npc": f.npc_id,
         "heading": heading,
         "off45": off45,
@@ -568,6 +571,24 @@ fn water_submeshes(shell: &Shell) -> Value {
     json!({"materials": scene.materials.len(), "list": out})
 }
 
+/// The textures the last scene build holds, per class (lane hdload30): the files, the largest
+/// side each class reached, and the pieces of the environment's own art with their sizes.
+fn texture_classes_json() -> Value {
+    let note = sf_render::live::texture_classes();
+    let classes: Vec<Value> = note
+        .classes
+        .iter()
+        .map(|c| {
+            json!({
+                "class": c.class,
+                "files": c.files,
+                "max_side": c.max_side,
+            })
+        })
+        .collect();
+    json!({"classes": classes, "environment": note.environment})
+}
+
 /// What the live terrain is drawn from (MAP-01-22): the two ground arrays as the
 /// renderer holds them, and per layer the files of its two stages with side and form.
 fn ground_json() -> Value {
@@ -637,6 +658,7 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             "map": p.maps().get(p.selected()).map_or("", |m| m.stem.as_str()),
             "maps": p.map_count(),
             "difficulty": p.difficulty(),
+            "levels": (0..p.slots().len()).map(|i| p.seat_level(i)).collect::<Vec<_>>(),
             "open": format!("{:?}", p.open_combo()),
             "human_seat": p.human_seat(),
             "slots": p.slots().iter().map(|k| format!("{k:?}")).collect::<Vec<_>>(),
@@ -651,6 +673,9 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         .video_shown()
         .map_or(Value::Null, |shown| json!({ "shown": shown })); // The custom campaign being played (MOD-02-21..23): its kit source, intro and save folder.
     root["custom"] = shell.custom_probe().unwrap_or(Value::Null);
+    // The creation screen's hint bar `<>HintExtPreLoad` (UI-01-21): the extended tooltip of the
+    // control under the pointer, empty while nothing is hovered or the screen is not up.
+    root["creator"] = json!({ "hint": shell.creator_hint() });
     root["variant"] = shell.variant_probe();
     root["settings_file"] = shell
         .settings_on_disk()
@@ -689,12 +714,20 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             "open_row": w.open_row(),
             "confirming": w.confirming(),
             "restart_note": w.restart_note(),
+            // The active mods that count under the values now in the settings file (MOD-OPT-01):
+            // a switch a player set on the Mods tab makes its mod count at once.
+            "mods_counted": shell.mods_counted_ids(),
             // Model quality asks for a figure detail the converted figures do not have (O5-42).
             "figure_note": sf_ui::options_levels::figure_conversion_pending(w.working()),
             "value": settings_json(w.working()),
             // The Controls page's own state (INPUT-02-KEYS).
             "rebinding": w.rebinding(),
             "keys": w.keys().dump(),
+            // The Mods tab's sections, scroll and tooltip (ours, MOD-OPT-01).
+            "mods_scroll": w.mods_probe().0,
+            "mods_sections": w.mods_probe().1,
+            "mods_folded": w.mods_probe().2,
+            "tip": w.hover_tip().is_some(),
         }),
         None => json!({"open": false}),
     };
@@ -2573,6 +2606,10 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         "hd_textures": sf_render::curated::hd_loads(),
         "converted_textures": sf_render::curated::converted_loads(),
         "ground": ground_json(),
+        // The textures the last scene build holds, per class, with the largest side each class
+        // reached and the environment's own art (lane hdload30): a capture's probe says whether
+        // the HD copies reached the GPU at their size.
+        "textures": texture_classes_json(),
         "raw_textures": sf_render::curated::raw_loads(),
         // The shadow light's steps over the last ten seconds of drawn frames (RENDER-01-71).
         "shadow_motion": shadow_motion_json(),
@@ -2600,6 +2637,21 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             // The `kGdEffect*` types the last frame's records drew (a register row with no saved
             // name - the produced figure's appearance, kind 8 - shows only here).
             "kinds": crate::effects_view::last_frame_effect_kinds(),
+            // Where the loot shimmer hung last frame (LOOT-01-10): the drawn root, the chest bone
+            // it hangs on, the size it scales by and the rest the anchor copied from the drawn
+            // pose. A corpse whose shimmer is off the body is a row whose chest disagrees with the
+            // body's own drawn point - the owner's 2026-12-02 report.
+            "loot": crate::effects_view::last_frame_loot()
+                .into_iter()
+                .map(|a| json!({
+                    "slot": a.slot,
+                    "root": a.root,
+                    "chest": a.chest,
+                    "size": a.size,
+                    "rest_roll": a.rest_roll,
+                    "rest_slide": a.rest_slide,
+                }))
+                .collect::<Vec<_>>(),
             // The figures a tint faded and the effects each carries of its own (EFFECT-02-14):
             // the alpha it gives them (`alpha`), how many attached, worn and talk-mark
             // instances it had (`own`) and how many of those drew (`drawn`) - a figure the fade
@@ -3120,7 +3172,7 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
     // Outside the macro: its recursion limit is reached by the object above.
     root["rts"]["sunk_before_debris"] = json!(game.rts_sunk_before_debris());
     root["rts"]["building_ring"] = json!(game.selected_building_ring());
-    // The map object the hover ring belongs to, talkable or not (UI-01-116).
+    // The talk object the hover ring belongs to (UI-01-R26-rings29-1).
     root["rts"]["hover_object"] = json!(game
         .hovered_map_object()
         .map(|(kind, cell)| json!({"kind": kind, "cell": [cell.x, cell.y]})));
@@ -3135,6 +3187,9 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             let side = sf_game::rts::goods::side_of_race(race);
             json!({
                 "object": m.object, "kind": m.kind, "owner": m.owner, "race": race,
+                // The slot's power pair (0x00755030 / 0x00755040): the bar the monument window
+                // shows; a claim moves the maximum, a blow the current (RTS-01-04/48/66).
+                "power": m.power, "power_max": m.power_max,
                 "workers": world.worker_count(m.owner, race),
                 "worker_cap": world.worker_cap_of(m.owner, race),
                 "army": world.army_count(m.owner, side),
@@ -5644,6 +5699,27 @@ pub fn apply_setup(
                 "scenery building {kind} drawn at ({x}, {y}) at {angle} degrees (#{index})"
             ))
         }
+        Setup::Deposit(kind, x, y, amount) => {
+            let world = game.world_for_script();
+            let catalog = world
+                .rts
+                .catalog
+                .as_ref()
+                .ok_or("no rts catalog on this map")?;
+            let cell = Cell::new(*x, *y);
+            let n =
+                amount.unwrap_or_else(|| catalog.object_amount.get(kind).copied().unwrap_or(0x50));
+            let id = world
+                .rts
+                .objects
+                .allocate()
+                .ok_or("no free resource object slot")?;
+            world.rts.objects.resources.insert(
+                id,
+                sf_game::rts::objects::ResourceObject::placed(*kind, cell, 0, n),
+            );
+            Ok(format!("deposit {kind} of {n} at ({x}, {y}) (#{id})"))
+        }
         Setup::OrderAttack(owner, kind, at, targets) => {
             // Named attackers resolve while the world is only read (a `$var`, `hero`, or slot).
             let named: Vec<u16> = targets
@@ -5727,6 +5803,14 @@ pub fn apply_setup(
                 world.bind_monument_place(*owner, *object, place);
             }
             Ok(format!("object {object} granted to owner {owner}"))
+        }
+        Setup::MonumentHit(object, amount) => {
+            let world = game.world_for_script();
+            if !world.rts.monuments.contains_key(object) {
+                return Err(format!("no slot {object}"));
+            }
+            world.damage_monument(*object, *amount);
+            Ok(format!("object {object} took {amount}"))
         }
         Setup::QueueSlot(object, n) => {
             let world = game.world_for_script();

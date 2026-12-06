@@ -208,6 +208,18 @@ fn main() -> ExitCode {
         app::print_pack_info(&options);
         return ExitCode::SUCCESS;
     }
+    if let Some(pack) = &options.pack_stamp {
+        return match app::write_pack_stamp(pack, &options) {
+            Ok(path) => {
+                println!("wrote {}", path.display());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("openforce-setup: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if options.repair_hd.is_some() || !options.repair_hd_list.is_empty() {
         return match app::repair_hd(&options) {
             Ok(()) => ExitCode::SUCCESS,
@@ -223,7 +235,7 @@ fn main() -> ExitCode {
         let location = options
             .location
             .clone()
-            .or_else(sf_install::exe_dir)
+            .or_else(|| sf_install::default_location(sf_install::exe_dir().as_deref()))
             .unwrap_or_default();
         for id in &options.remove_patch {
             for line in pack::remove_patch(&location, id) {

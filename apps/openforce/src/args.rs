@@ -53,6 +53,10 @@ pub const VALUE_OPTIONS: &[&str] = &[
     // A live playtest session: serve the scenario driver on a loopback address (`127.0.0.1:PORT`,
     // port 0 picks one) instead of reading a script file (`docs/TESTING.md`).
     "serve",
+    // The warm runner's batch (`docs/TESTING.md`, "Warm runner"): a file naming the scenarios
+    // this one process plays after `--scenario`'s own, one per line, each from the freshly loaded
+    // world. `cargo xtask scenarios` writes it.
+    "warm",
     // The folder of the game's log and crash files for this run (the default is `<exe>\logs`, the
     // openforce folder, with `%LOCALAPPDATA%\OpenForce\logs` only when that cannot be written;
     // `OPENFORCE_LOG_DIR` does the same). A scenario, `--serve` or smoke run writes no game log

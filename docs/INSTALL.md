@@ -1,8 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Installing OpenForce (Windows)
+# Installing OpenForce
 
 OpenForce needs your own **SpellForce: Platinum Edition v1.66** installation (Steam, GOG or
 retail). It is only ever read.
+
+The sections up to *Linux and macOS* are written for Windows; the setup window is the same
+everywhere.
 
 ## What you need
 
@@ -13,7 +16,8 @@ retail). It is only ever read.
   them by itself from the release of its own version (about 20 MB; it checks the size and the
   checksum, never replaces a file that is there, and shows the progress on its page; Install waits
   until it is done). If you are offline it says so and offers Retry and the release page; nothing
-  else in the setup is blocked. On Linux and macOS the package already carries the programs.
+  else in the setup is blocked. On Linux and macOS the package already carries the programs
+  ([Linux and macOS](#linux-and-macos)).
 * The mod that ships with OpenForce, *Restored original content*, is inside the setup: an install
   writes it into your mods folder as one file (`mods\restored-content.ofpak`) and lists it
   **switched on, with every one of its ten options off** - so the game plays as the original until
@@ -34,9 +38,9 @@ retail). It is only ever read.
    (the folder icon opens a folder picker if it is another one).
 2. Set the **Install location** to an **empty folder** of your own (e.g. `D:\OpenForce`; the second
    folder icon).
-3. Leave the **Assets** rows on **Convert** (textures with the x2 upscale, HD models, faces, videos,
-   audio) - or choose another source for a row, see *The setup window* below - and press
-   **Install**. Stop and continue at any time: each stage keeps what it finished.
+3. Leave the **Game content** rows on **Build from my game files** (textures with the x2 upscale, HD
+   models, faces, videos, audio) - or use **Get the pack** for a row, see *The setup window* below -
+   and press **Install**. Stop and continue at any time: each stage keeps what it finished.
 4. Start **`<install location>\openforce.exe`** (for example `D:\OpenForce\openforce.exe`). The
    setup's last line says the same: `To play, start <install location>\openforce.exe`. The game
    finds everything beside itself; no environment variable or path setting is needed.
@@ -80,6 +84,32 @@ sounds are stale, which cutscenes would be encoded, which folders would be repac
 nothing. On an install that is already current every stage says it would write nothing, in
 seconds: that is the check before an update.
 
+## Linux and macOS
+
+Both packages carry the game, the setup and the editor. **Start the setup first, then the game.**
+
+| | Linux (Flatpak) | macOS (`.dmg`) |
+|---|---|---|
+| install the package | `flatpak install openforce-<tag>-linux-x86_64.flatpak` | drag the three apps to **Applications**; the first start of each is right-click, **Open** (they are not notarised) |
+| 1. convert your installation | menu entry **OpenForce Setup** (`flatpak run --command=openforce-setup com.openforce.OpenForce`) | **OpenForce Setup** |
+| 2. play | menu entry **OpenForce** (`flatpak run com.openforce.OpenForce`), or the setup's **Play** | **OpenForce**, or the setup's **Play** |
+| maps and mods | menu entry **OpenForce Editor** ([editor guide](EDITOR-GUIDE.md)) | **OpenForce Editor** |
+| settings and the offered install location | `~/.var/app/com.openforce.OpenForce/data/OpenForce/` (`openforce.cfg`, `gamedata/`) | `~/.local/share/OpenForce/` (`openforce.cfg`, `gamedata/`) |
+
+* In the setup, check **Original game** (pick the folder with the folder icon when it was not
+  found; the Flatpak reaches your home folder only), keep or change the **Install location** (a
+  folder of your own, never inside the app) and press **Install**. The location is recorded in the
+  settings file, where the game and the editor read it. If an earlier package converted into a
+  folder of your own, choose that folder again: the setup keeps what is current and records it.
+* If you start the game first and nothing is converted yet, it opens the setup instead. To play an
+  installation without converting it, start the game from a terminal with `--install "<folder>"`.
+* The programs are not copied into the install location, and they do not update themselves: install
+  the new package from the release page.
+* The cutscene conversion needs `ffmpeg`. An app started from the macOS Finder does not search
+  Homebrew's folders: start the setup from a terminal
+  (`"/Applications/OpenForce Setup.app/Contents/MacOS/openforce-setup"`), or set the **Videos** row
+  aside.
+
 ## The setup window
 
 One window, top to bottom (it scrolls, and works from 800 x 600 up):
@@ -87,50 +117,52 @@ One window, top to bottom (it scrolls, and works from 800 x 600 up):
 * **Original game** and **Install location**, each with a folder icon; **Update v0.x** at the top
   right asks GitHub for the newest OpenForce release (the game, the editor and this installer),
   downloads it, checks its SHA-256, replaces the programs and restarts the setup. The button turns
-  green and says **Update to vX** when there is a newer one.
-* **Assets**: one row each for **Textures**, **HD models**, **Faces**, **Videos** and **Audio**, and
-  **one source per row**:
+  green and says **Update to vX** when there is a newer one. There is no **Open folder** button.
+* **Game content**: one row each for **Textures**, **HD models**, **Faces**, **Videos** and
+  **Audio**. Each row has two choices:
+  * **Ready-made pack** (recommended for the three parts that have one) - a finished pack **placed as
+    it is** (no conversion). **Get the pack** offers the sources in order: **ModDB** first, then
+    **Nexus Mods**, and, for the HD textures and the Music & sound row, the **Steam Workshop** items.
+    The page opens in your browser, the file you download is picked up from your Downloads folder and
+    read by what it holds, and **Choose file...** picks one by hand. The HD textures need both
+    Workshop items, **Part 1** (2687895448) and **Part 2** (2686959980), when you take them from
+    Steam. A pack whose `pack-info.json` stamp is older than this setup is refused with *get the
+    newer pack, or build from your game files*. A row with no pack yet is built from your game's
+    files.
+  * **Build from my game files** - converted from your own install. **Textures** reveal the upscale
+    (*Don't upscale*, x2 preselected, x4, x8, x4 then halved, x8 then halved), **HD models** the
+    *High-detail figures* box; **Videos** are converted to H.264. *Copy* (the original files as they
+    are) is a command-line-only source, not a choice in the window.
 
-  | source | what the install does with the row |
-  |---|---|
-  | **Download** | the asset pack published on Nexus Mods (mod 100: HD textures, HD models, faces). The button opens the files page; the file you download is picked up from your Downloads folder and read by what it holds. A row with no published pack shows *not published yet* |
-  | **7z** | a local archive you pick with the file dialog (a `.7z`, `.zip`, `.pak`, an `.ofpak` or a folder) |
-  | **Workshop** | the Steam Workshop item(s) found in your Steam libraries. The HD textures need both items, **Part 1** (2687895448) and **Part 2** (2686959980): the row lists which one is missing, with a button that opens it in Steam, and the install does not start until both are there. **Audio** uses the soundtrack item and replaces **only the soundtrack** (the sound effects are still converted) |
-  | **Convert** | made from the original game's files (the default). **Textures** reveal the upscale (*Don't upscale*, x2 preselected, x4, x8, x4 then halved, x8 then halved), **HD models** the *High-detail figures* box; **Videos** are converted to H.264 |
-  | **Copy** | the original game's files as they are, no conversion |
-
-  A source a row cannot have is greyed, and its tooltip says why. The choices are saved in
-  `openforce-setup.json` (the `choices` key of the setup manifest, in the install location) and
-  come back the next time; a command line with plan flags (`--no-textures`, `--upscale 4`, ...)
-  starts from those flags instead.
-* **Speech languages**: **Recordings from** (this original game, another SpellForce installation, or
-  a disc folder of any of the seven languages), the language to import, and the list of languages
-  already imported beside the game with their file count and size and a **Remove** button.
-  **Import speech** converts only that one language's recordings into `languages\<tag>\` (Opus) and
-  runs nothing else; repeat it with another source for the other languages. A language the panel
-  did not write itself is marked **not imported by the setup** and is never deleted; **Remove**
-  asks first (a second click on **Remove German? N file(s), SIZE**, or **Cancel**) and deletes only
-  the files the import wrote - anything else in the folder stays and is named. The game's **Speech
-  language** row then offers every imported language and switches without a restart; a line an
-  imported language lacks plays in the install's language, and cutscene timing keeps following the
-  install's recordings. Enough disk space is checked first; **Stop** ends the conversion between
-  batches and the next run continues where it stopped.
-* **Mods**: the installed mods in load order (badges, details, arrows, a **trash can** per mod that
-  deletes it after asking - only inside `mods\`), the Steam Workshop list, and one button bar:
-  **Import** (adds a mod to the queue), **Enable all**, **Disable all**, **Show conflicts**, and the
-  **reload** circle (looks through the Steam Workshop and the mods folder again and asks Steam for the
-  item titles again). Above the list, **Included with OpenForce** shows the mod that comes with the
-  program, *Restored original content* (ten switches for parts of the original game that its own data
-  leaves unreachable), with its description and version and its state. It is inside the setup: an install writes it into
-  your `mods\` folder as one file (`restored-content.ofpak`) and lists it **switched on with every
-  switch off**; pick its switches in the game's **Options > Mods**. Your own choice (switched off,
-  its place in the list) is kept, and a mod you removed is not put back by an install; **Add** puts
-  it back, and **Update** replaces the file with a newer one.
-* At the bottom, two blocks with their own bars, time left and **Stop**: **Install** runs the asset
-  stages and then the import queue; **Import mods** runs only the queue. A single import from the mod
-  list or the Workshop list no longer runs at once: it joins the **import queue** (shown in the Mods
-  section with each mod's state: waiting, converting, done, failed, stopped). **Stop** lets the mod
-  being converted end cleanly and starts no other; the next run continues with it.
+  The choices are saved in `openforce-setup.json` (the `choices` key of the setup manifest, in the
+  install location) and come back the next time; a command line with plan flags (`--no-textures`,
+  `--upscale 4`, ...) starts from those flags instead.
+* **Voice languages** (folded away): **Recordings from** (this original game, another SpellForce
+  installation, or a disc folder of any of the seven languages), the language to import, and the list
+  of languages already added beside the game with their file count and size and a **Remove** button.
+  **Import speech** converts only that one language's recordings into one `languages\<tag>.ofpak`
+  (Opus) and runs nothing else; repeat it with another source for the other languages. A language the
+  panel did not write itself is marked **not imported by the setup** and is never deleted; **Remove**
+  asks first and deletes only the files the import wrote - anything else in the folder stays and is
+  named. The game's **Speech language** row then offers every imported language and switches without a
+  restart. Enough disk space is checked first; **Stop** ends the conversion between batches and the
+  next run continues where it stopped.
+* **Mods** (folded away): the installed mods in load order (badges, details, arrows, a **trash can**
+  per mod that deletes it after asking - only inside `mods\`), the Steam Workshop list, and one button
+  bar: **Import** (adds a mod to the queue), **Enable all**, **Disable all**, **Show conflicts**, and
+  the **reload** circle. Above the list, **Included with OpenForce** shows the mod that comes with the
+  program, *Restored original content*, with its description and version and its state. An install
+  writes it into your `mods\` folder as one file (`restored-content.ofpak`) and lists it **switched on
+  with every switch off**; pick its switches in the game's **Options > Mods**. Your own choice is
+  kept, and a mod you removed is not put back by an install; **Add** puts it back, and **Update**
+  replaces the file with a newer one.
+* **Advanced** (folded away): pack the data folders into `.ofpak` files, recreate the HD texture
+  sources, and a pointer to the command-line options (`--help`).
+* At the bottom, **one progress area** (the overall bar, the stage list, and the converting mod's own
+  bar) and **one primary button**: **Install** on a fresh install, **Apply changes** when the install
+  is current, **Stop** while it runs. **Install / Apply changes** runs the game content above and then
+  any pending mod work - there is no separate **Import mods** button. Beside it, **Play** (when the
+  install is ready) and **Close**.
 
 `openforce-setup --mods` and `--downloads` open the same window scrolled to the Mods and the
 Assets section.
@@ -240,8 +272,8 @@ converter fix then needs no new upscale. The cache is about 6 GB on a full x2 ru
 `openforce-setup.exe` is also the launcher. It always opens on the setup window described above
 (there is no separate Play screen). With a finished install the bottom row has a **Play** button: it
 starts `openforce.exe` and waits for it (the status line says when it is running and when it has
-closed). **Update** at the top asks the release feed and installs what it finds on the same press,
-and **Open folder** beside it shows the install in Explorer. Each programme's Explorer details name
+closed). **Update** at the top asks the release feed and installs what it finds on the same press.
+Each programme's Explorer details name
 it: `openforce.exe` and `openforce-setup.exe` are **OpenForce**, `editor.exe` is **OpenForce
 Editor**, all at the same version (the setup's window title and usage text call it OpenForce too).
 
@@ -291,10 +323,10 @@ A release can be tried before it is published. The default feed is
 ```
 # a "new" release: the programmes zipped, its hash, and a release listing
 Compress-Archive -Path target\debug\openforce-setup.exe,target\debug\openforce.exe `
-                 -DestinationPath feed\openforce-v0.2.2-windows-x86_64.zip
-(Get-FileHash feed\openforce-v0.2.2-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower() `
-  + "  openforce-v0.2.2-windows-x86_64.zip" | Set-Content feed\SHA256SUMS
-# release.json: tag_name v0.2.2, the zip and SHA256SUMS as assets with their real sizes
+                 -DestinationPath feed\openforce-v0.2.3-windows-x86_64.zip
+(Get-FileHash feed\openforce-v0.2.3-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower() `
+  + "  openforce-v0.2.3-windows-x86_64.zip" | Set-Content feed\SHA256SUMS
+# release.json: tag_name v0.2.3, the zip and SHA256SUMS as assets with their real sizes
 # (and, when a setup stage changed, a stages.json asset built like packaging/windows/stages.json)
 python -m http.server 8765 --bind 127.0.0.1 --directory feed
 ```

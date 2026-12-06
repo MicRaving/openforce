@@ -977,6 +977,14 @@ impl Shell {
         }
         self.creation_outcome(outcome);
     }
+
+    /// The creation screen's hint bar (`<>HintExtPreLoad`, UI-01-21): the extended tooltip of the
+    /// control under the pointer, empty while nothing is hovered (the probe `creator.hint`).
+    pub(crate) fn creator_hint(&self) -> String {
+        self.creator
+            .as_ref()
+            .map_or_else(String::new, |ui| ui.screen.hover_hint().to_string())
+    }
 }
 #[cfg(test)]
 mod tests {

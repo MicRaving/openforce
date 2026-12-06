@@ -26,6 +26,8 @@ finish-args:
   - --device=dri
   # The mixer.
   - --socket=pulseaudio
+  # The setup downloads its third-party tools on demand and reads the Workshop items' titles.
+  - --share=network
   # The player's installation: Steam (and its libraries) live in the home folder, and the setup
   # programme converts into OpenForce's own folder there. Nothing outside home is touched.
   - --filesystem=home
@@ -46,6 +48,16 @@ modules:
       - install -Dm755 target/release/editor /app/bin/openforce-editor
       - install -Dm644 packaging/flatpak/com.openforce.OpenForce.desktop
         /app/share/applications/com.openforce.OpenForce.desktop
+      - install -Dm644 packaging/flatpak/com.openforce.OpenForce.Setup.desktop
+        /app/share/applications/com.openforce.OpenForce.Setup.desktop
+      - install -Dm644 packaging/flatpak/com.openforce.OpenForce.Editor.desktop
+        /app/share/applications/com.openforce.OpenForce.Editor.desktop
+      # OpenForce's own icon (packaging/icons/make_icons.py), one name per desktop entry.
+      - |
+        for id in com.openforce.OpenForce com.openforce.OpenForce.Setup com.openforce.OpenForce.Editor; do
+          install -Dm644 packaging/icons/openforce-256.png "/app/share/icons/hicolor/256x256/apps/$id.png"
+          install -Dm644 packaging/icons/openforce-512.png "/app/share/icons/hicolor/512x512/apps/$id.png"
+        done
       - install -Dm644 packaging/flatpak/com.openforce.OpenForce.metainfo.xml
         /app/share/metainfo/com.openforce.OpenForce.metainfo.xml
       - install -Dm644 LICENSE /app/share/licenses/com.openforce.OpenForce/LICENSE

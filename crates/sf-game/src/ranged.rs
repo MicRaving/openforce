@@ -474,7 +474,7 @@ impl World {
         Some(((count - 1) as u16, self.param_of(spell, 2)))
     }
 
-    /// The figures the salvo gathers (0x006DFDD0): an enemy of the shooter (`FUN_006FE7B9`),
+    /// The figures the salvo gathers (0x006DFDD0): an enemy of the shooter (`0x006FE7B9`),
     /// alive (not `owner == 0xFFFF`, `flags & 0xA == 0`), not the original target, at an engine
     /// distance inside the shot's own reach band (the spatial query's radius is `max_range`, the
     /// explicit test drops below `min_range`), and past the angle test, at most `count` of them.

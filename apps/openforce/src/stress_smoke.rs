@@ -418,6 +418,7 @@ impl Shell {
             }
             renderer.set_fog_shift(frame.fog_shift);
             renderer.set_node_transforms(&frame.transforms);
+            renderer.set_fog_veil(&sf_render::VeilSource::fog_veil(game));
             renderer.set_node_fades(&frame.fades);
             renderer.set_silhouette_nodes(&frame.silhouette);
             let effects_len = frame.effects.as_ref().map_or(0, |b| b.vertices.len());

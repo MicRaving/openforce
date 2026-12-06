@@ -24,9 +24,7 @@ set speed 6
 
 wait_until phase == MainMenu within 90s
 click button FreeGame
-wait_until phase == PreGame within 30s
-click button NewCharacter
-wait_until phase == CharCreate within 15s
+wait_until phase == CharCreate within 90s
 repeat 15 click button StatUp(Charisma)
 repeat 15 click button StatUp(Wisdom)
 click button Accept

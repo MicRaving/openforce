@@ -431,7 +431,8 @@ struct FrameUniform {
     terrain: [f32; 4],
     terrain2: [f32; 4],
     /// The ground's sampling options (round 46, `terrain::GroundOptions`): the triplanar
-    /// switch (x), the slope band's bounds (y = `SLOPE_LO`, z = `SLOPE_HI`); w unused.
+    /// switch (x), the scene's slope band's bounds (y = `terrain::ground_band().lo`, z = its
+    /// `hi`, `terrain::GroundBand`; SF1 keeps `SLOPE_LO`/`SLOPE_HI`); w unused.
     ground: [f32; 4],
     eye: [f32; 4],
     fog_colour: [f32; 4],
@@ -632,7 +633,7 @@ pub const TERRAIN_CHUNK_CELLS: f32 = 32.0;
 const CELL_UNITS: f32 = 1.4;
 /// How far the day runs before the light is taken anew: a hair under one sim tick of the
 /// 14,400-tick day (ours).
-const LIGHT_DAY_STEP: f32 = 0.999 / sf_game::daytime::DAY_TICKS as f32;
+const LIGHT_DAY_STEP: f32 = 0.999 / sf_view::DAY_TICKS as f32;
 
 /// The day the light is taken at for a frame's `day`: the one it was last taken at while `day`
 /// has run less than a tick past it, else `day` itself (a jump back included).
@@ -1482,6 +1483,10 @@ struct Instances {
 #[derive(Default)]
 struct CullScratch {
     mesh_per_node: Vec<usize>,
+    /// Last frame's drawn/hidden state per node: a node that became hidden or shown since is what
+    /// marks the kept shadow map dirty when it is a still caster
+    /// (`RENDER-01-R28-nodevis-1`).
+    node_shown: Vec<bool>,
     visible: Vec<usize>,
     distance_of: Vec<f32>,
     terrain_nodes: Vec<usize>,
@@ -1643,6 +1648,10 @@ pub struct GpuRenderer {
     timings: Mutex<crate::perf::Spans>,
     node_count: usize,
     node_kinds: Vec<NodeKind>,
+    /// Each node's mesh, so [`GpuRenderer::set_node_transforms`] can tell a change that belongs in
+    /// the kept shadow map of the still casters from a mover's, which is free
+    /// (`RENDER-01-R28-nodevis-1`).
+    node_meshes: Vec<usize>,
     /// The scene camera and the per-node transforms, so the view-projection is recomputed for
     /// each render's aspect ratio rather than baked at upload time.
     camera: crate::camera::Camera,
@@ -1940,7 +1949,8 @@ fn ground_texture(
     let blocks = device
         .features()
         .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-    let plan = crate::ground_array::Stage::plan(layers, blocks)?;
+    let plan =
+        crate::ground_array::Stage::plan(layers, blocks, device.limits().max_texture_dimension_2d)?;
     // One line a run, so a log says which form the ground went up as, and what it costs.
     eprintln!(
         "render: the ground array ({stage}): {} layers in {} slices of {side}x{side}, {} mips, {}, {:.1} MiB",
@@ -2380,6 +2390,38 @@ pub fn last_original_shadow_texel() -> f32 {
 /// RENDER-01-30). Every opaque mesh casts, swaying or not.
 fn caster_moves(kind: NodeKind, sways: bool) -> bool {
     kind == NodeKind::Figure || kind == NodeKind::Debris || sways
+}
+
+/// Whether a node is one the cull keeps in the map of the still casters, so a change of its
+/// transform or its visibility must redraw that map (`RENDER-01-R28-nodevis-1`). It is an opaque
+/// casting mesh that [`caster_moves`] does not send to the frame's own map: not terrain, not a
+/// figure or a debris piece, and - under the level that keeps crowns in the kept map
+/// ([`crate::quality::Shadows::Normal`]) - not a swaying plant. A swaying mesh whose shadow the
+/// tree-shadow switch turned off casts nothing. A mover, a non-caster and terrain are all free:
+/// their own change cannot alter the kept map.
+fn kept_shadow_caster(
+    kind: NodeKind,
+    casts: bool,
+    sways: bool,
+    level: crate::quality::Shadows,
+) -> bool {
+    if kind == NodeKind::Terrain || !casts || (sways && !tree_shadow_enabled()) {
+        return false;
+    }
+    let live_sway = sways && level != crate::quality::Shadows::Normal;
+    !caster_moves(kind, live_sway)
+}
+
+/// [`kept_shadow_caster`] for one node, reading its mesh's caster and sway flags.
+fn node_still_caster_of(
+    kind: NodeKind,
+    mesh: usize,
+    mesh_casts: &[bool],
+    mesh_sway: &[f32],
+) -> bool {
+    let casts = mesh_casts.get(mesh).copied().unwrap_or(false);
+    let sways = mesh_sway.get(mesh).copied().unwrap_or(0.0) > 0.0;
+    kept_shadow_caster(kind, casts, sways, crate::quality::shadows())
 }
 
 /// Whether the modern volumetric deck (and its shade on the ground) draws this frame: only for a
@@ -4415,6 +4457,7 @@ impl GpuRenderer {
             cull_scratch: Mutex::new(CullScratch::default()),
             node_count,
             node_kinds: scene.nodes.iter().map(|n| n.kind).collect(),
+            node_meshes: scene.nodes.iter().map(|n| n.mesh).collect(),
             camera: scene.camera.to_camera(),
             node_transforms: scene.nodes.iter().map(|n| n.transform).collect(),
             node_fades: Vec::new(),
@@ -4737,6 +4780,7 @@ impl GpuRenderer {
             }
         }
         self.node_kinds = scene.nodes.iter().map(|n| n.kind).collect();
+        self.node_meshes = scene.nodes.iter().map(|n| n.mesh).collect();
         self.node_count = scene.nodes.len();
         self.texture_keys = textures;
         lap!("nodes");
@@ -5495,7 +5539,7 @@ impl GpuRenderer {
             if !every_node && node.kind != NodeKind::Figure {
                 continue;
             }
-            if self.draws_as_terrain(node.mesh) {
+            if !scene.is_visible(i) || self.draws_as_terrain(node.mesh) {
                 continue;
             }
             let Some((centre, radius)) = self.mesh_bounds.get(node.mesh).copied().flatten() else {
@@ -5506,6 +5550,9 @@ impl GpuRenderer {
                 .get(i)
                 .copied()
                 .unwrap_or(Mat4::IDENTITY);
+            if max_axis_scale(&transform) <= 0.0 {
+                continue;
+            }
             let world = transform.transform_point(centre);
             let r = radius * max_axis_scale(&transform);
             let seen = sphere_inside(&planes, world, r)
@@ -5789,10 +5836,14 @@ impl GpuRenderer {
             ],
             ground: {
                 let o = crate::terrain::ground_options();
+                // The scene's slope band (round 28, lane slopeband30): SF1's default is
+                // `SLOPE_LO`/`SLOPE_HI`, so SF1's uniform is unchanged; SF2 may set its own
+                // (`terrain::set_ground_band`).
+                let band = crate::terrain::ground_band();
                 [
                     f32::from(u8::from(o.triplanar)),
-                    crate::terrain::SLOPE_LO,
-                    crate::terrain::SLOPE_HI,
+                    band.lo(),
+                    band.hi(),
                     // The first `...D`-variant layer (round 47): layers at or past it draw the
                     // second stage's picture alone (no d_from terrain: every layer blends).
                     d_from,
@@ -6247,6 +6298,7 @@ impl GpuRenderer {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let CullScratch {
             mesh_per_node,
+            node_shown,
             visible,
             distance_of,
             terrain_nodes,
@@ -6381,8 +6433,11 @@ impl GpuRenderer {
             let figures = &mut *water_figures;
             figures.clear();
             figures.extend(figure_nodes.iter().filter_map(|&i| {
+                if !scene.is_visible(i) {
+                    return None;
+                }
                 let m = self.node_transforms.get(i)?;
-                Some((i, m.transform_point(Vec3::ZERO)))
+                (max_axis_scale(m) > 0.0).then(|| (i, m.transform_point(Vec3::ZERO)))
             }));
             self.water.prepare(
                 queue,
@@ -6435,12 +6490,39 @@ impl GpuRenderer {
         still.clear();
         moving.clear();
         reflection_nodes.clear();
+        // Keep the drawn/hidden state in step with the scene once per node: a node the scene hid
+        // ([`Scene::set_visible`]) or one put on the scale-zero `hidden_transform` is skipped by
+        // every pass below, and a still caster that just appeared or disappeared redraws the kept
+        // shadow map because the shadow it lays changed (`RENDER-01-R28-nodevis-1`).
+        for i in 0..scene.nodes.len() {
+            let transform = self
+                .node_transforms
+                .get(i)
+                .copied()
+                .unwrap_or(Mat4::IDENTITY);
+            let shown = scene.is_visible(i) && max_axis_scale(&transform) > 0.0;
+            match node_shown.get_mut(i) {
+                // A node with no remembered state is simply remembered: the first frame is not a
+                // change (the kept map starts empty and `extend` marks it dirty anyway).
+                None => node_shown.push(shown),
+                Some(slot) if *slot == shown => {}
+                Some(slot) => {
+                    *slot = shown;
+                    if self.node_moved_dirties_still(i) {
+                        self.still_moved.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
         for (i, node) in scene.nodes.iter().enumerate() {
             let transform = self
                 .node_transforms
                 .get(i)
                 .copied()
                 .unwrap_or(Mat4::IDENTITY);
+            if !node_shown.get(i).copied().unwrap_or(true) {
+                continue;
+            }
             if self.draws_as_terrain(node.mesh) {
                 terrain_nodes.push(i);
                 continue;
@@ -6598,7 +6680,11 @@ impl GpuRenderer {
         let reflection_base = stream.len() as u32;
         stream.extend(reflection_nodes.iter().map(|&i| instance_of(i)));
         let silhouette_base = stream.len() as u32;
-        for &(i, side) in &self.silhouette_nodes {
+        for &(i, side) in self
+            .silhouette_nodes
+            .iter()
+            .filter(|(i, _)| scene.is_visible(*i))
+        {
             // The silhouette draw's own copy of the instance: its overlay-slot lane carries the
             // side code instead (the silhouette shader has no face overlay to slot).
             let mut instance = instance_of(i);
@@ -7499,7 +7585,12 @@ impl GpuRenderer {
             if shine {
                 pass.set_pipeline(&self.silhouette_pipeline);
                 let mut sil_buffers: Option<usize> = None;
-                for (k, &(node, _)) in self.silhouette_nodes.iter().enumerate() {
+                for (k, &(node, _)) in self
+                    .silhouette_nodes
+                    .iter()
+                    .filter(|(i, _)| scene.is_visible(*i))
+                    .enumerate()
+                {
                     let Some(n) = scene.nodes.get(node) else {
                         continue;
                     };
@@ -7756,6 +7847,11 @@ impl GpuRenderer {
                 let sea = material.is_some_and(|m| {
                     m.shading == crate::scene::Shading::Water(crate::scene::WaterBody::Sea)
                 });
+                // A sea that carries its own surface (`Material::water_level`, SF2-RENDER-WATER)
+                // draws its submesh's vertices like a lake, in the sea's look; SF1's sea keeps
+                // the camera-following grid. Without a level the submesh's own heights are not
+                // drawn at all, so it must not fall through to the lake path.
+                let sea_body = sea && material.is_some_and(|m| m.water_level.is_some());
                 // The lake's second pass draws the same index range again, over the first
                 // pass's own depth (RENDER-01-67); the Modern water draws one pass.
                 let second = material.is_some_and(|m| {
@@ -7770,17 +7866,22 @@ impl GpuRenderer {
                         .get(i)
                         .map(|c| c.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
                 };
-                if sea {
+                if sea && !sea_body {
                     bump(1);
                     stats.triangles += self.water.draw_sea(pass, group, slot);
                 } else {
                     if second {
                         bump(2);
+                    } else if sea_body {
+                        // The sea body's own surface counts as the sea, not a lake.
+                        bump(1);
                     } else {
                         bump(0);
                     }
                     pass.set_pipeline(if second {
                         self.water.lake_second_pipeline()
+                    } else if sea_body {
+                        self.water.sea_body_pipeline()
                     } else {
                         self.water.lake_pipeline()
                     });
@@ -7985,6 +8086,39 @@ impl GpuRenderer {
             height,
             rgba8,
         })
+    }
+
+    /// The fog of war veil of the frames drawn from here on (FOG-01): a frame input, set with
+    /// the frame it belongs to.
+    pub fn set_fog_veil(&mut self, state: &crate::fogveil::VeilState) {
+        self.fog_veil.set(state.clone());
+    }
+
+    /// Forget every state this renderer built up frame by frame, so its next frame is a fresh
+    /// start's: the sky cube's light and cloud time, the fog veil's fade, and the weather's held
+    /// light. A warm runner's reset calls it on the scene hand-over
+    /// (`docs/TESTING.md`, "Warm runner"): the game it built is a cold start's, and the frame it
+    /// draws first must be the one a fresh process' first frame draws.
+    pub fn forget_temporal_state(&mut self) {
+        self.sky.forget_drawn();
+        self.fog_veil.forget();
+        // The weather director's own frame-by-frame state: its `last` sim second (which decides
+        // the step `dt`), the cloud drift it accumulates along the wind, the layer offset, the
+        // wetness and snow cover. A renderer built for a warm reset would otherwise integrate
+        // the previous scenario's last second into its first frame - a one-frame jump of the
+        // cloud deck, which is exactly the sky difference that kept 14 scenarios cold
+        // (docs/TESTING.md, "Warm runner").
+        self.weather.forget_frame_state();
+        // The light map's sun plane: a renderer built afresh sweeps for its first light and keeps
+        // the result its own frame draws. A reset forgets the angle it was swept for (and any
+        // sweep in flight), so its first frame sweeps and uses the plane for its own sun instead
+        // of the previous scenario's.
+        if let Ok(mut swept) = self.swept_angle.lock() {
+            *swept = None;
+        }
+        if let Ok(mut sweep) = self.sweep.lock() {
+            *sweep = None;
+        }
     }
 
     /// Show the next frame as settled where a pass eases over frames (the fog veil), for a
@@ -8335,20 +8469,38 @@ impl GpuRenderer {
         });
     }
 
+    /// Whether a node's change (a moved transform or a toggled visibility) belongs in the kept
+    /// shadow map of the still casters, so the map must be redrawn (`RENDER-01-R28-nodevis-1`).
+    fn node_moved_dirties_still(&self, i: usize) -> bool {
+        let Some(mesh) = self.node_meshes.get(i).copied() else {
+            return false;
+        };
+        let kind = self.node_kinds.get(i).copied().unwrap_or(NodeKind::Object);
+        node_still_caster_of(kind, mesh, &self.mesh_casts, &self.mesh_sway)
+    }
+
     /// Replace the per-node transforms the next render uses. Extra entries are ignored and a short
-    /// slice leaves the remaining nodes where they were. A still caster (an object) that moved
-    /// redraws the kept shadow map.
+    /// slice leaves the remaining nodes where they were. A moved **object** redraws the kept shadow
+    /// map, main's rule unchanged: a live scene's posed parts (a monumental banner, a flag) are
+    /// objects whose shadow the kept map holds, and an object that moves is the refresh that keeps
+    /// it current (the incidental refresh a posed mesh alone does not give; a posed still caster is
+    /// an open finding, not changed here). A figure, a debris piece and a terrain node are not
+    /// objects, so their frames never redraw the kept map, exactly as before. The **visibility**
+    /// switch is the precise one instead (`RENDER-01-R28-nodevis-1`): a mover's toggle is free.
     pub fn set_node_transforms(&mut self, transforms: &[Mat4]) {
         let mut moved = false;
-        for ((slot, transform), kind) in self
-            .node_transforms
-            .iter_mut()
-            .zip(transforms)
-            .zip(&self.node_kinds)
-        {
-            if *slot != *transform {
-                moved |= *kind == NodeKind::Object;
-                *slot = *transform;
+        for i in 0..self.node_transforms.len().min(transforms.len()) {
+            let Some(transform) = transforms.get(i).copied() else {
+                break;
+            };
+            if self.node_transforms.get(i).copied() == Some(transform) {
+                continue;
+            }
+            if self.node_kinds.get(i).copied() == Some(NodeKind::Object) {
+                moved = true;
+            }
+            if let Some(slot) = self.node_transforms.get_mut(i) {
+                *slot = transform;
             }
         }
         if moved {
@@ -10470,7 +10622,7 @@ mod tests {
     /// jump and midnight behave.
     #[test]
     fn the_light_moves_a_tick_at_a_time() {
-        let tick = 1.0 / sf_game::daytime::DAY_TICKS as f32;
+        let tick = 1.0 / sf_view::DAY_TICKS as f32;
         let start = 0.5;
         let mut held = None;
         let mut taken = 0;
@@ -10578,7 +10730,7 @@ mod tests {
     #[test]
     fn a_left_handed_front_face_is_clockwise_on_screen() {
         use crate::std_camera::to_render;
-        const CELL: sf_game::Cell = sf_game::Cell::new(10, 10);
+        const CELL: sf_view::Cell = sf_view::Cell::new(10, 10);
         let normal = Vec3::new(0.0, -1.0, 0.0);
         let tri = [
             Vec3::new(0.0, 0.0, 0.0),
@@ -11005,6 +11157,358 @@ mod tests {
         let mut other = Scene::empty();
         add_triangle(&mut other, "else", 0.0);
         assert!(!renderer.extend(&context, &other).unwrap());
+    }
+
+    /// RENDER-01-R28-nodevis-1: only a still caster's own change belongs in the kept map. A
+    /// casting object with no sway is a still caster under either level; a figure and a debris
+    /// piece move; a swaying crown moves under `High` and stays in the kept map under `Normal`
+    /// (RENDER-01-30); terrain and a non-caster never lay a shadow (the predicate, no adapter).
+    #[test]
+    fn nodevis_the_kept_map_only_touches_still_casters() {
+        use crate::quality::Shadows;
+        assert!(!kept_shadow_caster(
+            NodeKind::Terrain,
+            true,
+            false,
+            Shadows::High
+        ));
+        assert!(!kept_shadow_caster(
+            NodeKind::Object,
+            false,
+            false,
+            Shadows::High
+        ));
+        assert!(kept_shadow_caster(
+            NodeKind::Object,
+            true,
+            false,
+            Shadows::High
+        ));
+        assert!(kept_shadow_caster(
+            NodeKind::Object,
+            true,
+            false,
+            Shadows::Normal
+        ));
+        assert!(!kept_shadow_caster(
+            NodeKind::Figure,
+            true,
+            false,
+            Shadows::High
+        ));
+        assert!(!kept_shadow_caster(
+            NodeKind::Debris,
+            true,
+            false,
+            Shadows::High
+        ));
+        // A swaying crown is a mover under High, a still caster under Normal.
+        assert!(!kept_shadow_caster(
+            NodeKind::Object,
+            true,
+            true,
+            Shadows::High
+        ));
+        assert!(kept_shadow_caster(
+            NodeKind::Object,
+            true,
+            true,
+            Shadows::Normal
+        ));
+    }
+
+    /// A flat one-triangle model of `kind`, its material swaying by `sway`, at `x`.
+    fn push_flat_triangle(scene: &mut Scene, name: &str, x: f32, kind: NodeKind, sway: f32) {
+        let vertex = |p: [f32; 3]| Vertex {
+            position: p,
+            normal: [0.0, 1.0, 0.0],
+            uv: [0.0, 0.0],
+        };
+        let mesh = crate::scene::Mesh {
+            name: name.to_string(),
+            vertices: vec![
+                vertex([x, 0.0, 0.0]),
+                vertex([x + 1.0, 0.0, 0.0]),
+                vertex([x, 1.0, 0.0]),
+            ],
+            indices: vec![0, 1, 2],
+            submeshes: vec![crate::scene::SubMeshRange {
+                first_index: 0,
+                index_count: 3,
+                material: 0,
+            }],
+            skin: None,
+        };
+        let mut material = crate::scene::Material::flat(Some(name.to_string()), [1.0; 4]);
+        material.sway = sway;
+        let mesh = scene.add_model(mesh, vec![material], Vec::new());
+        scene.push_node(crate::scene::Node {
+            mesh,
+            transform: Mat4::IDENTITY,
+            kind,
+            label: name.to_string(),
+            skinned: false,
+        });
+    }
+
+    /// A scene with a shadow: a flat casting object (node 0, a still caster) and a figure (node 1,
+    /// a mover), both near the origin, with the sun up and shadows on.
+    fn shadowed_toggle_scene() -> Scene {
+        let mut scene = Scene::empty();
+        push_flat_triangle(&mut scene, "still", -1.5, NodeKind::Object, 0.0);
+        push_flat_triangle(&mut scene, "mover", 0.5, NodeKind::Figure, 0.0);
+        let mut light = crate::lighting::SceneLight::neutral();
+        light.sun_dir = Vec3::new(-1.0, 1.4, 0.0).normalize_or(Vec3::Y).to_array();
+        light.shadows = true;
+        scene.light = Some(light);
+        scene.camera = crate::CameraSpec::named(
+            "nodevis",
+            crate::camera::Camera::look_at(
+                Vec3::new(0.0, 3.0, -7.0),
+                Vec3::new(0.0, 0.5, 0.0),
+                Vec3::Y,
+            )
+            .with_clip(0.2, 200.0),
+        );
+        scene
+    }
+
+    fn draw(context: &GpuContext, renderer: &GpuRenderer, scene: &Scene) -> Frame {
+        renderer
+            .render_offscreen(
+                &context.device,
+                &context.queue,
+                scene,
+                160,
+                120,
+                wgpu::TextureFormat::Rgba8UnormSrgb,
+            )
+            .unwrap()
+    }
+
+    /// Pixels that differ from the frame's top-left corner (the clear colour) by more than 24.
+    fn lit_pixels(frame: &Frame) -> usize {
+        let c = [frame.rgba8[0], frame.rgba8[1], frame.rgba8[2]];
+        frame
+            .rgba8
+            .chunks(4)
+            .filter(|p| (0..3).map(|i| u32::from(p[i].abs_diff(c[i]))).sum::<u32>() > 24)
+            .count()
+    }
+
+    /// RENDER-01-R28-nodevis-1: a hidden node draws nothing at all (not a scale-zero copy). A
+    /// scene of one triangle lit the frame; hiding the only node leaves the clear colour.
+    #[test]
+    fn nodevis_a_hidden_node_leaves_no_pixel() {
+        let _gpu = crate::capture::gpu_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let mut scene = Scene::empty();
+        add_triangle(&mut scene, "only", 0.0);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+        renderer.set_camera(
+            crate::camera::Camera::look_at(
+                Vec3::new(0.5, 0.5, -3.0),
+                Vec3::new(0.5, 0.5, 0.0),
+                Vec3::Y,
+            )
+            .with_clip(0.1, 100.0),
+        );
+        let lit = lit_pixels(&draw(&context, &renderer, &scene));
+        assert!(lit > 100, "the node lit {lit} pixels");
+        scene.set_visible(0, false);
+        assert!(!scene.is_visible(0));
+        let hidden = lit_pixels(&draw(&context, &renderer, &scene));
+        assert_eq!(hidden, 0, "a hidden node left {hidden} pixels");
+    }
+
+    /// RENDER-01-R28-nodevis-1: toggling a **mover** (here a figure) does not redraw the kept map
+    /// of the still casters - it is drawn into the frame's own map every frame - while toggling a
+    /// **still caster** (a static object) does, because the shadow it lays changed. The same scene
+    /// and the kept map in place, so the two toggles differ only in what the node is. The measured
+    /// frame times are printed for the report.
+    #[test]
+    fn nodevis_a_mover_toggle_keeps_the_kept_map() {
+        let _gpu = crate::capture::gpu_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut scene = shadowed_toggle_scene();
+        let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+        renderer.set_clock(Some(0.0));
+        renderer.set_weather_clock(0);
+        renderer.set_camera(scene.camera.to_camera());
+        // Warm up until the kept map is in place and a frame reuses it (a shadow-level change
+        // another test may make is settled by the retry).
+        for _ in 0..6 {
+            let _ = draw(&context, &renderer, &scene);
+            if renderer.last_stats().static_shadow_redrawn == 0 {
+                break;
+            }
+        }
+        let timed = |renderer: &GpuRenderer, scene: &Scene, label: &str| {
+            let start = std::time::Instant::now();
+            let frame = draw(&context, renderer, scene);
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            eprintln!(
+                "nodevis toggle {label}: {ms:.3} ms, kept map redrawn {}",
+                renderer.last_stats().static_shadow_redrawn
+            );
+            frame
+        };
+        // The mover's toggle: no kept redraw. Its first frame may carry a redraw the sun's box or
+        // a shadow-level change other work made (the kept map is settled by the second frame), so
+        // a mover that wrongly dirtied the map every frame is caught by the steady frame.
+        scene.set_visible(1, false);
+        let _ = timed(&renderer, &scene, "mover hidden");
+        let _ = timed(&renderer, &scene, "mover hidden steady");
+        let mover_hidden = renderer.last_stats().static_shadow_redrawn;
+        scene.set_visible(1, true);
+        let _ = timed(&renderer, &scene, "mover shown");
+        let _ = timed(&renderer, &scene, "mover shown steady");
+        let mover_shown = renderer.last_stats().static_shadow_redrawn;
+        // The still caster's toggle: the kept map is redrawn in that very frame.
+        scene.set_visible(0, false);
+        let _ = timed(&renderer, &scene, "caster hidden");
+        let caster_hidden = renderer.last_stats().static_shadow_redrawn;
+        scene.set_visible(0, true);
+        let _ = timed(&renderer, &scene, "caster shown");
+        let caster_shown = renderer.last_stats().static_shadow_redrawn;
+        assert_eq!(
+            caster_hidden, 1,
+            "hiding a still caster must redraw the kept map"
+        );
+        assert_eq!(
+            caster_shown, 1,
+            "showing a still caster must redraw the kept map"
+        );
+        assert_eq!(
+            mover_hidden, 0,
+            "a hidden mover must leave the kept map alone"
+        );
+        assert_eq!(
+            mover_shown, 0,
+            "a shown mover must leave the kept map alone"
+        );
+    }
+
+    /// A level quad with the corners given as `(x, z)` at height `y` (the shadow test's own).
+    fn flat_quad(name: &str, corners: [(f32, f32); 4], y: f32) -> crate::scene::Mesh {
+        crate::scene::Mesh {
+            name: name.into(),
+            vertices: corners
+                .iter()
+                .map(|&(x, z)| Vertex {
+                    position: [x, y, z],
+                    normal: [0.0, 1.0, 0.0],
+                    uv: [0.0, 0.0],
+                })
+                .collect(),
+            // Both windings, so the caster is seen from the sun whatever the culling.
+            indices: vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2],
+            submeshes: vec![crate::scene::SubMeshRange {
+                first_index: 0,
+                index_count: 12,
+                material: 0,
+            }],
+            skin: None,
+        }
+    }
+
+    /// RENDER-01-R28-nodevis-1: the kept shadow follows a hidden still caster - the shadow it laid
+    /// on the floor is gone (this is why hiding one redraws the map). A floor (node 0) and a plate
+    /// ten units up (node 1) whose shadow crosses the floor; hiding the plate brightens the
+    /// darkest floor pixel.
+    #[test]
+    fn nodevis_hiding_a_still_caster_removes_its_shadow() {
+        let _gpu = crate::capture::gpu_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut scene = Scene::empty();
+        scene.materials.push(crate::scene::Material::flat(
+            Some("stone".to_string()),
+            [0.8, 0.8, 0.8, 1.0],
+        ));
+        scene.meshes.push(
+            flat_quad(
+                "floor",
+                [(-30.0, -30.0), (30.0, -30.0), (30.0, 30.0), (-30.0, 30.0)],
+                0.0,
+            )
+            .into(),
+        );
+        scene.meshes.push(
+            flat_quad(
+                "plate",
+                [(-22.0, -8.0), (-10.9, -8.0), (-9.1, 8.0), (-22.0, 8.0)],
+                10.0,
+            )
+            .into(),
+        );
+        for (mesh, label) in ["floor", "plate"].into_iter().enumerate() {
+            scene.push_node(crate::scene::Node {
+                mesh,
+                transform: Mat4::IDENTITY,
+                kind: NodeKind::Object,
+                label: label.to_string(),
+                skinned: false,
+            });
+        }
+        let mut light = crate::lighting::SceneLight::neutral();
+        // The sun from -x at 45 degrees: the plate's left edge at x = -10 falls on x = 0, the
+        // view's middle (the shadow-edge test's own framing).
+        light.sun_dir = Vec3::new(-1.0, 1.0, 0.0).normalize_or(Vec3::Y).to_array();
+        light.shadows = true;
+        scene.light = Some(light);
+        scene.camera = crate::CameraSpec::named(
+            "shadow caster",
+            crate::camera::Camera::look_at(Vec3::new(0.0, 2.0, -0.7), Vec3::ZERO, Vec3::Y)
+                .with_clip(0.2, 500.0),
+        );
+        let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+        renderer.set_clock(Some(0.0));
+        renderer.set_weather_clock(0);
+        renderer.set_camera(scene.camera.to_camera());
+        let _ = draw(&context, &renderer, &scene);
+        let before = draw(&context, &renderer, &scene);
+        scene.set_visible(1, false);
+        let after = draw(&context, &renderer, &scene);
+        assert_eq!(
+            renderer.last_stats().static_shadow_redrawn,
+            1,
+            "hiding the caster must redraw the kept map"
+        );
+        // Hiding the caster can only light pixels (a shadow is lifted, a dark plate goes): the
+        // pixel that brightens the most is the floor it shadowed, and it must reach the lit floor.
+        let lit_floor = before.rgba8.len() / 4;
+        let lum = |p: &[u8]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+        let mut best = (0usize, 0i32);
+        let mut lit = 0u32;
+        for i in 0..lit_floor {
+            let at = i * 4;
+            let a = lum(&before.rgba8[at..at + 3]);
+            let b = lum(&after.rgba8[at..at + 3]);
+            let d = b as i32 - a as i32;
+            if d > best.1 {
+                best = (at, d);
+            }
+            lit = lit.max(a);
+        }
+        let before_lit = lum(&before.rgba8[best.0..best.0 + 3]);
+        assert!(
+            best.1 > 20,
+            "hiding the caster lifted no shadow: best brighten {} (lit floor {lit})",
+            best.1
+        );
+        assert!(
+            before_lit < lit - 20,
+            "the brightest pixel was already lit, not a shadow: {before_lit} of {lit}"
+        );
     }
 
     /// RENDER-01-07: a black sheet is a cut-out drawn blended only for its rim, so it keeps

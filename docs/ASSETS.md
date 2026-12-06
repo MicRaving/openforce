@@ -14,6 +14,8 @@ and on any `fixtures/` file not listed here.
 | crates/sf-mod/tests/fixtures/campaigns/greyfell_demo.json | fixture | OpenForce project | GPL-3.0-or-later | authored: the custom-campaign record of the Greyfell Demo test campaign |
 | crates/sf-mod/tests/fixtures/campaigns/broken_bad_folder.json | fixture | OpenForce project | GPL-3.0-or-later | authored: a campaign record naming a folder that does not exist (rejection test) |
 | crates/sf-mod/tests/fixtures/campaigns/broken_no_name.json | fixture | OpenForce project | GPL-3.0-or-later | authored: a campaign record without a name (rejection test) |
+| apps/openforce/scenarios/fixtures/mods_modopts29/mods.json | fixture | OpenForce project | GPL-3.0-or-later | authored: the mod list of the Mods-tab scenario (restored-content plus a small test mod with options) |
+| apps/openforce/scenarios/fixtures/mods_modopts29/test/sfmod.json | fixture | OpenForce project | GPL-3.0-or-later | authored: a test mod's manifest with options, so the Mods tab shows two sections; no game data |
 | apps/openforce/scenarios/fixtures/mods_r60_layout/mods.json | fixture | OpenForce project | GPL-3.0-or-later | authored: the mod registry of the UI-layout scenario |
 | apps/openforce/scenarios/fixtures/mods_r60_layout/mod/hud_layout/sfmod.json | fixture | OpenForce project | GPL-3.0-or-later | authored: the manifest of the HUD-layout test mod |
 | apps/openforce/scenarios/fixtures/mods_r60_layout/mod/hud_layout/ui/layout/hud.json | fixture | OpenForce project | GPL-3.0-or-later | authored: a moved and a rebound HUD button (MODS 10) |
@@ -74,6 +76,7 @@ and on any `fixtures/` file not listed here.
 | apps/editor/scenarios/fixtures/movie/videos/tile_fixture.h264 | fixture | OpenForce project | GPL-3.0-or-later | authored: one 128 x 72 picture of colour bars, encoded by `write_movie_tile_fixture` (no game data) |
 | apps/openforce/scenarios/fixtures/water_blend_r26.cfg.txt | scenario fixture (settings) | OpenForce project | GPL-3.0-or-later | authored text: the settings that touch the water (`water_blend_r26`) |
 | apps/openforce/scenarios/fixtures/sun21_classic.cfg.txt | scenario fixture (settings) | OpenForce project | GPL-3.0-or-later | authored text: the Classic light preset the sun scenario plays; no game data |
+| apps/openforce/scenarios/fixtures/chase29/avatar_off.cfg.txt | scenario fixture (settings) | OpenForce project | GPL-3.0-or-later | authored text: the avatar auto-attack setting its chase scenario plays; no game data |
 | apps/openforce/scenarios/fixtures/weather25/adorn0.cfg.txt | scenario fixture (settings) | OpenForce project | GPL-3.0-or-later | authored text: the object-fade / plant-density settings its weather capture plays; no game data |
 | apps/openforce/scenarios/fixtures/weather25/adorn3.cfg.txt | scenario fixture (settings) | OpenForce project | GPL-3.0-or-later | authored text: the object-fade / plant-density settings its weather capture plays; no game data |
 | apps/openforce/scenarios/fixtures/weather25/objectfade100.cfg.txt | scenario fixture (settings) | OpenForce project | GPL-3.0-or-later | authored text: the object-fade / plant-density settings its weather capture plays; no game data |

@@ -25,7 +25,7 @@
 //!   "depends": ["core_tweaks", { "id": "balance", "min_version": "1.1.0" }],
 //!   "load_after": ["core_tweaks"],
 //!   "options": [
-//!     { "key": "hard_mode", "label": "Hard mode", "kind": "bool", "default": 0 },
+//!     { "key": "hard_mode", "label": "Hard mode", "description": "Enemies hit twice as hard.", "kind": "bool", "default": 0 },
 //!     { "key": "gold_rate", "label": "Gold rate", "kind": "int", "min": 0, "max": 10, "default": 5 },
 //!     { "key": "theme", "label": "Theme", "kind": "choice", "choices": ["Light", "Dark"], "default": 1 }
 //!   ],
@@ -45,6 +45,10 @@
 //!   **before** the mod that names it ([`crate::loadorder`]).
 //! * `load_after` — ids that must load before this mod when they are enabled; a soft ordering
 //!   constraint (an absent id is not an error, unlike `depends`).
+//! * `options` — each entry is one row of the settings' Mods tab: `key` (needed), `label` (the
+//!   short text the row shows; the `key` when unset), `description` (the long text the row's
+//!   tooltip shows; the `label` when unset), `kind` (`bool`, `int` with `min`/`max`, or `choice`
+//!   with `choices`) and `default` (clamped into the range).
 //! * `author`, `description`, `licence` — free text, carried for the UI and the package.
 //! * `scripts` — the mod's event scripts (`docs/spec/EVENTS-01.md` §4.9), in manifest order:
 //!   each is a `script/...lua` key that runs at a platform load, after the platform's own
@@ -75,6 +79,9 @@ pub const MAX_OPTIONS: usize = 32;
 pub const MAX_CHOICES: usize = 16;
 /// The longest option label or choice text this reader accepts.
 pub const MAX_LABEL_LEN: usize = 100;
+/// The longest option description this reader accepts (the row's tooltip; the label is the short
+/// text the row shows). The restored-content mod's full sentences are around 100 characters.
+pub const MAX_DESCRIPTION_LEN: usize = 500;
 
 /// One dependency of a mod.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -309,8 +316,13 @@ pub enum OptionKind {
 pub struct ModOption {
     /// The plain key the stored value and the mod name it by.
     pub key: String,
-    /// The text shown in the page.
+    /// The short text the Mods tab's row shows (one line). A manifest without a `label` uses the
+    /// key; a manifest written before `description` existed put its long text here (the row then
+    /// shows it cut to one line, and the tooltip is the same text).
     pub label: String,
+    /// The full description, shown as the row's hover tooltip (`docs/MODS.md`). Empty when the
+    /// manifest gives none: the tooltip is the label then.
+    pub description: String,
     pub kind: OptionKind,
     /// The value when the player has not set one (always valid for the kind).
     pub default: i32,
@@ -801,6 +813,12 @@ fn parse_options(value: Option<&serde_json::Value>) -> Result<Vec<ModOption>, St
         if label.chars().count() > MAX_LABEL_LEN {
             return Err(format!("\"options\" entry {i}: the label is too long"));
         }
+        let description = text("description");
+        if description.chars().count() > MAX_DESCRIPTION_LEN {
+            return Err(format!(
+                "\"options\" entry {i}: the description is too long"
+            ));
+        }
         let kind_name = text("kind");
         let kind = match kind_name.as_str() {
             "" | "bool" => OptionKind::Bool,
@@ -844,6 +862,7 @@ fn parse_options(value: Option<&serde_json::Value>) -> Result<Vec<ModOption>, St
         let mut option = ModOption {
             key,
             label,
+            description,
             kind,
             default: 0,
         };
@@ -987,6 +1006,24 @@ mod tests {
             m.options[1].setting_key("x"),
             ("Mods", "x.gold".to_string())
         );
+    }
+
+    /// A manifest may give a short `label` and a long `description`; one written before the field
+    /// existed has the long text in `label` and an empty description (the row shows it cut to one
+    /// line, and the tooltip falls back to that text).
+    #[test]
+    fn an_option_carries_its_description_or_falls_back_to_its_label() {
+        let m = ModManifest::parse(
+            br#"{ "id": "x", "options": [
+                { "key": "a", "label": "Short", "description": "A longer explanation." },
+                { "key": "b", "label": "Only the old long label" }
+            ] }"#,
+        )
+        .unwrap();
+        assert_eq!(m.options[0].label, "Short");
+        assert_eq!(m.options[0].description, "A longer explanation.");
+        assert_eq!(m.options[1].label, "Only the old long label");
+        assert_eq!(m.options[1].description, "");
     }
 
     #[test]

@@ -274,6 +274,43 @@ impl Gush {
 }
 
 static GUSHES: Mutex<Vec<Gush>> = Mutex::new(Vec::new());
+
+// A live window's own thread holds the gushes its app makes until the frame they belong to is
+// handed to the render half (FOG-01's rule for frame state): pushed straight into [`GUSHES`],
+// one could reach the frame still drawing, a frame early, and be born at its clock.
+thread_local! {
+    static ORDERS: std::cell::RefCell<Option<Vec<Gush>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Hold this thread's gushes for [`take_orders`] (`true`), or let them take effect at once again.
+pub(crate) fn defer_orders(on: bool) {
+    ORDERS.with(|orders| *orders.borrow_mut() = on.then(Vec::new));
+}
+
+/// The gushes made on this thread since the last call, while [`defer_orders`] holds them.
+pub(crate) fn take_orders() -> Vec<Gush> {
+    ORDERS.with(|orders| {
+        orders
+            .borrow_mut()
+            .as_mut()
+            .map_or_else(Vec::new, std::mem::take)
+    })
+}
+
+/// Put gushes on the list the frames read; the list keeps the newest [`GUSH_MAX`].
+pub(crate) fn admit(new: Vec<Gush>) {
+    if new.is_empty() {
+        return;
+    }
+    let mut gushes = GUSHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    gushes.extend(new);
+    if gushes.len() > GUSH_MAX {
+        let cursor = gushes.len() - GUSH_MAX;
+        gushes.drain(..cursor);
+    }
+}
 /// How many gushes the table keeps (ours, RENDER-04): the oldest drops out past it.
 const GUSH_MAX: usize = 32;
 
@@ -287,19 +324,21 @@ pub fn gush(origin: Vec3, radius: f32, strength: f32, now: Option<f32>) {
         .then(|| strength.clamp(0.0, 4.0).abs())
         .filter(|s| *s > 0.0);
     if let (Some(radius), Some(strength)) = (radius, strength) {
-        let mut gushes = GUSHES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        gushes.push(Gush {
+        let gush = Gush {
             origin: [origin.x, origin.z],
             radius,
             strength,
             birth: now,
+        };
+        let now_due = ORDERS.with(|orders| match orders.borrow_mut().as_mut() {
+            Some(held) => {
+                held.push(gush);
+                None
+            }
+            None => Some(gush),
         });
-        if gushes.len() > GUSH_MAX {
-            let cursor = gushes.len() - GUSH_MAX;
-            let keep: Vec<Gush> = gushes.iter().skip(cursor).copied().collect();
-            *gushes = keep;
+        if let Some(gush) = now_due {
+            admit(vec![gush]);
         }
     }
 }

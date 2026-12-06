@@ -441,8 +441,12 @@ impl Skin {
         }
     }
 
-    /// A skin from a mesh in the loader's source (`ui_mainmenu_button_default`).
+    /// A skin from a mesh in the loader's source (`ui_mainmenu_button_default`), or the one the
+    /// loader's [`SkinTheme`](crate::assets::SkinTheme) gives for that name.
     pub fn load(loader: &mut AssetLoader, mesh: &str) -> R<Skin> {
+        if let Some(skin) = loader.theme().and_then(|theme| theme.skin(loader, mesh)) {
+            return Ok(skin);
+        }
         let doc = loader.mesh(mesh)?;
         Ok(Self::from_document(loader, mesh, &doc))
     }
@@ -498,14 +502,19 @@ impl Skin {
 
     /// A skin that shows a whole decoded picture stretched over `width` x `height` pixels (the
     /// free-game panel's map preview). Row 0 of the texture is the top.
+    ///
+    /// The quad is authored in the mesh convention (`UI-01-03`): `-0.5 .. width - 0.5`, so its
+    /// columns are `0 .. width` ([`SkinQuad::pixel_span`]), the same span a shipped `.msb` skin of
+    /// that size has. Authored from `0` it sat one pixel right and down, and a stretched draw
+    /// (`Skin::draw_into`) lost its left column.
     pub fn from_texture(name: &str, texture: Arc<Texture>, width: u32, height: u32) -> Skin {
         Skin {
             name: name.to_string(),
             quads: vec![SkinQuad {
-                x0: 0.0,
-                y0: 0.0,
-                x1: width as f32,
-                y1: height as f32,
+                x0: -0.5,
+                y0: -0.5,
+                x1: width as f32 - 0.5,
+                y1: height as f32 - 0.5,
                 u0: 0.0,
                 v0: 1.0,
                 u1: 1.0,
@@ -979,6 +988,189 @@ impl UiScale {
 }
 
 #[cfg(test)]
+pub(crate) mod theme_tests {
+    use super::*;
+    use crate::assets::{AssetSource, SkinTheme};
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    /// Files held in memory.
+    #[derive(Default)]
+    pub(crate) struct Files(HashMap<String, Vec<u8>>);
+
+    impl AssetSource for Files {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            self.0.get(path).cloned()
+        }
+    }
+
+    /// A source with one `side` x `side` quad mesh per `(name, bgr)`, each over a 2 x 2 texture of
+    /// that colour and its own name.
+    pub(crate) fn meshes(side: f32, names: &[(&str, [u8; 3])]) -> Files {
+        use sf_assets::{MeshTriangle, MeshVertex, MsbDocument, SubMesh};
+        let mut files = Files::default();
+        for (name, bgr) in names {
+            let vertex = |x: f32, z: f32, u: f32, v: f32| MeshVertex {
+                position: [x, 0.0, z],
+                normal: [0.0, 0.0, -1.0],
+                weights: [0xff; 4],
+                uv: [u, v],
+                bone_indices: [0; 4],
+            };
+            let mut material = vec![0u8; sf_assets::MATERIAL_BLOCK_SIZE];
+            let at = sf_assets::msb::MATERIAL_TEXTURE_NAME_OFFSET;
+            material[at..at + name.len()].copy_from_slice(name.as_bytes());
+            let triangle = |indices| MeshTriangle {
+                indices,
+                control: 0,
+            };
+            // The shipped meshes' half-pixel offsets, so the quad covers `0..side`.
+            let (low, high) = (-0.5, side - 0.5);
+            let doc = MsbDocument {
+                submeshes: vec![SubMesh {
+                    vertices: vec![
+                        vertex(low, -low, 0.0, 1.0),
+                        vertex(high, -low, 1.0, 1.0),
+                        vertex(high, -high, 1.0, 0.0),
+                        vertex(low, -high, 0.0, 0.0),
+                    ],
+                    triangles: vec![triangle([0, 1, 2]), triangle([0, 2, 3])],
+                    material_raw: material,
+                }],
+                bounding_box: ([low, 0.0, -high], [high, 0.0, -low]),
+            };
+            // A 2 x 2, 24-bit, uncompressed TGA.
+            let mut tga = vec![0u8; 18];
+            tga[2] = 2;
+            tga[12] = 2;
+            tga[14] = 2;
+            tga[16] = 24;
+            for _ in 0..4 {
+                tga.extend_from_slice(bgr);
+            }
+            files.0.insert(format!("mesh/{name}.msb"), doc.write());
+            files.0.insert(format!("texture/{name}.tga"), tga);
+        }
+        files
+    }
+
+    /// Gives a flat 8 x 8 picture of its own for the names it holds (every name for `None`).
+    pub(crate) struct Flat(pub(crate) Option<Vec<&'static str>>, pub(crate) [u8; 4]);
+
+    impl SkinTheme for Flat {
+        fn skin(&self, _loader: &mut AssetLoader, name: &str) -> Option<Skin> {
+            if self.0.as_ref().is_some_and(|names| !names.contains(&name)) {
+                return None;
+            }
+            let texture = Texture::from_rgba(2, 2, self.1.repeat(4))?;
+            Some(Skin::from_texture(
+                &format!("theme:{name}"),
+                Arc::new(texture),
+                8,
+                8,
+            ))
+        }
+    }
+
+    fn picture(skin: &Skin) -> Vec<u8> {
+        let mut surface = Surface::new(16, 16).unwrap();
+        skin.draw(&mut surface, 2, 2);
+        surface.into_frame().rgba8
+    }
+
+    /// What a skin is made of, without the identity of its decoded textures.
+    fn look(skin: &Skin) -> (String, String, Vec<u8>) {
+        let quads: Vec<_> = skin
+            .quads()
+            .iter()
+            .map(|q| {
+                (
+                    [q.x0, q.y0, q.x1, q.y1, q.u0, q.v0, q.u1, q.v1],
+                    &q.texture_stem,
+                    q.texture.as_ref().map(|t| t.rgba().to_vec()),
+                )
+            })
+            .collect();
+        (skin.name().to_string(), format!("{quads:?}"), picture(skin))
+    }
+
+    const NAMES: [(&str, [u8; 3]); 4] = [
+        ("ui_one", [0, 0, 255]),
+        ("ui_two", [0, 255, 0]),
+        ("ui_three", [255, 0, 0]),
+        ("ui_four", [9, 9, 9]),
+    ];
+
+    /// Without a theme [`Skin::load`] is the mesh of the name, as before; a theme replaces the
+    /// names it maps, with or without a mesh behind them, and no other.
+    #[test]
+    fn a_theme_replaces_only_the_names_it_maps() {
+        let mut plain = AssetLoader::new(meshes(8.0, &NAMES));
+        assert!(plain.theme().is_none(), "the default is no theme");
+        let mapped = vec!["ui_one", "ui_two", "ui_three", "ui_only_in_the_theme"];
+        let mut themed = AssetLoader::new(meshes(8.0, &NAMES))
+            .with_theme(Rc::new(Flat(Some(mapped.clone()), [1, 2, 3, 255])));
+        assert!(themed.theme().is_some());
+        for (name, _) in NAMES {
+            let before = Skin::load(&mut plain, name).unwrap();
+            let doc = plain.mesh(name).unwrap();
+            assert_eq!(
+                look(&before),
+                look(&Skin::from_document(&mut plain, name, &doc))
+            );
+            let after = Skin::load(&mut themed, name).unwrap();
+            if mapped.contains(&name) {
+                assert_eq!(after.name(), format!("theme:{name}"));
+                assert_eq!(
+                    after.quads()[0].texture.as_ref().unwrap().rgba()[..3],
+                    [1, 2, 3]
+                );
+                assert_ne!(picture(&after), picture(&before));
+            } else {
+                assert_eq!(look(&after), look(&before));
+            }
+        }
+        assert!(Skin::load(&mut themed, "ui_only_in_the_theme").is_ok());
+        assert!(Skin::load(&mut plain, "ui_only_in_the_theme").is_err());
+        assert!(Skin::load(&mut themed, "ui_nowhere").is_err());
+    }
+
+    /// The same over SpellForce 1's own art: three mapped names give the theme's skin, a fourth
+    /// stays the shipped one.
+    #[test]
+    fn a_theme_over_the_shipped_art_replaces_three_names_and_leaves_the_rest() {
+        let Some(corpus) = std::env::var_os("SPELLFORCE_CORPUS") else {
+            eprintln!("skip: no corpus");
+            return;
+        };
+        let mapped = vec![
+            "ui_bgr_inv_border",
+            "ui_bgr_inv_border_leather",
+            "ui_btn_inv_quit_default",
+        ];
+        let kept = "ui_btn_qs_herorace_border";
+        let mut plain = AssetLoader::new(crate::DirSource::new(&corpus));
+        let mut themed = AssetLoader::new(crate::DirSource::new(&corpus))
+            .with_theme(Rc::new(Flat(Some(mapped.clone()), [1, 2, 3, 255])));
+        for name in &mapped {
+            let shipped = Skin::load(&mut plain, name).unwrap();
+            let doc = plain.mesh(name).unwrap();
+            assert_eq!(
+                look(&shipped),
+                look(&Skin::from_document(&mut plain, name, &doc))
+            );
+            let skin = Skin::load(&mut themed, name).unwrap();
+            assert_eq!(skin.name(), format!("theme:{name}"));
+            assert_ne!(look(&skin), look(&shipped));
+        }
+        assert_eq!(
+            look(&Skin::load(&mut themed, kept).unwrap()),
+            look(&Skin::load(&mut plain, kept).unwrap())
+        );
+    }
+}
+
+#[cfg(test)]
 mod hd_key_tests {
     /// An HD icon on its black ground with a one-texel black line running from the ground into
     /// the picture, as an upscale's outlines do: the flood must not follow it.
@@ -1335,6 +1527,120 @@ mod tests {
         assert_eq!(s.pixel(3, 2), Some([0, 0, 255, 255]));
         assert_eq!(s.pixel(5, 1), Some([0, 0, 0, 0]));
         assert_eq!(s.pixel(3, 3), Some([0, 0, 0, 0]));
+    }
+
+    /// A skin authored the way the shipped `.msb` meshes are (`-0.5 .. side - 0.5`, UI-01-03),
+    /// showing a whole `width` x `height` picture: the convention [`Skin::from_texture`] has to
+    /// match.
+    fn mesh_convention_skin(name: &str, texture: Arc<Texture>, width: u32, height: u32) -> Skin {
+        Skin {
+            name: name.into(),
+            quads: vec![SkinQuad {
+                x0: -0.5,
+                y0: -0.5,
+                x1: width as f32 - 0.5,
+                y1: height as f32 - 0.5,
+                u0: 0.0,
+                v0: 1.0,
+                u1: 1.0,
+                v1: 0.0,
+                texture_stem: name.into(),
+                texture: Some(texture),
+            }],
+        }
+    }
+
+    /// A `from_texture` picture must cover the same pixels as a shipped `.msb` skin of the same
+    /// size: the columns and rows of the rect it is drawn at, its first and last column/row
+    /// included, 1:1 and stretched. Authored from `0` (before the fix) the picture sat one pixel
+    /// right and down (so its first column/row fell outside the rect), and a stretched draw
+    /// dropped its left column.
+    #[test]
+    fn a_from_texture_picture_covers_its_rect_like_a_mesh_skin_of_the_same_size() {
+        let (w, h) = (5u32, 3u32);
+        let mut px = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                px.extend_from_slice(&[20 + (x * 30) as u8, 40 + (y * 50) as u8, 128, 255]);
+            }
+        }
+        let picture = || Arc::new(Texture::from_rgba(w, h, px.clone()).unwrap());
+        let from_texture = Skin::from_texture("pic", picture(), w, h);
+        let mesh = mesh_convention_skin("pic", picture(), w, h);
+        assert_eq!(from_texture.span(), mesh.span(), "the same pixel span");
+        assert_eq!(from_texture.size(), mesh.size(), "the same size");
+
+        // A 32 x 32 surface, black, the picture drawn over it.
+        let on_black = |draw: &dyn Fn(&mut Surface)| {
+            let mut s = Surface::new(32, 32).unwrap();
+            s.fill_rect(sf_render::hud::Rect::new(0, 0, 32, 32), [0, 0, 0, 255]);
+            draw(&mut s);
+            s
+        };
+        let at = |s: &Surface, x: i32, y: i32| s.pixel(x as u32, y as u32).unwrap();
+        let black = [0u8, 0, 0, 255];
+
+        // 1:1 at a known origin: exactly that origin's columns and rows.
+        let (ox, oy) = (2i32, 3i32);
+        let mine = on_black(&|s| {
+            from_texture.draw(s, ox, oy);
+        });
+        let theirs = on_black(&|s| {
+            mesh.draw(s, ox, oy);
+        });
+        assert_ne!(at(&mine, ox, oy), black, "the first column and row");
+        assert_ne!(
+            at(&mine, ox + w as i32 - 1, oy + h as i32 - 1),
+            black,
+            "the last column and row"
+        );
+        for (x, y) in [
+            (ox - 1, oy),
+            (ox, oy - 1),
+            (ox + w as i32, oy),
+            (ox, oy + h as i32),
+        ] {
+            assert_eq!(at(&mine, x, y), black, "nothing at ({x}, {y})");
+        }
+        assert_eq!(
+            mine.into_frame().rgba8,
+            theirs.into_frame().rgba8,
+            "1:1 at ({ox}, {oy})"
+        );
+
+        // Stretched over a rect: the rect's own first and last column/row (the left columns are
+        // the ones a quad authored from 0 drops), and the same pixels as the mesh skin.
+        let rect = (3i32, 4i32, 20i32, 12i32);
+        let (rx, ry, rw, rh) = rect;
+        let mine = on_black(&|s| {
+            from_texture.draw_into(s, rx, ry, rw, rh);
+        });
+        let theirs = on_black(&|s| {
+            mesh.draw_into(s, rx, ry, rw, rh);
+        });
+        for i in 0..rw {
+            assert_ne!(at(&mine, rx + i, ry), black, "the rect's top row");
+            assert_ne!(
+                at(&mine, rx + i, ry + rh - 1),
+                black,
+                "the rect's bottom row"
+            );
+        }
+        for i in 0..rh {
+            assert_ne!(at(&mine, rx, ry + i), black, "the rect's left column");
+            assert_ne!(
+                at(&mine, rx + rw - 1, ry + i),
+                black,
+                "the rect's right column"
+            );
+        }
+        assert_eq!(at(&mine, rx - 1, ry), black, "nothing left of the rect");
+        assert_eq!(at(&mine, rx, ry - 1), black, "nothing above the rect");
+        assert_eq!(
+            mine.into_frame().rgba8,
+            theirs.into_frame().rgba8,
+            "stretched into {rect:?}"
+        );
     }
 }
 

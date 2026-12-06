@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-inspect"
+description = "Mount a SpellForce 2 install's PAK archives and report what is in them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sf2-data = { path = "../../crates/sf2-data" }
+sf2-pak = { path = "../../crates/sf2-pak" }
+sf2-map = { path = "../../crates/sf2-map" }
+sf2-script = { path = "../../crates/sf2-script" }
+sf2-game = { path = "../../crates/sf2-game" }
+sf2-save = { path = "../../crates/sf2-save" }

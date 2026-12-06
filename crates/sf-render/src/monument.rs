@@ -28,7 +28,7 @@ use crate::std_camera::to_render as to_render_vec;
 use sf_assets::{BorDocument, MsbDocument};
 use sf_game::rts::monument::ProductionItem;
 use sf_game::rts::Monument;
-use sf_game::Cell;
+use sf_view::{Cell, MonumentSnap};
 
 /// Mesh-space (game axes, z up) to renderer space (y up), as the objects and figures do.
 fn to_render(a: [f32; 3]) -> [f32; 3] {
@@ -70,6 +70,23 @@ pub fn monument_clip(m: &Monument) -> MonumentClip {
         Some(ProductionItem::Hero(_)) => MonumentClip::Summoning,
         _ => MonumentClip::Working,
     }
+}
+
+/// [`monument_clip`] on a monument as the view hands it out.
+pub fn snap_clip(m: &MonumentSnap) -> MonumentClip {
+    if m.owner == 0 || !m.active {
+        return MonumentClip::Idle;
+    }
+    if m.summoning {
+        MonumentClip::Summoning
+    } else {
+        MonumentClip::Working
+    }
+}
+
+/// [`claimed_record`] on a monument as the view hands it out.
+pub fn snap_claimed_record(m: &MonumentSnap) -> Option<(u32, u32)> {
+    (m.owner != 0).then_some((crate::effects::library::MONUMENT_CLAIMED, m.kind))
 }
 
 impl MonumentClip {

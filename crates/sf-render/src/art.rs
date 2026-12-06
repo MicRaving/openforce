@@ -2475,14 +2475,36 @@ impl Art {
     }
 
     /// A texture by stem that always decodes to RGBA8, for the consumers that read texels on
-    /// the CPU (the effect atlas, the environment maps, the terrain blend, the minimap).
+    /// the CPU (the effect atlas, the environment maps, the terrain blend, the minimap): the HD
+    /// copy first while the setting is on, then the converted one, then the install's own file
+    /// (`docs/spec/ASSETS-02-CURATED.md` ASSETS-02-R28-hdload30-1). The blocks are decoded here,
+    /// so a consumer sees the same picture the GPU path uploads - before this rule the effect
+    /// sprites, the sky and cloud layers, the water normals, the lava and the minimap jumped back
+    /// to the shipped 256/512 px file whenever the HD setting was on.
     pub fn decoded_texture(&self, stem: &str) -> Option<TextureData> {
+        // The HD copy first while the setting is on: a stem the curated folder holds is read from
+        // there, its mip 0 decoded here. The stem drops a folder (`water/wm_0000` ->
+        // `wm_0000`), as the curated folder is flat. With the setting off the install's own file
+        // is read, as before (the converted tier equals it and is for the GPU path).
+        let bare = texture_stem(stem);
+        if let Some(blocks) = self.curated.borrow().load_hd_mip0(bare) {
+            if let Some(data) = self.decoded_from_blocks(bare, blocks) {
+                return Some(data);
+            }
+        }
         for name in texture_probe_names(stem) {
             let path = format!("texture/{name}");
             if let Some(bytes) = self.read(&path) {
                 if let Some(data) = self.decoded_from_bytes(&name, &bytes) {
                     return Some(data);
                 }
+            }
+        }
+        // A packed install drops the install file a converted twin serves (ASSETS-02-5): the
+        // converted copy is the picture then, not a miss.
+        if let Some(blocks) = self.curated.borrow().load_mip0(bare) {
+            if let Some(data) = self.decoded_from_blocks(bare, blocks) {
+                return Some(data);
             }
         }
         None

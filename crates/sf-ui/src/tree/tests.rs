@@ -250,10 +250,12 @@ fn damage_comes_only_from_setters() {
     // Hover over a button without a hover skin changes no pixel.
     t.pointer_move(110, 205);
     assert_eq!(t.take_damage(&fonts, scale), Some(Vec::new()));
-    // With one, its area (the skin's span grown by the slack) is the damage.
+    // With one, its area (the skin's span grown by the slack) is the damage. The picture is
+    // 120 x 40, so the damage is that rect plus the 2-px caption slack on either side
+    // (`Skin::from_texture` authors its quad in the mesh convention, `0 .. size`).
     t.pointer_move(110, 265);
     let d = t.take_damage(&fonts, scale).unwrap();
-    assert_eq!(d, vec![Rect::new(98, 258, 125, 45)]);
+    assert_eq!(d, vec![Rect::new(98, 258, 124, 44)]);
     // Leaving it repaints it again.
     t.pointer_move(600, 600);
     assert_eq!(t.take_damage(&fonts, scale).unwrap().len(), 1);
@@ -266,7 +268,7 @@ fn damage_comes_only_from_setters() {
     t.set_hidden(a, true);
     assert_eq!(
         t.take_damage(&fonts, scale).unwrap(),
-        vec![Rect::new(98, 198, 125, 45)]
+        vec![Rect::new(98, 198, 124, 44)]
     );
     let bg = t.id("Background").unwrap();
     t.set_opacity(bg, 200);

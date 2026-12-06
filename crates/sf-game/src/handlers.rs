@@ -687,20 +687,6 @@ impl World {
             .map(|(_, id)| id)
     }
 
-    /// The map object nearest `cell` within `radius` (Chebyshev), lowest id on a tie - every
-    /// object, not only a talkable one. The mouse-over list takes every picked entity
-    /// (0x009A1D80: a map object enters with category 11 unless it is a monument) and the ring
-    /// draw skips only categories 0 and 12 (0x00887F30), so an object under the pointer shows its
-    /// ring whether or not it has a dialog (UI-01-116).
-    pub fn map_object_near(&self, cell: Cell, radius: u32) -> Option<u16> {
-        self.map_objects
-            .iter()
-            .map(|o| (chebyshev(cell, o.cell), o.id))
-            .filter(|(d, _)| *d <= radius)
-            .min()
-            .map(|(_, id)| id)
-    }
-
     /// Order `index` to talk to the scripted map object `object` (INPUT-01-07, command 0xFD5 with
     /// a kind-3 target). The validator (0x0069A020) refuses an object that does not exist or is
     /// not a talk object ([`World::talk_object`]); nothing changes then.

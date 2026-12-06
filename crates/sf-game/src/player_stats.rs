@@ -32,7 +32,7 @@
 //! and [`PlayerStats::score`] are therefore ours (UI-01-91c).
 //!
 //! The lobby words: a player's record is created by the avatar placement `0x006BA730`, which also
-//! writes the **lobby team** (record `+0x14`) from the player's global id (`FUN_0074ce10` with
+//! writes the **lobby team** (record `+0x14`) from the player's global id (`0x0074CE10` with
 //! the `CGdPlayer:GetGlobalPlayer` lookup `0x006A26A0`, the u32 at the player slot's `+6`; 100 for
 //! the human, the id the player database uses). The record's constructor `0x0074C230` zeroes the
 //! 64 bytes, so 100 is the placement's write and not a default. The lobby slot (`+0x18`) stays 0

@@ -79,7 +79,6 @@ fn free_game_seats(stem: &str, close_seats: bool) -> Option<Shell> {
     });
     shell.boot().unwrap();
     shell.menu_action(MenuAction::FreeGame);
-    shell.pregame_action(sf_ui::PregameAction::NewCharacter);
     shell.creation_outcome(Some(
         sf_ui::CharOutcome::Start(AvatarChoice::engine_start()),
     ));
@@ -104,7 +103,7 @@ fn free_game_seats(stem: &str, close_seats: bool) -> Option<Shell> {
     }
     panel.act(sf_ui::FreeGameAction::Box(Combo::Difficulty));
     panel.act(sf_ui::FreeGameAction::Pick(Combo::Difficulty, 0));
-    panel.act(sf_ui::FreeGameAction::Pick(Combo::Avatar, 1));
+    panel.act(sf_ui::FreeGameAction::PickHero(0));
     let Some(sf_ui::FreeGameEvent::Start(setup)) = panel.act(sf_ui::FreeGameAction::Start) else {
         panic!("the free game starts");
     };
@@ -305,7 +304,7 @@ fn build_menu_centre(area: sf_ui::hud::Area) -> (f32, f32) {
 
 /// F4-8: a stone another player holds. The window's claim button is enabled by the claim's own
 /// distance test and nothing else - the engine's refresh `0x00A4FBB0` greys it on
-/// `FUN_0096A209 >= 0xb` only; the enemies-by-the-stone test lives inside the claim
+/// `0x0096A209 >= 0xb` only; the enemies-by-the-stone test lives inside the claim
 /// (`0x006B8D60`, 12 cells and a route under 13) and answers the command. A refused claim must
 /// name its reason in the window's line; a claim with no guard takes the stone at once
 /// (`0x006A1700`, the owner switch; `0x00755740` then writes the slot power).

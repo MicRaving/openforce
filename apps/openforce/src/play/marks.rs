@@ -114,8 +114,8 @@ impl Game {
             .collect()
     }
 
-    /// The map object under the pointer this frame (its kind and anchor cell): the hover ring's
-    /// subject, whether or not the object is talkable (UI-01-116, the probe `rts.hover_object`).
+    /// The talk object whose hover ring this frame draws (its kind and anchor cell; the probe
+    /// `rts.hover_object`, UI-01-R26-rings29-1).
     pub fn hovered_map_object(&self) -> Option<(u16, sf_game::Cell)> {
         self.hovered_talk_object(self.viewport)
     }
@@ -388,13 +388,20 @@ impl Game {
                 colour: feedback::floater_colour(&n.text, n.own_target),
             });
         }
-        if let Some(index) = self.hovered_chest(viewport) {
+        // One pointer, one hover ring: the original marks the single candidate a cursor
+        // behaviour accepted (0x00A3F050, UI-01-R26-rings29-1). A chest under the pointer is that
+        // candidate, so no object or building near the ground behind it takes a second ring.
+        let chest = self.hovered_chest(viewport);
+        if let Some(index) = chest {
             // A chest is a map object: the original's one mouse-over effect rings it at the
             // object's own place, scaled `max(1, select size) * 0.5` (0x00887F30, UI-01-43),
-            // the same ring a monument or a portal shows. The loot colour is ours: green when
-            // the hero may open it now, red when not.
+            // the same ring a monument or a portal shows. A chest with a dialog is the talk
+            // behaviour's, which is asked before the loot one (the list of 0x00A3C350): the
+            // talk blue. Else green when the hero may open it now, red when not.
             if let Some(chest) = self.ui.as_ref().and_then(|ui| ui.chests().get(index)) {
-                let side = if looting::chest_openable(&self.world, self.hero, chest.cell) {
+                let side = if self.chest_dialog_object(index).is_some() {
+                    sf_render::marks::Side::Object
+                } else if looting::chest_openable(&self.world, self.hero, chest.cell) {
                     sf_render::marks::Side::Own
                 } else {
                     sf_render::marks::Side::Hostile
@@ -463,7 +470,7 @@ impl Game {
                 )));
             }
         }
-        if let Some(object) = self.hovered_object(viewport) {
+        if let Some(object) = self.hovered_object(viewport).filter(|_| chest.is_none()) {
             if !selected_objects.contains(&object) {
                 if let Some((kind, cell)) = self.object_kind_cell(object) {
                     marks.rings.push(self.object_ring_mark(object_circle(
@@ -480,7 +487,7 @@ impl Game {
         // (round-61 item 49a): `SetSelectSize(selectionscaling)` and the one mouse-over effect.
         // A building the click already selected keeps that one ring (the owner's round-62
         // `two_circles`): the hover adds nothing on top of it.
-        if self.hover.is_none() {
+        if self.hover.is_none() && chest.is_none() {
             // The one pick rule decides which building is under the pointer (`select_pick`:
             // the nearest body of any kind or side, CAM-01-12); the ground cell under the
             // pointer is only the fallback of a ray that met nothing.
@@ -576,13 +583,13 @@ impl Game {
         Some((m.kind, m.cell, self.side_of_monument(m.owner)))
     }
 
-    /// The map object under the pointer (a gravestone, a cave, a gate, a prop), its kind and
-    /// anchor cell, when no figure, deposit, portal or building is. The original feeds **every**
-    /// entity the cursor picks into the mouse-over list (0x009A1D80 -> 0x007A81D0); a map object
-    /// (entity kind 3) enters with category 11 unless it is a monument (0x301, 0x303..0x309: its
-    /// owner's category), and the ring draw (0x00887F30 via 0x00888EA0) skips only categories 0
-    /// and 12, so a picked object always shows its ring - not only the talkable ones, which was
-    /// all ours rang (UI-01-116).
+    /// The talk object under the pointer (a gravestone or cave with a script dialog), its kind
+    /// and anchor cell, when no figure, chest, deposit, portal or building is. The original rings
+    /// under the pointer only a candidate that one of the select tool's cursor behaviours accepts
+    /// (the hover consumer 0x00A3F050 over the choose 0x00A3E630); of the map objects that carry
+    /// no resource, portal, monument or loot, only the talk behaviour takes one, and it asks the
+    /// object's dialog bit (0x0069A020). A fence, a rock or any other prop is accepted by none
+    /// and gets no ring (UI-01-R26-rings29-1).
     fn hovered_talk_object(&self, viewport: (u32, u32)) -> Option<(u16, sf_game::Cell)> {
         if self.right.is_some() || self.middle_down || self.in_cutscene() {
             return None;
@@ -590,12 +597,12 @@ impl Game {
         if self.ui.as_ref().is_some_and(|ui| ui.pointer_over_ui()) {
             return None;
         }
-        if self.hovered_object(viewport).is_some() {
+        if self.hovered_chest(viewport).is_some() || self.hovered_object(viewport).is_some() {
             return None;
         }
         let cell = self.cell_under(self.cursor?, viewport)?;
         let radius = sf_config::u32(sf_config::input::OBJECT_PICK_RADIUS);
-        let id = self.world.map_object_near(cell, radius)?;
+        let id = self.world.talk_object_near(cell, radius)?;
         let object = self.world.map_objects.object(id)?;
         if !self.cloak_shows_object(object.cell) {
             return None;

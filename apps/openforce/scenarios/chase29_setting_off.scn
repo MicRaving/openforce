@@ -1,0 +1,55 @@
+# chase29_setting_off: with `Game.AvatarAutoAttack = 0` the avatar must not chase, and the
+# released 0.2.2 does (owner 2026-12-02, "avatar autoattack seems to lack chasing again").
+#
+# The row is the whole rule (PARITY "Auto-attack"): mode 0 is the engine's stand-ground - the avatar
+# answers a blow inside its own reach and never walks after one (COMBAT-01-33/-37). 0.2.2's cycle
+# end never read the row: `World::may_move` there had no `bMainChar` exclusion (0x0075BB20,
+# `+0x3F2C`, kind 10), so the engine's may-move word walked the avatar whatever the player chose.
+# The owner's row is 2, but the defect is the same word: 0.2.2's chase is not what the row says.
+#
+# The fixture: the same fight as chase29_own_target_leaves (the archer beside the idle hero, the
+# hero carried four cells off its own target), with the row at 0. On 0.2.2 the hero walks after it
+# (job 39) - the row ignored; on round 29's fix it stands (job 42) on the cell it was carried to.
+#
+# Fails on 0.2.2 (it chases) and passes on round 29's fix.
+set covers sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+# The owner's file with the avatar's row moved to Off (0).
+set config apps/openforce/scenarios/fixtures/chase29/avatar_off.cfg.txt
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+expect settings_game.avatar_auto_attack == 0
+expect settings_game.avatar_chase == false
+
+# Open ground beside the monument; the map's own hostiles out of the way.
+setup hero_at 190 297
+setup clear cell 190 297
+wait 1s
+# The archer on the cell beside the hero: the hero's stand-ground answers it in reach.
+setup spawn 1997 191 297 0
+key space
+wait 1s
+let m = nearest hostile
+expect figure.$m.exists == true
+capture 01_beside
+# The hero is carried four cells off its target: the moment 0.2.2 walks it and the row says stand.
+setup hero_at 194 297
+wait 1s
+keep moved hero.cell
+capture 02_carried_off
+watch 200 hero.job hero.cell figure.$m.job figure.$m.cell
+# The row is Off: the avatar stays where it stands (0x0075BB20 -> 0x007607A7, COMBAT-01-37).
+expect hero.job != 39
+expect hero.cell == %moved
+capture 03_stands

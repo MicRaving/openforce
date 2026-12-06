@@ -232,6 +232,10 @@ impl GameUi {
 
     /// The wheel turned over the window: true when the window took it.
     pub fn wheel(&mut self, notches: f32) -> bool {
+        // The open game menu is modal and owns the wheel (the Mods tab's list, ours).
+        if self.menu_wheel(notches) {
+            return true;
+        }
         if let Some((x, y)) = self.pointer {
             if self.travel_wheel(x, y, notches) {
                 return true;

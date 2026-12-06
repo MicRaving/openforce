@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "sf2-audio"
+description = "SpellForce 2 sound data: the XML sound sets (figure, effect, weapon, atmosphere, acknowledgement), the volume and cross-fade tables, and the variant path resolution"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+autotests = false  # one test binary per package: tests/main.rs (round 23)
+
+[lints]
+workspace = true
+
+[dependencies]
+# The PAK overlay the loose tree sits on: every variant path a set names, and every speech file,
+# is resolved through it (`docs/spec/SF2-AUDIO.md`, SF2-AUDIO-SETS-PATH). Layer 1, below this
+# crate's 7.
+sf2-pak = { path = "../sf2-pak" }
+# The map container: chunk 1010's atmosphere zones and chunk 1000's day/night pair the ambience
+# rule tests (`SF2-MAP-ATMO`, `SF2-AUDIO-ATMO-ZONE`). Layer 2.
+sf2-map = { path = "../sf2-map" }
+# The two language settings and the `language.xml` reader (`SF2-TEXT-SETTINGS`): the speech
+# language names the installed voice set. Layer 2.
+sf2-data = { path = "../sf2-data" }
+# MP3 decode and the headless sink a speech line is rendered into (`SF2-AUDIO-SPEECH-PLAY`).
+# Layer 2; its device feature stays off, the mixer owns the device.
+sf-audio = { path = "../sf-audio", default-features = false }
+# The clip and the `PlayRequest` a line is played with. Layer 6, below this crate's 7; its device
+# feature stays off here, the app enables it for the real output.
+sf-sound = { path = "../sf-sound", default-features = false }
+sf-core = { path = "../sf-core" }
+
+[dev-dependencies]
+# The corpus test walks the three retail installs through their mounts; nothing else is read.
+sf2-pak = { path = "../sf2-pak" }
+# The cross-check of the length rule against the script host's speech timing, which implements the
+# same engine function (`SF2-SCRIPT-CMD-CUTSCENESAYTIME`).
+sf2-script = { path = "../sf2-script" }
+
+[[test]]
+name = "all"
+path = "tests/main.rs"

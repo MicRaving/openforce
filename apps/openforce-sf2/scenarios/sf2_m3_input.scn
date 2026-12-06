@@ -1,0 +1,83 @@
+# SF2 milestone M3: the player's controls in the real window on P301 Iron Fields. `docs/TESTING.md`,
+# "The SF2 scenarios". Controls are OpenForce's own. Run it with
+#   cargo xtask slot -- cargo xtask sf2-scenarios --only sf2_m3_input
+set window 1280 720
+set campaign shadowwars
+set seed 1
+set timeout 600
+# The opening cutscene (it ends by itself at 43 s) is skipped through quickly.
+set speed 4
+
+wait_until phase == InGame within 240s
+wait_until script.cutscene == true within 30s
+wait_until script.cutscene == false within 180s
+speed 1
+wait 1s
+expect errors == 0
+
+# Middle drag turns the camera.
+keep yaw camera.yaw
+drag middle frac 0.5 0.5 to frac 0.7 0.5
+wait 1s
+expect camera.yaw != %yaw
+capture turned
+
+# The pointer at the right screen edge (the border band is one pixel, `border_scroll_area`) scrolls
+# the map; moved back to the middle it stops.
+keep edge camera.x
+move px 1279 360
+wait 2s
+move frac 0.5 0.5
+wait 5t
+expect camera.x != %edge
+keep after camera.x
+keep after_z camera.z
+print camera.x
+print camera.z
+wait 1s
+expect camera.x == %after
+expect camera.z == %after_z
+capture edge
+
+# Space centres on the avatar again (the edge scroll left it).
+key space
+wait 5t
+
+# The wheel zooms in step by step and, past the closest step, into the third-person camera on the
+# avatar; wheeling out leaves it.
+expect camera.third == false
+wheel 4
+wait 1s
+expect camera.third == true
+capture third
+wheel -1
+wait 1s
+expect camera.third == false
+wheel -1
+wait 1s
+capture out
+
+# No conversation runs in the first two minutes of P301 (dialogs start from a talk order, M4), so the
+# number keys have nothing to answer; pressing them is harmless.
+expect script.choices == 0
+key 1
+key 7
+wait 5t
+expect errors == 0
+
+# F5 saves, a walk moves the avatar, F9 brings the saved world back.
+key space
+wait 5t
+keep x avatar.x
+keep t tick
+key f5
+wait 5t
+click ground_near avatar -8 0
+wait 3s
+expect avatar.moved > 5
+key f9
+wait 1s
+expect avatar.x == %x
+expect tick > %t
+expect errors == 0
+capture loaded

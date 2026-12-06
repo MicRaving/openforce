@@ -2,8 +2,9 @@
 //! The Lua 5.5 parser (`docs/spec/LUA-55-PLAN.md` §6.1), a recursive-descent reader over the
 //! shared lexer.
 //!
-//! [`parse55`] is called with [`Dialect::Lua55`] for 5.5 sources. The migration tool also
-//! calls it with [`Dialect::Lua40`] to read an old-dialect source: that mode accepts the 4.0
+//! [`parse55`] is called with [`Dialect::Lua55`] for 5.5 sources and with
+//! [`Dialect::Lua50`] for Lua 5.0 sources ([`parse50`]). The migration tool also calls it
+//! with [`Dialect::Lua40`] to read an old-dialect source: that mode accepts the 4.0
 //! spellings (`%name` upvalues, `and`/`or` on one precedence level, the table `for`, the
 //! implicit `arg`) and records what the printer needs to turn them into 5.5.
 
@@ -69,7 +70,9 @@ pub fn parse55(chunk_name: &str, src: &[u8], dialect: Dialect) -> R<Chunk> {
         source: Rc::from(chunk_name),
         params: Vec::new(),
         vararg: true,
-        vararg_name: None,
+        // Lua 5.0's main chunk is a vararg function like any other (§2.4.1), so its extra
+        // arguments are the implicit `arg` table (`arg.n` is 0 for a host that passes none).
+        vararg_name: (dialect == Dialect::Lua50).then(|| "arg".to_string()),
         body,
         frozen: fs.frozen,
         uses_arg: fs.uses_arg,
@@ -80,6 +83,16 @@ pub fn parse55(chunk_name: &str, src: &[u8], dialect: Dialect) -> R<Chunk> {
         main: Rc::new(main),
         assigned: p.assigned,
     })
+}
+
+/// Parse `src` as a Lua 5.0 chunk (`lua.org/manual/5.0`).
+///
+/// The 5.0 grammar is the 5.x one minus what arrived later: no `#`, `%`, `//`, bitwise
+/// operators, labels/`goto`, integer literals or `<const>`/`<close>`; `...` is a parameter
+/// list marker only, and a vararg function reads its extra arguments through the implicit
+/// local `arg` table (`arg.n`), which this front end spells as a named vararg table.
+pub fn parse50(chunk_name: &str, src: &[u8]) -> R<Chunk> {
+    parse55(chunk_name, src, Dialect::Lua50)
 }
 
 const MAX_DEPTH: usize = 200;
@@ -146,6 +159,10 @@ impl P {
     }
     fn d55(&self) -> bool {
         self.d == Dialect::Lua55
+    }
+    /// The 5.x grammar: everything Lua 5.0 and 5.5 have in common, against Lua 4.0.
+    fn d5x(&self) -> bool {
+        self.d.is_5x()
     }
 
     // ----------------------------------------------------------------- scopes
@@ -449,7 +466,7 @@ impl P {
     fn note_assign(&mut self, target: &Expr) -> R<()> {
         match target {
             Expr::Name(n) => {
-                if let Some((_, id, is_const)) = self.resolve(n, !self.d55()) {
+                if let Some((_, id, is_const)) = self.resolve(n, !self.d5x()) {
                     if is_const && self.d55() {
                         return self.err(&format!("attempt to assign to const variable '{n}'"));
                     }
@@ -466,6 +483,9 @@ impl P {
 
     fn for_stat(&mut self) -> R<Stat> {
         let first = self.name()?;
+        // 5.4+ makes the loop variable read-only. Lua 4.0 lets it be assigned and rewrites
+        // the loop around a hidden variable so the copy semantics survive; Lua 5.0 leaves
+        // the assignment alone (the manual calls it undefined, not an error).
         let ro = self.d55();
         if self.accept(&Token::Eq) {
             let a = self.expr()?;
@@ -485,7 +505,7 @@ impl P {
             let mut body = body?;
             self.expect(Token::End)?;
             let mut first = first;
-            if !ro && self.assigned.get(id).copied().unwrap_or(false) {
+            if !self.d5x() && self.assigned.get(id).copied().unwrap_or(false) {
                 // A 4.0 loop variable may be assigned; in 5.5 it is read-only. The loop
                 // gets a hidden variable and the body a local copy under the old name.
                 let hidden = format!("{first}__lv");
@@ -513,8 +533,10 @@ impl P {
         self.pop_scope();
         let mut body = body?;
         self.expect(Token::End)?;
-        if !ro {
-            // 4.0 loop variables may be assigned; copy those (see the numeric `for`).
+        if !self.d5x() {
+            // 4.0 loop variables may be assigned; copy those (see the numeric `for`). The
+            // `legacy` flag also makes `for k,v in t do` iterate the table like `pairs`,
+            // which is 4.0 only: 5.0 and 5.5 read `t` as the iterator expression list.
             let mut names = names;
             let mut copies = Vec::new();
             for (i, n) in names.iter_mut().enumerate() {
@@ -570,6 +592,11 @@ impl P {
                             self.declare(&n, false);
                             vararg_name = Some(n);
                         }
+                    } else if self.d5x() {
+                        // Lua 5.0 §2.5.8: a vararg function collects the extra arguments
+                        // into an implicit local table `arg`, whose field `n` counts them.
+                        self.declare("arg", false);
+                        vararg_name = Some("arg".to_string());
                     }
                     break;
                 }
@@ -616,11 +643,15 @@ impl P {
     fn binop(&self) -> Option<(BinOp, u8, u8)> {
         let t = self.peek();
         let d55 = self.d55();
+        // The 5.x precedence table (§2.5.5 of 5.0, §3.4.8 of 5.5): `and` binds tighter
+        // than `or`, concatenation lower than `+`/`-`, `^` above unary minus. Lua 4.0 puts
+        // `and`/`or` on one level and `..` above the comparisons.
+        let d5 = self.d5x();
         Some(match t {
             Token::Or => (BinOp::Or, 1, 1),
-            Token::And => (BinOp::And, if d55 { 2 } else { 1 }, if d55 { 2 } else { 1 }),
+            Token::And => (BinOp::And, if d5 { 2 } else { 1 }, if d5 { 2 } else { 1 }),
             Token::Lt | Token::Gt | Token::Le | Token::Ge | Token::Ne | Token::EqEq => {
-                let (l, r) = if d55 { (3, 3) } else { (2, 2) };
+                let (l, r) = if d5 { (3, 3) } else { (2, 2) };
                 let op = match t {
                     Token::Lt => BinOp::Lt,
                     Token::Gt => BinOp::Gt,
@@ -637,36 +668,20 @@ impl P {
             Token::Shl if d55 => (BinOp::Shl, 7, 7),
             Token::Shr if d55 => (BinOp::Shr, 7, 7),
             Token::Concat => {
-                if d55 {
+                if d5 {
                     (BinOp::Concat, 9, 8)
                 } else {
                     (BinOp::Concat, 4, 3)
                 }
             }
-            Token::Plus => (
-                BinOp::Add,
-                if d55 { 10 } else { 5 },
-                if d55 { 10 } else { 5 },
-            ),
-            Token::Minus => (
-                BinOp::Sub,
-                if d55 { 10 } else { 5 },
-                if d55 { 10 } else { 5 },
-            ),
-            Token::Star => (
-                BinOp::Mul,
-                if d55 { 11 } else { 6 },
-                if d55 { 11 } else { 6 },
-            ),
-            Token::Slash => (
-                BinOp::Div,
-                if d55 { 11 } else { 6 },
-                if d55 { 11 } else { 6 },
-            ),
+            Token::Plus => (BinOp::Add, if d5 { 10 } else { 5 }, if d5 { 10 } else { 5 }),
+            Token::Minus => (BinOp::Sub, if d5 { 10 } else { 5 }, if d5 { 10 } else { 5 }),
+            Token::Star => (BinOp::Mul, if d5 { 11 } else { 6 }, if d5 { 11 } else { 6 }),
+            Token::Slash => (BinOp::Div, if d5 { 11 } else { 6 }, if d5 { 11 } else { 6 }),
             Token::SlashSlash if d55 => (BinOp::Idiv, 11, 11),
             Token::Percent if d55 => (BinOp::Mod, 11, 11),
             Token::Caret => {
-                if d55 {
+                if d5 {
                     (BinOp::Pow, 14, 13)
                 } else {
                     (BinOp::Pow, 9, 8)
@@ -688,7 +703,7 @@ impl P {
 
     fn subexpr_inner(&mut self, limit: u8) -> R<Expr> {
         let line = self.line();
-        let unary = if self.d55() { 12 } else { 7 };
+        let unary = if self.d5x() { 12 } else { 7 };
         let un = match self.peek() {
             Token::Not => Some(UnOp::Not),
             Token::Minus => Some(UnOp::Neg),
@@ -742,11 +757,17 @@ impl P {
                 Expr::False
             }
             Token::Ellipsis => {
-                if !self.d55() {
+                if self.d55() {
+                    self.bump();
+                    Expr::Vararg
+                } else if self.d5x() {
+                    // Lua 5.0 has no `...` expression: the extra arguments are the `arg`
+                    // table (§2.5.8). The reference reads it as a variable and reports
+                    // `<name> or '(' expected`.
+                    return self.err("<name> or '(' expected");
+                } else {
                     return self.err("cannot use '...' outside a vararg function");
                 }
-                self.bump();
-                Expr::Vararg
             }
             Token::LBrace => self.table()?,
             Token::Function => {
@@ -762,7 +783,7 @@ impl P {
         match self.peek().clone() {
             Token::Name(n) => {
                 self.bump();
-                if !self.d55() && n == "arg" && self.resolve("arg", true).is_none() {
+                if self.d == Dialect::Lua40 && n == "arg" && self.resolve("arg", true).is_none() {
                     let fs = self.fs();
                     if fs.vararg {
                         fs.uses_arg = true;
@@ -776,7 +797,7 @@ impl P {
                 self.expect(Token::RParen)?;
                 Ok(Expr::Paren(Box::new(e)))
             }
-            Token::Percent if !self.d55() => {
+            Token::Percent if self.d == Dialect::Lua40 => {
                 self.bump();
                 let n = self.name()?;
                 // The local of an enclosing function this freezes, if any.

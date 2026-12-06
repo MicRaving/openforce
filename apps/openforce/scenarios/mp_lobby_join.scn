@@ -14,7 +14,7 @@ wait_until phase == FreeGame within 240s
 click button Box(Network)
 click button Pick(Network,1)
 wait_until mp.net == "lan" within 5s
-click button Refresh
+click button Browse
 wait 1s
 click button Refresh
 wait_until mp.found >= 1 within 60s

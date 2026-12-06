@@ -1,7 +1,7 @@
 # render2_r66_grave_hover (render2-r66; UI-01-116): a talkable map object - Greyfell's big black
 # gravestone (object 2442 at 158,154, a script dialog) - takes the neutral blue hover ring under
-# the pointer, as the original's mouse-over list gives every picked map object (entity kind 3,
-# category 11, 0x009A1D80 -> 0x007A81D0; the ring draw 0x00887F30 skips only 0 and 12). On the
+# the pointer: the original's talk behaviour accepts an object with a dialog, so the hover marks it
+# (0x00A3F050, UI-01-R26-rings29-1). On the
 # base nothing was drawn: `rts.hover_rings` was empty over the grave. 1080p capture for the look.
 set covers ui,render
 set window 1920 1080

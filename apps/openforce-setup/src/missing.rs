@@ -63,6 +63,10 @@ fn present_in(dir: &Path, stems: &[&str]) -> bool {
 /// The wanted programs (`openforce`, `openforce-editor`) that neither `dir` nor `here` (the
 /// setup's own folder, whose programs the install stage copies) holds.
 pub fn programs_missing(dir: &Path, here: Option<&Path>) -> Vec<&'static str> {
+    // A package carries its programs (on macOS each in its own bundle): nothing is missing.
+    if here.is_some_and(sf_install::is_package_dir) {
+        return Vec::new();
+    }
     WANTED
         .iter()
         .filter(|(_, spellings)| {

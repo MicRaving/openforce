@@ -192,9 +192,9 @@ mod tests {
                 let ticks = seconds * 10.0 * speed;
                 let (tick, alpha) = (start + ticks as u64, ticks.fract() as f32);
                 let day = if until_shadow26 {
-                    f32::from(sf_game::daytime::day_fraction(tick, None)) / 65_536.0
+                    f32::from(sf_view::day_fraction(tick, None)) / 65_536.0
                 } else {
-                    sf_game::daytime::day_fraction_between(tick, alpha)
+                    sf_view::day_fraction_between(tick, alpha)
                 };
                 let sun = Vec3::from_array(SceneLight::at_day_fraction(day).0.sun_dir);
                 let (light, matrix) = if until_shadow26 {
@@ -264,7 +264,7 @@ mod tests {
     /// A held game does not move the shadow at all.
     #[test]
     fn a_held_frame_leaves_the_shadow_where_it_is() {
-        let day = sf_game::daytime::day_fraction_between(1_234, 0.4);
+        let day = sf_view::day_fraction_between(1_234, 0.4);
         let sun = Vec3::from_array(SceneLight::at_day_fraction(day).0.sun_dir);
         let at = || sun_box_matrix(sun, Shadows::High, Vec3::new(10.0, 0.0, 10.0), 56.0);
         assert_eq!(at(), at());

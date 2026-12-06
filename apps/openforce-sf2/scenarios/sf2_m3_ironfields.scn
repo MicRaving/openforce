@@ -1,0 +1,67 @@
+# SF2 milestone M3 smoke: the first Shadow Wars map (P301 Iron Fields) in the real window.
+# `docs/TESTING.md`, "The SF2 scenarios"; numbers from `target/sf2-effort/sf2appR/M3-NUMBERS.md`
+# (headless, Gold install, full tutorial). Run it with
+#   cargo xtask slot -- cargo xtask sf2-scenarios --only sf2_m3_ironfields
+# `capture NAME` writes NN_NAME.png; a failed `expect` ends the run with exit 1 and the line; a
+# timeout ends it with exit 2.
+set window 1280 720
+set campaign shadowwars
+set seed 1
+set timeout 600
+
+# The map loads before the window opens, so the first frame is already in game.
+wait_until phase == InGame within 240s
+expect map contains P301_Iron_Fields
+expect script.build_failures == 0
+expect errors == 0
+# N = 175: the opening `FigureVanish` removes 326 of the 501 figures in step 1 (M3-NUMBERS).
+expect world.figures >= 175
+# M = 0: the first window run of this scenario (Gold, dev build) drew every figure; a figure the
+# renderer cannot draw is counted and drawn as a box, never fatal (M3-NUMBERS has no renderer
+# number).
+print render.figures_failed
+expect render.figures_failed <= 0
+expect render.water_regions > 0
+# Placed objects and buildings stand as their own models; boxes are the stand-ins for the rest.
+print render.things_drawn
+print render.boxes
+expect render.things_drawn > 0
+
+# K: 494 distinct transitions fire in the first 5 s; `script.fired` counts all fires.
+wait 5s
+expect script.fired > 400
+capture start
+
+# P301 speaks by itself: two outcries at 0.2 s, the first CutsceneSay at 11.3 s (M3-NUMBERS).
+wait_until script.lines > 0 within 90s
+capture line
+
+# The opening cutscene starts at 1.4 s, teleports the avatar and ends by itself at 43 s. The
+# click-walk waits for its end: the original blocks input inside a cutscene, and this build drops
+# the order too (`SF2-CUT-INPUT`).
+wait_until script.cutscene == false within 180s
+keep p avatar.x
+click ground_near avatar 8 0
+# The avatar runs 4.8 units a second (its walk type's `speedrun`), so these 8 units take 17 ticks
+# (measured headless and in the first window run, which waited 20t and found it arrived and idle).
+# Eight ticks in, it is mid-walk, which is what `03_walking` shows.
+wait 8t
+expect avatar.job == Goto
+capture walking
+wait 6s
+expect avatar.moved > 5
+
+# The camera: the held Right arrow pans, the wheel steps the zoom, E turns.
+keep c camera.x
+hold right 1s
+expect camera.x != %c
+wheel 2
+key e
+wait 1s
+capture camera
+
+# A save and load of the same map: the world is the saved one and the stage is rebuilt.
+quicksave
+load quick
+wait 1s
+expect errors == 0

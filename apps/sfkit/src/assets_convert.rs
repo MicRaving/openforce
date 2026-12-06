@@ -441,9 +441,22 @@ fn is_zero(value: &u32) -> bool {
 /// The version of the HD copy's edge clean-up (ASSETS-02-3: only a pale halo is repainted).
 pub const EDGE_RULE: u32 = 1;
 
+/// The version of the **HD source plan** (`hd_source_plan`): which install file an HD copy is
+/// upscaled from ([`sf_assets::curated_textures::SOURCE_PLAN`], the one definition the game, the
+/// setup and this converter share). `2` makes a ground's copy from its own `texture/<ground>.dds`;
+/// `1` (and any record written before the field existed) collapsed every ground to its largest
+/// chart level (`texture/terrain/<ground>_l8.tga`), whose 4x upscale is a quarter of the `.dds`'
+/// detail (ASSETS-02-7). A folder whose record names a lower plan keeps serving the old ground, so
+/// the game says so and the setup converts the grounds again.
+pub const SOURCE_PLAN: u32 = sf_assets::curated_textures::SOURCE_PLAN;
+
 #[derive(Serialize, Deserialize)]
 pub struct Manifest {
     pub version: u32,
+    /// [`SOURCE_PLAN`] this record was written by a run of. Absent on a record written before the
+    /// field existed, which is plan 1.
+    #[serde(default)]
+    pub source_plan: u32,
     pub entries: BTreeMap<String, Entry>,
 }
 
@@ -455,6 +468,7 @@ impl Manifest {
             .filter(|m| m.version == MANIFEST_VERSION)
             .unwrap_or(Manifest {
                 version: MANIFEST_VERSION,
+                source_plan: SOURCE_PLAN,
                 entries: BTreeMap::new(),
             })
     }
@@ -469,6 +483,7 @@ impl Manifest {
             .filter(|m| m.version == MANIFEST_VERSION)
             .unwrap_or(Manifest {
                 version: MANIFEST_VERSION,
+                source_plan: SOURCE_PLAN,
                 entries: BTreeMap::new(),
             })
     }
@@ -1505,20 +1520,33 @@ fn adopted_install_texture(
 
 /// The HD sources to generate: `(the stem to write, the install key to read)`, sorted by stem.
 ///
-/// Every **install texture** takes one. A texture shipped as levels (`x_l1..x_l8`, the grounds:
-/// `sf_render::texprep::is_terrain_level`) collapses to its **largest level**, which is the stem
-/// the loader's HD lookup asks for (`Art::terrain_texture_at` reads `x_l<N>`); every other
-/// texture keeps its own stem. A ground's base map and its `...D` strip map are distinct stems,
-/// so both are covered - that is the rule that leaves no gaps. `skip` holds the stems that
-/// already have a `.png` in the folder; `force` regenerates them anyway.
+/// Every **install texture** takes one, at its own stem.
+///
+/// A **ground** is the exception, and the near ground is what decides it (MAP-01-22): the engine
+/// draws it from the material row's `texture/landscape_island_<n>_<kind>.dds`, never from a
+/// `texture/terrain/..._l<N>.tga` (those are the far chart's thumbnails, `0x008A18D0`). So a
+/// ground's HD source is its **`.dds`**, written under the ground's own stem - the name
+/// `Art::ground_file` asks the HD folder for first. The `_l<N>` levels are only the stand-in for a
+/// ground the install ships without a `.dds`, and then the ground collapses to its largest level
+/// (the stem the older lookup asked for, `Art::terrain_texture_at`).
+///
+/// Before this rule the plan collapsed **every** ground to its largest level, so the HD tier held
+/// only a 4x upscale of a 64 px chart thumbnail and the ground's own 256 px `.dds` (the picture the
+/// near ground draws) was never upscaled at all. Measured on the owner's pack: 240 of 240 grounds
+/// had only `<ground>_l8.ktx2`, and the thumbnail's own detail (mean neighbour difference 11.3) is
+/// a quarter of the `.dds`' (45.2) - the low-resolution ground of lane hdground29's brief.
+///
+/// A ground's base map and its `...D` strip map are distinct stems, so both are covered - that is
+/// the rule that leaves no gaps. `skip` holds the stems that already have a `.png` in the folder;
+/// `force` regenerates them anyway.
 fn hd_source_plan(
     keys: impl IntoIterator<Item = String>,
     filter: &str,
     skip: &std::collections::HashSet<String>,
     force: bool,
 ) -> Vec<(String, String)> {
-    // Grouped by base -> (the largest level seen, the level stem to write, the file to read).
-    let mut sources: BTreeMap<String, (u32, String, String)> = BTreeMap::new();
+    // Grouped by base -> (the source), where a ground's `.dds` beats any level whatever its number.
+    let mut sources: BTreeMap<String, HdSource> = BTreeMap::new();
     for key in keys {
         let Some(file) = key.strip_prefix("texture/") else {
             continue;
@@ -1532,30 +1560,83 @@ fn hd_source_plan(
         if !stem.contains(filter) {
             continue;
         }
-        let (base, level) = match stem.rsplit_once("_l") {
-            Some((base, level)) if sf_render::texprep::is_terrain_level(&stem) => {
-                match level.parse::<u32>() {
-                    Ok(n) => (base.to_string(), n),
+        let level = match stem.rsplit_once("_l") {
+            Some((_, level)) if sf_render::texprep::is_terrain_level(&stem) => {
+                match level.parse() {
+                    Ok(n) => Some(n),
                     Err(_) => continue,
                 }
             }
-            // Not a level file (foliage, rock, prop): its own name, at level 0.
-            _ => (stem.clone(), 0),
+            // Not a level file (the ground's own `.dds`, or foliage, rock, prop): level 0, and a
+            // `.dds` is the picture the ground is drawn from.
+            _ => None,
         };
-        let entry = sources
-            .entry(base)
-            .or_insert((0, stem.clone(), key.to_string()));
-        if level >= entry.0 {
-            *entry = (level, stem, key);
+        let (base, source) = match level {
+            Some(level) => (
+                stem.rsplit_once("_l").map(|(base, _)| base.to_string()),
+                HdSource::Level {
+                    level,
+                    stem,
+                    key: key.to_string(),
+                },
+            ),
+            None => (
+                Some(stem.clone()),
+                HdSource::Own {
+                    stem,
+                    key: key.to_string(),
+                },
+            ),
+        };
+        let Some(base) = base else {
+            continue;
+        };
+        match sources.get(&base) {
+            // A ground's own file is what the near ground draws: it is never replaced by a level.
+            Some(HdSource::Own { .. }) => {}
+            // A later level of the same ground wins over an earlier one.
+            Some(HdSource::Level { level: had, .. }) => {
+                let better = match &source {
+                    HdSource::Own { .. } => true,
+                    HdSource::Level { level, .. } => level >= had,
+                };
+                if better {
+                    sources.insert(base, source);
+                }
+            }
+            None => {
+                sources.insert(base, source);
+            }
         }
     }
     let mut plan: Vec<(String, String)> = sources
         .into_values()
-        .filter(|(_, stem, _)| force || !skip.contains(stem))
-        .map(|(_, stem, key)| (stem, key))
+        .map(|source| source.stem_and_key())
+        .filter(|(stem, _)| force || !skip.contains(stem))
         .collect();
     plan.sort();
     plan
+}
+
+/// One base's HD source: the ground's own file, or one of its levels (`hd_source_plan`).
+enum HdSource {
+    /// `texture/landscape_island_<n>_<kind>.dds`.
+    Own { stem: String, key: String },
+    /// `texture/terrain/<ground>_l<N>.tga`.
+    Level {
+        level: u32,
+        stem: String,
+        key: String,
+    },
+}
+
+impl HdSource {
+    /// The stem the HD file is written under, and the install key to read.
+    fn stem_and_key(self) -> (String, String) {
+        match self {
+            HdSource::Own { stem, key } | HdSource::Level { stem, key, .. } => (stem, key),
+        }
+    }
 }
 
 /// The ground cache's sources (`PERF-01-GPU-61`): `(the stem to write, the install key to read)`
@@ -2709,6 +2790,10 @@ pub fn cmd_assets_convert_with(
         pngs.truncate(limit);
         hd_found = pngs.len() + hd_current_without_png;
         let mut hd_manifest = Manifest::load_in(&hd_files);
+        // The plan this run makes its sources by is the current one (ASSETS-02-7): a record the
+        // run writes states it, so a folder converted here is never judged by the old plan again.
+        // A run that writes no output does not reach the save (its record is left alone).
+        hd_manifest.source_plan = SOURCE_PLAN;
         // A packed install's current outputs have no PNG: they are not part of `pngs`, so count
         // them here (the stage's line reads "written, current, failed").
         hd_totals.skipped += hd_current_without_png;
@@ -3597,6 +3682,61 @@ mod tests {
         assert_eq!(
             plan(&all, "", &["landscape_island_002_grass_l8"], true).len(),
             4
+        );
+    }
+
+    /// A ground's HD source is its **own `.dds`** - the file the near ground is drawn from
+    /// (MAP-01-22) - never a level: a level is the far chart's thumbnail and its 4x upscale is
+    /// already a quarter of the `.dds`' detail (lane hdground29 measured 11.3 against 45.2 mean
+    /// neighbour difference). The level is the source only for a ground the install ships without
+    /// a `.dds`, and then the largest level.
+    #[test]
+    fn a_ground_is_upscaled_from_its_own_dds_and_never_from_a_chart_level() {
+        let keys = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let plan = |v: &[&str]| {
+            let empty = std::collections::HashSet::new();
+            hd_source_plan(keys(v), "", &empty, false)
+        };
+        // The shipped ground: `texture/landscape_island_002_grass.dds` plus the chart's levels.
+        // The `.dds` wins whatever order the keys come in and whatever level numbers exist.
+        let shipped = [
+            "texture/landscape_island_002_grass.dds",
+            "texture/terrain/landscape_island_002_grass_l1.tga",
+            "texture/terrain/landscape_island_002_grass_l8.tga",
+            "texture/landscape_island_002_grassd.dds",
+            "texture/terrain/landscape_island_002_grassd_l8.tga",
+        ];
+        assert_eq!(
+            plan(&shipped),
+            vec![
+                (
+                    "landscape_island_002_grass".to_string(),
+                    "texture/landscape_island_002_grass.dds".to_string()
+                ),
+                (
+                    "landscape_island_002_grassd".to_string(),
+                    "texture/landscape_island_002_grassd.dds".to_string()
+                ),
+            ]
+        );
+        // A ground the install ships as levels only: the largest level stands in.
+        let levels_only = [
+            "texture/terrain/landscape_island_075_stonemud_l3.tga",
+            "texture/terrain/landscape_island_075_stonemud_l8.tga",
+            "texture/terrain/landscape_island_075_stonemudd_l8.tga",
+        ];
+        assert_eq!(
+            plan(&levels_only),
+            vec![
+                (
+                    "landscape_island_075_stonemud_l8".to_string(),
+                    "texture/terrain/landscape_island_075_stonemud_l8.tga".to_string()
+                ),
+                (
+                    "landscape_island_075_stonemudd_l8".to_string(),
+                    "texture/terrain/landscape_island_075_stonemudd_l8.tga".to_string()
+                ),
+            ]
         );
     }
 
@@ -5021,6 +5161,7 @@ mod tests {
         entries.insert("hd:bb".to_string(), hd_entry("bb", fnv1a64(&png), ""));
         let record = serde_json::to_vec(&Manifest {
             version: MANIFEST_VERSION,
+            source_plan: SOURCE_PLAN,
             entries,
         })
         .unwrap();
@@ -5062,6 +5203,7 @@ mod tests {
         entries.insert(format!("hd:{}", stems[0]), entry);
         let record = serde_json::to_vec(&Manifest {
             version: MANIFEST_VERSION,
+            source_plan: SOURCE_PLAN,
             entries,
         })
         .unwrap();
@@ -5153,6 +5295,7 @@ mod tests {
         );
         let record = serde_json::to_vec(&Manifest {
             version: MANIFEST_VERSION,
+            source_plan: SOURCE_PLAN,
             entries,
         })
         .unwrap();

@@ -54,7 +54,7 @@ use crate::std_camera::{to_render, CELL_SIZE, HEIGHT_UNIT};
 use crate::terrain::{ContactPatch, ContactShape};
 use sf_assets::MsbDocument;
 use sf_game::footprint::{special_placed, world_object_placed};
-use sf_game::{Cell, World};
+use sf_view::{Cell, DepositSnap, FootprintMask, PlacedView, TerrainView};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a placement names.
@@ -982,13 +982,13 @@ const DECAL_MAX_CELLS: usize = 16_384;
 /// the **drawn** ground: a map void cell (raw height 0) stands at `-VOID_DRAWN_DEPTH` here, as
 /// the terrain mesh draws it, so a decal draped on it lies on the visible surface (round 45: a
 /// decal over the void stood four units above the ground and drew as a floating black patch).
-pub fn terrain_height_at(world: &World, x: f32, z: f32) -> f32 {
+pub fn terrain_height_at<T: TerrainView + ?Sized>(world: &T, x: f32, z: f32) -> f32 {
     plane_height_at(
-        world.grid.size(),
+        world.size(),
         &|cx, cy| {
             // The drawn ground, not the raw height: the map's void is the sea's floor
             // (`terrain::vertex_drawn_height`, the terrain mesh's own rule).
-            crate::terrain::vertex_drawn_height(world.grid.height(Cell::new(cx, cy)))
+            crate::terrain::vertex_drawn_height(world.height(Cell::new(cx, cy)))
         },
         x,
         z,
@@ -1551,18 +1551,18 @@ pub fn object_transform(cell: Cell, ground: f32, angle: u16) -> Mat4 {
 /// The node transform of a building of type `kind` on `cell`: its mesh origin is off the anchor
 /// by the turned rotation centre ([`sf_game::footprint::BuildingShape::mesh_offset`],
 /// RTS-01-18), so the drawn building covers its footprint.
-pub fn building_transform(world: &World, kind: u8, cell: Cell, angle: u16) -> Mat4 {
-    let ground = f32::from(world.grid.height(cell)) * HEIGHT_UNIT;
+pub fn building_transform<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
+    kind: u8,
+    cell: Cell,
+    angle: u16,
+) -> Mat4 {
+    let ground = f32::from(world.height(cell)) * HEIGHT_UNIT;
     let mut t = object_transform(cell, ground, angle);
-    let offset = world
-        .rts
-        .footprints
-        .as_ref()
-        .and_then(|c| c.buildings.get(&kind))
-        .filter(|s| s.valid)
-        .map(|s| s.mesh_offset(angle));
-    if let Some((dx, dy)) = offset {
-        // Renderer x is game x, renderer z is game y.
+    let (dx, dy) = world.building_mesh_offset(u32::from(kind), angle);
+    // Renderer x is game x, renderer z is game y. (A kind without a valid footprint answers
+    // (0, 0): the translation stays as it was.)
+    if dx != 0.0 || dy != 0.0 {
         t.0[3][0] += dx * CELL_SIZE;
         t.0[3][2] += dy * CELL_SIZE;
     }
@@ -1576,7 +1576,12 @@ pub fn building_transform(world: &World, kind: u8, cell: Cell, angle: u16) -> Ma
 /// building's mesh origin stands at, so it is exactly [`building_transform`]'s translation - not
 /// the middle of whatever the mesh's lowest vertices span (a ground decal in the mesh, a
 /// pole at one side, a hidden or sunk body moved that around).
-pub fn building_ring_centre(world: &World, kind: u8, cell: Cell, angle: u16) -> [f32; 2] {
+pub fn building_ring_centre<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
+    kind: u8,
+    cell: Cell,
+    angle: u16,
+) -> [f32; 2] {
     let t = building_transform(world, kind, cell, angle);
     [t.0[3][0], t.0[3][2]]
 }
@@ -1633,8 +1638,8 @@ fn mesh_height(scene: &Scene, mesh: usize) -> f32 {
 /// only when its meshes load), all at the building's transform. The caller places the body for
 /// the construction with [`construction_transform`] and hides the scaffold once it is complete.
 #[allow(clippy::too_many_arguments)]
-pub fn add_building(
-    world: &World,
+pub fn add_building<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
     art: &Art,
     library: &ObjectLibrary,
     cache: &mut DrawableCache,
@@ -1859,7 +1864,7 @@ pub struct ObjectState {
 /// (carpenter/food/smelter) searches write `anim_start`; a smith, club maker, priest or breeder
 /// building keeps 0 and its movie runs with the clock, as the engine's x-data does (RACE-01-39).
 pub fn building_anim_plays(flags: u8, kind: u16) -> bool {
-    flags & sf_game::rts::construction::building_flags::WORKING != 0 || kind == 0xAC
+    flags & sf_view::building_flags::WORKING != 0 || kind == 0xAC
 }
 
 /// The state clips a map object of `kind` drawn at `node`/`cell` carries (SCRIPT-02-13), or `None`
@@ -2215,10 +2220,10 @@ impl DrawableCache {
 
     /// The mesh of a drawable placed with `transform`: the shared body plus its decal draped on
     /// the terrain (RENDER-01-02); the body's own mesh when the drawable has no decal.
-    fn with_draped_decals(
+    fn with_draped_decals<W: TerrainView + PlacedView + ?Sized>(
         &self,
         scene: &mut Scene,
-        world: &World,
+        world: &W,
         body: usize,
         key: DrawKey,
         transform: &Mat4,
@@ -2329,6 +2334,21 @@ pub fn deposit_look(o: &sf_game::rts::ResourceObject) -> DepositLook {
         kind: o.kind,
         step: resource_step(o.kind, o.amount, o.size),
         scale: tree_scale(o.kind, o.size),
+    }
+}
+
+/// A deposit kind as the object tables key it (`u16`).
+fn kind16(kind: u32) -> u16 {
+    u16::try_from(kind).unwrap_or(u16::MAX)
+}
+
+/// [`deposit_look`] on a deposit as the view hands it out.
+fn snap_look(o: &DepositSnap) -> DepositLook {
+    let kind = kind16(o.kind);
+    DepositLook {
+        kind,
+        step: resource_step(kind, o.amount, o.size),
+        scale: tree_scale(kind, o.size),
     }
 }
 
@@ -2500,28 +2520,17 @@ pub fn drawable_of(
 }
 
 /// The world's deposits by cell.
-fn deposits_by_cell(world: &World) -> BTreeMap<Cell, (u16, DepositLook)> {
+fn deposits_by_cell<W: PlacedView + ?Sized>(world: &W) -> BTreeMap<Cell, (u16, DepositLook)> {
     world
-        .rts
-        .objects
-        .resources
-        .iter()
-        .map(|(id, o)| (o.cell, (*id, deposit_look(o))))
+        .deposits()
+        .map(|o| (o.cell, (kind16(o.id), snap_look(&o))))
         .collect()
 }
 
 /// The look of a placed deposit type that the world has no entry for: when the world carries its
 /// deposits it is used up (`None`); else the type's full amount from the world's catalog.
-fn unlisted_look(world: &World, kind: u16) -> Option<DepositLook> {
-    if !world.rts.objects.used.is_empty() {
-        return None;
-    }
-    let full = world
-        .rts
-        .catalog
-        .as_ref()
-        .and_then(|c| c.object_amount.get(&kind).copied())
-        .unwrap_or(0);
+fn unlisted_look<W: PlacedView + ?Sized>(world: &W, kind: u16) -> Option<DepositLook> {
+    let full = world.unlisted_deposit_amount(u32::from(kind))?;
     Some(DepositLook {
         kind,
         step: resource_step(kind, full, 100),
@@ -2534,10 +2543,10 @@ fn unlisted_look(world: &World, kind: u16) -> Option<DepositLook> {
 /// reach of the whole footprint's half-width. The mask's own cells are what the engine rasterised
 /// (`ObjectShape::mask`), so a monument or a large ruin beds into its real outline. (A building
 /// lays none: RENDER-01-29 4h.)
-fn mask_contact(mask: &sf_game::footprint::Mask, cell: Cell) -> Vec<ContactPatch> {
+fn mask_contact(mask: &[(i32, i32, u8)], cell: Cell) -> Vec<ContactPatch> {
     let mut out = Vec::new();
     let (mut lo_x, mut hi_x, mut lo_z, mut hi_z) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
-    for (dx, dy, bits) in mask.cells() {
+    for &(dx, dy, bits) in mask {
         if bits & (sf_game::footprint::mask_bits::SOLID | sf_game::footprint::mask_bits::APRON) == 0
         {
             continue;
@@ -2551,7 +2560,7 @@ fn mask_contact(mask: &sf_game::footprint::Mask, cell: Cell) -> Vec<ContactPatch
         return out;
     }
     let half = (hi_x - lo_x).max(hi_z - lo_z) as f32 * CELL_SIZE * 0.5;
-    for (dx, dy, bits) in mask.cells() {
+    for &(dx, dy, bits) in mask {
         if bits & (sf_game::footprint::mask_bits::SOLID | sf_game::footprint::mask_bits::APRON) == 0
         {
             continue;
@@ -2586,12 +2595,17 @@ fn cell_centre(cell: Cell) -> (f32, f32) {
 /// follows. `None` when the type has no outline, so the caller keeps the model's own ground
 /// extent. The owner's round-35 finding: the monument read detached from the ground — a monument
 /// is an object, not a building, so it had only the disc of its model's base.
-fn object_contact(world: &World, kind: u16, cell: Cell, angle: u16) -> Option<Vec<ContactPatch>> {
-    let shape = world.rts.footprints.as_ref()?.objects.get(&kind)?;
-    if shape.outline_count == 0 {
+fn object_contact<W: PlacedView + ?Sized>(
+    world: &W,
+    kind: u16,
+    cell: Cell,
+    angle: u16,
+) -> Option<Vec<ContactPatch>> {
+    // A kind without an outline answers `None` (the world's rule, `PlacedView::footprint_of`);
+    // so does a hull footprint, which lays no cell patches.
+    let Some(FootprintMask::Grid(mask)) = world.footprint_of(u32::from(kind), angle) else {
         return None;
-    }
-    let mask = shape.mask(angle);
+    };
     if mask.is_empty() {
         return None;
     }
@@ -2654,25 +2668,57 @@ pub const fn adorn_distances(mode: u32) -> (f32, f32) {
     }
 }
 
-/// [`adorn_distances`] of the live mode.
+/// How much farther the RPG (third-person) camera draws ground foliage than the engine's
+/// [`adorn_distances`]: the maximum is doubled and the fade starts at 1.5 times the engine's, so the
+/// fade band is wider too. **Ours** (owner 2026-12-05, RENDER-05-I6a): the engine's 81-90 units
+/// popped visibly at the RPG camera's low, forward view. The top-down camera keeps the engine's.
+pub const RPG_ADORN_SCALE: (f32, f32) = (1.5, 2.0);
+
+/// Whether the live view is the RPG camera ([`set_adorn_rpg`]).
+static ADORN_RPG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tell the renderer whether the live view is the RPG (third-person) camera; the game sets it
+/// every frame. Off (the default) keeps the engine's distances.
+pub fn set_adorn_rpg(rpg: bool) {
+    ADORN_RPG.store(rpg, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The foliage distances `(fade_start, max)` at `mode`, for the RPG camera when `rpg` is set.
+pub fn adorn_distances_for(mode: u32, rpg: bool) -> (f32, f32) {
+    let (start, max) = adorn_distances(mode);
+    if rpg {
+        (start * RPG_ADORN_SCALE.0, max * RPG_ADORN_SCALE.1)
+    } else {
+        (start, max)
+    }
+}
+
+/// [`adorn_distances`] of the live mode and view.
 pub fn adorn_distances_now() -> (f32, f32) {
-    adorn_distances(adorn_mode())
+    adorn_distances_for(
+        adorn_mode(),
+        ADORN_RPG.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 /// The fade (0 whole, 1 gone) of a ground-foliage block `distance` from the camera at `mode`: the
 /// engine's blend factor is `1 - (d^2 - fade^2) / (max^2 - fade^2)` clamped to 0..1 (0x00874C50),
 /// so it is whole up to the fade distance and gone at the max, quadratic in between.
 pub fn adorn_fade_at(mode: u32, distance: f32) -> f32 {
-    let (start, max) = adorn_distances(mode);
+    adorn_fade_between(adorn_distances(mode), distance)
+}
+
+/// The engine's quadratic fade between `(start, max)`.
+fn adorn_fade_between((start, max): (f32, f32), distance: f32) -> f32 {
     if max <= start {
         return if distance >= max { 1.0 } else { 0.0 };
     }
     ((distance * distance - start * start) / (max * max - start * start)).clamp(0.0, 1.0)
 }
 
-/// [`adorn_fade_at`] at the live mode.
+/// [`adorn_fade_at`] at the live mode and view ([`adorn_distances_now`]).
 pub fn adorn_fade(distance: f32) -> f32 {
-    adorn_fade_at(adorn_mode(), distance)
+    adorn_fade_between(adorn_distances_now(), distance)
 }
 
 /// The map's scattered ground foliage (RENDER-05-B3, 0x008754f0 `CDrwAdorn`): the per-cell scatter
@@ -2749,7 +2795,7 @@ pub fn scatter_placements_at(doc: &sf_map::MapDocument, strength: u32) -> Vec<Pl
 
 /// The node transform of a scattered ground-foliage instance: off its cell's anchor by its rolls,
 /// on the terrain there, at its size.
-pub fn adorn_transform(world: &World, cell: Cell, adorn: Adorn) -> Mat4 {
+pub fn adorn_transform<W: TerrainView + ?Sized>(world: &W, cell: Cell, adorn: Adorn) -> Mat4 {
     let gx = f32::from(cell.x) + f32::from(adorn.u) / 32767.0 - 0.5;
     let gy = f32::from(cell.y) + f32::from(adorn.v) / 32767.0 - 0.5;
     let ground = terrain_height_at(world, gx * CELL_SIZE, gy * CELL_SIZE);
@@ -2767,8 +2813,8 @@ pub fn adorn_transform(world: &World, cell: Cell, adorn: Adorn) -> Mat4 {
     ])
 }
 
-pub fn add_objects(
-    world: &World,
+pub fn add_objects<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
     art: &Art,
     library: &ObjectLibrary,
     placements: &[Placement],
@@ -2789,8 +2835,8 @@ pub fn add_objects(
 
 /// [`add_objects`] with a drawable cache that outlives the call (shared with
 /// [`sync_resources`]).
-pub fn add_objects_with(
-    world: &World,
+pub fn add_objects_with<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
     art: &Art,
     library: &ObjectLibrary,
     placements: &[Placement],
@@ -2816,8 +2862,8 @@ pub fn add_objects_with(
 /// [`add_objects_with`] for an object that appears **after** the map's build (a script's
 /// `AddBindPoint`, a runtime bindstone): its contact patch is added to the ground's map instead
 /// of replacing the map's own patches (placestutter20).
-pub fn add_objects_adding_contact(
-    world: &World,
+pub fn add_objects_adding_contact<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
     art: &Art,
     library: &ObjectLibrary,
     placements: &[Placement],
@@ -2854,8 +2900,8 @@ pub fn add_objects_adding_contact(
 ///   preview cache's own table is untouched, and its black-sheet verdicts are treated as
 ///   [`add_objects_with`] treats them.
 #[allow(clippy::too_many_arguments)]
-pub fn add_preview_objects(
-    world: &World,
+pub fn add_preview_objects<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
     art: &Art,
     library: &ObjectLibrary,
     placements: &[Placement],
@@ -2889,8 +2935,8 @@ pub fn add_preview_objects(
 /// queued here and made by the caller's [`crate::black_sheet::BlackSheets::settle`] (the scene
 /// build makes them after the figures, PERF-01-RAM).
 #[allow(clippy::too_many_arguments)]
-pub fn add_objects_with_sheets(
-    world: &World,
+pub fn add_objects_with_sheets<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
     art: &Art,
     library: &ObjectLibrary,
     placements: &[Placement],
@@ -2915,8 +2961,8 @@ pub fn add_objects_with_sheets(
 }
 
 #[allow(clippy::too_many_arguments)] // the cache's own inputs plus the contact mode
-fn add_objects_inner(
-    world: &World,
+fn add_objects_inner<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
     art: &Art,
     library: &ObjectLibrary,
     placements: &[Placement],
@@ -3010,11 +3056,11 @@ fn add_objects_inner(
             report.without_art += 1;
             continue;
         };
-        if world.grid.cell(p.cell).is_none() {
+        if !world.contains(p.cell) {
             report.without_art += 1;
             continue;
         }
-        let ground = f32::from(world.grid.height(p.cell)) * HEIGHT_UNIT;
+        let ground = f32::from(world.height(p.cell)) * HEIGHT_UNIT;
         let mut transform = match p.kind {
             PlacedKind::Building(id) => building_transform(world, id, p.cell, p.angle),
             PlacedKind::Object(_) => match p.adorn {
@@ -3170,11 +3216,11 @@ enum ContactMode {
 /// not hold yet: the build then finds every file's bytes already read. A drawable's mesh files
 /// are small next to a curated HD texture (2-4 MiB of zstd each), so they stay on the build's
 /// own path.
-fn read_ahead_drawable_textures(
+fn read_ahead_drawable_textures<W: TerrainView + PlacedView + ?Sized>(
     art: &Art,
     library: &ObjectLibrary,
     placements: &[Placement],
-    world: &World,
+    world: &W,
     deposits: &BTreeMap<Cell, (u16, DepositLook)>,
     cache: &DrawableCache,
 ) {
@@ -3256,12 +3302,12 @@ pub fn parse_object_label(label: &str) -> Option<(u16, Cell)> {
 #[allow(clippy::too_many_arguments)] // the scene, its transforms, the art, the library, the
                                      // world, the cell, the kind and the angle are the object manager's own inputs; bundling them
                                      // into a struct would only move the list.
-pub fn replace_object(
+pub fn replace_object<W: TerrainView + PlacedView + ?Sized>(
     scene: &mut Scene,
     base_transforms: &mut Vec<Mat4>,
     art: &Art,
     library: &ObjectLibrary,
-    world: &World,
+    world: &W,
     cell: Cell,
     kind: Option<u16>,
     angle: u16,
@@ -3290,7 +3336,7 @@ pub fn replace_object(
     let Some(kind) = kind else {
         return changed;
     };
-    if world.grid.cell(cell).is_none() {
+    if !world.contains(cell) {
         return changed;
     }
     let mut cache = DrawableCache::default();
@@ -3304,7 +3350,7 @@ pub fn replace_object(
     ) else {
         return changed;
     };
-    let ground = f32::from(world.grid.height(cell)) * HEIGHT_UNIT;
+    let ground = f32::from(world.height(cell)) * HEIGHT_UNIT;
     let transform = object_transform(cell, ground, angle);
     // The new map object is a static mesh, like every other one (OBJECT-01-01): its motion is the
     // script's door-leaf effect and a `SetEffect`, not a mesh clip. Its state clips (a chest's lid)
@@ -3365,8 +3411,8 @@ impl ResourceChanges {
 /// step changed draws that step's mesh, a used-up one is hidden, a growing tree is scaled, and a
 /// deposit the world gained (a tree grown back on a free cell) gets a node. The first call finds
 /// the scene's deposit nodes by their labels ([`object_label`]).
-pub fn sync_resources(
-    world: &World,
+pub fn sync_resources<W: TerrainView + PlacedView + ?Sized>(
+    world: &W,
     art: &Art,
     library: &ObjectLibrary,
     scene: &mut Scene,
@@ -3449,10 +3495,10 @@ pub fn sync_resources(
     }
     // Deposits with no node yet: trees grown back on a free cell.
     for (cell, (_, l)) in &deposits {
-        if seen.contains(cell) || world.grid.cell(*cell).is_none() {
+        if seen.contains(cell) || !world.contains(*cell) {
             continue;
         }
-        let Some(o) = world.rts.objects.deposit_at(*cell).map(|(_, o)| *o) else {
+        let Some(o) = world.deposit_at(*cell) else {
             continue;
         };
         let step = if library.is_resource(l.kind) {
@@ -3469,7 +3515,7 @@ pub fn sync_resources(
         ) else {
             continue;
         };
-        let ground = f32::from(world.grid.height(*cell)) * HEIGHT_UNIT;
+        let ground = f32::from(world.height(*cell)) * HEIGHT_UNIT;
         let base = object_transform(*cell, ground, o.angle);
         let t = base * Mat4::from_scale(l.scale);
         scene.push_node(Node {
@@ -3688,6 +3734,27 @@ mod tests {
         set_adorn_mode(was);
     }
 
+    /// RENDER-05-I6a (owner 2026-12-05): the RPG camera draws foliage twice as far and fades it
+    /// from 1.5 times the engine's start; the top-down camera keeps the engine's distances.
+    #[test]
+    fn the_rpg_camera_draws_foliage_farther_with_a_wider_fade() {
+        for mode in 0..=3 {
+            assert_eq!(adorn_distances_for(mode, false), adorn_distances(mode));
+        }
+        assert_eq!(adorn_distances_for(3, true), (121.5, 180.0));
+        assert_eq!(adorn_distances_for(1, true), (82.5, 140.0));
+        assert_eq!(adorn_distances_for(0, true), (0.0, 0.0), "mode 0 stays off");
+        let rpg = adorn_distances_for(3, true);
+        assert_eq!(
+            adorn_fade_between(rpg, 90.0),
+            0.0,
+            "the old edge is whole now"
+        );
+        assert_eq!(adorn_fade_between(rpg, 180.0), 1.0);
+        let mid = adorn_fade_between(rpg, 150.0);
+        assert!(mid > 0.0 && mid < 1.0, "{mid}");
+    }
+
     #[test]
     fn the_adorn_roll_is_the_engines_chain() {
         // 12345678 >> 16 = 188: the first step from a zero seed (0x008754f0's constant).
@@ -3728,7 +3795,7 @@ mod tests {
                 heights[y * 8 + x] = 0;
             }
         }
-        let world = World::new(
+        let world = sf_game::World::new(
             sf_game::map::MapGrid::from_heights(8, &heights),
             sf_game::JobTable::from_millis(&[]),
         );

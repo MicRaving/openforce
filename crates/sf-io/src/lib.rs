@@ -21,3 +21,7 @@ pub mod text;
 pub mod vfs;
 
 pub use bytes::Cursor;
+// The readers in this crate answer with `sf-core`'s error (a kind plus a context line). Re-exported
+// so a crate that reads through one of these containers can name the error in its own API without
+// a second `sf-core` edge. Additive: no reader changed, and SF1 imports `sf_core::error` directly.
+pub use sf_core::error::{Error, ErrorKind, R};

@@ -40,6 +40,12 @@ pub fn atan2(y: f64, x: f64) -> f64 {
     libm::atan2(y, x)
 }
 
+/// The arc tangent of one argument (Lua 5.0's `math.atan`).
+#[inline]
+pub fn atan(x: f64) -> f64 {
+    libm::atan(x)
+}
+
 #[inline]
 pub fn exp(x: f64) -> f64 {
     libm::exp(x)

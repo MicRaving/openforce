@@ -1,0 +1,101 @@
+# portrait_r29_review: the owner's review of the round-29 portrait fix (the bug: the bottom-left
+# portrait was "very shaky and active, mimicking every real animation"; the original's stands
+# still). Borderless at the monitor's resolution, each state held long enough to judge, then the
+# window is yours (`handover`). Run it with `--realtime`, so the holds are seconds:
+#   openforce-review29.exe run --scenario portrait_r29_review --realtime --no-audio
+#
+# Rule (UI-01-235, corrected round 29; `portrait_r29` is the scripted proof, and it also covers
+# the walk state): the detail view builds its own figure drawer and keeps it on draw job 1
+# (0x00A33A10 writes the drawer's job word +0x2C as 1). Its per-frame draw resolves that job's
+# modifier-0 movie on the figure's library (0x008ACBA0 -> 0x008AEC50), which is
+# kGdJobGroupNothing.kDrwAnimDefault = the plain `idle` in every family's object_figure_init.lua.
+# The update that would hand the drawer the figure's world job and run the job-1 pick
+# (0x007D8B00 -> 0x007DC050 -> 0x007DB5F0) has no UI caller. So the portrait breathes in the idle
+# and never swings or casts.
+#
+# States:
+#   1. The idle hero: the portrait's reference look (head in the box's top fifth, shoulders below).
+#   2. Fighting: a weak monster, in slow motion (speed 0.25) so the swings last the holds.
+#   3. Casting: the cast movie on the body, the portrait still idle.
+#   4. Back to the idle.
+set covers sim,ui,input
+set window 1280 720
+set windowmode borderless
+set autostart on
+set speed 3
+set timeout 900
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+setup select_hero
+speed 1
+wait 1s
+setup peace
+
+# State 1: the idle portrait, held long enough to watch the breath loop.
+expect ui.portrait.clip == Idle
+capture portrait_idle
+wait 25s
+capture portrait_idle_late
+
+# State 2: the fight, in slow motion so each swing lasts the holds.
+setup spawn 1202 200 300 0 1
+let m = nearest hostile
+setup hero_beside figure $m
+key space
+wait 20f
+speed 0.25
+rclick figure $m
+wait_until hero.job == 40 within 30s
+capture portrait_fight
+wait 20s
+capture portrait_fight_late
+print ui.portrait
+expect ui.portrait.clip == Idle
+expect ui.portrait.ink_share < 0.2
+setup one_hit figure $m
+wait_until figure.$m.dead == true within 120s
+speed 1
+wait 1s
+
+# State 3: the cast. The avatar column's tenth cell arms a hostile spell; the click on a monster
+# casts it, and the body's cast movie runs while the portrait stands. The corpse is taken out of
+# the world first: two bodies beside the hero cover each other's click pixels.
+setup clear figure $m
+setup select_hero
+wait_until hero.job == 42 within 30s
+setup spawn 1202 230 320 0 1
+let c = nearest hostile
+setup hero_beside figure $c at 6
+key space
+wait 3f
+setup memorise 19 1 19 1 19 1 19 1 19 14
+setup mana 4000
+wait 10f
+keydown alt
+key numpad0
+keyup alt
+wait 3f
+expect armed_spell == 14
+click figure $c
+wait_until hero.mana < 4000 within 20s
+# The click selected the monster; the hero is this review's subject.
+setup select_hero
+capture portrait_cast
+wait 15s
+capture portrait_cast_late
+print ui.portrait
+expect ui.portrait.clip == Idle
+expect ui.portrait.ink_share < 0.2
+key escape
+expect armed_spell == null
+setup clear figure $c
+
+# State 4: back to the idle.
+wait_until hero.job == 42 within 30s
+wait 2s
+capture portrait_idle_after
+print ui.portrait
+expect ui.portrait.clip == Idle
+handover

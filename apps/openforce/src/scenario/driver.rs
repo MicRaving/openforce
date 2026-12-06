@@ -303,6 +303,48 @@ pub struct Driver<'a> {
     remote: Option<Remote>,
     /// `handover` ran: the player drives the window, the script does nothing more.
     handed_over: bool,
+    /// The warm runner's batch (`--warm`, `docs/TESTING.md` "Warm runner"): the scenarios this
+    /// process plays after the first, one after another, each from the freshly loaded world. The
+    /// snapshot is taken once the first scenario's own world has loaded.
+    warm: Option<WarmRun>,
+    /// The adapter name the run's `log.json` records (a warm batch writes one per scenario and
+    /// the report arrives only after the loop).
+    adapter: String,
+    /// A warm reset began: the next scene the shell hands over is its own and is rebuilt cold
+    /// (`Scene::cold_reset`).
+    warm_reset_armed: bool,
+}
+
+/// A warm process' remaining scenarios, and the state its reset puts back.
+struct WarmRun {
+    /// The scenarios still to play, in order (the first one is running when this is made).
+    queue: std::collections::VecDeque<String>,
+    /// The command line's `--input`, and the folders a scenario's run and saves go into.
+    mode: InputMode,
+    run_root: std::path::PathBuf,
+    save_dir: std::path::PathBuf,
+    /// What this process's warm scenarios saw, in order.
+    reports: Vec<WarmReport>,
+    /// The window was asked to close (a warm process' closing event) or the batch ended.
+    closing: bool,
+}
+
+/// One warm scenario's result, as the run prints and reports.
+struct WarmReport {
+    name: String,
+    /// The verdict: `Ok` is a pass; `Err` is the failure's reason.
+    verdict: Result<(), String>,
+    /// The scenario's own `known_failure` mark, when its file had one.
+    known: Option<String>,
+    /// The steps it ran, its notes and captures, and where its own folder was: the warm batch's
+    /// first scenario writes its `log.json` from these (the driver's `log` and `out` move on to
+    /// the next scenario by then).
+    steps: Vec<Value>,
+    notes: Vec<String>,
+    captures: Vec<String>,
+    out: std::path::PathBuf,
+    steps_total: usize,
+    seconds: f32,
 }
 
 /// The live session's state (`scenario/remote.rs`): where requests come from, the request whose
@@ -375,6 +417,9 @@ impl<'a> Driver<'a> {
             watch_paths: Vec::new(),
             remote: None,
             handed_over: false,
+            warm: None,
+            adapter: String::new(),
+            warm_reset_armed: false,
         }
     }
 
@@ -388,6 +433,171 @@ impl<'a> Driver<'a> {
             quit: false,
         });
         self
+    }
+
+    /// Play the rest of a warm batch in this window after the current scenario: the scenarios
+    /// `queue`, in order, each from the game a cold start would have built (`docs/TESTING.md`,
+    /// "Warm runner"; `shell::warmreset`).
+    pub fn warm_batch(
+        mut self,
+        queue: Vec<String>,
+        mode: InputMode,
+        run_root: std::path::PathBuf,
+        save_dir: std::path::PathBuf,
+    ) -> Self {
+        self.warm = Some(WarmRun {
+            queue: queue.into(),
+            mode,
+            run_root,
+            save_dir,
+            reports: Vec::new(),
+            closing: false,
+        });
+        self
+    }
+
+    /// The scenario just ended: if the batch has another, write this one's result and log and
+    /// rebuild the game for the next (`warm_advance`); `false` ends the run here.
+    fn warm_next(&mut self) -> bool {
+        let verdict = self.verdict();
+        if self.warm.as_ref().is_none_or(|w| w.closing) {
+            return false;
+        }
+        if self.warm.as_ref().is_some_and(|w| w.queue.is_empty()) {
+            // The last scenario: report it; the run's own end captures and logs it.
+            if let Some((_, report)) = self.warm_report(verdict) {
+                if let Some(warm) = self.warm.as_mut() {
+                    warm.reports.push(report);
+                }
+            }
+            return false;
+        }
+        // A middle scenario takes its closing picture first.
+        if self.closing.is_none() {
+            self.finished = Some(verdict);
+            self.close_with("final.png");
+            return true;
+        }
+        false
+    }
+
+    /// Report the scenario that ended and start the batch's next one in a rebuilt game. `false`
+    /// when there is nothing more to play (the batch's last one) or the reset failed.
+    fn warm_advance(&mut self, verdict: Result<(), String>) -> bool {
+        if self.warm.as_ref().is_none_or(|w| w.closing) {
+            return false;
+        }
+        if let Some((_, report)) = self.warm_report(verdict) {
+            self.write_log_at_end(&self.adapter.clone(), self.frame);
+            if let Some(warm) = self.warm.as_mut() {
+                warm.reports.push(report);
+            }
+        }
+        let Some(next) = self.warm.as_mut().and_then(|w| w.queue.pop_front()) else {
+            return false;
+        };
+        let (run_root, save_dir) = match self.warm.as_ref() {
+            Some(w) => (w.run_root.clone(), w.save_dir.clone()),
+            None => return false,
+        };
+        let prepared = match crate::scenario::warm_scenario(&next, &run_root, &save_dir) {
+            Ok(prepared) => prepared,
+            Err(why) => {
+                eprintln!("scenario: warm batch: {next}: {why}");
+                if let Some(warm) = self.warm.as_mut() {
+                    warm.queue.clear();
+                }
+                return false;
+            }
+        };
+        // The run's own pins (the input mode, the clock, the hour, the weather), then the game the
+        // cold path would have built for this scenario (`build_game` + `install_game`).
+        crate::scenario::apply_run_pins(
+            &prepared.scenario,
+            self.clock == Clock::Real,
+            self.warm
+                .as_ref()
+                .is_some_and(|w| w.mode == InputMode::Inject),
+        );
+        let mut options = self.shell.options_clone_for_warm();
+        crate::scenario::apply(&prepared.scenario, &mut options);
+        self.shell.set_options_for_warm(options);
+        if let Err(why) = self.shell.restart_warm_game() {
+            eprintln!("scenario: warm batch: the reset failed: {why}; the batch ends");
+            if let Some(warm) = self.warm.as_mut() {
+                warm.queue.clear();
+            }
+            return false;
+        }
+        // The reset's own first frame is posed before its scene hand-over lands: the renderer
+        // must already be a fresh start's then.
+        sf_render::forget_temporal_state_before_next_frame();
+        self.begin_warm_scenario(prepared);
+        self.warm_reset_armed = true;
+        true
+    }
+
+    /// Put the driver back to the start of a fresh scenario: its own `Scenario`, the run's
+    /// counters zeroed, its run folder and log.
+    fn begin_warm_scenario(&mut self, prepared: crate::scenario::WarmPrepared) {
+        let crate::scenario::WarmPrepared {
+            scenario,
+            out,
+            save_root,
+        } = prepared;
+        self.out = out;
+        self.scenario = scenario;
+        self.next = 0;
+        self.current = None;
+        self.acts.clear();
+        self.block = None;
+        self.capture_path = None;
+        self.capture_since = None;
+        self.captures.clear();
+        self.log.clear();
+        self.frame = 0;
+        self.pointer = (0.0, 0.0);
+        self.step_failed = None;
+        self.expect_failures = 0;
+        self.finished = None;
+        self.closing = None;
+        self.closing_since = None;
+        self.focus_sent = false;
+        self.os_checked = false;
+        self.notes.clear();
+        self.vars.clear();
+        self.kept.clear();
+        self.peace = false;
+        self.follow = None;
+        self.watch_paths.clear();
+        self.handed_over = false;
+        self.started = Instant::now();
+        self.speed = self.scenario.settings.speed;
+        reset_drag_presses();
+        crate::ingame::reset_charwin_presses();
+        crate::crash::set_harness_dir(&self.out);
+        crate::ledger::install_panic_hook(&self.out);
+        if let Some(root) = save_root {
+            let removed = crate::scenario::clear_saves_public(&root);
+            if removed > 0 {
+                eprintln!(
+                    "scenario {}: cleared {removed} save(s) of an earlier run under {}",
+                    self.scenario.name,
+                    root.display()
+                );
+            }
+        }
+        eprintln!(
+            "scenario: warm batch: playing {} from the freshly built game",
+            self.scenario.name
+        );
+    }
+
+    /// Whether the shell is still putting the map's scene on the GPU (a warm reset's hand-over):
+    /// a scenario's steps wait for the game it started, as a cold run's first wait does
+    /// (`wait_until cutscene` runs while Loading, and `advance` must not step past it).
+    fn waiting_for_scene(&self) -> bool {
+        matches!(self.shell.phase(), crate::shell::Phase::Loading) && self.warm.is_some()
     }
 
     /// The run's `speed` as ticks per frame (a fixed run's base rate).
@@ -527,6 +737,46 @@ impl<'a> Driver<'a> {
         std::fs::create_dir_all(&self.out).map_err(|e| format!("{}: {e}", self.out.display()))?;
         std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(path)
+    }
+
+    /// Write `log.json` for the scenario a warm batch started with, which `run_with` does after
+    /// the window loop (by then the driver's `out` is the last scenario's): the first scenario's
+    /// folder and its own recorded steps.
+    pub fn write_first_log(&self, adapter: &str, frames: u64) -> Option<std::path::PathBuf> {
+        let warm = self.warm.as_ref()?;
+        let first = warm.reports.first()?;
+        let doc = json!({
+            "scenario": first.name,
+            "input": self.mode.name(),
+            "clock": self.clock.name(),
+            "result": match &first.verdict {
+                Ok(()) => "pass".to_string(),
+                Err(e) => format!("fail: {e}"),
+            },
+            "known_failure": first.known,
+            "adapter": adapter,
+            "frames": frames,
+            "steps_total": first.steps_total,
+            "steps_run": first.steps.len(),
+            "steps": first.steps,
+            "notes": first.notes,
+            "captures": first.captures,
+            "seconds": first.seconds,
+        });
+        let path = first.out.join("log.json");
+        let text = serde_json::to_string_pretty(&doc).ok()?;
+        std::fs::create_dir_all(&first.out).ok()?;
+        std::fs::write(&path, text).ok()?;
+        Some(path)
+    }
+
+    /// `log.json` of this driver as the scenario left it, as a warm batch finishes one (the
+    /// run's own `write_log` happens after the window loop, which a batch's middle scenarios
+    /// never reach).
+    pub fn write_log_at_end(&self, adapter: &str, frames: u64) {
+        if let Err(e) = self.write_log(adapter, frames) {
+            eprintln!("scenario: the log was not written: {e}");
+        }
     }
 
     /// The log as a document (`log.json`, and a live session's `report`).
@@ -678,6 +928,7 @@ impl<'a> Driver<'a> {
         }
     }
 
+    /// Turn a step into acts / a block. `Err` fails the scenario.
     /// Turn a step into acts / a block. `Err` fails the scenario.
     fn begin(&mut self, step: &Step) -> Result<(), String> {
         let s = self.settle();
@@ -1128,6 +1379,80 @@ impl<'a> Driver<'a> {
         out
     }
 
+    /// The scenario just ended and a warm batch follows: the next scenario's result.
+    fn warm_report(&mut self, verdict: Result<(), String>) -> Option<(String, WarmReport)> {
+        let (name, known) = (
+            self.scenario.name.clone(),
+            self.scenario.settings.known_failure.clone(),
+        );
+        let steps = self
+            .log
+            .iter()
+            .map(|l| {
+                json!({
+                    "n": l.n, "line": l.line, "step": l.text, "ok": l.ok, "detail": l.detail,
+                    "frame": l.frame, "tick": l.tick, "ms": l.ms
+                })
+            })
+            .collect();
+        Some((
+            name.clone(),
+            WarmReport {
+                name,
+                verdict,
+                known,
+                steps,
+                notes: self.notes.clone(),
+                captures: self.captures.clone(),
+                out: self.out.clone(),
+                steps_total: self.scenario.steps.len(),
+                seconds: self.started.elapsed().as_secs_f32(),
+            },
+        ))
+    }
+
+    /// Print the results of the warm scenarios this process played, as the cold runner prints
+    /// its own, and the batch's summary line. `None` for an ordinary one-scenario run.
+    pub fn warm_summary(&self) -> Option<String> {
+        let warm = self.warm.as_ref()?;
+        let mut lines: Vec<String> = Vec::new();
+        let mut passed = 0usize;
+        let mut failed: Vec<String> = Vec::new();
+        for report in &warm.reports {
+            match (&report.verdict, &report.known) {
+                (Ok(()), None) => {
+                    passed += 1;
+                    lines.push(format!("scenario {}: PASS (warm)", report.name));
+                }
+                (Ok(()), Some(k)) => lines.push(format!(
+                    "scenario {}: FIXED: it passes but is marked known_failure ({k}); drop the mark",
+                    report.name
+                )),
+                (Err(why), Some(k)) => lines.push(format!(
+                    "scenario {}: KNOWN FAILURE ({k}): {why} (warm)",
+                    report.name
+                )),
+                (Err(why), None) => {
+                    failed.push(report.name.clone());
+                    lines.push(format!("scenario {}: FAIL: {why} (warm)", report.name));
+                }
+            }
+        }
+        lines.push(format!(
+            "[warm] {} scenario(s) in one process: {passed} passed{}",
+            warm.reports.len(),
+            if failed.is_empty() {
+                String::new()
+            } else {
+                format!(", {} failed", failed.len())
+            }
+        ));
+        if !failed.is_empty() {
+            lines.push(format!("[warm] FAIL {}", failed.join(", ")));
+        }
+        Some(lines.join("\n"))
+    }
+
     fn fail(&mut self, why: String) {
         if self.remote.is_some() {
             return self.remote_fail(why);
@@ -1523,9 +1848,26 @@ impl<'a> Driver<'a> {
                 self.scenario.settings.timeout_s
             ));
         }
+        // A warm reset's game is put on the GPU before its first step, exactly as a cold run's
+        // loading screen holds its scenario: the upload's frames advance no step.
+        if self.waiting_for_scene() {
+            return;
+        }
         for _ in 0..10_000 {
             if self.closing.is_some() {
-                // Only the closing capture is left.
+                // Only the closing capture is left. A warm batch's middle scenario takes its
+                // picture and hands over to the next one, which starts from a rebuilt game, and
+                // this frame goes on to its first step.
+                if self.capture_path.is_none() && self.warm.is_some() {
+                    let verdict = self.verdict();
+                    self.closing = None;
+                    self.closing_since = None;
+                    self.block = None;
+                    if !self.warm_advance(verdict) {
+                        return;
+                    }
+                    continue;
+                }
                 return;
             }
             match self.block.take() {
@@ -1772,6 +2114,9 @@ impl<'a> Driver<'a> {
                     return;
                 }
                 // The script is done.
+                if self.warm_next() {
+                    continue;
+                }
                 self.finished = Some(self.verdict());
                 self.close_with("final.png");
                 return;
@@ -1788,6 +2133,12 @@ impl<'a> Driver<'a> {
                 return;
             }
         }
+    }
+}
+
+impl sf_render::VeilSource for Driver<'_> {
+    fn fog_veil(&mut self) -> sf_render::fogveil::VeilState {
+        sf_render::VeilSource::fog_veil(self.shell)
     }
 }
 
@@ -1838,7 +2189,9 @@ impl LiveApp for Driver<'_> {
             }
             crate::ledger::sync_text();
         }
-        if self.closing.is_none() {
+        if self.closing.is_none() || self.warm.is_some() {
+            // A warm batch keeps stepping through a middle scenario's closing capture: the
+            // next scenario starts from there (`advance`'s closing branch).
             self.fast_forward_cutscene_wait();
             self.advance();
         } else if self
@@ -1894,11 +2247,30 @@ impl LiveApp for Driver<'_> {
     fn wants_exit(&self) -> bool {
         // The closing capture done: leave. The shell asking to exit early ends the run too.
         let closed = self.finished.is_some() && self.closing.is_some() && self.block.is_none();
-        closed || self.shell.wants_exit() || self.remote.as_ref().is_some_and(|r| r.quit)
+        // A warm batch with scenarios still queued does not end the window at the scenario's
+        // closing capture: the next scenario starts from the reset in the same window.
+        let more = self
+            .warm
+            .as_ref()
+            .is_some_and(|w| !w.closing && !w.queue.is_empty());
+        (closed && !more) || self.shell.wants_exit() || self.remote.as_ref().is_some_and(|r| r.quit)
     }
 
     fn take_scene(&mut self) -> Option<sf_render::Scene> {
-        self.shell.take_scene()
+        let mut scene = self.shell.take_scene();
+        // A warm reset's scene hand-over is a cold one: the renderer must not carry the previous
+        // scenario's fade, sun or wind into the new game (`Scene::cold_reset`). The reset's own
+        // game has no pending scene of its own (it starts in game), so the first scene after the
+        // reset began is the one.
+        if self.warm_reset_armed {
+            if let Some(scene) = scene.as_mut() {
+                if !scene.cold_reset {
+                    scene.cold_reset = true;
+                    self.warm_reset_armed = false;
+                }
+            }
+        }
+        scene
     }
 
     fn scene_extended(&mut self, extended: bool) {

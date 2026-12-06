@@ -40,8 +40,14 @@ pub struct Stage {
 }
 
 impl Stage {
-    /// The array `layers` need (`blocks`: the device samples BC textures).
-    pub fn plan(layers: &[TextureData], blocks: bool) -> R<Stage> {
+    /// The array `layers` need (`blocks`: the device samples BC textures; `max_side`: the
+    /// device's largest texture side, `wgpu::Limits::max_texture_dimension_2d`).
+    ///
+    /// The side is the largest layer's, never a fixed number: the grounds are uploaded at the
+    /// size of the files the map draws (MAP-01-22, ASSETS-02-R28-hdload30-2). Only the device
+    /// bounds it - a GPU that cannot take a 4096 side is given the largest it can hold, and the
+    /// layer is written at that size; a ground smaller than the array keeps its own levels.
+    pub fn plan(layers: &[TextureData], blocks: bool, max_side: u32) -> R<Stage> {
         let held = || layers.iter().filter(|l| !l.pixels_released());
         if layers
             .iter()
@@ -58,9 +64,10 @@ impl Stage {
         } else {
             None
         };
+        let limit = max_side.max(4);
         let side = match form {
-            Some(_) => largest,
-            None => largest.min(MAX_RGBA8_SIDE),
+            Some(_) => largest.min(limit),
+            None => largest.min(MAX_RGBA8_SIDE).min(limit),
         };
         let levels = match form {
             Some(_) => block_level_count(side, side),
@@ -252,6 +259,10 @@ pub fn write_layer(
     };
     for surface in &surfaces {
         let log = surface.width.max(1).ilog2();
+        // A device that cannot take the layer's own side (a 4096 ground on a GPU capped at
+        // 2048) gets the layer's next level, which is the array's size: the layer keeps its
+        // picture at the largest side the device allows, and the shader reads it at level 0
+        // (ASSETS-02-R28-hdload30-2).
         if log > array_log || array_log - log >= texture.mip_level_count() {
             continue;
         }
@@ -582,7 +593,7 @@ mod tests {
             released("a", 1024),
             rgba("flat", 4, [9, 8, 7, 255]),
         ];
-        let stage = Stage::plan(&layers, true).unwrap();
+        let stage = Stage::plan(&layers, true, 8192).unwrap();
         assert_eq!((stage.side, stage.count, stage.levels), (2048, 3, 10));
         assert_eq!(stage.place, vec![(0, 1), (1, 0), (0, 1), (2, 0)]);
         assert_eq!(stage.format(), wgpu::TextureFormat::Bc7RgbaUnormSrgb);
@@ -592,7 +603,7 @@ mod tests {
         assert_eq!(t[1], [1, 1, 0, 0]);
         assert_eq!(t.len(), 256);
         // Without BC the array stays at the RGBA8 bound.
-        let plain = Stage::plan(&layers, false).unwrap();
+        let plain = Stage::plan(&layers, false, 8192).unwrap();
         assert_eq!((plain.side, plain.form), (1024, None));
     }
 
@@ -607,17 +618,41 @@ mod tests {
                 .enumerate()
                 .map(|(i, f)| blocks(&format!("g{i}"), 256, *f))
                 .collect();
-            Stage::plan(&layers, true).unwrap().form
+            Stage::plan(&layers, true, 8192).unwrap().form
         };
         assert_eq!(form(&[Bc1, Bc1]), Some(Bc1));
         assert_eq!(form(&[Bc1, Bc2]), Some(Bc2));
         assert_eq!(form(&[Bc1, Bc2, Bc3]), Some(Bc3));
         assert_eq!(form(&[Bc2, Bc7]), Some(Bc7));
         let decoded = [rgba("x", 64, [1, 2, 3, 4]), rgba("y", 64, [1, 2, 3, 4])];
-        let stage = Stage::plan(&decoded, true).unwrap();
+        let stage = Stage::plan(&decoded, true, 8192).unwrap();
         assert_eq!((stage.form, stage.levels), (None, 7));
         assert!(stage.is_plain());
-        assert!(Stage::plan(&[], true).is_err());
+        assert!(Stage::plan(&[], true, 8192).is_err());
+    }
+
+    #[test]
+    fn a_device_limit_bounds_the_array_and_the_layer_keeps_its_picture_below() {
+        // A 4096 ground on a device capped at 2048: the array is 2048 and the layer's 2048 level
+        // is written at array level 0, the level the shader reads (ASSETS-02-R28-hdload30-2).
+        let layers = [
+            blocks("big", 4096, PixelFormat::Bc7),
+            blocks("small", 512, PixelFormat::Bc7),
+        ];
+        let stage = Stage::plan(&layers, true, 2048).unwrap();
+        assert_eq!((stage.side, stage.levels), (2048, 10));
+        assert_eq!(
+            stage.place,
+            vec![(0, 0), (1, 2)],
+            "the big layer's own level below its side is not stored as a larger one"
+        );
+        // Without a device bound (a caller that knows the GPU takes it) the layer keeps 4096.
+        let stage = Stage::plan(&layers, true, 8192).unwrap();
+        assert_eq!((stage.side, stage.levels), (4096, 11));
+        assert_eq!(stage.place, vec![(0, 0), (1, 3)]);
+        // An RGBA8 array (no BC on the device) stops at 1024 whatever the limit says.
+        let stage = Stage::plan(&layers, false, 16384).unwrap();
+        assert_eq!((stage.side, stage.form), (1024, None));
     }
 
     fn decode(format: PixelFormat, block: &[u8]) -> Vec<u8> {

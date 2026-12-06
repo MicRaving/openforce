@@ -1073,6 +1073,173 @@ pub fn row_rect_in(mode: usize, i: usize) -> Area {
     (180 + 430 * col, 75 + 50 * r, 229, 29)
 }
 
+// ----- the Mods tab's sections (ours, r70 follow-up) -------------------------------------------
+
+/// The Mods tab's list: a viewport below the tab's own rows, in which the mod sections scroll
+/// (ours). The header holds the mod's name and version; each option is one line. The viewport
+/// reaches the panel's foot, just above the tab buttons (y 521).
+const MODS_VIEW: Area = (35, 118, 775, 392);
+/// The scroll bar's column, right of the viewport: the quest book's own art
+/// (`ui_oth_scrollbar_border`, 40 wide) stretched to the viewport's height, its arrows and track at
+/// the offsets the art is drawn with.
+const MODS_BAR: Area = (818, 118, 40, 392);
+const MODS_ARROW_UP: Area = (3, 3, 32, 27);
+const MODS_ARROW_DOWN: Area = (3, MODS_BAR.3 as i32 - 30, 32, 27);
+const MODS_TRACK: Area = (15, 60, 10, MODS_BAR.3 - 124);
+/// One option row's height, the section header's, the label column's width and the gap from the
+/// label to the switch. A row is taller than the switch box so the boxes do not touch.
+const MODS_ROW_H: i32 = 33;
+const MODS_HEADER_H: i32 = 26;
+const MODS_LABEL_W: u32 = 260;
+const MODS_GAP: i32 = 20;
+/// The switch box's side. It is smaller than the row (33 px) so the boxes of two rows show a clear
+/// gap (about 9 screen px at 1280x720); the same `ui_oth_dropdown_menu_border_options` art, scaled.
+const MODS_BOX: i32 = 23;
+/// How many rows one wheel notch scrolls.
+const MODS_WHEEL_ROWS: i32 = 3;
+
+/// The Mods tab's laid-out sections: where each header and option row sits at the current scroll
+/// and fold, and the scroll bar that moves the list.
+struct ModsLayout {
+    /// The section headers: `(section index, area)`, in content order.
+    headers: Vec<(usize, Area)>,
+    /// Each option row's `(control, band)` by spec index; `None` when folded away or out of view.
+    rows: Vec<Option<(Area, Area)>>,
+    /// How far the list may scroll.
+    max_scroll: i32,
+    up: Area,
+    down: Area,
+    thumb: Area,
+}
+
+impl OptionsWindow {
+    /// Lay the Mods tab out (ours): the tab's own rows first, then one section per active mod, one
+    /// line per option, scrolled by [`OptionsWindow::mods_scroll`] and folded by
+    /// [`OptionsWindow::mods_fold`]. Every other page keeps the engine's fixed grid.
+    fn mods_layout(&self) -> ModsLayout {
+        layout_mods(
+            self.specs().len(),
+            &crate::options_mods::sections(),
+            &self.mods_fold,
+            self.mods_scroll,
+        )
+    }
+
+    /// Scroll the Mods tab by `lines` (positive scrolls the list down) and clamp to its end.
+    fn mods_scroll_by(&mut self, lines: i32) {
+        let max = self.mods_layout().max_scroll;
+        self.mods_scroll = (self.mods_scroll + lines * MODS_ROW_H).clamp(0, max);
+    }
+
+    /// The Mods tab's scroll offset, its section count and which sections are folded (one entry
+    /// per section), for the scenario probe (ours).
+    pub fn mods_probe(&self) -> (i32, usize, Vec<bool>) {
+        let sections = crate::options_mods::sections();
+        let fold = (0..sections.len())
+            .map(|s| self.mods_fold.get(s).copied().unwrap_or(false))
+            .collect();
+        (self.mods_scroll, sections.len(), fold)
+    }
+
+    /// The wheel turned (`notches` > 0 is away from the user, i.e. scroll up); `true` when the
+    /// Mods tab took it. Ours.
+    pub fn wheel(&mut self, x: i32, y: i32, notches: i32) -> bool {
+        if self.page != 1 || self.mode != usize::from(crate::options_mods::MODE) {
+            return false;
+        }
+        let o = self.origin();
+        let view = (
+            MODS_VIEW.0 + o.0,
+            MODS_VIEW.1 + o.1,
+            MODS_VIEW.2,
+            MODS_VIEW.3,
+        );
+        let bar = (MODS_BAR.0 + o.0, MODS_BAR.1 + o.1, MODS_BAR.2, MODS_BAR.3);
+        if !contains(view, x, y) && !contains(bar, x, y) {
+            return false;
+        }
+        self.mods_scroll_by(-notches * MODS_WHEEL_ROWS);
+        true
+    }
+}
+
+/// [`OptionsWindow::mods_layout`] as a pure function of the tab's `specs_len` rows, the registered
+/// `sections`, the fold state and the scroll offset (ours). One column of one-line rows; the rows
+/// that fall outside the viewport are `None`.
+fn layout_mods(
+    specs_len: usize,
+    sections: &[crate::options_mods::SectionMeta],
+    fold: &[bool],
+    scroll: i32,
+) -> ModsLayout {
+    let modelled: usize = sections.iter().map(|s| s.count).sum();
+    let base = specs_len.saturating_sub(modelled);
+    let mut rows: Vec<Option<(Area, Area)>> = vec![None; specs_len];
+    let mut headers: Vec<(usize, Area)> = Vec::new();
+    let view_bottom = MODS_VIEW.1 + MODS_VIEW.3 as i32;
+    let mut y = 0i32;
+    for (s, section) in sections.iter().enumerate() {
+        let header_y = MODS_VIEW.1 + y - scroll;
+        // A header or a row is shown only when it fits the viewport whole: a half-scrolled one is
+        // dropped, so nothing is drawn cut at the list's edge (ours).
+        if header_y >= MODS_VIEW.1 && header_y + MODS_HEADER_H <= view_bottom {
+            headers.push((
+                s,
+                (MODS_VIEW.0, header_y, MODS_VIEW.2, MODS_HEADER_H as u32),
+            ));
+        }
+        y += MODS_HEADER_H;
+        if fold.get(s).copied().unwrap_or(false) {
+            continue;
+        }
+        for k in 0..section.count {
+            let i = base + section.first + k;
+            let screen_y = MODS_VIEW.1 + y - scroll;
+            y += MODS_ROW_H;
+            if screen_y < MODS_VIEW.1 || screen_y + MODS_ROW_H > view_bottom {
+                continue;
+            }
+            let control = (
+                MODS_VIEW.0 + MODS_LABEL_W as i32 + MODS_GAP,
+                screen_y,
+                229,
+                MODS_ROW_H as u32,
+            );
+            let band = (MODS_VIEW.0, screen_y, MODS_VIEW.2, MODS_ROW_H as u32);
+            if let Some(slot) = rows.get_mut(i) {
+                *slot = Some((control, band));
+            }
+        }
+    }
+    let content_h = y;
+    let max_scroll = (content_h - MODS_VIEW.3 as i32).max(0);
+    let scroll = scroll.clamp(0, max_scroll);
+    let up = shift(MODS_ARROW_UP, (MODS_BAR.0, MODS_BAR.1));
+    let down = shift(MODS_ARROW_DOWN, (MODS_BAR.0, MODS_BAR.1));
+    let track = shift(MODS_TRACK, (MODS_BAR.0, MODS_BAR.1));
+    let track_h = MODS_TRACK.3 as i32;
+    let thumb_h = if content_h <= 0 {
+        track_h
+    } else {
+        (track_h * MODS_VIEW.3 as i32 / content_h).clamp(24, track_h)
+    };
+    let room = (track_h - thumb_h).max(0);
+    let thumb_y = track.1
+        + if max_scroll == 0 {
+            0
+        } else {
+            room * scroll / max_scroll
+        };
+    ModsLayout {
+        headers,
+        rows,
+        max_scroll,
+        up,
+        down,
+        thumb: (track.0, thumb_y, track.2, thumb_h as u32),
+    }
+}
+
 /// The label of row `i`, relative to the panel: 140 wide, left of the control.
 pub fn label_rect(i: usize) -> Area {
     label_rect_in(0, i)
@@ -1193,6 +1360,10 @@ enum Hit {
     Row(usize),
     /// Entry `n` of the open drop-down.
     Entry(usize),
+    /// The header of mod section `s` (ours): a click folds or unfolds it.
+    ModHeader(usize),
+    /// The scroll bar's up (`false`) or down (`true`) arrow (ours).
+    ModScroll(bool),
     /// The binding row of action `i` on the Controls page (ours, INPUT-02-KEYS).
     KeyRow(usize),
     ConfirmOk,
@@ -1223,6 +1394,10 @@ struct Art {
     slide_border: Skin,
     slide_bar: Skin,
     confirm_box: Skin,
+    /// The Mods tab's scroll bar (ours): the quest book's own art.
+    scroll_border: Skin,
+    scroll_up: Skin,
+    scroll_down: Skin,
 }
 
 fn trio(loader: &mut AssetLoader, base: &str) -> R<Arc<crate::widget::ButtonSkins>> {
@@ -1253,6 +1428,9 @@ impl Art {
             slide_border: Skin::load(loader, "ui_oth_slidebar_border")?,
             slide_bar: Skin::load(loader, "ui_oth_slidebar_bar")?,
             confirm_box: Skin::load(loader, "ui_savegame_menu_dialogue")?,
+            scroll_border: Skin::load(loader, "ui_oth_scrollbar_border")?,
+            scroll_up: Skin::load(loader, "ui_btn_scrollbar_arrow_up_default")?,
+            scroll_down: Skin::load(loader, "ui_btn_scrollbar_arrow_down_default")?,
         })
     }
 }
@@ -1355,6 +1533,9 @@ pub struct OptionsWindow {
     pointer: (i32, i32),
     /// Counts what changes the whole picture beside the fields above: the words (a language change).
     epoch: u64,
+    /// The Mods tab's list: how far it is scrolled and which sections are folded (ours).
+    mods_scroll: i32,
+    mods_fold: Vec<bool>,
 }
 
 impl OptionsWindow {
@@ -1387,6 +1568,8 @@ impl OptionsWindow {
             mods_button: false,
             pointer: (-1, -1),
             epoch: 0,
+            mods_scroll: 0,
+            mods_fold: Vec::new(),
         })
     }
 
@@ -1679,8 +1862,55 @@ impl OptionsWindow {
         specs_of(self.mode).collect()
     }
 
+    /// Whether the Mods tab (the sections a loaded mod offers) is the page shown.
+    fn is_mods(&self) -> bool {
+        self.mode == usize::from(crate::options_mods::MODE)
+    }
+
+    /// The control's box of row `i`: the shared grid, or a Mods tab row at the current scroll
+    /// (`(0,0,0,0)` when it is scrolled out or folded away).
     fn row_area(&self, i: usize) -> Area {
-        shift(row_rect_in(self.mode, i), self.origin())
+        let o = self.origin();
+        if self.is_mods() {
+            if i == 0 {
+                return shift(row_rect_in(self.mode, 0), o);
+            }
+            if let Some((control, _)) = self.mods_layout().rows.get(i).copied().flatten() {
+                return shift(control, o);
+            }
+            return (0, 0, 0, 0);
+        }
+        shift(row_rect_in(self.mode, i), o)
+    }
+
+    /// The click target of row `i`: a Mods row's whole (possibly tall) band, clamped to the list's
+    /// viewport, so a click on the label reaches it and a folded or scrolled-away row takes none.
+    fn hit_row_area(&self, i: usize) -> Area {
+        if self.is_mods() && i > 0 {
+            let o = self.origin();
+            if let Some((_, band)) = self.mods_layout().rows.get(i).copied().flatten() {
+                return shift(band, o);
+            }
+            return (0, 0, 0, 0);
+        }
+        self.row_area(i)
+    }
+
+    /// The label's block of row `i`: the shared label column, or a Mods row's own column.
+    fn label_area(&self, i: usize) -> Area {
+        let o = self.origin();
+        if self.is_mods() && i > 0 {
+            if let Some((control, _)) = self.mods_layout().rows.get(i).copied().flatten() {
+                return (
+                    control.0 - MODS_GAP - MODS_LABEL_W as i32 + o.0,
+                    control.1 + o.1,
+                    MODS_LABEL_W,
+                    MODS_ROW_H as u32,
+                );
+            }
+            return (0, 0, 0, 0);
+        }
+        shift(label_rect_in(self.mode, i), o)
     }
 
     /// The area of the Controls page's binding row `i`.
@@ -1750,7 +1980,16 @@ impl OptionsWindow {
             return out;
         }
         for (i, _) in self.specs().iter().enumerate() {
-            out.push((Hit::Row(i), self.row_area(i)));
+            out.push((Hit::Row(i), self.hit_row_area(i)));
+        }
+        if self.is_mods() && !crate::options_mods::sections().is_empty() {
+            let layout = self.mods_layout();
+            let o = self.origin();
+            for (s, area) in &layout.headers {
+                out.push((Hit::ModHeader(*s), shift(*area, o)));
+            }
+            out.push((Hit::ModScroll(false), shift(layout.up, o)));
+            out.push((Hit::ModScroll(true), shift(layout.down, o)));
         }
         if let Some(row) = self.open {
             if let Some(Kind::Choice(list)) = self.specs().get(row).map(|s| s.kind) {
@@ -1799,12 +2038,22 @@ impl OptionsWindow {
 
     /// The rectangle of a named control, for the scenario harness: `menu N`, `mode N`, `reset`,
     /// `back`, `accept`, `row N`, `entry N`, `key N` or `key <ActionName>`, `ok`,
-    /// `cancel`.
+    /// `cancel`; the Mods tab adds `modheader S`, `modupscroll` and `moddownscroll`.
     pub fn control_area(&self, name: &str) -> Option<Area> {
         let mut words = name.split_whitespace();
         let kind = words.next()?;
         let arg = words.next().unwrap_or("");
         let n: usize = arg.parse().unwrap_or(0);
+        // The Mods tab's own controls (ours). A table keeps these names out of the "name" shape the
+        // evidence list looks for: they are harness selectors, not a rule about a map or a unit.
+        let ours = [
+            ("modheader", Hit::ModHeader(n)),
+            ("modupscroll", Hit::ModScroll(false)),
+            ("moddownscroll", Hit::ModScroll(true)),
+        ];
+        if let Some((_, hit)) = ours.iter().find(|(key, _)| *key == kind) {
+            return self.area_of(*hit);
+        }
         let want = match kind {
             "menu" => Hit::MenuButton(n),
             "mode" => Hit::Mode(n),
@@ -1825,6 +2074,11 @@ impl OptionsWindow {
             "cancel" => Hit::ConfirmCancel,
             _ => return None,
         };
+        self.area_of(want)
+    }
+
+    /// The area of `hit` among the window's active regions (ours).
+    fn area_of(&self, want: Hit) -> Option<Area> {
         self.regions()
             .into_iter()
             .find(|(h, _)| *h == want)
@@ -1934,6 +2188,26 @@ impl OptionsWindow {
                 } else {
                     Some(i)
                 };
+                None
+            }
+            // The Mods tab's section header folds or unfolds its options (ours).
+            Hit::ModHeader(s) => {
+                if s >= self.mods_fold.len() {
+                    self.mods_fold.resize(s + 1, false);
+                }
+                if let Some(folded) = self.mods_fold.get_mut(s) {
+                    *folded = !*folded;
+                }
+                let max = self.mods_layout().max_scroll;
+                self.mods_scroll = self.mods_scroll.clamp(0, max);
+                None
+            }
+            Hit::ModScroll(down) => {
+                self.mods_scroll_by(if down {
+                    MODS_WHEEL_ROWS
+                } else {
+                    -MODS_WHEEL_ROWS
+                });
                 None
             }
 
@@ -2076,7 +2350,16 @@ impl OptionsWindow {
         let tip = match self.hover? {
             Hit::Row(i) => {
                 let spec = *self.specs().get(i)?;
-                self.words.tips.get(&spec.tip)?.clone()
+                // A Mods row's tooltip is the option's own description (or its text when the mod
+                // gives none); the engine's rows keep their chunk-2059 tooltip (ours).
+                if self.is_mods() && i > 0 {
+                    let text = crate::options_mods::description(spec.label)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| self.caption(spec.label));
+                    Tip::new("", crate::own_text::tr(&text))
+                } else {
+                    self.words.tips.get(&spec.tip)?.clone()
+                }
             }
             Hit::MenuButton(i) => Tip::new("", self.words.get(*MENU_HINTS.get(i)?)),
             // Our tabs (Controls, Enhancements) have no hint: no tip, not the string table's
@@ -2337,8 +2620,21 @@ impl OptionsWindow {
             return;
         }
         let specs = self.specs();
-        for (i, spec) in specs.iter().enumerate() {
-            self.draw_row(paint, i, spec);
+        if self.is_mods() && !crate::options_mods::sections().is_empty() {
+            // The tab's own rows stand above the list; the mods' sections scroll below them (ours).
+            let modelled: usize = crate::options_mods::sections()
+                .iter()
+                .map(|s| s.count)
+                .sum();
+            let base = specs.len().saturating_sub(modelled);
+            for (i, spec) in specs.iter().enumerate().take(base) {
+                self.draw_row(paint, i, spec, false);
+            }
+            self.draw_mods_sections(paint, &specs, base);
+        } else {
+            for (i, spec) in specs.iter().enumerate() {
+                self.draw_row(paint, i, spec, false);
+            }
         }
         // The open list goes over the rows below it: a plain semi-transparent black background,
         // no frame art (the owner: the boxes themselves keep their frame, the list does not).
@@ -2498,17 +2794,69 @@ impl OptionsWindow {
         }
     }
 
-    fn draw_row(&self, paint: &mut Paint<'_>, i: usize, spec: &Spec) {
+    /// The Mods tab's sections (ours): a header per active mod with its name, version and a fold
+    /// mark, and under it one line per option, all clipped to the list's viewport; the scroll bar
+    /// sits at its right.
+    fn draw_mods_sections(&self, paint: &mut Paint<'_>, specs: &[&Spec], base: usize) {
         let o = self.origin();
-        // The label: left of the control, wrapped to its 140 px.
-        let la = shift(label_rect_in(self.mode, i), o);
+        let layout = self.mods_layout();
+        let sections = crate::options_mods::sections();
+        clipped(paint, shift(MODS_VIEW, o), |paint| {
+            for (s, area) in &layout.headers {
+                let a = shift(*area, o);
+                paint.fill(a, [0, 0, 0, 120]);
+                let (name, version) = sections
+                    .get(*s)
+                    .map(|sec| (sec.name.as_str(), sec.version.as_str()))
+                    .unwrap_or(("", ""));
+                let mark = if self.mods_fold.get(*s).copied().unwrap_or(false) {
+                    "[+]"
+                } else {
+                    "[-]"
+                };
+                let text = if version.is_empty() || version == "0" {
+                    format!("{mark} {name}")
+                } else {
+                    format!("{mark} {name}  {version}")
+                };
+                paint.text(
+                    6,
+                    a.0 + 6,
+                    a.1 + (a.3 as i32 - paint.line_height(6)) / 2,
+                    &text,
+                    GOLD,
+                    TextAlign::Left,
+                );
+            }
+            for (i, spec) in specs.iter().enumerate().skip(base) {
+                if layout.rows.get(i).copied().flatten().is_none() {
+                    continue;
+                }
+                self.draw_row(paint, i, spec, true);
+            }
+        });
+        paint.skin_in(&self.art.scroll_border, shift(MODS_BAR, o));
+        paint.skin_in(&self.art.scroll_up, shift(layout.up, o));
+        paint.skin_in(&self.art.scroll_down, shift(layout.down, o));
+        paint.fill(shift(layout.thumb, o), [150, 120, 52, 255]);
+    }
+
+    fn draw_row(&self, paint: &mut Paint<'_>, i: usize, spec: &Spec, one_line: bool) {
+        // The label: its own column (a Mods row's wider one, or the shared 140 px).
+        let la = self.label_area(i);
         // The label's text: the engine's UI-2 string, or one of ours where the table has none.
         let label = self.caption(spec.label);
-        let lines = wrap_two(&label, la.2, &|t| paint.text_width(6, t));
+        let labels: Vec<String> = if one_line {
+            // A Mods row is one line; a label too long for the column is cut with an ellipsis, the
+            // full text staying in the row's tooltip (ours).
+            vec![one_line_text(&label, la.2, &|t| paint.text_width(6, t))]
+        } else {
+            wrap_two(&label, la.2, &|t| paint.text_width(6, t))
+        };
         let lh = paint.line_height(6);
-        let total = lh * i32::try_from(lines.len()).unwrap_or(1);
+        let total = lh * i32::try_from(labels.len()).unwrap_or(1);
         let greyed = self.greyed(spec);
-        for (n, line) in lines.iter().enumerate() {
+        for (n, line) in labels.iter().enumerate() {
             paint.text(
                 6,
                 la.0,
@@ -2532,9 +2880,12 @@ impl OptionsWindow {
         match spec.kind {
             Kind::Check => {
                 // The box at the left of the control's place: a frame, and a gold square inside
-                // when checked. A greyed row is dimmed and shows the state it is forced to.
-                let side = a.3;
-                let boxed = (a.0, a.1, side, side);
+                // when checked. A greyed row is dimmed and shows the state it is forced to. On the
+                // Mods tab a row is taller than the box, so the box keeps the engine's size and is
+                // centred in the row: the boxes of two rows never touch.
+                let side: u32 = if one_line { MODS_BOX as u32 } else { a.3 };
+                let by = a.1 + (a.3 as i32 - side as i32) / 2;
+                let boxed = (a.0, by, side, side);
                 paint.skin_in(&self.art.drop_border, boxed);
                 if self.work.value(spec) != 0 {
                     let ink = if greyed {
@@ -2543,7 +2894,7 @@ impl OptionsWindow {
                         [GOLD[0], GOLD[1], GOLD[2], 255]
                     };
                     let inner = side.saturating_sub(14);
-                    paint.fill((a.0 + 7, a.1 + 7, inner, inner), ink);
+                    paint.fill((a.0 + 7, by + 7, inner, inner), ink);
                 }
             }
             Kind::Choice(list) => {
@@ -2645,11 +2996,13 @@ fn builtin_label(id: u16) -> Option<&'static str> {
 }
 
 /// What the dialog draws for one of our labels: the text language's own text for a label of
-/// OpenForce's (UI-01-R26-lang28), a mod's label as the mod wrote it.
+/// OpenForce's (UI-01-R26-lang28), or for a mod's option a text the mod itself corrects through
+/// `ui/text/own_text.json` (its short labels are translated that way; the mod's own text when it
+/// gives none).
 fn our_label_text(id: u16) -> Option<String> {
     match builtin_label(id) {
         Some(english) => Some(crate::own_text::tr(english)),
-        None => crate::options_mods::label_text(id).map(str::to_string),
+        None => crate::options_mods::label_text(id).map(crate::own_text::tr),
     }
 }
 
@@ -2689,6 +3042,44 @@ pub const BUTTON_INK: [u8; 3] = [0, 0, 0];
 /// Split a text into at most as many lines as needed to fit `width`, breaking at spaces.
 fn wrap_two(text: &str, width: u32, measure: &dyn Fn(&str) -> u32) -> Vec<String> {
     crate::tooltip::wrap(text, width, measure)
+}
+
+/// `text` on one line no wider than `width`: cut at the last character that fits, with a trailing
+/// "..." (ours; a Mods row's full text is its tooltip).
+fn one_line_text(text: &str, width: u32, measure: &dyn Fn(&str) -> u32) -> String {
+    if measure(text) <= width {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for ch in text.chars() {
+        let mut candidate = out.clone();
+        candidate.push(ch);
+        if measure(&format!("{candidate}...")) > width {
+            break;
+        }
+        out = candidate;
+    }
+    format!("{out}...")
+}
+
+/// Draw with the surface clipped to the canvas `area`, restoring the clip that was in force (the
+/// kept picture repaints under a damage clip). Ours.
+fn clipped(paint: &mut Paint<'_>, area: Area, f: impl FnOnce(&mut Paint<'_>)) {
+    let (x0, y0, x1, y1) = paint.surface.draw_bounds();
+    let r = paint.surface_rect(area);
+    let ix = r.x.max(x0);
+    let iy = r.y.max(y0);
+    let ix1 = (r.x + r.w as i32).min(x1);
+    let iy1 = (r.y + r.h as i32).min(y1);
+    let inner = Rect::new(ix, iy, (ix1 - ix).max(0) as u32, (iy1 - iy).max(0) as u32);
+    paint.surface.set_clip(Some(inner));
+    f(paint);
+    paint.surface.set_clip(Some(Rect::new(
+        x0,
+        y0,
+        (x1 - x0).max(0) as u32,
+        (y1 - y0).max(0) as u32,
+    )));
 }
 
 #[cfg(test)]
@@ -2834,6 +3225,9 @@ mod tests {
                 slide_border: Skin::empty(),
                 slide_bar: Skin::empty(),
                 confirm_box: Skin::empty(),
+                scroll_border: Skin::empty(),
+                scroll_up: Skin::empty(),
+                scroll_down: Skin::empty(),
             },
             words: Words::default(),
             context: Context::InGame,
@@ -2855,6 +3249,8 @@ mod tests {
             mods_button: false,
             pointer: (-1, -1),
             epoch: 0,
+            mods_scroll: 0,
+            mods_fold: Vec::new(),
         }
     }
 
@@ -3267,6 +3663,146 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// Owner 2026-12-03: the Mods tab is a scrollable list of collapsible sections. No two rows and
+    /// no header and row overlap, at any scroll or fold, and everything is inside the list's
+    /// viewport.
+    #[test]
+    fn the_mods_tab_lays_its_sections_out_without_overlapping() {
+        use crate::options_mods::SectionMeta;
+        let sections = vec![
+            SectionMeta {
+                id: "a".into(),
+                name: "Restored content".into(),
+                version: "0.2.0".into(),
+                first: 0,
+                count: 10,
+            },
+            SectionMeta {
+                id: "b".into(),
+                name: "Test mod".into(),
+                version: "1.0.0".into(),
+                first: 10,
+                count: 3,
+            },
+        ];
+        let specs_len = 1 + 13;
+        for fold in [vec![false, false], vec![true, false], vec![false, true]] {
+            for scroll in [0, 40, 400] {
+                let layout = layout_mods(specs_len, &sections, &fold, scroll);
+                let mut areas: Vec<Area> = Vec::new();
+                for (s, a) in &layout.headers {
+                    // A header scrolled out of the viewport is not shown.
+                    if a.1 + a.3 as i32 <= MODS_VIEW.1 || a.1 >= MODS_VIEW.1 + MODS_VIEW.3 as i32 {
+                        continue;
+                    }
+                    assert!(*s < fold.len());
+                    areas.push(*a);
+                }
+                for row in layout.rows.iter().flatten() {
+                    areas.push(row.1);
+                }
+                for (n, a) in areas.iter().enumerate() {
+                    for b in &areas[n + 1..] {
+                        assert!(
+                            !overlaps_area(*a, *b),
+                            "scroll {scroll} fold {fold:?}: {a:?} overlaps {b:?}"
+                        );
+                    }
+                }
+                // The switch boxes: the engine's 29 px box centred in its row, inside the row and
+                // never touching the box of the row above or below.
+                let mut boxes: Vec<Area> = Vec::new();
+                for (control, _) in layout.rows.iter().flatten() {
+                    let boxed = (
+                        control.0,
+                        control.1 + (control.3 as i32 - MODS_BOX) / 2,
+                        MODS_BOX as u32,
+                        MODS_BOX as u32,
+                    );
+                    assert!(
+                        boxed.1 >= control.1
+                            && boxed.1 + boxed.3 as i32 <= control.1 + control.3 as i32,
+                        "box {boxed:?} leaves its row {control:?}"
+                    );
+                    boxes.push(boxed);
+                }
+                for (n, a) in boxes.iter().enumerate() {
+                    for b in &boxes[n + 1..] {
+                        assert!(
+                            !overlaps_area(*a, *b),
+                            "scroll {scroll} fold {fold:?}: box {a:?} overlaps box {b:?}"
+                        );
+                        // Two boxes in one column keep a clear vertical gap (the owner: the boxes
+                        // must not read as one stacked column; 6 screen px at 1280x720 is 7 canvas).
+                        if a.0 == b.0 {
+                            let gap = (b.1 - (a.1 + a.3 as i32))
+                                .abs()
+                                .min((a.1 - (b.1 + b.3 as i32)).abs());
+                            assert!(
+                                gap >= 7 || gap == 0,
+                                "scroll {scroll} fold {fold:?}: boxes {a:?} / {b:?} touch (gap {gap})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A label too long for the Mods tab's column is one line with a trailing ellipsis; the full
+    /// text stays available (it is the row's tooltip).
+    #[test]
+    fn a_long_mod_label_is_cut_to_one_line_with_an_ellipsis() {
+        let measure = |t: &str| t.chars().count() as u32 * 10;
+        assert_eq!(one_line_text("Short", 100, &measure), "Short");
+        let cut = one_line_text("a much longer label than fits", 100, &measure);
+        assert!(cut.ends_with("..."), "{cut}");
+        assert!(measure(&cut) <= 100, "{cut}: {}", measure(&cut));
+    }
+
+    /// Every shipped restored-content option's short label fits the Mods tab's label column on one
+    /// line in all seven text languages (the mod's own `ui/text/own_text.json`).
+    #[test]
+    fn every_shipped_mod_short_label_fits_one_line_in_every_language() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/mods/restored-content");
+        let Ok(manifest) = std::fs::read_to_string(root.join("sfmod.json")) else {
+            return;
+        };
+        let manifest: serde_json::Value = serde_json::from_str(&manifest).expect("the manifest");
+        let labels: Vec<String> = manifest["options"]
+            .as_array()
+            .expect("options")
+            .iter()
+            .map(|o| o["label"].as_str().unwrap_or_default().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert_eq!(labels.len(), 10, "the shipped mod offers ten options");
+        let overrides: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("ui/text/own_text.json")).expect("texts"),
+        )
+        .expect("the texts are JSON");
+        let texts = overrides["texts"].as_object().expect("texts");
+        // The canvas face's average advance at the Mods tab's column.
+        let measure = |t: &str| t.chars().count() as u32 * 7;
+        for language in sf_data::language::LANGUAGES {
+            for english in &labels {
+                let translated = texts
+                    .get(english)
+                    .and_then(|e| e.get(language.tag))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| english.clone());
+                assert_eq!(
+                    one_line_text(&translated, MODS_LABEL_W, &measure),
+                    translated,
+                    "{} / {english}: the short label does not fit one line",
+                    language.tag
+                );
             }
         }
     }

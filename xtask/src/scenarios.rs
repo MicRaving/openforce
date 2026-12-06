@@ -54,6 +54,30 @@ fn scenario_names(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The `.scn` text a scenario's own steps come from: the file of the checkout xtask runs in,
+/// never the one the game would find beside its exe.
+///
+/// The game resolves a bare scenario name through `OPENFORCE_SCENARIOS`, then `scenarios` beside
+/// the exe, then the tree above the exe's `target/<profile>` ([`openforce::scenario::load`]). A
+/// suite run with `CARGO_TARGET_DIR` outside its checkout (the lead's gate builds into
+/// `<main>/target/lead-gate` from a merge worktree) therefore read the **main checkout's** scripts
+/// against the lane's code: every new scenario was "not found" and 43 old ones were played from
+/// their old text. The runner hands the game the folder it read the plan from
+/// (`OPENFORCE_SCENARIOS`, `apps/openforce/scenarios` of `rust_root`), so the plan, the steps and
+/// the `# requires` lines the runner parsed are the ones the game plays.
+fn scenario_folder(rust_root: &Path) -> PathBuf {
+    rust_root.join("apps").join("openforce").join("scenarios")
+}
+
+/// The scenario's text, read from the checkout the runner works in.
+///
+/// `None` when the file cannot be read: a plan the runner built from a folder the game cannot
+/// see would play a different file, so the caller reports the failure instead of letting the
+/// game resolve the name itself.
+fn scenario_text(rust_root: &Path, name: &str) -> Option<String> {
+    std::fs::read_to_string(scenario_folder(rust_root).join(format!("{name}.scn"))).ok()
+}
+
 /// The verdict from the game's exit status and what it printed.
 fn verdict(success: bool, log: &str) -> Verdict {
     // A scenario the game itself declined to play prints `<scenario name>: SKIP: <why>` and exits
@@ -121,6 +145,11 @@ pub struct Options<'a> {
     /// (faster to build; a lane's own captures). `Dev` is only used once the profile has been shown
     /// to produce identical pixels for the scene (lane economy, owner 2026-11-27).
     pub profile: Profile,
+    /// Share the map load: the scenarios that start from the loaded Greyfell share one warm
+    /// process per machine slot (`docs/TESTING.md`, "Warm runner"). Off by default while the
+    /// proven list is built (`--warm`, or `OPENFORCE_SCENARIOS_WARM=1`); `--cold` forces one
+    /// process per scenario.
+    pub warm: bool,
 }
 
 /// The build profile of the game the scenarios play.
@@ -730,7 +759,12 @@ pub fn run(rust_root: &Path, options: Options<'_>) -> i32 {
         no_audio: !options.packed,
         run_root,
     };
-    let first = play_suite(&exe, rust_root, target, &names, jobs);
+    let warm = options.warm;
+    let first = if warm {
+        play_suite_warm(&exe, rust_root, target, &names, jobs)
+    } else {
+        play_suite(&exe, rust_root, target, &names, jobs)
+    };
     let second = if options.twice && first.iter().all(|o| o.verdict != Verdict::Fail) {
         // Keep the first run's captures and logs, play again, then compare.
         let snapshot = rust_root.join("target").join(format!("{run_root}-pass1"));
@@ -739,7 +773,11 @@ pub fn run(rust_root: &Path, options: Options<'_>) -> i32 {
             return 1;
         }
         println!("[scenarios] second run (the determinism check) ...");
-        let second = play_suite(&exe, rust_root, target, &names, jobs);
+        let second = if warm {
+            play_suite_warm(&exe, rust_root, target, &names, jobs)
+        } else {
+            play_suite(&exe, rust_root, target, &names, jobs)
+        };
         Some((snapshot, second))
     } else {
         None
@@ -967,6 +1005,403 @@ fn play_group(
         }
     });
     results.into_inner().unwrap_or_default()
+}
+
+/// Play the suite with **one warm process per machine slot** (`docs/TESTING.md`, "Warm runner"):
+/// the scenarios that start from the loaded Greyfell share a process per slot, which boots and
+/// loads the map once; a scenario that cannot share a world keeps its own process, exactly as
+/// before. The outcomes keep the script's order.
+///
+/// The split is `sf_testkit::warm` (a slot takes every `slots`-th scenario, a cold scenario cuts
+/// the share and plays alone), and `sf_testkit::warm::WarmBatch` owns the restart: a crash, a
+/// hang or a failed reset sends the rest of that batch to fresh processes, one scenario each, so
+/// a scenario that dies in a warm process is not tried in another one that dies the same way.
+/// A scenario that failed its own steps is reported alone, as today.
+fn play_suite_warm(
+    exe: &Path,
+    rust_root: &Path,
+    target: Target<'_>,
+    names: &[String],
+    jobs: usize,
+) -> Vec<Outcome> {
+    let proven = warm_proven(rust_root);
+    let plan: Vec<sf_testkit::warm::Planned> = names
+        .iter()
+        .map(|name| {
+            let text = scenario_text(rust_root, name).unwrap_or_default();
+            let warm = sf_testkit::warmrule::can_be_warm(&text, warm_listed_off(rust_root, name))
+                .is_ok()
+                && !is_fullscreen(rust_root, name)
+                && proven.contains(name);
+            sf_testkit::warm::Planned::new(name.clone(), warm)
+        })
+        .collect();
+    let shares = sf_testkit::warm::shares(&plan, jobs);
+    println!(
+        "[warm] the suite shares the map load: {} warm process(es) of {} scenario(s) ({}, {} cold in their own process)",
+        shares.len(),
+        plan.iter().filter(|p| p.warm).count(),
+        names.len(),
+        plan.iter().filter(|p| !p.warm).count()
+    );
+    let results: Mutex<Vec<(usize, Outcome)>> = Mutex::new(Vec::with_capacity(names.len()));
+    let index_of: std::collections::BTreeMap<String, usize> = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.clone(), i))
+        .collect();
+    std::thread::scope(|scope| {
+        for share in &shares {
+            let results = &results;
+            let index_of = &index_of;
+            scope.spawn(move || {
+                let plan = sf_testkit::warm::Plan::of(share);
+                for (k, batch) in plan.batches.iter().enumerate() {
+                    let warm = plan.warm.get(k).copied().unwrap_or(false);
+                    let mut outcomes = if warm {
+                        play_warm_batch(exe, rust_root, target, batch)
+                    } else {
+                        play_cold_one(
+                            exe,
+                            rust_root,
+                            target,
+                            batch.first().map_or("", String::as_str),
+                        )
+                    };
+                    let mut rows: Vec<(usize, Outcome)> = Vec::new();
+                    for outcome in outcomes.drain(..) {
+                        if let Some(i) = index_of.get(&outcome.name) {
+                            rows.push((*i, outcome));
+                        }
+                    }
+                    // A warm batch's scenarios that never printed a line (the process died
+                    // before them) play again, one process each: nothing is silently skipped.
+                    let played: std::collections::BTreeSet<String> =
+                        rows.iter().map(|(_, o)| o.name.clone()).collect();
+                    for name in batch.iter().filter(|n| !played.contains(*n)) {
+                        for mut outcome in play_cold_one(exe, rust_root, target, name) {
+                            outcome.line = format!(
+                                "{} (cold: the warm process ended before it)",
+                                outcome.line
+                            );
+                            if let Some(i) = index_of.get(name) {
+                                rows.push((*i, outcome));
+                            }
+                        }
+                    }
+                    if let Ok(mut out) = results.lock() {
+                        out.extend(rows);
+                    }
+                }
+            });
+        }
+    });
+    let mut rows = results.into_inner().unwrap_or_default();
+    rows.sort_by_key(|(i, _)| *i);
+    rows.into_iter().map(|(_, o)| o).collect()
+}
+
+/// Play one scenario in its own process: the machine slots, the retry after a device error and
+/// the duration record a warm batch's process does not take (it holds its slots while it plays).
+fn play_cold_one(exe: &Path, rust_root: &Path, target: Target<'_>, name: &str) -> Vec<Outcome> {
+    let wanted = if is_fullscreen(rust_root, name) {
+        sf_testkit::slots::slot_count()
+    } else {
+        sf_testkit::slots::slots_for_width(window_width(rust_root, name))
+    };
+    let mut slots = take_machine_slots(wanted);
+    println!("[scenarios] running {name} ({}) ...", target.input);
+    let mut outcome = play_one(exe, rust_root, target, name);
+    if let Some(why) = outcome.environment {
+        println!("[scenarios] {name}: {why}; retrying once after re-acquiring a slot");
+        drop(slots);
+        std::thread::sleep(Duration::from_secs(20));
+        slots = take_machine_slots(wanted);
+        let first_seconds = outcome.seconds;
+        outcome = play_one(exe, rust_root, target, name);
+        outcome.seconds += first_seconds;
+    }
+    drop(slots);
+    if let Some(why) = outcome.environment {
+        outcome.line = format!("{why} (twice; not a failure of the code under test)");
+    }
+    if outcome.environment.is_none() && matches!(outcome.verdict, Verdict::Pass) {
+        record_duration(rust_root, name, outcome.seconds);
+    }
+    vec![outcome]
+}
+
+/// Play `batch` in one warm process: the first name is its `--scenario`, the rest come from the
+/// batch file. Returns one outcome per scenario the process reported.
+fn play_warm_batch(
+    exe: &Path,
+    rust_root: &Path,
+    target: Target<'_>,
+    batch: &[String],
+) -> Vec<Outcome> {
+    let Some(first) = batch.first() else {
+        return Vec::new();
+    };
+    let wanted = sf_testkit::slots::slots_for_width(window_width(rust_root, first));
+    let slots = take_machine_slots(wanted);
+    println!(
+        "[warm] one process, {} scenario(s), {} first ({}) ...",
+        batch.len(),
+        first,
+        target.input
+    );
+    let batch_file = rust_root
+        .join("target")
+        .join("scenario-warm")
+        .join(format!("{}.txt", safe_file_name(first)));
+    if let Some(parent) = batch_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut text = String::new();
+    for name in batch {
+        text.push_str(name);
+        text.push('\n');
+    }
+    if let Err(e) = std::fs::write(&batch_file, text) {
+        drop(slots);
+        return vec![Outcome {
+            name: first.clone(),
+            verdict: Verdict::Fail,
+            line: format!("scenario {first}: FAIL: warm batch file: {e}"),
+            tail: String::new(),
+            seconds: 0.0,
+            environment: None,
+        }];
+    }
+    // The limit of the whole chain: every scenario's own limit, so one hang cannot hold the
+    // others to the first's budget.
+    let limit: Duration = batch
+        .iter()
+        .map(|n| scenario_limit(rust_root, n))
+        .sum::<Duration>()
+        .max(Duration::from_secs(60));
+    let run = play_one_warm(exe, rust_root, target, first, &batch_file, limit);
+    drop(slots);
+    let mut outcomes: Vec<Outcome> = run
+        .reported
+        .into_iter()
+        .map(|(name, verdict, line)| Outcome {
+            name,
+            verdict,
+            line,
+            tail: run.tail.clone(),
+            seconds: run.seconds / batch.len().max(1) as f64,
+            environment: run.environment,
+        })
+        .collect();
+    if outcomes.is_empty() {
+        // The process printed no result at all: the first scenario is the one that died.
+        outcomes.push(Outcome {
+            name: first.clone(),
+            verdict: run.verdict,
+            line: run.line,
+            tail: run.tail,
+            seconds: run.seconds,
+            environment: run.environment,
+        });
+    }
+    for outcome in &outcomes {
+        if outcome.environment.is_none() && matches!(outcome.verdict, Verdict::Pass) {
+            record_duration(rust_root, &outcome.name, outcome.seconds);
+        }
+    }
+    outcomes
+}
+
+/// What one warm process did.
+struct WarmOutcome {
+    /// Every scenario it reported, in the order it printed them.
+    reported: Vec<(String, Verdict, String)>,
+    /// The process' own verdict when it printed no scenario line.
+    verdict: Verdict,
+    line: String,
+    tail: String,
+    seconds: f64,
+    environment: Option<&'static str>,
+}
+
+/// Play a warm batch: `exe run --scenario FIRST --warm FILE`, one process and one window for
+/// every scenario the file lists. `OPENFORCE_SCENARIOS` names this checkout's folder, as for
+/// every other scenario run.
+fn play_one_warm(
+    exe: &Path,
+    rust_root: &Path,
+    target: Target<'_>,
+    first: &str,
+    batch_file: &Path,
+    limit: Duration,
+) -> WarmOutcome {
+    let started = Instant::now();
+    let scenarios_dir = scenario_folder(rust_root);
+    // The batch can only share the world of the `# env` fixture the first scenario names: a
+    // scenario with its own is cold, so the first one's is the run's.
+    let extra_env = scenario_env(
+        &scenario_text(rust_root, first).unwrap_or_default(),
+        &scenarios_dir,
+    );
+    for (_, path) in &extra_env {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    let mut command = Command::new(exe);
+    command
+        .envs(extra_env)
+        .env("OPENFORCE_SCENARIOS", &scenarios_dir)
+        .args(["run", "--scenario", first, "--input", target.input])
+        .args(["--run-dir", &format!("target/{}", target.run_root)])
+        .args([
+            "--save-dir",
+            &format!("target/{}/{first}/save", target.run_root),
+        ])
+        .arg("--warm")
+        .arg(batch_file)
+        .env("OPENFORCE_HANDOVER", "end")
+        .env("SPELLFORCE_INSTALL", target.install)
+        .env_remove("SPELLFORCE_CORPUS")
+        .current_dir(rust_root)
+        .stdin(Stdio::null());
+    if let Some(corpus) = target.corpus {
+        command.env("SPELLFORCE_CORPUS", corpus);
+    }
+    // A warm batch is only made of scenarios that start from the install's own Greyfell, so the
+    // converted game folder is never one: the plain rule of a cold run without it.
+    command
+        .env_remove(sf_install::GAMEDATA_ENV)
+        .env(sf_install::NO_PER_USER_GAMEDATA_ENV, "1");
+    if target.no_audio {
+        command.arg("--no-audio");
+    }
+    let out = run_limited(&mut command, limit);
+    let mut environment = None;
+    let tail = match out {
+        Ok(Ran::Done {
+            success,
+            code,
+            stderr,
+        }) => {
+            if !success {
+                environment = sf_testkit::slots::gpu_environment_failure(code, &stderr);
+            }
+            stderr
+        }
+        Ok(Ran::TimedOut { stderr }) => format!(
+            "scenario {first}: FAIL: the warm process timed out after {:.0} s (killed)\n{stderr}",
+            limit.as_secs_f64()
+        ),
+        Err(e) => format!("cannot start {}: {e}", exe.display()),
+    };
+    let reported = warm_reports(&tail);
+    let verdict = if reported.is_empty() {
+        verdict(false, &tail)
+    } else if reported.iter().any(|(_, v, _)| fails_the_run(v)) {
+        Verdict::Fail
+    } else {
+        Verdict::Pass
+    };
+    WarmOutcome {
+        reported,
+        verdict,
+        line: tail
+            .lines()
+            .rev()
+            .find(|l| l.contains("scenario "))
+            .unwrap_or("")
+            .to_string(),
+        tail,
+        seconds: started.elapsed().as_secs_f64(),
+        environment,
+    }
+}
+
+/// The scenario results a warm process printed: one `scenario <name>: PASS|FAIL|KNOWN FAILURE|
+/// FIXED|SKIP` line per scenario it played, in order. A name is reported once (its first line).
+fn warm_reports(stderr: &str) -> Vec<(String, Verdict, String)> {
+    let mut out: Vec<(String, Verdict, String)> = Vec::new();
+    for line in stderr.lines() {
+        if !line.starts_with("scenario ") {
+            continue;
+        }
+        let Some((name, rest)) = line["scenario ".len()..].split_once(": ") else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() || name.contains(' ') {
+            continue;
+        }
+        if !(rest.starts_with("PASS")
+            || rest.starts_with("FAIL")
+            || rest.starts_with("SKIP")
+            || rest.starts_with("KNOWN FAILURE")
+            || rest.starts_with("FIXED"))
+        {
+            continue;
+        }
+        if out.iter().any(|(n, _, _)| n == name) {
+            continue;
+        }
+        // The process' own exit status is one for the whole batch; each line's own word says how
+        // that scenario ended.
+        let v = if line.contains("KNOWN FAILURE") {
+            Verdict::KnownFailure
+        } else if line.contains(": FIXED:") {
+            Verdict::Fixed
+        } else if line.contains(": SKIP:") {
+            Verdict::Skip
+        } else if line.contains(": FAIL:") || line.contains(": FAILED:") {
+            Verdict::Fail
+        } else {
+            Verdict::Pass
+        };
+        out.push((name.to_string(), v, line.to_string()));
+    }
+    out
+}
+
+/// The scenarios proven to play in a warm process: the names of
+/// `apps/openforce/scenarios/warm-proven.txt` (a comment and a trailing `# why` on each line are
+/// skipped). Only a scenario whose captures and step ticks are identical warm and cold is there
+/// (`docs/TESTING.md`, "Warm runner"); the rest keep their own process, so the suite stays exact.
+fn warm_proven(rust_root: &Path) -> std::collections::BTreeSet<String> {
+    let path = rust_root
+        .join("apps")
+        .join("openforce")
+        .join("scenarios")
+        .join("warm-proven.txt");
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return std::collections::BTreeSet::new();
+    };
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or("").trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// `set warm off` in a scenario's own file: it keeps its own process whatever the rule says
+/// (`docs/TESTING.md`, the `warm: off` list).
+fn warm_listed_off(rust_root: &Path, name: &str) -> bool {
+    scenario_text(rust_root, name)
+        .map(|t| t.lines().any(|l| l.trim().starts_with("set warm off")))
+        .unwrap_or(false)
+}
+
+/// A scenario name as a file name for a batch file.
+fn safe_file_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// `group` with the scenarios of the longest last wall time first; the unmeasured ones last, in
@@ -1872,6 +2307,10 @@ fn play_one(exe: &Path, rust_root: &Path, target: Target<'_>, name: &str) -> Out
     let mut command = Command::new(exe);
     command
         .envs(extra_env)
+        // The scripts the plan was built from: the checkout xtask runs in, never the one the
+        // game would find above its own exe (a suite built into another checkout's target dir
+        // played that tree's old scenarios against this code).
+        .env("OPENFORCE_SCENARIOS", scenario_folder(rust_root))
         .args(["run", "--scenario", name, "--input", input])
         .args(["--run-dir", &format!("target/{}", target.run_root)])
         // Every save a scenario writes stays inside its run folder (the real save folder
@@ -2357,6 +2796,93 @@ fn approve(rust_root: &Path, runs: &Path, list: &str, only_listed: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The proven list is names with an optional `# why`; the runner reads exactly those, and a
+    /// missing file is an empty list (nothing is warm, nothing breaks).
+    #[test]
+    fn the_proven_list_names_the_warm_scenarios() {
+        let root = crate::rust_root();
+        let dir = root.join("target").join("warm-proven-test");
+        let scenarios = dir.join("apps/openforce/scenarios");
+        std::fs::create_dir_all(&scenarios).unwrap();
+        std::fs::write(
+            scenarios.join("warm-proven.txt"),
+            "# a comment\nrts_basic   # 62 steps\n\nnight_lights#its hour pin\n",
+        )
+        .unwrap();
+        let proven = warm_proven(&dir);
+        assert_eq!(
+            proven,
+            ["rts_basic", "night_lights"]
+                .map(String::from)
+                .into_iter()
+                .collect()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        // The shipped list may be empty (owner decision 2026-12-04: warm varies run to run), and
+        // holds nothing the rule forbids: a scenario that starts its own world is cold whatever
+        // the list says.
+        let shipped = warm_proven(&root);
+        for name in &shipped {
+            let text = scenario_text(&root, name).unwrap_or_default();
+            assert!(
+                sf_testkit::warmrule::can_be_warm(&text, false).is_ok(),
+                "{name} is on the proven list but its own file makes it cold"
+            );
+        }
+    }
+
+    /// A warm process prints one result line per scenario; the runner reads them in order and
+    /// names each scenario once (a scenario whose own step failed still prints one line).
+    #[test]
+    fn a_warm_process_reports_every_scenario_it_played() {
+        let stderr = "spellforce: state -> InGame\n\
+             scenario: warm batch: spell_cast ended at frame 1191\n\
+             scenario spell_cast: PASS (1370 frames, inject); log x\n\
+             scenario: warm batch: playing ranged_hero from the freshly built game\n\
+             scenario ranged_hero: FAIL: the scenario ended early; log y\n\
+             scenario: scenario spell_cast: PASS (warm)\n\
+             scenario: [warm] 2 scenario(s) in one process: 1 passed, 1 failed\n\
+             scenario: [warm] FAIL ranged_hero\n";
+        let reported = warm_reports(stderr);
+        let names: Vec<&str> = reported.iter().map(|(n, _, _)| n.as_str()).collect();
+        assert_eq!(names, ["spell_cast", "ranged_hero"]);
+        // `verdict(true, line)` reads the line itself, so a FAIL line is a fail even when the
+        // process' own status is a pass.
+        assert!(
+            reported
+                .iter()
+                .map(|(_, v, _)| v)
+                .eq([&Verdict::Pass, &Verdict::Fail]),
+            "{reported:?}"
+        );
+        // The summary lines and the driver's notes are not scenario results.
+        assert!(warm_reports("scenario: [warm] FAIL x\nscenario: 3 step(s) ok\n").is_empty());
+    }
+
+    /// `set warm off` in a scenario's own file keeps it cold; a comment or another setting does
+    /// not, and a missing file is not the runner's to guess about.
+    #[test]
+    fn a_scenario_can_keep_its_own_process() {
+        let root = crate::rust_root();
+        let dir = root.join("target").join("scenario-warm-test");
+        let scenarios = dir.join("apps/openforce/scenarios");
+        std::fs::create_dir_all(&scenarios).unwrap();
+        std::fs::write(
+            scenarios.join("coldprobe.scn"),
+            "set autostart on\nset warm off\nwait 1f\n",
+        )
+        .unwrap();
+        std::fs::write(
+            scenarios.join("warmprobe.scn"),
+            "set autostart on\n# set warm off is a comment here\nwait 1f\n",
+        )
+        .unwrap();
+        assert!(warm_listed_off(&dir, "coldprobe"));
+        assert!(!warm_listed_off(&dir, "warmprobe"));
+        assert!(!warm_listed_off(&dir, "nosuchfile"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The schedule starts the longest scenario first and keeps unmeasured ones at the end in
     /// their given order.

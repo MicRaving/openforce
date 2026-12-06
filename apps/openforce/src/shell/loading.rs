@@ -1679,6 +1679,21 @@ impl Shell {
                 .map(|hero| &hero.kit)
                 .or(custom_spell_kit.as_ref()),
         );
+        // The session's start sheet sync (SPELL-01-52): the engine's `0x1F46` pass installs the
+        // combat art of every ability level the hero has, level 1 included, into its book and bar
+        // (0x00628320 -> 0x00630340 -> 0x00624630). A new game otherwise waited for the next
+        // level-up's sync - the owner's level-1 heavy fighter had no art. The engine sends it on
+        // every start, a load included; a book that already holds every art its slots grant gains
+        // nothing, so this only repairs a book written before the rule (0.2.2 and older) and is
+        // silent otherwise.
+        if self.options.hero_spells.is_none() {
+            let owner = world
+                .figure(teach_slot)
+                .map_or(play::HERO_OWNER, |f| f.owner);
+            if world.misses_ability_spells(owner) {
+                world.start_sheet_sync(owner);
+            }
+        }
         if let Some(spells) = self.options.hero_spells.as_ref().filter(|_| load.is_none()) {
             boot.catalogs.memorise_spell_ids(&mut world, hero, spells);
         }
@@ -2453,8 +2468,13 @@ impl Shell {
             game.attach_script(script);
         }
         // The in-game menu's dialog comes back from its prewarm thread, if the load has not
-        // outlasted it already.
-        if let (Some(ui), Some(job)) = (ui.as_mut(), menu_warm) {
+        // outlasted it already. A warm process' reset does not wait for it: the game it replaces
+        // had its own prewarm running (12.6 s measured in the reset), and the dialog is not a
+        // scenario's subject - the previous scenario's thread is let go of
+        // (`crate::scenario::warm::resetting`).
+        if crate::scenario::warm::take_resetting() {
+            drop(menu_warm);
+        } else if let (Some(ui), Some(job)) = (ui.as_mut(), menu_warm) {
             let window = job
                 .join()
                 .map_err(|_| err(ErrorKind::Internal, "the menu prewarm stopped"))?;

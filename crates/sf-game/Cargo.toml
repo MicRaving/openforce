@@ -23,6 +23,9 @@ sf-map = { path = "../sf-map" }
 # Round 47: the registry of tuning keys (`docs/MODS.md` 6). Layer 0, so the simulation may read the
 # typed rules the application resolved from the mod layers (`crate::rules`).
 sf-config = { path = "../sf-config" }
+# sf-view: the shared vocabulary (Cell, Direction, ...) and the read-only view traits `World`
+# implements (`src/view.rs`). Layer 2.
+sf-view = { path = "../sf-view" }
 
 [dev-dependencies]
 # The trace-diff tests read the runtime rig's JSONL traces (tools/trace).

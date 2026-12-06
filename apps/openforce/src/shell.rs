@@ -109,6 +109,7 @@ mod thumb;
 mod travel;
 mod ui_art;
 mod warm;
+mod warmreset;
 
 use self::creation::*;
 pub use self::freegame::FreeOutcome;
@@ -1191,6 +1192,18 @@ impl Shell {
         self.game.as_deref()
     }
 
+    /// The options a warm batch applies a scenario's `set` lines to before it rebuilds the game
+    /// (`docs/TESTING.md`, "Warm runner"): the process' own (its `--scenario` flags), so the
+    /// scenario that runs adds its `set` lines to them and never to the previous one's.
+    pub(crate) fn options_clone_for_warm(&self) -> ShellOptions {
+        self.options.clone()
+    }
+
+    /// Install the options a warm scenario's `set` lines were applied to.
+    pub(crate) fn set_options_for_warm(&mut self, options: ShellOptions) {
+        self.options = options;
+    }
+
     /// The running game, for the scenario driver's fast-forward.
     pub(crate) fn game_mut(&mut self) -> Option<&mut Game> {
         self.game.as_deref_mut()
@@ -1429,6 +1442,14 @@ impl Shell {
             crate::perf_probe::tick_done(every);
         }
         true
+    }
+}
+
+impl sf_render::VeilSource for Shell {
+    fn fog_veil(&mut self) -> sf_render::fogveil::VeilState {
+        self.game
+            .as_deref_mut()
+            .map_or_else(Default::default, sf_render::VeilSource::fog_veil)
     }
 }
 
@@ -1696,6 +1717,16 @@ impl Shell {
                     button: LiveButton::Left,
                     pressed,
                 } => self.options_pointer(viewport, Some(pressed)),
+                // The Mods tab's list scrolls (ours).
+                LiveEvent::Wheel(notches) => {
+                    let view = Viewport::new(viewport.0.max(1), viewport.1.max(1));
+                    if let Some((x, y)) = view.to_canvas(self.cursor.0 as i32, self.cursor.1 as i32)
+                    {
+                        if let Some(ui) = self.options_ui.as_mut() {
+                            let _ = ui.window.wheel(x, y, notches.round() as i32);
+                        }
+                    }
+                }
                 LiveEvent::Key {
                     key: LiveKey::Escape,
                     pressed: true,
@@ -2026,15 +2057,12 @@ impl Shell {
             self.pregame_action(sf_ui::PregameAction::NewCharacter);
         }
         // The LAN lobby's unattended path (MP-01-19): the walk to the free-game screen the
-        // player makes (Free Game, a character, the lobby's own stage), then the lobby opens
+        // player makes (Free Game, a character when no save gives one, the lobby's own stage), then the lobby opens
         // over the screen and pumps beside it every frame.
         let mp = &self.options.mp;
         if mp.host || mp.join.is_some() || mp.controls {
-            if self.phase == Phase::MainMenu && self.pending_pregame.is_none() {
+            if self.phase == Phase::MainMenu && self.pending_creator.is_none() {
                 self.menu_action(MenuAction::FreeGame);
-            }
-            if self.phase == Phase::PreGame && self.pending_creator.is_none() {
-                self.pregame_action(sf_ui::PregameAction::NewCharacter);
             }
             if self.phase == Phase::CharCreate && self.pending_creator.is_none() {
                 // The lobby's hero: the engine's start avatar, the same outcome the

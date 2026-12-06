@@ -174,12 +174,25 @@ fn try_output_within(
 /// `{}` everywhere, except the one command whose parameterless call would do real work in a
 /// **stateful** front: the control channel and the MCP server keep one session for the process,
 /// so the earlier `game.world.create` probe leaves a flat world behind and `render.capture` would
-/// then render a real 640x480 frame (6 s on an idle machine, past the 15 s budget under load -
-/// the 2026-11-25 `fronts` flake). A map path that does not exist is the command's own
-/// argument-validation path: it still proves the route, and answers at once.
+/// then render a real 640x480 frame (a wgpu device, its pipelines and the frame's readback). That
+/// is the work the probe contract forbids ("a probe is a reach, not a job ... never opens a
+/// window", the module note above and `crate::probe`), and under the machine load of a parallel
+/// test module it is what pushed `render.capture` past its 15 s budget (`fronts` failed on the
+/// control channel and MCP on 2026-12-03 with the whole module, and passed one test at a time and
+/// with `--test-threads=1`).
+///
+/// The work must not happen, so the probe names a size the command itself refuses: a zero width is
+/// `capture_scene`'s own argument-validation path (`crates/sf-render/src/capture.rs`,
+/// "capture width and height must both be non-zero"), reached before the GPU lock and before any
+/// device is created. A `map_path` does **not** help here - the handler prefers the session's world
+/// when it has one (`commands.rs::cmd_render_capture`: "The world first, before any parameter is
+/// read"), so the session-less CLI front refused the missing map while the stateful fronts still
+/// rendered the flat world. The zero size refuses on every front: the session-less one at the
+/// "no world" check, the stateful ones at the size check. It still proves the route (the registry
+/// reached the handler), which is all a reach probe asks.
 fn probe_params(id: &str) -> &'static str {
     match id {
-        "render.capture" => r#"{"map_path":"probe/no-such-map.map"}"#,
+        "render.capture" => r#"{"width":0}"#,
         _ => "{}",
     }
 }

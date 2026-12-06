@@ -1,0 +1,43 @@
+# cctips29_hints: the character-creation screen's hint bar `<>HintExtPreLoad` (UI-01-21), the fix
+# for issue #1 ("Missing tooltips on character creation"). It hovers a school row, a
+# specialisation row and an attribute row; each shows its extended tooltip (chunk 2059) in the
+# bar at the bottom of the screen, and moving off every control clears it. The same text is
+# readable from the probe `creator.hint`.
+set covers ui
+set window 1280 720
+set timeout 240
+
+wait_until phase == MainMenu within 90s
+click button StartCampaign
+wait_until phase == PreGame within 15s
+click button NewCharacter
+wait_until phase == CharCreate within 15s
+wait 2s
+expect phase == CharCreate
+expect creator.hint == ""
+
+# A school's row: the ability's name over its description (`FUN_009cf420`, chunk 2059 0x4C..0x52).
+click button Archetype(LightFighter)
+wait 1s
+move button Archetype(LightFighter)
+wait 1s
+expect creator.hint contains Light Combat
+capture hint_school
+
+# A specialisation's row: "school - spec" over its own description.
+move button Spec(1)
+wait 1s
+expect creator.hint contains Light Combat
+capture hint_spec
+
+# An attribute's row: the name over the attribute's description (`FUN_009d88f0`).
+move canvas 750 456
+wait 1s
+expect creator.hint contains Strength
+capture hint_stat
+
+# Leaving every control clears the bar.
+move canvas 500 300
+wait 1s
+expect creator.hint == ""
+capture hint_none
