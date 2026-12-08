@@ -87,6 +87,8 @@ mod lake_kinds_corpus;
 mod lava_slot;
 #[path = "live_corpus.rs"]
 mod live_corpus;
+#[path = "material_maps.rs"]
+mod material_maps;
 #[path = "metal_corpus.rs"]
 mod metal_corpus;
 #[path = "no_driver_validation.rs"]

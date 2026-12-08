@@ -317,6 +317,9 @@ pub struct Emitted<'a> {
     /// halo draws (RENDER-02-18, liannonfx-r69), adding in gamma space like every adding part
     /// (EFFECT-02-06). Set by the caller **before** [`evaluate`]; the evaluation reads it.
     pub world_light: bool,
+    /// The Modern light's brightness multiplier on this instance's lights (an elf or dark elf
+    /// building lantern, FX-01-R33-elflight33-1). Set by the caller; the evaluation leaves it.
+    pub lantern_boost: Option<f32>,
     /// The draws (indices into [`Self::draws`]) of the halos of a [`Self::world_light`] (the
     /// probe's count; their blend is every adding part's, EFFECT-02-06).
     pub world_halos: Vec<std::ops::Range<usize>>,

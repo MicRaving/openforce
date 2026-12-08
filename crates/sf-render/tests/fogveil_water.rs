@@ -91,6 +91,7 @@ fn scene(water: bool) -> Scene {
         side: SIDE,
         layers: Vec::new().into(),
         detail_layers: Vec::new().into(),
+        normal_layers: Vec::new().into(),
         detail_is_base: Vec::new(),
         mirrored: Vec::new(),
         d_variant_from: 0,

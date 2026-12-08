@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.2.4 - 2026-12-08
+
+New optional graphics effects, building lights that light their surroundings again, a much faster HD
+texture upscale with a better model, and fixes for selection and scrolling.
+
+### New
+- **Graphics effects**, in their own column of the Graphics page, all **off** unless you switch them on:
+  ambient particles (leaves, dust and embers on the wind), anti-aliasing (FXAA) with sharpening, ambient
+  occlusion, bloom (applies at the next start), foliage backlight, snow detail on objects, and surface relief
+  (normal maps; see Known).
+- **Wind:** plants bend in it instead of stretching, and with cloth physics on, capes and robes move with the
+  same wind and gusts as the trees.
+- **Model quality Extreme** (figures at four segments per edge) is greyed until that figure set is installed.
+  Build it from your own game files with the setup's *High-detail figures* box; it is optional, and a ready-made
+  pack for it is not published yet.
+
+### Closer to the original
+- Trees, stones and other resources can no longer be selected with the left click; right click still harvests.
+- A claimed monument and a bindstone keep their blue ring, and a selected bindstone or unclaimed monument
+  shows its picture in the lower left.
+- Building lanterns burn at their full strength.
+
+### Changed
+- **Resolutions** now run from 1920x1080 to 3840x2160, with the 16:10 and ultrawide sizes in between. A smaller
+  size saved earlier becomes 1920x1080.
+- Elf and dark elf building lanterns are twice as bright at lighting Moderate and High (our choice, for the look).
+
+### Faster
+- **HD textures you make yourself upscale about five times faster** on the graphics card.
+
+### HD textures you make yourself
+- The setup now upscales with the 4x LSDIR Compact C3 model (downloaded when needed); figures and equipment
+  are blended with a plain resize, so cloth and edges stay clean.
+- Running the setup again upscales HD textures made with the old model once more. That is a long step. A
+  downloaded texture pack is not changed.
+- Textures of 1024 pixels keep their HD copy, and the ground no longer shows a regular grid.
+
+### Fixed
+- Buildings, torches and fires light the ground and walls around them again; lighting Moderate now draws these
+  lights, and many more of them can shine at once.
+- Scroll bars are drawn once instead of with doubled arrows, and the arrows, the track, the handle and the
+  mouse wheel work in the bind point, save and load, quest book, build menu and Mods lists.
+- The mouse wheel scrolls the Mods list in the in-game settings.
+
+### For developers
+- The renderer's standard shading takes an optional specular term and normal map per material, and the glTF
+  container helpers are public.
+- Faster tests: they run in parallel, and the full check plays the scenario suite once.
+
+### Known
+- Surface relief needs normal-map files. The new HD texture pack carries them; a texture set you make yourself
+  with the setup does not have them yet, so there the setting changes nothing.
+- The network protocol is the same as in 0.2.3.
+- The Linux and macOS packages are built but still were never played.
+
 ## 0.2.3 - 2026-12-06
 
 Fixes for what players found in 0.2.2, a simpler setup, HD textures everywhere they exist, and a reworked

@@ -6,6 +6,7 @@
 
 mod assets;
 mod buildslot;
+mod ci;
 mod cleanroom;
 mod determinism;
 mod editor_scenarios;
@@ -19,6 +20,7 @@ mod layers;
 mod native;
 mod package;
 mod packed;
+mod quarantine;
 mod relevance;
 mod rundirs;
 mod scenarios;
@@ -44,6 +46,9 @@ struct Cli {
 enum Cmd {
     /// The whole gate: fmt, clippy (no-panic lints), tests, layers, cleanroom, assets, corpus.
     Ci,
+    /// The quarantined load-flaky tests (`xtask/src/quarantine.rs`), run once on their own and
+    /// reported: never part of `ci`'s verdict, never a gate.
+    Quarantine,
     /// Run every gate against seeded-bad input; all must FAIL as designed.
     SelfTest,
     /// Native-resolution digests of 2-D screens (apps/openforce/scenarios/native, 1920 x 1080):
@@ -214,6 +219,11 @@ enum Cmd {
         /// One process per scenario, as before (the default).
         #[arg(long)]
         cold: bool,
+        /// Play at once even while the lead's full suite or gate holds the machine's gate ticket
+        /// (`sf_testkit::slots::take_gate`, `docs/TESTING.md`, "The quiet machine"). A one-off
+        /// look during the lead's pass; the default waits, naming the holder once.
+        #[arg(long)]
+        no_quiet: bool,
     },
     /// Play the editor's scenarios (apps/editor/scenarios) in the real editor window: an editor
     /// run's own `--script` and `capture:` steps, checked against the approved references
@@ -262,7 +272,9 @@ enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// The merge gate: ci, then the scenarios with the golden comparison (needs the corpus), then    /// the install-path set on the scratch ofpak-only install (`scenarios --packed`).
+    /// The merge gate: ci, then the scenarios with the golden comparison **once** (needs the
+    /// corpus), the determinism check (`--twice`) on the changed set only, then the install-path
+    /// set on the scratch ofpak-only install (`scenarios --packed`).
     /// Full by default; `--changed <base>` narrows ci's tests and the scenarios to the change.
     Gate {
         /// Only what is relevant to the paths changed since this git ref (e.g. `main`).
@@ -271,13 +283,24 @@ enum Cmd {
         /// Also play the review scenarios (borderless fullscreen; takes the monitor).
         #[arg(long)]
         review: bool,
-        /// Skip the second scenario pass (the determinism check).
+        /// Skip the determinism pass (the changed scenarios played twice).
         #[arg(long)]
         once: bool,
+        /// The base of the determinism pass: the scenarios whose own `.scn` or golden changed since
+        /// it, plus the `render` area of a renderer change (default: `origin/main`, else `main~1`).
+        /// `--changed` wins when both are given.
+        #[arg(long)]
+        base: Option<String>,
+        /// Print the tests and the scenarios the gate would run once and twice; run nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Do not hold the machine's gate ticket: other window runs may play beside this pass.
+        #[arg(long)]
+        no_quiet: bool,
         /// The fast SpellForce 2 gate instead (`docs/TESTING.md`, "The SF2 gate"): fmt, clippy and
         /// tests of the `sf2-*` packages and the shared crates SF2 depends on, the source scans
         /// and the KB check. No scenarios, no goldens; under 10 minutes.
-        #[arg(long, conflicts_with_all = ["changed", "review", "once"])]
+        #[arg(long, conflicts_with_all = ["changed", "review", "once", "base", "dry_run"])]
         sf2: bool,
     },
     /// The heavy tests (`#[ignore = "heavy: ..."]`: corpus walks, video decodes, encoder runs)
@@ -439,7 +462,8 @@ fn tree_root() -> PathBuf {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let code = match cli.command {
-        Cmd::Ci => ci(None),
+        Cmd::Ci => ci::run(None),
+        Cmd::Quarantine => quarantine::run(&rust_root()),
         Cmd::SelfTest => self_test(),
         Cmd::Native {
             only,
@@ -617,6 +641,7 @@ fn main() -> ExitCode {
             list,
             warm,
             cold,
+            no_quiet,
         } => {
             let Some(profile) = scenarios::Profile::parse(&profile) else {
                 eprintln!("[scenarios] unknown --profile '{profile}' (release or dev)");
@@ -646,6 +671,7 @@ fn main() -> ExitCode {
                     warm: (warm
                         || std::env::var_os("OPENFORCE_SCENARIOS_WARM").is_some_and(|v| v == "1"))
                         && !cold,
+                    no_quiet,
                 },
             )
         }
@@ -701,12 +727,22 @@ fn main() -> ExitCode {
             changed,
             review,
             once,
+            base,
+            dry_run,
+            no_quiet,
             sf2,
         } => {
             if sf2 {
                 gate_sf2()
             } else {
-                gate(changed.as_deref(), review, once)
+                gate(
+                    changed.as_deref(),
+                    review,
+                    once,
+                    base.as_deref(),
+                    dry_run,
+                    no_quiet,
+                )
             }
         }
         Cmd::Heavy {
@@ -978,109 +1014,28 @@ fn source_scans(out: &mut Vec<String>) -> bool {
     ok
 }
 
-/// `packages`: `None` tests the whole workspace; `Some(list)` only those packages (the packages
-/// a change touched and everything that depends on them, `relevance::test_packages`); an empty
-/// list tests nothing. Format, lints and the source scans always cover the whole tree: they are
-/// cheap.
-fn ci(packages: Option<&[String]>) -> i32 {
-    let test_args: Vec<String> = {
-        let mut args: Vec<String> = vec!["test".into()];
-        match packages {
-            None => args.push("--workspace".into()),
-            Some(list) => {
-                for p in list {
-                    args.push("-p".into());
-                    args.push(p.clone());
-                }
-            }
-        }
-        // A workspace run keeps going after the first failing test binary: one red binary must
-        // not hide the state of every crate behind it (the 2026-11-28 Linux run stopped at
-        // `openforce-setup` and never reached the rest). Cargo still exits non-zero.
-        if !packages.is_some_and(<[String]>::is_empty) {
-            args.push("--no-fail-fast".into());
-        }
-        args
-    };
-    let test_refs: Vec<&str> = test_args.iter().map(String::as_str).collect();
-    let skip_tests = packages.is_some_and(<[String]>::is_empty);
-    println!("[ci] root {}", rust_root().display());
-    // The source scans read files only; they run beside the cargo steps (they hold no cargo
-    // lock) and their lines are printed at the end, where they always were.
-    let scans = std::thread::spawn(|| {
-        let mut lines = Vec::new();
-        let ok = source_scans(&mut lines);
-        (ok, lines)
-    });
-    let fmt_ok = fmt_check(&rust_root());
-    report("fmt", if fmt_ok { "ok" } else { "failed" }, fmt_ok);
-    if !fmt_ok {
-        println!("[ci] FAIL at `cargo fmt --check`");
-        return 1;
-    }
-    let steps: Vec<(&str, Vec<&str>)> = vec![
-        (
-            "clippy",
-            vec![
-                "clippy",
-                "--workspace",
-                "--all-targets",
-                "--",
-                "-D",
-                "warnings",
-            ],
-        ),
-        ("test", test_refs),
-    ];
-    for (name, args) in &steps {
-        if *name == "test" && skip_tests {
-            println!("[test] SKIPPED no package is affected by the change");
-            continue;
-        }
-        let ok = cargo(args);
-        report(name, if ok { "ok" } else { "failed" }, ok);
-        if !ok {
-            println!("[ci] FAIL at `cargo {}`", args.join(" "));
-            return 1;
-        }
-    }
-    let (mut ok, lines) = scans.join().unwrap_or_else(|_| {
-        (
-            false,
-            vec!["[scans] FAIL a source scan panicked".to_string()],
-        )
-    });
-    for line in lines {
-        println!("{line}");
-    }
-    let kb_ok = kb::check(&rust_root());
-    ok &= kb_ok;
-    let json = corpus_json();
-    if let Err(e) = sf_testkit::manifest::require_present(&json) {
-        println!("[corpus] SKIPPED-NOT-REQUIRED ({e})");
-    } else {
-        println!("[corpus] OK both roots present");
-    }
-    for line in heavy::ci_notice() {
-        println!("{line}");
-    }
-    if ok {
-        println!("[ci] OK (heavy tests not run)");
-        0
-    } else {
-        println!("[ci] FAIL");
-        1
-    }
-}
-
-/// The merge gate: `ci`, then every scenario with the golden comparison, played twice (the
-/// determinism check: identical ticks and byte-identical captures), then the install-path set on
-/// the scratch `.ofpak`-only install (`scenarios --packed`), `docs/TESTING.md`.
-fn gate(changed: Option<&str>, review: bool, once: bool) -> i32 {
+/// The merge gate: `ci`, then every scenario with the golden comparison **once**, then the
+/// determinism check (`--twice`) on the changed set only ([`scenarios::twice_set`]: the scenarios
+/// whose own `.scn` or golden changed, plus the `render` area of a renderer change), then the
+/// install-path set on the scratch `.ofpak`-only install (`scenarios --packed`), `docs/TESTING.md`.
+///
+/// It holds the machine's gate ticket around its scenario parts (`sf_testkit::slots::take_gate`,
+/// measure A of `target/speedplan30/REPORT.md` s.2): every other window run waits while the pass
+/// plays, so the same scenarios do not cost 2.65x. Builds and headless tests never see it.
+fn gate(
+    changed: Option<&str>,
+    review: bool,
+    once: bool,
+    base: Option<&str>,
+    dry_run: bool,
+    no_quiet: bool,
+) -> i32 {
+    let root = rust_root();
+    sf_testkit::slots::set_quiet_disabled(no_quiet);
     let packages = match changed {
         Some(base) => {
-            let tested = relevance::changed_paths(&rust_root(), base)
-                .and_then(|paths| relevance::test_packages(&rust_root(), &paths));
+            let tested = relevance::changed_paths(&root, base)
+                .and_then(|paths| relevance::test_packages(&root, &paths));
             match tested {
                 Ok(p) => {
                     match &p {
@@ -1101,7 +1056,60 @@ fn gate(changed: Option<&str>, review: bool, once: bool) -> i32 {
         }
         None => None,
     };
-    let code = ci(packages.as_deref());
+    let (twice_base, twice_names) = match scenarios::twice_set(&root, changed, base) {
+        Ok(plan) => plan,
+        Err(e) => {
+            println!("[gate] FAIL the determinism set: {e}");
+            return 1;
+        }
+    };
+    if dry_run {
+        println!("[gate] --dry-run: nothing runs; the plan is printed");
+        let code = scenarios::run(
+            &root,
+            scenarios::Options {
+                only: None,
+                input: "inject",
+                jobs: None,
+                twice: false,
+                force: false,
+                golden: scenarios::GoldenOptions {
+                    compare: true,
+                    ..Default::default()
+                },
+                review,
+                changed,
+                list: true,
+                packed: false,
+                install: None,
+                profile: scenarios::Profile::Release,
+                warm: std::env::var_os("OPENFORCE_SCENARIOS_WARM").is_some_and(|v| v == "1"),
+                no_quiet,
+            },
+        );
+        if code != 0 {
+            return code;
+        }
+        if once {
+            println!("[gate] --once: no determinism pass");
+        } else if twice_names.is_empty() {
+            println!(
+                "[gate] the determinism check (--twice): nothing changed since {twice_base} that \
+                 plays twice (no `.scn`, golden or renderer change)"
+            );
+        } else {
+            println!(
+                "[gate] the determinism check (--twice) would play {} scenario(s) against \
+                 {twice_base}:",
+                twice_names.len()
+            );
+            for name in &twice_names {
+                println!("  {name}");
+            }
+        }
+        return 0;
+    }
+    let code = ci::run(packages.as_deref());
     if code != 0 {
         println!("[gate] FAIL at ci");
         return code;
@@ -1109,7 +1117,7 @@ fn gate(changed: Option<&str>, review: bool, once: bool) -> i32 {
     if let Some(base) = changed {
         // Heavy binaries run only when their OWN package changed; a full gate never runs them.
         let code = heavy::run(
-            &rust_root(),
+            &root,
             heavy::Options {
                 only: None,
                 changed: Some(base),
@@ -1122,13 +1130,19 @@ fn gate(changed: Option<&str>, review: bool, once: bool) -> i32 {
             return code;
         }
     }
+    // The quiet machine: the lead's pass holds the ticket while its windows play. ci is done, so
+    // no test binary of this process's own waits behind it.
+    let _ticket =
+        (!no_quiet).then(|| sf_testkit::slots::take_gate(&sf_testkit::slots::slot_home(&root)));
     let code = scenarios::run(
-        &rust_root(),
+        &root,
         scenarios::Options {
             only: None,
             input: "inject",
             jobs: None,
-            twice: !once,
+            // Measure D: the suite is played once. The determinism check is the `--twice` pass
+            // below, on the changed set only.
+            twice: false,
             force: false,
             golden: scenarios::GoldenOptions {
                 compare: true,
@@ -1141,11 +1155,52 @@ fn gate(changed: Option<&str>, review: bool, once: bool) -> i32 {
             install: None,
             profile: scenarios::Profile::Release,
             warm: std::env::var_os("OPENFORCE_SCENARIOS_WARM").is_some_and(|v| v == "1"),
+            no_quiet,
         },
     );
     if code != 0 {
         println!("[gate] FAIL at scenarios/golden");
         return code;
+    }
+    if once {
+        println!("[gate] --once: no determinism pass");
+    } else if twice_names.is_empty() {
+        println!(
+            "[gate] the determinism check: nothing changed since {twice_base} that plays twice \
+             (no `.scn`, golden or renderer change)"
+        );
+    } else {
+        println!(
+            "[gate] the determinism check (--twice): {} scenario(s) against {twice_base}:",
+            twice_names.len()
+        );
+        for line in wrap_names(&twice_names) {
+            println!("  {line}");
+        }
+        let only = twice_names.join(",");
+        let code = scenarios::run(
+            &root,
+            scenarios::Options {
+                only: Some(&only),
+                input: "inject",
+                jobs: None,
+                twice: true,
+                force: false,
+                golden: scenarios::GoldenOptions::default(),
+                review,
+                changed: None,
+                list: false,
+                packed: false,
+                install: None,
+                profile: scenarios::Profile::Release,
+                warm: std::env::var_os("OPENFORCE_SCENARIOS_WARM").is_some_and(|v| v == "1"),
+                no_quiet,
+            },
+        );
+        if code != 0 {
+            println!("[gate] FAIL at the determinism check (scenarios --twice)");
+            return code;
+        }
     }
     // The install path: the same window against an install of `.ofpak` archives only (the setup's
     // own layout, `target/packed-install`), with no unpacked corpus, so the art, sound and video
@@ -1169,6 +1224,7 @@ fn gate(changed: Option<&str>, review: bool, once: bool) -> i32 {
             // The install-path set is its own kind of run: one process each (a scratch install
             // never shares a world, and the set is five scenarios).
             warm: false,
+            no_quiet,
         },
     );
     if code != 0 {
@@ -1177,6 +1233,26 @@ fn gate(changed: Option<&str>, review: bool, once: bool) -> i32 {
     }
     println!("{}", gate_ok_line(scenarios::corpus_present(&rust_root())));
     code
+}
+
+/// The determinism set as log lines of at most ~90 characters, so a `render` area's 200+ names
+/// stay readable.
+fn wrap_names(names: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for name in names {
+        if !line.is_empty() && line.len() + 2 + name.len() > 90 {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push_str(", ");
+        }
+        line.push_str(name);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 /// The shared (SF1) crates the SF2 packages build on or extend; their tests run in the SF2 gate

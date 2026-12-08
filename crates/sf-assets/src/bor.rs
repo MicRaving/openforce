@@ -27,7 +27,7 @@
 //! The `[RW]` facts are reproduced exactly by this reader's own census (denominator: the 1,044
 //! `.bor` files of `%SPELLFORCE_CORPUS%\animation`):
 //!
-//! | measurement | this reader | `docs/FORMATS.md` §9 ([RW]) |
+//! | measurement | this reader | `docs/FORMATS.md` §9 (`[RW]`) |
 //! |---|---:|---:|
 //! | files that parse and re-encode byte-exactly | 1,044 / 1,044 | 1,044 |
 //! | `[SV<n>]` records | 61,017 | 61,017, all `T = 0` |
@@ -43,7 +43,7 @@
 //! # Two things this reader does not do
 //!
 //! * **It does not assign a time unit.** `T` is `0.000000` in every record, so the corpus cannot
-//!   settle the unit ([RW] leaves it `unknown`); the field is preserved as written.
+//!   settle the unit (`[RW]` leaves it `unknown`); the field is preserved as written.
 //! * **It does not pair with `.bob` by identity.** See [`crate::bob::BorPairing`].
 
 use serde::{Deserialize, Serialize};

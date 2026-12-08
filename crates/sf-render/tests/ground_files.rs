@@ -384,3 +384,125 @@ fn a_gap_in_the_hd_folder_falls_back_to_the_converted_copy() {
     }
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// A BC5 KTX2 whose every texel is `(x, y)`: the container `assets.convert normal_maps` writes
+/// (RENDER-01-R26-visnorm31-2).
+fn bc5(side: u32, x: u8, y: u8) -> Vec<u8> {
+    let rgba: Vec<u8> = (0..side * side).flat_map(|_| [x, y, 0, 255]).collect();
+    let data = sf_assets::bc_encode::encode_bc5(&rgba, side, side);
+    let blocks = sf_image::BlockImage {
+        format: PixelFormat::Bc5,
+        width: side,
+        height: side,
+        levels: vec![sf_image::BlockSurface {
+            width: side,
+            height: side,
+            data,
+        }],
+        alpha: sf_image::AlphaCoverage {
+            holes: false,
+            opaque: true,
+            partial: false,
+        },
+    };
+    sf_image::blocks_to_ktx2(&blocks, 3).unwrap()
+}
+
+/// The channel means of an RGBA8 picture.
+fn means(px: &[u8]) -> [f64; 4] {
+    let n = (px.len() / 4).max(1) as f64;
+    let mut sum = [0u64; 4];
+    for t in px.as_chunks::<4>().0 {
+        for (s, v) in sum.iter_mut().zip(t) {
+            *s += u64::from(*v);
+        }
+    }
+    sum.map(|s| s as f64 / n)
+}
+
+/// **The shipped second texture stage is not a normal map and not a height map**
+/// (RENDER-01-R26-visnorm31-1): its 122 named blocks are the ground's `...D` detail pictures (a
+/// colour, complete and tileable, whose alpha is the blend strip atlas), the grayscale `worldD`
+/// detail, and the lake's bump map - a **flat** (128, 128, 255) normal with no relief. Reading a
+/// few of them is the evidence the "shipped bump" state of the setting cannot draw.
+#[test]
+fn the_shipped_second_stage_is_a_detail_picture_not_a_normal_or_height_map() {
+    let Some(install) = env_path("SPELLFORCE_INSTALL") else {
+        eprintln!("skipped: SPELLFORCE_INSTALL absent");
+        return;
+    };
+    let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+    let art = Art::from_vfs(mount(&install, None), &db).unwrap();
+    art.set_curated_textures(None);
+    let texels = |stem: &str| {
+        art.decoded_texture(stem)
+            .unwrap()
+            .texels()
+            .unwrap()
+            .into_owned()
+    };
+
+    // A ground's `...D` map: a colour picture, not the (128, 128, 255) a normal map is.
+    let d = texels("landscape_island_002_grassd");
+    let [r, g, b, _] = means(&d);
+    assert!(
+        b < r.min(g) - 10.0,
+        "the D map's blue is not a normal's high blue: ({r:.0}, {g:.0}, {b:.0})"
+    );
+    let clear = d.as_chunks::<4>().0.iter().filter(|t| t[3] < 8).count();
+    let opaque = d.as_chunks::<4>().0.iter().filter(|t| t[3] > 240).count();
+    assert!(
+        clear > 0 && opaque > 0,
+        "the D map's alpha is the strip atlas: {clear} clear, {opaque} opaque"
+    );
+
+    // `worldD`: a grayscale detail picture (a height-like detail, not a tangent normal).
+    let w = texels("landscape_island_worldd");
+    let [r, g, b, _] = means(&w);
+    assert!(
+        (r - g).abs() < 8.0 && (g - b).abs() < 8.0 && b < 200.0,
+        "worldD is not grayscale detail: ({r:.0}, {g:.0}, {b:.0})"
+    );
+
+    // The lake's bump map: already a tangent normal, and a flat one (no relief to draw).
+    let bm = texels("landscape_lake_water_bm");
+    let [r, g, b, _] = means(&bm);
+    assert!(
+        b > 250.0 && (r - 128.0).abs() < 4.0 && (g - 128.0).abs() < 4.0,
+        "the lake bump map is not a flat normal: ({r:.0}, {g:.0}, {b:.0})"
+    );
+}
+
+/// A generated normal map is read beside its HD colour only while the HD tier is on
+/// (RENDER-01-R26-visnorm31-2): the file is `<stem>_n.ktx2`, a BC5 map the renderer binds linear.
+#[test]
+fn a_generated_normal_map_is_found_beside_the_hd_colour() {
+    let Some(install) = env_path("SPELLFORCE_INSTALL") else {
+        eprintln!("skipped: SPELLFORCE_INSTALL absent");
+        return;
+    };
+    let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
+    let scratch = std::env::temp_dir().join(format!("of-normal-map-{}", std::process::id()));
+    let gamedata = sf_assets::GamedataDir::at(scratch.join("gamedata"));
+    std::fs::create_dir_all(gamedata.textures_hd_dir()).unwrap();
+    std::fs::write(
+        gamedata.hd_texture("landscape_island_001_base_n"),
+        bc5(8, 200, 60),
+    )
+    .unwrap();
+    let art = Art::from_vfs(mount(&install, None), &db).unwrap();
+    art.set_curated_textures(Some(gamedata));
+    art.set_hd_textures(true);
+    let map = art
+        .normal_texture("landscape_island_001_base")
+        .expect("the map");
+    assert_eq!((map.width, map.height), (8, 8));
+    assert_eq!(map.pixel_format(), Some(PixelFormat::Bc5));
+    assert!(art.normal_texture("landscape_island_001_absent").is_none());
+    art.set_hd_textures(false);
+    assert!(
+        art.normal_texture("landscape_island_001_base").is_none(),
+        "a generated map is HD data: it is not read with the HD tier off"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}

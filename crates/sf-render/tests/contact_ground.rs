@@ -129,6 +129,7 @@ fn the_contact_map_follows_the_placements() {
         side,
         layers: Vec::new().into(),
         detail_layers: Vec::new().into(),
+        normal_layers: Vec::new().into(),
         detail_is_base: Vec::new(),
         mirrored: Vec::new(),
         d_variant_from: 0,

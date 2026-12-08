@@ -1005,6 +1005,8 @@ pub fn batch(
                 pos: light.position,
                 range: light.range,
                 colour: [light.colour[0], light.colour[1], light.colour[2], alpha],
+                draws: 1,
+                boost: 1.0,
             }
         })
         .collect();

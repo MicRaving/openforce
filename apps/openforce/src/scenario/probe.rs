@@ -1381,6 +1381,7 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             "open": true,
             "count": w.rows().len(),
             "selected": w.selected(),
+            "scroll": w.scroll(),
             "rows": w.rows().iter().map(|r| json!({
                 "platform": r.platform,
                 "cell": [r.x, r.y],
@@ -2597,12 +2598,25 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             "submeshes": water_submeshes(shell),
         },
         "decals": {"drawn": decals_drawn, "order_flips": decal_flips},
+        // The post chain's switches (lane visao31): the AO and the bloom the process draws with
+        // (a scenario's `ao on|off` / `bloom on|off` and the settings' rows land here), and the
+        // opaque submeshes the AO depth prepass drew (0 = nothing to occlude).
+        "post": {
+            "ao": sf_render::quality::ao(),
+            "bloom": sf_render::quality::bloom(),
+            "ao_draws": sf_render::gpu::ao_draw_stats(),
+        },
         // The opaque object and figure draws of the last main pass, back faces culled or two-sided
         // (world-r68, RENDER-01-29 4d).
         "cull": {"culled": sf_render::gpu::cull_draw_stats().0, "two_sided": sf_render::gpu::cull_draw_stats().1},
         // The precipitation pass of the last frame (RENDER-09, RND-05): the instance slots it
         // drew, its draw calls (`0` on a frame without drops) and the clock the drops were drawn at.
         "rain": {"slots": sf_render::gpu::precipitation_draw_stats().0, "draws": sf_render::gpu::precipitation_draw_stats().1, "clock": sf_render::gpu::precipitation_clock()},
+        // The wind's ambient particle pass of the last frame (RENDER-04 V-07): the level's slot
+        // count and the draws that carried it (0, 0 with the setting off).
+        "ambient": {"slots": sf_render::gpu::ambient_draw_stats().0, "draws": sf_render::gpu::ambient_draw_stats().1,
+            "sources": sf_render::gpu::ambient_gather()[0], "trees": sf_render::gpu::ambient_gather()[1],
+            "fires": sf_render::gpu::ambient_gather()[2]},
         "hd_textures": sf_render::curated::hd_loads(),
         "converted_textures": sf_render::curated::converted_loads(),
         "ground": ground_json(),
@@ -2631,7 +2645,7 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             "bodies": bodies_json(game, world),
             "runs": fx_runs,
             "vertices": fx_vertices,
-            "lights": crate::effects_view::last_frame_lights().into_iter().map(|(p, r, c)| json!({"pos": p, "range": r, "colour": c})).collect::<Vec<_>>(),
+            "lights": crate::effects_view::last_frame_lights().into_iter().map(|(p, r, c, n)| json!({"pos": p, "range": r, "colour": c, "draws": n})).collect::<Vec<_>>(),
             "light_summary": (crate::effects_view::light_summary_json()),
             "named": crate::effects_view::last_frame_effect_names(),
             // The `kGdEffect*` types the last frame's records drew (a register row with no saved
@@ -3080,7 +3094,9 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         // The detail window's title and state lines (a selected deposit's "Left: N").
         "panel_title": game.rts_view().title,
         "panel_lines": game.rts_view().lines.join("|"),
-        // The selected building's kind and whether its rendered portrait is in (r48).
+        // The selected building's kind and whether its rendered portrait is in (r48); a selected
+        // monument or bindstone carries its engine object kind here and its own model's picture
+        // (UI-01-R28-monsel-3).
         "building_kind": game.rts_view().building_kind,
         "building_picture": game.building_portrait_probe(),
         // The first command button's action picture (the unclaimed bindstone's claim art; the
@@ -3172,6 +3188,9 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
     // Outside the macro: its recursion limit is reached by the object above.
     root["rts"]["sunk_before_debris"] = json!(game.rts_sunk_before_debris());
     root["rts"]["building_ring"] = json!(game.selected_building_ring());
+    // Whether the selected monument's or bindstone's own model is in the detail view
+    // (UI-01-R28-monsel-3).
+    root["rts"]["monument_picture"] = json!(game.monument_portrait_probe());
     // The talk object the hover ring belongs to (UI-01-R26-rings29-1).
     root["rts"]["hover_object"] = json!(game
         .hovered_map_object()
@@ -4727,6 +4746,13 @@ pub fn locate(
             let area = window.control_area(part).ok_or_else(|| {
                 format!("no options control '{part}' (menu N, mode N, row N, entry N, slider N F, accept, back, reset, expand, ok, cancel)")
             })?;
+            // A Mods-tab row scrolled out of view has an empty area: a click there would land at
+            // the canvas' corner and do nothing without saying so.
+            if area.2 == 0 || area.3 == 0 {
+                return Err(format!(
+                    "options control '{part}' is not in view (empty area): scroll to it first"
+                ));
+            }
             Ok(canvas_area_centre(area, viewport))
         }
         Target::Saveload(part) => {
@@ -5416,6 +5442,19 @@ pub fn apply_setup(
             )),
             None => Err(format!("AddBindPoint({x}, {y}): no free standing cell")),
         },
+        Setup::Bind(x, y) => {
+            let world = game.world_for_script();
+            let cell = Cell::new(*x, *y);
+            let point = sf_game::BindPoint::at(world.platform, cell);
+            world.bind_points.push(point);
+            Ok(format!(
+                "bind point ({}, {}) on platform {} ({} in the list)",
+                point.x,
+                point.y,
+                point.platform,
+                world.bind_points.len()
+            ))
+        }
         Setup::Defeat => {
             let world = game.world_for_script();
             let slots: Vec<u16> = world

@@ -60,7 +60,7 @@
 //! # Pairing with `.bor` is ordinal, never an identity
 //!
 //! A `.bob` carries **no bone names and no bone ids**. Pairing it with the same-stem `.bor` is
-//! therefore positional only ([RW] measured 31 of 36 same-stem pairs with equal counts); this
+//! therefore positional only (`[RW]` measured 31 of 36 same-stem pairs with equal counts); this
 //! project's own count is pinned in the census test. See [`BorPairing`], which asserts the
 //! counts and labels the pairing unproven.
 
@@ -761,7 +761,7 @@ fn max_f32(a: f32, b: f32) -> f32 {
 ///
 /// **The pairing is ordinal only and is not an identity proof.** A `.bob` stores no bone name and
 /// no bone id, so the only thing that can be compared is *how many* tracks each side has. The
-/// knowledge base measured 31 of 36 same-stem pairs with equal counts ([RW] §3.1); this project's
+/// knowledge base measured 31 of 36 same-stem pairs with equal counts (`[RW]` §3.1); this project's
 /// own count over the corpus is pinned in the census test. `counts_agree` is a *consistency
 /// observation*, never a claim that track 7 animates bone 7.
 #[derive(Clone, Debug)]

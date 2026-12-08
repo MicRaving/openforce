@@ -1,0 +1,46 @@
+# visnorm31_off: Off: the SF1 look normal maps (lane visnorm31, ours RENDER-01-R26-visnorm31-2).
+#
+# Owner decision 2026-12-06: Off / Low / Medium / High = 0.6 / 1.0 / 1.5, scaled on a map
+# generated once at 1.0. Same Greyfell camera at low sun for all four levels; the sawmill and the
+# foodstore are captured as a pair one tick apart (an animated building moves), so the crops line
+# up across the levels. Review tier: borderless, every state held 12 s or more.
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1200s
+set hdtextures on
+set normalmaps off
+set hour 7
+
+wait_until phase == InGame within 400s
+wait_until cutscene == true within 90s
+key escape
+wait_until cutscene == false within 120s
+setup follow on
+setup reveal all
+wait 4s
+
+# The sawmill (kind 5, animated) from the path south of it, the camera following the avatar.
+setup scenery_building 5 184 287
+setup scenery_building 8 193 280
+setup hero_at 184 291
+wait 4s
+wheel 3
+wait 12s
+capture 01_sawmill_a
+wait 1t
+capture 01_sawmill_b
+wait 2s
+
+# The foodstore (kind 8, animated) from its own side.
+setup hero_at 193 284
+wait 4s
+wheel 3
+wait 12s
+capture 02_foodstore_a
+wait 1t
+capture 02_foodstore_b
+wait 2s
+
+handover

@@ -21,12 +21,12 @@
 //!
 //! Under that reading the whole corpus closes, and every `mapLen` equals `1 + (the maximum local
 //! bone index across all four `+0x24` bytes of the paired submesh, zero-weight slots included)` —
-//! the rule [RW] states, here reproduced by this project's own measurement. The **prefix** word is
-//! opaque: it is `0` for the first palette (the word the [RW] reading calls `unknown_1`) and takes
+//! the rule `[RW]` states, here reproduced by this project's own measurement. The **prefix** word is
+//! opaque: it is `0` for the first palette (the word the `[RW]` reading calls `unknown_1`) and takes
 //! the values 0..7 for later submeshes, with no relationship to the submesh ordinal this
 //! workpackage could find. Both are carried, never interpreted.
 //!
-//! # The two equivalent readings, and why we keep the [RW] one
+//! # The two equivalent readings, and why we keep the `[RW]` one
 //!
 //! The bytes admit two descriptions that consume exactly the same span:
 //!
@@ -295,7 +295,7 @@ impl BsiDocument {
 /// One later submesh's record: the opaque prefix and its local-index map.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BsiRecord {
-    /// Opaque. `0..7` over the corpus; its meaning is unknown ([RW] calls it the prefix).
+    /// Opaque. `0..7` over the corpus; its meaning is unknown (`[RW]` calls it the prefix).
     pub prefix: u32,
     /// The local-index map: local index → skeleton bone id.
     pub map: Vec<u32>,

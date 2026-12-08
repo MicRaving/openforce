@@ -7,6 +7,12 @@
 //! * `set covers a,b` names the areas a scenario gives evidence for. A changed path maps to areas
 //!   (`impact_of`), and `--changed <base>` plays the standard scenarios that cover one of them.
 //! * Tests: the packages that own a changed path plus everything that depends on them.
+//!
+//! **The table is total** (`docs/TESTING.md`, speedB round 30): every tracked path under `apps/`,
+//! `crates/`, `assets/` and the root maps to a decided answer, and a test walks `git ls-files` to
+//! fail when a new file is not classified. `Impact::all` stays for what really reaches every
+//! scenario - the workspace manifests, the build config and `sf-core` (every crate links it) - and
+//! for a path nobody classified yet, which is a table defect rather than a policy.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -70,7 +76,7 @@ impl Meta {
 /// What a set of changed paths touches.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Impact {
-    /// Everything: the workspace manifest, or a path nobody classified.
+    /// Everything: a workspace manifest, the build config, or a path nobody classified.
     pub all: bool,
     /// The areas the standard scenarios cover (`set covers`).
     pub areas: BTreeSet<&'static str>,
@@ -78,11 +84,33 @@ pub struct Impact {
     pub direct: BTreeSet<String>,
 }
 
-// The areas a scenario can cover (`set covers`): smoke, render, ui, input, sim, rts, campaign,
-// save, audio. `smoke` is the small set that proves the game boots, loads, plays and saves; a
-// change to the data layers plays it (their own tests carry the detail).
+/// Every area a scenario may name in `set covers`, and the vocabulary of this table. A mapping
+/// may name only one of these (a test checks both directions: no unknown area in a mapping, no
+/// area that no mapping can produce).
+pub const AREAS: &[&str] = &[
+    "smoke", "render", "ui", "input", "sim", "rts", "campaign", "save", "audio", "perf", "script",
+    "ai", "cutscene", "mods", "hud", "camera", "sound",
+];
 
-fn add(areas: &mut BTreeSet<&'static str>, list: &[&'static str]) {
+/// What a changed path reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// The areas whose standard scenarios give evidence for this path.
+    Areas(&'static [&'static str]),
+    /// Every scenario: the path decides what every run loads or builds.
+    All,
+    /// No window scenario can reach it: its own `cargo test` binary is the check (`test_packages`
+    /// names the packages, `xtask heavy`/`editor-scenarios`/`sf2-scenarios` own the rest).
+    NoScenario,
+    /// Not in the table: the caller plays everything and the totality test fails.
+    Unknown,
+}
+
+fn add(areas: &mut BTreeSet<&'static str>, list: &'static [&'static str]) {
+    debug_assert!(
+        list.iter().all(|a| AREAS.contains(a)),
+        "a relevance mapping names an area outside {AREAS:?}: {list:?}"
+    );
     areas.extend(list.iter().copied());
 }
 
@@ -92,19 +120,6 @@ pub fn impact_of(paths: &[String]) -> Impact {
     for raw in paths {
         let path = raw.replace('\\', "/");
         let path = path.trim_start_matches("./");
-        let is_text_only = path.starts_with("docs/")
-            || path.starts_with("evidence/")
-            || path.starts_with("archive/")
-            || path.starts_with(".claude/")
-            || path.starts_with("tools/")
-            || path.starts_with("apps/sfkit/")
-            || path.ends_with(".md")
-            || path.ends_with(".bat")
-            || path.ends_with(".ps1")
-            || path == "LICENSE";
-        if is_text_only {
-            continue;
-        }
         if let Some(rest) = path.strip_prefix("apps/openforce/scenarios/golden/") {
             if let Some(name) = rest.split('/').next() {
                 impact.direct.insert(name.to_string());
@@ -117,99 +132,338 @@ pub fn impact_of(paths: &[String]) -> Impact {
             }
             continue;
         }
-        if path == "Cargo.toml" || path == "Cargo.lock" || path == "rust-toolchain.toml" {
-            impact.all = true;
-            continue;
+        match reach(path) {
+            Reach::All => impact.all = true,
+            Reach::Areas(areas) => add(&mut impact.areas, areas),
+            Reach::NoScenario => {}
+            Reach::Unknown => impact.all = true,
         }
-        if let Some(rest) = path.strip_prefix("xtask/") {
-            // The runner and the golden comparison decide what a run means; the other gates
-            // are plain source checks.
-            if rest == "src/scenarios.rs" || rest == "src/golden.rs" {
-                add(&mut impact.areas, &["smoke"]);
-            }
-            continue;
-        }
-        if path.starts_with("apps/openforce/src/scenario/") {
-            add(&mut impact.areas, &["smoke"]);
-            continue;
-        }
-        if let Some(rest) = path.strip_prefix("crates/") {
-            let krate = rest.split('/').next().unwrap_or("");
-            match krate {
-                "sf-render" => add(&mut impact.areas, &["render", "smoke"]),
-                // The tuning registry: its values reach the camera, the input slop, the mixer and
-                // the weather, so a change here plays those areas (round 47).
-                "sf-config" => add(&mut impact.areas, &["render", "input", "audio", "smoke"]),
-                "sf-ui" => add(&mut impact.areas, &["ui", "smoke"]),
-                "sf-audio" | "sf-sound" => add(&mut impact.areas, &["audio", "smoke"]),
-                "sf-game" => add(&mut impact.areas, &["sim", "rts", "campaign", "smoke"]),
-                "sf-script" | "sf-lua" | "sf-scriptapi" => {
-                    add(&mut impact.areas, &["campaign", "smoke"]);
-                }
-                "sf-save" | "sf-gamesave" => add(&mut impact.areas, &["save", "smoke"]),
-                // The data layers: parsers, the VFS, the map, the image/convert tools.
-                _ => add(&mut impact.areas, &["smoke"]),
-            }
-            continue;
-        }
-        if let Some(rest) = path.strip_prefix("apps/openforce/src/") {
-            let areas: &[&'static str] = app_areas(rest);
-            if areas.is_empty() {
-                impact.all = true;
-            } else {
-                add(&mut impact.areas, areas);
-            }
-            continue;
-        }
-        // An unclassified path (a new top-level directory, the other apps): play everything.
-        impact.all = true;
     }
     impact
 }
 
-/// The areas of a file under `apps/openforce/src/`; empty means "the whole game".
-fn app_areas(rest: &str) -> &'static [&'static str] {
-    const TABLE: &[(&str, &[&str])] = &[
-        ("play/mouse", &["input"]),
-        ("play/selection", &["input"]),
-        ("play/picking", &["input"]),
-        ("play/ctrlgroups", &["input"]),
-        ("play/groups", &["input"]),
-        ("play/formation", &["input", "sim"]),
-        ("play/marks", &["input", "ui"]),
-        ("play/cursor", &["input", "ui"]),
-        ("play/camera", &["input", "render"]),
-        ("play/rts_place", &["rts"]),
-        ("play/rtsplay", &["rts"]),
-        ("play/casting", &["sim"]),
-        ("play/figures", &["sim", "render"]),
-        ("play/scout", &["sim"]),
-        ("play/chests", &["sim", "ui"]),
-        ("play/trade", &["ui", "sim"]),
-        ("play/travel", &["campaign"]),
-        ("play/sound", &["audio"]),
-        ("play/capture", &["render"]),
-        ("ingame/input", &["input", "ui"]),
-        ("ingame/ctrlgroups", &["input", "ui"]),
-        ("ingame/travel", &["campaign", "ui"]),
-        ("ingame/", &["ui"]),
-        ("shell/travel", &["campaign"]),
-        ("shell/saving", &["save", "ui"]),
-        ("shell/audio", &["audio", "ui"]),
-        ("shell/", &["ui", "save"]),
-        ("saves", &["save"]),
-        ("cutscene", &["render", "ui"]),
-        ("intro", &["ui"]),
-        ("feedback", &["ui"]),
-        ("looting", &["ui", "sim"]),
-        ("sheet", &["ui"]),
-    ];
-    for (prefix, areas) in TABLE {
-        if rest.starts_with(prefix) {
-            return areas;
-        }
+/// The areas of one changed path (`Rust/`-relative, `/` separators): the whole table.
+fn reach(path: &str) -> Reach {
+    // Text, notes and research rigs: nothing the game loads changes.
+    let is_text_only = path.starts_with("docs/")
+        || path.starts_with("evidence/")
+        || path.starts_with("archive/")
+        || path.starts_with(".claude/")
+        || path.starts_with("tools/")
+        || path.starts_with("packaging/")
+        || path.starts_with(".github/")
+        || path.ends_with(".md")
+        || path.ends_with(".bat")
+        || path.ends_with(".ps1")
+        || path.ends_with(".py")
+        || path == "LICENSE"
+        || path == "NOTICE"
+        || path == ".gitignore"
+        || path == ".gitattributes";
+    if is_text_only {
+        return Reach::NoScenario;
     }
-    &[]
+    // What every build and every run is made of.
+    if path == "Cargo.toml"
+        || path == "Cargo.lock"
+        || path == "rust-toolchain.toml"
+        || path.starts_with(".cargo/")
+        || path.starts_with("apps/openforce/Cargo.toml")
+        || path.starts_with("crates/sf-core/")
+    {
+        return Reach::All;
+    }
+    if let Some(rest) = path.strip_prefix("xtask/") {
+        // The runner and the golden comparison decide what a run means; the other gates are
+        // plain source checks.
+        return if rest == "src/scenarios.rs" || rest == "src/golden.rs" {
+            Reach::Areas(&["smoke"])
+        } else {
+            Reach::NoScenario
+        };
+    }
+    if let Some(rest) = path.strip_prefix("crates/") {
+        return crate_reach(rest.split('/').next().unwrap_or(""));
+    }
+    if let Some(rest) = path.strip_prefix("apps/openforce/src/") {
+        return app_reach(rest);
+    }
+    if let Some(rest) = path.strip_prefix("apps/openforce/") {
+        // The exe's tests are cargo test's; its build script stamps the binary (a boot smoke run).
+        return if rest == "build.rs" {
+            Reach::Areas(&["smoke"])
+        } else {
+            Reach::NoScenario
+        };
+    }
+    if let Some((app, _)) = path.strip_prefix("apps/").and_then(|r| r.split_once('/')) {
+        // A front end the window suite does not run: the setup programme, the headless kit, the
+        // modding editor (`cargo xtask editor-scenarios`), the SF2 client (`cargo xtask
+        // sf2-scenarios`) and its inspector. Their own `ci` tests are the check.
+        let no_scenario = matches!(
+            app,
+            "editor" | "openforce-setup" | "openforce-sf2" | "sf2-inspect" | "sfkit"
+        );
+        return if no_scenario {
+            Reach::NoScenario
+        } else {
+            Reach::Unknown
+        };
+    }
+    if let Some(rest) = path.strip_prefix("assets/") {
+        return asset_reach(rest);
+    }
+    Reach::Unknown
+}
+
+/// The areas of a file under `apps/openforce/src/`; a `tests.rs`/`*_tests.rs` module is compiled
+/// only for `cargo test` (`#[cfg(test)]` in its parent), so no window scenario can reach it.
+fn app_reach(rest: &str) -> Reach {
+    if rest.ends_with("tests.rs") {
+        return Reach::NoScenario;
+    }
+    if let Some((_, areas)) = APP_AREAS
+        .iter()
+        .find(|(prefix, _)| rest.starts_with(prefix))
+    {
+        return Reach::Areas(areas);
+    }
+    Reach::Unknown
+}
+
+/// `apps/openforce/src`: the first matching prefix wins, so the file entries come before the
+/// directory defaults and the top-level default (`""`) comes last. A file with no clear area
+/// falls to its directory's line, which is the union of its module neighbours plus `smoke` - a
+/// new file in `play/` plays what the rest of `play/` plays, never nothing and never everything.
+/// **No line may be added here without a scenario area or the test-module rule**: `cargo xtask
+/// scenarios --changed <base> --list` before a merge stays honest only while the table is total.
+const APP_AREAS: &[(&str, &[&str])] = &[
+    // ---- the developer menu (our tooling; `docs/DEVMENU.md`)
+    ("play/devmenu/catalogue", &["ui"]),
+    ("play/devmenu/commands", &["ui", "sim"]),
+    ("play/devmenu/layout", &["ui"]),
+    ("play/devmenu/mod", &["ui"]),
+    // ---- the in-game play state
+    ("play/mouse", &["input"]),
+    ("play/selection", &["input"]),
+    ("play/picking", &["input"]),
+    ("play/pickrule", &["input"]),
+    ("play/ctrlgroups", &["input"]),
+    ("play/keys", &["input"]),
+    ("play/groups", &["ui", "input"]),
+    ("play/formation", &["input", "sim"]),
+    ("play/marks", &["input", "ui"]),
+    ("play/cursor", &["input", "ui"]),
+    ("play/settings", &["input", "ui"]),
+    ("play/camera", &["input", "render", "camera"]),
+    ("play/dialog_cam", &["camera", "ui"]),
+    ("play/capture", &["render"]),
+    ("play/cloak", &["render"]),
+    ("play/face", &["render"]),
+    ("play/figures", &["sim", "render"]),
+    ("play/frame_cache", &["perf", "render"]),
+    ("play/pool", &["perf", "render"]),
+    ("play/trails", &["render", "ui"]),
+    ("play/walkcam_probe", &["perf", "render"]),
+    ("play/sync", &["sim", "render"]),
+    ("play/casting", &["sim"]),
+    ("play/scout", &["sim", "ai"]),
+    ("play/tick", &["sim"]),
+    ("play/world", &["sim", "smoke"]),
+    ("play/trade", &["ui", "sim"]),
+    ("play/chests", &["ui", "sim"]),
+    ("play/mp", &["ui", "sim"]),
+    ("play/chat", &["ui"]),
+    ("play/commands", &["ui", "input"]),
+    ("play/notices", &["ui"]),
+    ("play/targetbar", &["ui"]),
+    ("play/ui_link", &["ui"]),
+    ("play/plan_ghosts", &["ui", "rts"]),
+    ("play/plan_warm", &["perf", "rts"]),
+    ("play/queue_row", &["ui", "rts"]),
+    ("play/rts_place", &["rts"]),
+    ("play/rts_upgrades", &["ui", "rts"]),
+    ("play/rtsplay", &["rts"]),
+    ("play/sound", &["audio"]),
+    ("play/voices", &["audio"]),
+    ("play/travel", &["campaign"]),
+    // A new file of `play/`: everything the rest of `play/` reaches, plus the boot smoke run.
+    (
+        "play/",
+        &[
+            "ui", "sim", "input", "render", "rts", "campaign", "audio", "perf", "smoke",
+        ],
+    ),
+    // ---- the HUD and the windows
+    ("ingame/input", &["input", "ui"]),
+    ("ingame/ctrlgroups", &["input", "ui"]),
+    ("ingame/travel", &["campaign", "ui"]),
+    ("ingame/dialog", &["ui", "camera"]),
+    ("ingame/hud_frame", &["ui", "hud"]),
+    ("ingame/hud_cache", &["ui", "hud"]),
+    ("ingame/hud_minimap", &["ui", "hud"]),
+    ("ingame/minimap", &["ui"]),
+    ("ingame/loot", &["ui", "sim"]),
+    ("ingame/menu", &["ui", "save"]),
+    ("ingame/language", &["ui"]),
+    ("ingame/planrow", &["ui"]),
+    ("ingame/plantips", &["ui"]),
+    ("ingame/portraits", &["ui"]),
+    ("ingame/bustanim", &["ui"]),
+    ("ingame/pings", &["ui"]),
+    ("ingame/quests", &["ui"]),
+    ("ingame/quickrange", &["ui", "sim"]),
+    ("ingame/spellbook", &["ui", "sim"]),
+    ("ingame/tooltips", &["ui"]),
+    ("ingame/trade", &["ui", "sim"]),
+    ("ingame/windows", &["ui"]),
+    ("ingame/", &["ui", "smoke"]),
+    // ---- the shell
+    ("shell/travel", &["campaign"]),
+    ("shell/saving", &["save", "ui"]),
+    ("shell/audio", &["audio", "ui"]),
+    ("shell/custom", &["mods", "ui"]),
+    ("shell/mods", &["mods", "ui"]),
+    ("shell/hdmodels", &["render", "ui"]),
+    ("shell/hdtextures", &["render", "ui"]),
+    ("shell/loading", &["smoke", "ui"]),
+    ("shell/flow", &["smoke", "ui", "cutscene"]),
+    ("shell/smoke", &["smoke"]),
+    ("shell/warm", &["smoke"]),
+    ("shell/warmreset", &["smoke"]),
+    ("shell/lobby", &["ui", "sim"]),
+    ("shell/freegame", &["ui", "rts"]),
+    ("shell/heroes", &["ui", "save"]),
+    ("shell/menu", &["ui"]),
+    ("shell/creation", &["ui"]),
+    ("shell/pregame", &["ui"]),
+    ("shell/options", &["smoke", "ui"]),
+    ("shell/settings", &["ui", "save"]),
+    ("shell/statistics", &["ui"]),
+    ("shell/thumb", &["save", "ui"]),
+    ("shell/ui_art", &["ui", "render"]),
+    ("shell/cursor", &["ui"]),
+    ("shell/language", &["ui"]),
+    ("shell/", &["ui", "save", "smoke"]),
+    // ---- saves, and the windowed harness
+    ("saves", &["save"]),
+    ("scenario/", &["smoke"]),
+    // ---- the top-level modules (the app's own front)
+    ("aiwalk", &["campaign", "sim"]),
+    ("alloc_count", &["perf", "smoke"]),
+    ("anim_probe", &["render", "perf"]),
+    ("args", &["smoke"]),
+    ("console", &["ui"]),
+    ("crash", &["smoke"]),
+    ("cutscene", &["cutscene", "render", "ui"]),
+    ("effects_smoke", &["render", "smoke"]),
+    ("effects_view", &["render"]),
+    ("feedback_smoke", &["ui", "smoke"]),
+    ("feedback", &["ui", "sim"]),
+    ("gamelog", &["smoke"]),
+    ("ingame", &["ui", "sim"]),
+    ("install", &["smoke"]),
+    ("intro", &["ui", "cutscene"]),
+    ("ledger", &["smoke"]),
+    ("looting", &["ui", "sim"]),
+    ("mem_probe", &["perf", "smoke"]),
+    ("pending", &["ui", "smoke"]),
+    ("perf_probe", &["perf"]),
+    ("play.rs", &["ui", "sim", "input"]),
+    ("rts_smoke", &["rts", "smoke"]),
+    ("rundir", &["smoke"]),
+    ("run", &["smoke"]),
+    ("sheet", &["ui"]),
+    ("shell.rs", &["ui", "save"]),
+    ("spells_smoke", &["sim", "render", "smoke"]),
+    ("stress_smoke", &["perf", "smoke"]),
+    ("tips_smoke", &["ui", "smoke"]),
+    ("xp_smoke", &["sim", "smoke"]),
+    // A new top-level file: what the app's own front reaches, plus the boot smoke run. `main.rs`
+    // lands here: it wires every state, so it plays what its neighbours play.
+    (
+        "",
+        &[
+            "smoke", "ui", "sim", "rts", "campaign", "input", "render", "save", "audio", "perf",
+            "cutscene",
+        ],
+    ),
+];
+
+/// The areas of a workspace crate (`crates/<name>/...`).
+fn crate_reach(name: &str) -> Reach {
+    if let Some((_, areas)) = CRATE_AREAS.iter().find(|(krate, _)| *krate == name) {
+        return Reach::Areas(areas);
+    }
+    if CRATES_WITHOUT_SCENARIOS.contains(&name) {
+        return Reach::NoScenario;
+    }
+    Reach::Unknown
+}
+
+/// The crates the suite links, with the areas their changes reach. `sf-core` is not here: it is
+/// the bottom layer every crate reads (math, ids, the RNG), so `reach` maps it to `All`.
+const CRATE_AREAS: &[(&str, &[&str])] = &[
+    ("sf-render", &["render", "smoke"]),
+    // The tuning registry: its values reach the camera, the input slop, the mixer and the weather.
+    ("sf-config", &["render", "input", "audio", "smoke"]),
+    ("sf-ui", &["ui", "hud", "smoke"]),
+    // The seam: the vocabulary `sf-render`, `sf-ui` and `sf-ai` read.
+    ("sf-view", &["render", "ui", "sim", "smoke"]),
+    ("sf-audio", &["audio", "smoke"]),
+    ("sf-sound", &["audio", "sound", "smoke"]),
+    ("sf-game", &["sim", "rts", "campaign", "smoke"]),
+    ("sf-script", &["campaign", "script", "smoke"]),
+    ("sf-lua", &["campaign", "script", "smoke"]),
+    ("sf-scriptapi", &["campaign", "script", "smoke"]),
+    ("sf-save", &["save", "smoke"]),
+    ("sf-gamesave", &["save", "smoke"]),
+    ("sf-luamigrate", &["campaign", "script", "smoke"]),
+    ("sf-ai", &["ai", "rts", "sim", "smoke"]),
+    ("sf-walk", &["campaign", "sim"]),
+    ("sf-mod", &["mods", "smoke"]),
+    ("sf-net", &["ui", "sim", "smoke"]),
+    ("sf-pack", &["smoke"]),
+    ("sf-testkit", &["smoke"]),
+    ("sf-data", &["smoke"]),
+    ("sf-map", &["smoke"]),
+    ("sf-assets", &["render", "smoke"]),
+    ("sf-image", &["render", "smoke"]),
+    ("sf-face", &["render", "sim"]),
+    ("sf-meshhd", &["render"]),
+    ("sf-install", &["smoke"]),
+    ("sf-io", &["smoke"]),
+];
+
+/// Crates the game binary does not link: their own `cargo test` (and `xtask heavy`) is the check,
+/// a window scenario cannot load them. `sf-convert` and `sf-facefit` are offline tools; the
+/// `sf2-*` crates belong to the SF2 client and its own scenario runner.
+const CRATES_WITHOUT_SCENARIOS: &[&str] = &[
+    "sf-convert",
+    "sf-facefit",
+    "sf2-ai",
+    "sf2-assets",
+    "sf2-audio",
+    "sf2-data",
+    "sf2-effects",
+    "sf2-game",
+    "sf2-map",
+    "sf2-pak",
+    "sf2-render",
+    "sf2-save",
+    "sf2-script",
+];
+
+/// The areas of `assets/`. The shipped mods are read by the game when they are enabled (the
+/// Mods page and the `mods` scenarios); the exe icon is a build input, nothing a capture shows.
+fn asset_reach(rest: &str) -> Reach {
+    if rest.starts_with("mods/") {
+        Reach::Areas(&["mods", "smoke"])
+    } else if rest.starts_with("icon/") {
+        Reach::Areas(&["smoke"])
+    } else {
+        Reach::Unknown
+    }
 }
 
 /// Whether the scenario with this meta and name plays for the impact. Retired and review
@@ -225,8 +479,13 @@ pub fn covered(impact: &Impact, name: &str, meta: &Meta) -> bool {
             .any(|a| impact.areas.contains(a.as_str()))
 }
 
-/// The changed paths: committed since `base`, in the working tree, and untracked.
+/// The changed paths: committed since `base`, in the working tree, and untracked. `base` may also
+/// be `@<file>`, a list of paths (one per line, `#` comments) as `git diff --name-only M^ M`
+/// prints it: that measures what a merge played before it landed (`docs/TESTING.md`).
 pub fn changed_paths(rust_root: &Path, base: &str) -> Result<Vec<String>, String> {
+    if let Some(list) = base.strip_prefix('@') {
+        return read_path_list(Path::new(list));
+    }
     let run = |args: &[&str]| -> Result<Vec<String>, String> {
         let out = Command::new("git")
             .args(args)
@@ -253,6 +512,20 @@ pub fn changed_paths(rust_root: &Path, base: &str) -> Result<Vec<String>, String
         "--exclude-standard",
         "--full-name",
     ])?);
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// One path per line; blank lines and `#` comments are skipped, either slash is accepted.
+fn read_path_list(path: &Path) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut paths: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.replace('\\', "/"))
+        .collect();
     paths.sort();
     paths.dedup();
     Ok(paths)
@@ -378,6 +651,27 @@ mod tests {
         p.iter().map(|s| (*s).to_string()).collect()
     }
 
+    /// Every tracked path (git knows them) as `Rust/`-relative names. The totality test reads the
+    /// same list `--changed` would see, so a new file cannot slip in unclassified.
+    fn tracked() -> Vec<String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let out = Command::new("git")
+            .args(["ls-files"])
+            .current_dir(&root)
+            .output();
+        let Ok(out) = out else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
     #[test]
     fn every_shipped_scenario_says_what_it_covers_and_a_retired_one_says_why() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -397,6 +691,13 @@ mod tests {
                 "{} has no `set covers`",
                 p.display()
             );
+            for area in &meta.covers {
+                assert!(
+                    AREAS.contains(&area.as_str()),
+                    "{} names the unknown area `{area}`",
+                    p.display()
+                );
+            }
             if let Some(why) = &meta.retired {
                 assert!(
                     why.len() > 10,
@@ -407,6 +708,101 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 100, "only {seen} scenarios found");
+    }
+
+    /// The table stays total: every tracked path has a decided answer, so `--changed` never falls
+    /// back to "everything" for a lane's file (brief item 2, docs/TESTING.md "Which run to use").
+    #[test]
+    fn every_tracked_path_is_classified_and_only_the_workspace_wide_ones_play_everything() {
+        let all_paths = tracked();
+        assert!(
+            all_paths.len() > 1000,
+            "git ls-files gave {} paths (run in the repo)",
+            all_paths.len()
+        );
+        let mut escalates: Vec<&str> = Vec::new();
+        for p in &all_paths {
+            let r = reach(p.as_str());
+            assert_ne!(r, Reach::Unknown, "{p} is not in the relevance table");
+            let i = impact_of(std::slice::from_ref(p));
+            assert_eq!(
+                i.all,
+                r == Reach::All,
+                "{p} maps to {r:?} but its impact says all = {}",
+                i.all
+            );
+            if i.all {
+                escalates.push(p);
+            }
+        }
+        // Only the workspace's own build inputs reach every scenario (`Impact::all`).
+        for p in &escalates {
+            assert!(
+                *p == "Cargo.toml"
+                    || *p == "Cargo.lock"
+                    || *p == "rust-toolchain.toml"
+                    || p.starts_with(".cargo/")
+                    || p.starts_with("crates/sf-core/")
+                    || *p == "apps/openforce/Cargo.toml",
+                "{p} escalates to every scenario"
+            );
+        }
+    }
+
+    /// Brief item 2: a tracked `.rs` file under `apps/openforce/src`, or a crate the suite links,
+    /// must name at least one area (a test module or an unlinked crate is the documented
+    /// exception).
+    #[test]
+    fn every_app_and_linked_crate_source_names_an_area() {
+        let all_paths = tracked();
+        assert!(all_paths.len() > 1000);
+        let mut seen = 0;
+        for p in &all_paths {
+            let named = if let Some(rest) = p.strip_prefix("apps/openforce/src/") {
+                seen += 1;
+                rest.ends_with(".rs") && !rest.ends_with("tests.rs")
+            } else {
+                p.ends_with(".rs")
+                    && p.strip_prefix("crates/")
+                        .and_then(|r| r.split('/').next())
+                        .and_then(|k| CRATE_AREAS.iter().find(|(name, _)| *name == k))
+                        .is_some()
+            };
+            if !named {
+                continue;
+            }
+            let i = impact_of(std::slice::from_ref(p));
+            assert!(
+                !i.areas.is_empty(),
+                "{p} names no scenario area (add it to APP_AREAS / CRATE_AREAS)"
+            );
+        }
+        assert!(seen > 100, "only {seen} files under apps/openforce/src");
+    }
+
+    /// Every area in the vocabulary is produced by at least one mapping, and every mapping names
+    /// only known areas: no dead `set covers` tag (a scenario selectable by nothing) and no typo.
+    #[test]
+    fn the_area_vocabulary_and_the_mappings_agree() {
+        let mut producible: BTreeSet<&str> = BTreeSet::new();
+        for (_, areas) in APP_AREAS.iter().chain(CRATE_AREAS.iter()) {
+            for a in areas.iter() {
+                producible.insert(*a);
+            }
+        }
+        for a in ["mods", "smoke"] {
+            producible.insert(a); // assets/mods, assets/icon
+        }
+        for a in AREAS {
+            assert!(
+                producible.contains(a),
+                "no mapping produces the area `{a}` (a `set covers {a}` scenario would never play \
+                 on `--changed`)"
+            );
+        }
+        for a in &producible {
+            assert!(AREAS.contains(a), "a mapping names the unknown area `{a}`");
+        }
     }
 
     #[test]
@@ -445,16 +841,55 @@ mod tests {
         assert!(covered(&i, "rts_basic", &smoke));
     }
 
+    /// The app table maps a named file to its own areas and never to everything; a top-level file
+    /// with no clear area (here `main.rs`, which wires every state) plays its neighbours plus
+    /// smoke (`apps/openforce/src` brief item 1).
     #[test]
-    fn the_app_table_maps_files_and_unknown_files_mean_the_whole_game() {
+    fn the_app_table_maps_files_and_an_unplaced_path_plays_everything() {
         let i = impact_of(&paths(&["apps/openforce/src/play/mouse.rs"]));
         assert_eq!(i.areas, BTreeSet::from(["input"]));
         assert!(!i.all);
-        assert!(impact_of(&paths(&["apps/openforce/src/main.rs"])).all);
+        let main = impact_of(&paths(&["apps/openforce/src/main.rs"]));
+        assert!(
+            !main.all,
+            "main.rs is classified by its neighbours, not by `all`"
+        );
+        for area in ["smoke", "ui", "render", "sim", "input"] {
+            assert!(
+                main.areas.contains(area),
+                "main.rs should reach `{area}`, got {:?}",
+                main.areas
+            );
+        }
+        // A top-level path under no app at all is still a table defect.
+        assert!(impact_of(&paths(&["apps/nosuchapp/src/main.rs"])).all);
+    }
+
+    /// The front ends the window suite does not run (setup, sfkit, editor, SF2, the inspector) and
+    /// the crates the game does not link: no scenario, only their own `cargo test`.
+    #[test]
+    fn the_other_front_ends_and_unlinked_crates_play_no_scenario() {
+        for p in [
+            "apps/openforce-setup/src/pack.rs",
+            "apps/sfkit/src/walk.rs",
+            "apps/editor/src/app.rs",
+            "apps/openforce-sf2/src/app.rs",
+            "apps/sf2-inspect/src/main.rs",
+            "crates/sf-convert/src/lib.rs",
+            "crates/sf2-game/src/world.rs",
+            "xtask/src/main.rs",
+        ] {
+            let i = impact_of(&paths(&[p]));
+            assert_eq!(i, Impact::default(), "{p} should play no scenario");
+        }
     }
 
     #[test]
-    fn a_scenario_file_or_golden_plays_itself() {
+    fn assets_and_the_scenario_files_map_to_their_own_areas() {
+        let mods = impact_of(&paths(&["assets/mods/restored-content/sfmod.json"]));
+        assert_eq!(mods.areas, BTreeSet::from(["mods", "smoke"]));
+        let icon = impact_of(&paths(&["assets/icon/openforce.ico"]));
+        assert_eq!(icon.areas, BTreeSet::from(["smoke"]));
         let i = impact_of(&paths(&[
             "apps/openforce/scenarios/menu.scn",
             "apps/openforce/scenarios/golden/rts_basic/built.png",
@@ -464,6 +899,34 @@ mod tests {
         assert!(covered(&i, "rts_basic", &tagged));
         assert!(!covered(&i, "fight_loot", &tagged));
         assert!(covered(&i, "untagged", &Meta::default()));
+    }
+
+    /// `--changed @file` reads the paths `git diff --name-only M^ M` prints, so a merge's
+    /// selection can be measured before it lands.
+    #[test]
+    fn a_path_list_file_is_read_like_a_change() {
+        let file =
+            std::env::temp_dir().join(format!("openforce-relevance-{}.txt", std::process::id()));
+        assert!(std::fs::write(
+            &file,
+            "# a merge's paths\napps\\openforce\\src\\play\\mouse.rs\n\ncrates/sf-ui/src/lib.rs\n"
+        )
+        .is_ok());
+        let expected = Ok(paths(&[
+            "apps/openforce/src/play/mouse.rs",
+            "crates/sf-ui/src/lib.rs",
+        ]));
+        assert_eq!(
+            changed_paths(
+                Path::new(env!("CARGO_MANIFEST_DIR")),
+                &format!("@{}", file.display())
+            ),
+            expected
+        );
+        let _ = std::fs::remove_file(&file);
+        assert!(
+            changed_paths(Path::new(env!("CARGO_MANIFEST_DIR")), "@/no/such/list.txt").is_err()
+        );
     }
 
     #[test]

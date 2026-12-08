@@ -1,0 +1,104 @@
+# lights31_night (lane lights31, owner 2026-12-06): the building lights' environment light across
+# the races and the monuments. O5-40's Modern point light makes each lit lantern a real source; the
+# lane found the lamp sprite still draws while its light does not reach the list. This scenario
+# stands a human, an elf and a dark elf headquarters (each several `light ..` bone slots) and a
+# human house on Greyfell's night meadow, then photographs each one and the hero monument, and
+# prints the frame's own light list: a lantern that draws without a light row is the defect.
+#
+# This is the 4K copy: a measurement of the light budget at the owner's resolution, not a golden.
+# Retired from the suite (fix31, 2026-12-07): it crashed late in the suite, after its last capture
+# (`Surface::configure` refused for the queue family), and its picture is lights31_night's. Play it
+# by name for the measurement: `cargo xtask scenarios --only lights31_night_4k`.
+set covers render
+set retired 4K light-budget measurement, not a golden; crashed after its last capture (Surface::configure)
+set lighting modern
+set window 3840 2160
+set autostart on
+set hour 23
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+setup hero_at 199 292
+key space
+wait 2s
+
+# One complete headquarters per race (kind -> race: 3 human, 22 elf, 87 dark elf) and a human
+# house (2); the fixture picks the nearest free site, so the actual cells are in the log.
+setup building 3 198 300 complete for 1
+wait 10f
+setup building 22 205 300 complete for 1
+wait 10f
+setup building 87 212 300 complete for 2
+wait 10f
+setup building 2 219 300 complete for 1
+wait 2s
+
+# Each race's lanterns, close enough to judge the pool on wall and ground. The header above a
+# `print` is the level the run must be in: `max_range > 6` is FX-01-4's Modern world-light reach
+# (the human lantern's data 3.1 x 2.2), so a run pinned to the calibrated light fails here
+# instead of showing a plausible picture with the point lights off.
+pan_to cell 180 282
+wheel 5
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "BuildingLightHuman"
+expect render.effects.light_summary.max_range > 6
+capture 01_human
+wait 20s
+
+pan_to cell 221 282
+wheel 5
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "BuildingLightElf"
+capture 02_elf
+wait 20s
+
+pan_to cell 190 278
+wheel 5
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "BuildingLightDarkelf"
+capture 03_darkelf
+wait 20s
+
+# The monument's own light: the bindstone at 187, 293 and the hero monument at 194, 293.
+pan_to cell 190 293
+wheel 4
+wait 3s
+clock 40
+wait 2f
+print render.effects.named
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "Bindstone"
+capture 04_monument
+wait 20s
+
+# The town view (owner 2026-12-06, the light budget): the whole meadow with the placed buildings'
+# lanterns and the map's own houses in one frame. `light_summary.count` is the frame's light list,
+# the nearest 64 by the strength sort; a 16-slot build shows 16 here.
+view 235,60,445,288,23,400
+wait 3s
+clock 40
+wait 2f
+print render.effects.light_summary
+capture 05_town
+wait 20s
+expect render.effects.light_summary.count > 16

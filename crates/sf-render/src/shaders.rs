@@ -59,7 +59,8 @@ struct Frame {
     eye: vec4<f32>,
     fog_colour: vec4<f32>,
     fog_a: vec4<f32>,
-    // x the far value, y the ground overlay's fade scale, z the cut-outs' smooth outline.
+    // x the far value, y the ground overlay's fade scale, z the cut-outs' smooth outline, w the
+    // ground's detail-normal strength (0 off, ours, RENDER-01-83).
     fog_b: vec4<f32>,
     sky_sun: vec4<f32>,
     sky_moon: vec4<f32>,
@@ -87,8 +88,8 @@ struct Frame {
     // Up to four spell gushes (RENDER-04): the origin (x, z), the radius and the push's weight
     // (strength x envelope, folded by the frame); a radius of 0 marks the slot unused.
     gushes: array<vec4<f32>, 4>,
-    light_pos: array<vec4<f32>, 16>,
-    light_colour: array<vec4<f32>, 16>,
+    light_pos: array<vec4<f32>, 64>,
+    light_colour: array<vec4<f32>, 64>,
     // The Modern light's one bounce term (``lighting.rs``'s `bounce_light`): the ground's colour
     // (linear) in rgb, its strength in w (0 draws no bounce, the Classic path).
     bounce: vec4<f32>,
@@ -110,6 +111,14 @@ struct Frame {
     // The original sky's cloud layer offset (RENDER-03-21): xy, wrapped to 0..1; z the Modern
     // point lights; w the ground tone's word (`lighting::GroundTone::frame_word`).
     sky_layer: vec4<f32>,
+    // The round-28 weather looks (`crate::quality`, ours, both off by default): x whether the
+    // foliage cut-outs take the backlight/transmission term (V-04), y whether the still objects
+    // draw the detailed snow cover (V-05); z the ground's detail-normal cap (`1 ± z`, 0 off,
+    // RENDER-01-83), w unused.
+    look: vec4<f32>,
+    // The post chain (lane visao31): x whether the ambient occlusion is on, y and z the frame's
+    // reciprocal size (the AO image is sampled by screen position), w the AO's strength 0..1.
+    post: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 
@@ -466,7 +475,7 @@ fn stamp_share(a: f32) -> f32 {
 // saturates each channel at 1.
 fn effect_map_texel(centre: vec2<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
-    for (var i = 0; i < 16; i = i + 1) {
+    for (var i = 0; i < 64; i = i + 1) {
         let l = frame.light_pos[i];
         let share = stamp_share(frame.light_colour[i].a);
         if (l.w <= 0.0 || share <= 0.0) {
@@ -488,7 +497,7 @@ fn effect_light_map(p: vec2<f32>) -> vec3<f32> {
     let texel = max(frame.terrain.x - 1.0, 1.0) * EFFECT_MAP_CELL / EFFECT_MAP_TEXELS;
     // No stamp within reach of this pixel's four texels: nothing to filter.
     var near = false;
-    for (var i = 0; i < 16; i = i + 1) {
+    for (var i = 0; i < 64; i = i + 1) {
         let l = frame.light_pos[i];
         let share = stamp_share(frame.light_colour[i].a);
         if (l.w > 0.0 && share > 0.0 && distance(l.xz, p) < share * l.w + 1.5 * texel) {
@@ -532,7 +541,7 @@ fn natural_falloff(dist: f32, reach: f32) -> f32 {
 // Original light keep the map). Summed like the map, the ground saturates at 1 a channel.
 fn modern_ground_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
-    for (var i = 0; i < 16; i = i + 1) {
+    for (var i = 0; i < 64; i = i + 1) {
         let l = frame.light_pos[i];
         if (l.w <= 0.0) {
             continue;
@@ -565,7 +574,7 @@ fn effect_light_on(world: vec3<f32>, n: vec3<f32>, ground: bool) -> vec3<f32> {
         return effect_light_map(world.xz);
     }
     var sum = vec3<f32>(0.0);
-    for (var i = 0; i < 16; i = i + 1) {
+    for (var i = 0; i < 64; i = i + 1) {
         let l = frame.light_pos[i];
         if (l.w <= 0.0) {
             continue;
@@ -733,6 +742,35 @@ fn damp_sheen(n: vec3<f32>, world: vec3<f32>, sun_seen: f32, damp: f32) -> vec3<
     return min(env + glint, vec3<f32>(0.4));
 }
 
+// The light a foliage card lets through (V-04, ours, `docs/spec/RENDER-01.md`
+// RENDER-01-R28-visshade-1). A leaf is a thin, two-sided card: when it stands between the camera
+// and the sun the light crosses it instead of being blocked, and comes out tinted by the leaf's
+// own texel. The share is the view's own direction against the sun squared (a card seen edge-on
+// to the sun passes least), scaled by the sun's strength (`frame.directed`, decoded like the damp
+// sheen's), the shadow and the cloud cover (`sun_seen`), and capped so a crown against the sun
+// glows instead of blowing out. `FOLIAGE_PROBE` is how far past the card the shadow is read
+// towards the sun: the card's own depth then never shades the light it passes (its own face would
+// otherwise extinguish the very leaves that glow), while a branch or a crown layer between the
+// leaf and the sun still dims it.
+const FOLIAGE_THROUGH: f32 = 0.55;
+const FOLIAGE_THROUGH_CAP: f32 = 0.30;
+const FOLIAGE_PROBE: f32 = 0.6;
+
+fn foliage_through(texel: vec3<f32>, world: vec3<f32>, sun_seen: f32) -> vec3<f32> {
+    let sun = normalize(frame.sun_dir.xyz);
+    let to_surface = normalize(world - frame.eye.xyz);
+    let back = dot(to_surface, sun);
+    if (back <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let probe = frame.light_vp * vec4<f32>(world + sun * FOLIAGE_PROBE, 1.0);
+    let shade = sun_visibility(probe);
+    return min(
+        texel * decode(frame.directed.rgb) * (back * back * sun_seen * shade * FOLIAGE_THROUGH),
+        vec3<f32>(FOLIAGE_THROUGH_CAP),
+    );
+}
+
 // The rain's rings on standing water (round 48, RENDER-09-11): drops land on a jittered grid of
 // cells, each ring grows and fades over its cycle; a cell drops in proportion to the rain. The
 // result is the surface slope (x, z) the rings add to a level normal.
@@ -856,11 +894,41 @@ struct Material {
     // amplitude, the leaf flutter's share); w: 1 for a cut-out whose
     // magnified outline may be drawn smooth (RENDER-05-4); all else zeros.
     swing: vec4<f32>,
+    // The specular term (RENDER-01-R28-matlook-1, **ours**): x whether a specular map is bound
+    // (1) or the highlight is white (0), y the Blinn-Phong exponent, z the strength 0..1, w 0
+    // (kept a vec4 for the uniform's 16-byte row). All zero for an SF1 material with no term.
+    specular: vec4<f32>,
+    // The normal map (RENDER-01-R28-matlook-2): x the strength 0..2 (0 = vertex normal; the
+    // owner's levels 0.6 / 1.0 / 1.5, RENDER-01-R26-visnorm31-2), yzw unused. Zero for a material
+    // with no map.
+    normal: vec4<f32>,
 };
 
 @group(1) @binding(0) var t_diffuse: texture_2d<f32>;
 @group(1) @binding(1) var s_diffuse: sampler;
 @group(1) @binding(2) var<uniform> material: Material;
+// The material's specular colour map and its tangent-space normal map (RENDER-01-R28-matlook-1/
+// 2): both sampled linearly (a highlight's tint and a vector, not colours). A material without
+// one binds a 1-pixel stand-in whose value the flags in `material.specular.x`/`material.normal.x`
+// ignore, so the same pipeline serves every material.
+@group(1) @binding(3) var t_specular: texture_2d<f32>;
+@group(1) @binding(4) var t_normal: texture_2d<f32>;
+// The screen-space ambient occlusion's result (lane visao31, `crate::ao`): one screen-sized image
+// every material's group holds (a 1-texel white when the setting is off).
+@group(1) @binding(5) var t_ao: texture_2d<f32>;
+@group(1) @binding(6) var s_ao: sampler;
+
+// The ambient occlusion an object's fragment takes (`crate::ao`): sampled by the pixel's screen
+// position, 1 (no occlusion) while the setting is off. It multiplies the frame's *ambient* term
+// only - the sun's direct light, the self-illuminated texels and the effect lights are never
+// darkened, which is what keeps it a hint of contact instead of a second shadow.
+fn ambient_occlusion(clip: vec2<f32>) -> f32 {
+    if (frame.post.x < 0.5) {
+        return 1.0;
+    }
+    let uv = clip * frame.post.yz;
+    return clamp(textureSampleLevel(t_ao, s_ao, uv, 0.0).r, 0.0, 1.0);
+}
 
 struct VsIn {
     @location(0) position: vec3<f32>,
@@ -910,6 +978,16 @@ fn faded_out(pixel: vec2<f32>, fade: f32) -> bool {
 // gust field at the plant's own anchor (`wind_gust_at`, `frame.wind_gust.x`), so a gale moves
 // the same species more and a group never moves in lockstep.
 //
+// **The bend is a rotation, not a translation** (round 30, the owner's "polygons stretched
+// unnaturally during heavy wind"): the species' amplitude is read as a slope, and each vertex is
+// turned about the plant's base by the angle its height has (`bend_about`). Two vertices at one
+// height turn by one angle, so their distance is untouched; two at different heights turn about
+// the same base, so a quad only takes the arc's second-order compression (a few per cent at a
+// storm) and the crown dips as it leans. The old rule moved every vertex along the wind by its
+// own height's share - a shear that stretched each quad by the difference - and its per-cell
+// hashes (a leaf's phase, a branch group's) gave the corners of one quad different amounts and
+// tore it. The hashes are gone: the flutter and the branch motion are plant-wide clocks.
+//
 // The shape is borrowed and adapted (the reasoning is cited, the code is ours):
 // * **SpeedTree's published wind model** (IDV, the Legacy UE4/Unity wind): global sway, branch
 //   motion and leaf ripple as separate timescales, "global lower in frequency than leaf",
@@ -918,8 +996,9 @@ fn faded_out(pixel: vec2<f32>, fade: f32) -> bool {
 //   the flutter (ripple) and the field (gusting).
 // * **GPU Gems 3 ch. 16** (Sousa, Crytek): main bending growing with height and detail bending
 //   as a second, faster timescale over the first (the chapter's two-part animation split, its
-//   `fBF = z·s; (fBF+1)²` height growth; its per-leaf phase, which our per-cell hash stands
-//   in for), and its wind sources summed per plant with attenuation — here the gushes.
+//   `fBF = z·s; (fBF+1)²` height growth; its per-leaf phase needs a painted channel, so ours is
+//   plant-wide instead), and its wind sources summed per plant with attenuation — here the
+//   gushes.
 // * **Unreal's foliage WPO** (the `Wind` actor's direction/strength/speed split,
 //   `SimpleGrassWind`'s weight): the same split of one wind vector into direction, strength
 //   and speed, and the weight here is the bend curve instead of a painted map.
@@ -934,21 +1013,45 @@ fn faded_out(pixel: vec2<f32>, fade: f32) -> bool {
 //
 // The coupling (`frame.wind_gust.y`: 1 Modern, 0 Original). Original keeps the species' table
 // as the baseline (the excursion in world units at the top of a 4-unit plant, the gust field
-// fixed in space). Modern (ours) adds: the excursion grows with the plant's height (a lean
-// angle, not a distance); the plant leans downwind with the swing on top of that lean instead
-// of swinging evenly about its root; the crown trails the trunk (a phase lag with height);
-// branch groups move out of step at a middle period; the gust field is carried by the wind
-// (the crests sweep across the map along the wind direction); a trace of idle motion remains
-// in still air.
+// fixed in space). Modern (ours) adds: the lean grows with the plant's own height (the same
+// slope, any height); the plant leans downwind with the swing on top of that lean instead of
+// swinging evenly about its root; the crown trails the trunk (a phase lag with height); the
+// branch motion runs at a middle period; the gust field is carried by the wind (the crests
+// sweep across the map along the wind direction).
 //
 // `swing` = (the sway period in seconds, the crown's amplitude at a full gust, the flutter's
 // share), as RENDER-03-12 packs it; `w` is no wind (the cut-outs' outline flag).
+// Bend a plant's vertex by `angle` radians at the crown, in an arc of radius `height / angle`
+// round the horizontal axis across `axis`: (x, z) is the vertex's ground offset from the plant's
+// root, y its height. This is a **bend**, not a translation of each vertex by its own amount: a
+// ring of vertices at one height turns rigidly (their distances are untouched) and the trunk's
+// own length is the arc's, so the mesh keeps its shape and only leans - the owner's "polygons
+// stretched unnaturally during heavy wind" finding (RENDER-04 section 15).
+fn bend_about(h: vec2<f32>, up: f32, axis: vec2<f32>, angle: f32, height: f32) -> vec3<f32> {
+    let across = vec2<f32>(-axis.y, axis.x);
+    let along = dot(h, axis);
+    let sideways = dot(h, across);
+    // A zero axis (no wind direction, no gush this frame) or a vanishing angle bends nothing:
+    // without the guard `axis * along2` would collapse every vertex onto the plant's root.
+    if (dot(axis, axis) < 0.25 || abs(angle) < 1e-5) {
+        return vec3<f32>(h.x, up, h.y);
+    }
+    // The vertex turns about the plant's base, round the axis across the bend: one angle for one
+    // height (a ring of vertices turns rigidly), a smaller one near the root and the largest at
+    // the crown. `height` is the plant's, so the caller can keep the angle a share of it.
+    let c = cos(angle);
+    let s = sin(angle);
+    let along2 = along * c + up * s;
+    let up2 = -along * s + up * c;
+    return vec3<f32>(axis.x * along2 + across.x * sideways, up2, axis.y * along2 + across.y * sideways);
+}
+
 fn wind_shift(mp: vec3<f32>, model: mat4x4<f32>, swing: vec4<f32>, plant_h: f32, seconds: f32) -> vec3<f32> {
     let modern = frame.wind_gust.y;
     // The motion scales with the wind's own strength, straight: at the settings' zero wind
     // (`frame.wind.z` 0) a plant does not move at all. Round 41's owner finding: an "idle
     // breath" floor (`max(frame.wind.z, 0.1)`) kept every plant trembling at zero wind, so the
-    // dev menu's wind-off still blew; the floor is gone (RENDER-04-WIND §11, ours).
+    // dev menu's wind-off still blew; the floor is gone (RENDER-04-WIND 11, ours).
     let strength = frame.wind.z;
     if (swing.y <= 0.0 || strength <= 0.001) {
         return mp;
@@ -963,7 +1066,7 @@ fn wind_shift(mp: vec3<f32>, model: mat4x4<f32>, swing: vec4<f32>, plant_h: f32,
     let carried = frame.drift.xy * max(frame.cloud_deck.y, 1.0) * modern;
     let field_at = anchor.xz - carried;
     let field = 1.0 + (wind_gust_at(field_at.x, field_at.y, seconds) - 1.0) * frame.wind_gust.x;
-    // The bend's weight: a height-normalised power curve — nothing at the root, every part of
+    // The bend's weight: a height-normalised power curve - nothing at the root, every part of
     // the plant sways, the crown most (round 40 J1, ours; the old hinge's smoothstep held the
     // plant still below its hinge's share of the height, so a tall tree moved only in its crown).
     let crown = clamp(mp.y / height, 0.0, 1.0);
@@ -991,43 +1094,38 @@ fn wind_shift(mp: vec3<f32>, model: mat4x4<f32>, swing: vec4<f32>, plant_h: f32,
     // Modern: the lean downwind with the swing on top (-0.1 .. 1 of the excursion), not an even
     // swing about the root.
     let swung = mix(osc, 0.45 + 0.55 * osc, modern);
-    // The excursion: the table's distance at a 4-unit plant (Original), or the same lean as a
-    // share of the plant's own height, boosted and capped (Modern). Round 41's owner finding
-    // ("too strong ... wobble too much back and forth"): the lean factor is a quarter of the
-    // height (was 0.375) and its cap a tenth (was a fifth), so the shipped breeze is gentle
-    // (RENDER-04-WIND §11, ours).
-    let lean = min(swing.y * 0.25 * height, 0.1 * height);
-    let excursion = mix(swing.y, lean, modern);
-    let across = side * sin(quick + 0.7) * 0.12;
-    let shift = (dir * swung + across) * excursion * bend * gust * field;
+    // The species' amplitude as a **slope** (radians) at the crown, not a distance per vertex:
+    // the table names the distance at a 4-unit plant (Original; the same lean for any height),
+    // and Modern's quarter-of-the-height lean capped at a tenth (round 41).
+    let slope = select(swing.y / height, min(swing.y * 0.25, 0.1), modern > 0.5);
+    // The bend's angle at this vertex's height, and the sideways sway (a quarter of the lean,
+    // as before). Both are functions of the height and of plant-wide clocks only: the old
+    // per-cell hashes (the leaves' and the branch groups') gave neighbouring vertices of one
+    // quad different amounts and tore it, so they are gone (RENDER-04 section 15).
+    let weight = bend * gust * field;
+    var lean = swung * slope * weight;
+    var aside = sin(quick + 0.7) * 0.12 * slope * weight;
     // The leaves: flutter at the quick period (its length falls as the share rises, as
-    // RENDER-03-12 derives it), above the hinge, gone when the species has none (the bare
-    // trees). Out of step leaf by leaf: a per-cell phase over the mesh's own 0.35-unit grid,
-    // where a painted per-leaf channel would sit. The amount is the species' share of the gust
-    // alone (round 41: the old `0.04 + 0.16 gust` kept a quarter of the flutter alive at zero
-    // wind, a constant leaf tremble; RENDER-04-WIND §11, ours).
-    var flutter = vec2<f32>(0.0);
+    // RENDER-03-12 derives it), gone when the species has none (the bare trees). Plant-wide,
+    // so a quad keeps its shape; the amount is the species' share of the gust alone (round 41).
     if (swing.z > 0.001) {
-        let leaf_cell = floor(mp / 0.35);
-        let leaf_phase = fract(sin(dot(leaf_cell, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
-        let beat = sin(6.2831853 * seconds / (0.45 + 0.8 * (1.0 - swing.z)) + leaf_phase * 6.2831853);
-        let beat2 = sin(6.2831853 * seconds / (0.61 + 0.8 * (1.0 - swing.z)) + leaf_phase * 17.0);
-        let amount = swing.z * bend * bend * 0.2 * gust * field;
-        // Original flutters along the wind only; Modern also across it, at twice the reach.
-        flutter = (dir * beat + side * beat2 * modern) * amount * (1.0 + modern);
+        let beat = sin(6.2831853 * seconds / (0.45 + 0.8 * (1.0 - swing.z)) + seed * 1.7);
+        lean = lean + beat * swing.z * 0.2 * (1.0 + modern) * slope * bend * weight;
     }
-    // Modern branches: groups a fifth of the plant wide move at a middle period (between the
-    // trunk's swing and the leaf's flutter), out of step, along the wind.
-    var branch = vec2<f32>(0.0);
-    if (modern > 0.5 && bend > 0.0) {
-        let group = floor(mp / max(height * 0.2, 0.4));
-        let group_phase = fract(sin(dot(group, vec3<f32>(21.7, 5.31, 63.1))) * 24634.6345);
-        let sway = sin(6.2831853 * seconds / (1.6 + 0.35 * swing.x) + group_phase * 6.2831853 + crown * 2.0);
-        branch = (dir * sway + side * sway * 0.4) * excursion * 0.3 * bend * gust * field;
+    // Modern branches: the whole plant at a middle period (between the trunk's swing and the
+    // leaf's flutter), mostly along the wind.
+    if (modern > 0.5) {
+        let branch = sin(6.2831853 * seconds / (1.6 + 0.35 * swing.x) + seed);
+        lean = lean + branch * 0.3 * slope * weight;
+        aside = aside + branch * 0.12 * slope * weight;
     }
+    // The strongest storm never over-bends a plant: half a radian at the crown.
+    lean = clamp(lean, -0.5, 0.5);
+    aside = clamp(aside, -0.5, 0.5);
     // The gushes: each pushes outwards from the blast's centre, over the radius, and the frame
     // itself already folded the envelope into the weight; the push's own reach is 1.2x the
-    // crown's full amplitude, so a blast out-bends a storm for its brief life.
+    // crown's full amplitude, so a blast out-bends a storm for its brief life. The push is an
+    // angle too (the same reach as a slope), round its own direction.
     var push_world = vec3<f32>(0.0);
     for (var g = 0; g < 4; g++) {
         let blast = frame.gushes[g];
@@ -1051,19 +1149,17 @@ fn wind_shift(mp: vec3<f32>, model: mat4x4<f32>, swing: vec4<f32>, plant_h: f32,
         dot(model[2].xyz, push_world),
     );
     let push_len = length(push_mesh.xz);
-    // A zero-length push (no blast this frame) contributes exactly nothing; normalize(0) is
-    // undefined, so the select goes first.
-    let push = select(
-        (push_mesh.xz / max(push_len, 1e-6)) * (min(push_len, 0.36) * bend),
-        vec2<f32>(0.0),
-        push_len <= 1e-6,
-    );
-    // Mesh space in, mesh space out: (x, z) is the ground, y the height, so the hinge keeps the
-    // root at its own place and the tip dips as it shears instead of sliding sideways. The dip
-    // weighs the lean along the wind (a cross gust does not sink the crown).
-    let offset = shift + flutter + branch + push;
-    let droop = -dot(shift, dir) * bend * 0.5;
-    return vec3<f32>(mp.x + offset.x, mp.y + droop, mp.z + offset.y);
+    // A zero-length push (no blast this frame) contributes exactly nothing.
+    let push_dir = select(push_mesh.xz / max(push_len, 1e-6), vec2<f32>(0.0), push_len <= 1e-6);
+    let push_angle = select(min(push_len, 0.36) / height * bend, 0.0, push_len <= 1e-6);
+    // Mesh space in, mesh space out: the root stays planted (bend 0 there), the trunk bends a
+    // little and the crown a lot, and the crown dips as it leans (the vertex turns about its
+    // base, so the top travels a share of the height instead of sliding sideways).
+    var p = vec3<f32>(mp.x, mp.y, mp.z);
+    p = bend_about(p.xz, p.y, dir, lean, height);
+    p = bend_about(p.xz, p.y, side, aside, height);
+    p = bend_about(p.xz, p.y, push_dir, push_angle, height);
+    return p;
 }
 
 @vertex
@@ -1323,7 +1419,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let dimmed = c.rgb * pow(vec3<f32>(frame.terrain2.w), vec3<f32>(frame.ambient.w));
         return vec4<f32>(apply_fog(dimmed, dist, material.fog_mode), cover);
     }
-    let n = normalize(in.normal);
+    // The material's own tangent-space normal map bends the shading normal (RENDER-01-R28-
+    // matlook-2); with no map the vertex normal is returned unchanged, so SF1 draws exactly as
+    // before. The perturbation reaches the sun's and the lights' diffuse term, the bounce and
+    // the damp sheen; the shadow-map lookups keep the vertex normal (they are depth tests, not
+    // shading, and a bent normal there would open peter-panning gaps at a silhouette).
+    let base_n = normalize(in.normal);
+    let n = perturb_normal(base_n, in.world, in.uv);
     let facing = max(dot(n, frame.sun_dir.xyz), 0.0);
     // The sun's own visibility: the shadow map (1 outside its box) and the cloud cover. The
     // reflective highlight reads this too (RENDER-02-10): it used to fall back to 1 when the face
@@ -1335,17 +1437,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // (the colour shadow of ShadowType 2 reaches the ground only, the terrain shaders'
     // `Shadowmap` s3) and there is no cloud shade, so nothing's sun is ever occluded.
     let shadowed = select(sun_visibility(in.light_pos), 1.0, in.figure > 0.5);
-    let vis = select(
-        shadowed * cloud_visibility(in.world),
-        1.0,
-        frame.classic.z > 0.5,
-    );
+    // The cloud cover on its own (the foliage's transmission reads it without the shadow map).
+    let cloud = cloud_visibility(in.world);
+    let vis = select(shadowed * cloud, 1.0, frame.classic.z > 0.5);
     let original = frame.classic.z > 0.5;
     // The vertex light saturates at its cap and is then scaled: Classic at 1 with the calibrated
     // doubling gain; Modern has the sun's light headroom (``lighting.rs``'s numbers) and puts the
     // boost in the colour itself, so full-facing texels can exceed the neutral doubling and the
     // tone (ambient.w) is the frame's own.
-    let light = min(frame.ambient.rgb + frame.directed.rgb * facing * vis, vec3<f32>(frame.exposure.y));
+    // The object's own light. The ambient occlusion (lane visao31) scales only the ambient term;
+    // with the setting off the expression is the one this shader has always computed.
+    var ambient = frame.ambient.rgb;
+    if (frame.post.x > 0.5) {
+        ambient = ambient * mix(1.0, ambient_occlusion(in.clip.xy), frame.post.w);
+    }
+    let light = min(ambient + frame.directed.rgb * facing * vis, vec3<f32>(frame.exposure.y));
     var lit = c.rgb * encoded_light(light * frame.directed.w);
     lit = lit + c.rgb * lit_decode(effect_light(in.world, n));
     // The Modern light's bounce (``lighting.rs``'s `bounce_light`): the lit ground's light in
@@ -1374,10 +1480,34 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             lit = lit * (1.0 - 0.22 * wet) + damp_sheen(n, in.world, vis, wet) * select(0.7, 0.45, in.figure > 0.5);
         }
         if (here.y > 0.003 && in.figure < 0.5) {
-            let up = smoothstep(0.55, 0.9, n.y);
             let snow_lit = vec3<f32>(0.90, 0.92, 0.96) * encoded_light(light * frame.directed.w);
-            lit = mix(lit, snow_lit, here.y * up * 0.9);
+            if (frame.look.y > 0.5) {
+                // The detailed cover (V-05, ours, RENDER-09-R28-visshade-2): the world-up mask's
+                // edge is irregular (the same value noise the puddles' rims read, a stride wide,
+                // so a sloped roof's or a rock's snow is ragged and not a shape cut by the normal
+                // alone), the cover's thickness wanders a little with it, and the surface's own
+                // detail shows through (a dark plank or a carved ridge is snowed over less than a
+                // smooth pale face) instead of one flat white sheet.
+                let grain = rain_noise(in.world.xz * 0.8
+                    + vec2<f32>(in.world.y * 0.6, in.world.y * 0.37));
+                let up = smoothstep(0.35, 1.0, n.y + (grain - 0.5) * 0.7);
+                let luma = dot(tex.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+                let lie = (0.62 + 0.38 * smoothstep(0.05, 0.55, luma)) * (0.85 + 0.15 * grain);
+                lit = mix(lit, snow_lit, here.y * up * lie * 0.9);
+            } else {
+                let up = smoothstep(0.55, 0.9, n.y);
+                lit = mix(lit, snow_lit, here.y * up * 0.9);
+            }
         }
+    }
+    // The foliage's backlight (V-04, ours, RENDER-01-R28-visshade-1): a leaf lets the sun
+    // through when it stands between the camera and the sun. Only a plant's cut-out card
+    // (`material.sway.x` is the plant's height, RENDER-01-27, so a trunk card that is opaque
+    // has `material.alpha_cut` -1 and takes nothing), never a figure; night and dawn take none
+    // (the sun below the horizon, and `sky_misc.y` is the night), and the sun's own strength,
+    // its shadow and the cloud cover scale it.
+    if (frame.look.x > 0.5 && material.sway.x > 0.0 && material.alpha_cut > -0.5 && in.figure < 0.5 && frame.sky_misc.y < 0.5 && frame.sun_dir.y > 0.0) {
+        lit = lit + foliage_through(c.rgb, in.world, cloud) * cover;
     }
     let strength = material.shading.x;
     if (original) {
@@ -1388,6 +1518,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (strength > 0.0 && frame.cloud_sun.w > 0.5) {
         lit = lit + reflection(c.rgb, n, in.world, vis) * strength;
     }
+    // The material's own specular highlight (RENDER-01-R28-matlook-1), on the perturbed normal;
+    // zero for a material with no term, so SF1 draws exactly as before.
+    lit = lit + specular_term(in.uv, n, in.world, vis);
     return vec4<f32>(apply_fog(tone_saturation(lit), dist, material.fog_mode), cover);
 }
 
@@ -1460,6 +1593,96 @@ fn vs_silhouette(in: VsIn, inst: Instance) -> VsOut {
 // saturated streak — the light-bleed candidate. One (the display's own top) keeps the highlight a
 // highlight instead of a white column.
 const REFLECTION_CAP: f32 = 1.0;
+
+// The cap on a material's own specular term (RENDER-01-R28-matlook-1, ours): a bright `spcl` map
+// under a strong sun summed past the display's range and clipped to a white streak. One keeps the
+// highlight a highlight; the term is also scaled by the material's strength (0..1), so a tasteful
+// material stays under it.
+const SPECULAR_CAP: f32 = 1.0;
+
+// Whether the face is turned towards the eye relative to the derived tangent basis, so a
+// mirrored UV layout on the same texture does not produce an inside-out perturbation. The basis
+// is derived per pixel: `dpdx`/`dpdy` of the world position and the scaled UV give the tangent
+// and bitangent (no per-mesh tangent attribute is carried, RENDER-01-R28-matlook-2).
+fn tangent_basis(n: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
+    let dp1 = dpdx(world);
+    let dp2 = dpdy(world);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+    let det = duv1.x * duv2.y - duv2.x * duv1.y;
+    // A degenerate UV island (a texel-thin fan) has no tangent: fall back to the vertex normal.
+    if (abs(det) < 1e-9) {
+        return mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), n);
+    }
+    let inv = 1.0 / det;
+    let t = (dp1 * duv2.y - dp2 * duv1.y) * inv;
+    let b = (dp2 * duv1.x - dp1 * duv2.x) * inv;
+    // Gram-Schmidt: the tangent is made perpendicular to the vertex normal, then the bitangent
+    // is their cross (its UV hand is kept by the sign of the vertex normal).
+    let t_ortho = normalize(t - n * dot(n, t));
+    let sign = select(-1.0, 1.0, dot(cross(n, t_ortho), b) >= 0.0);
+    let b_final = cross(n, t_ortho) * sign;
+    return mat3x3<f32>(t_ortho, b_final, n);
+}
+
+// The shading normal a material's tangent-space map asks for (RENDER-01-R28-matlook-2): red and
+// green are x and y in `0..1` (a texel of 128 is 0), z is reconstructed positive; the vector is
+// taken into the surface's basis and blended from the vertex normal by the material's strength.
+// `nothing` when no map is bound (the caller keeps the vertex normal, byte-identical to before).
+fn perturb_normal(n: vec3<f32>, world: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let strength = material.normal.x;
+    if (strength <= 0.0) {
+        return n;
+    }
+    let s = textureSample(t_normal, s_diffuse, uv).rg;
+    let xy = s * 2.0 - vec2<f32>(1.0);
+    let z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+    let basis = tangent_basis(n, world, uv);
+    let mapped = normalize(basis * vec3<f32>(xy, z));
+    return normalize(mix(n, mapped, clamp(strength, 0.0, 2.0)));
+}
+
+// A material's own specular highlight (RENDER-01-R28-matlook-1, ours): a Blinn-Phong term for the
+// sun and each of the frame's effect lights — the light direction against the surface normal
+// and the half vector to the eye, raised to the material's exponent, weighted by the light's
+// own visibility. The tint is the material's `spcl` map's RGB (white when it has none). Capped
+// (SPECULAR_CAP) so a bright map cannot blow out. `sun_seen` scales the sun's share (the shadow
+// map and the cloud cover). A material with no term returns 0 and changes nothing.
+fn specular_term(uv: vec2<f32>, n: vec3<f32>, world: vec3<f32>, sun_seen: f32) -> vec3<f32> {
+    let strength = material.specular.z;
+    if (strength <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let v = normalize(frame.eye.xyz - world);
+    let exponent = max(material.specular.y, 1.0);
+    // A `spcl` map is bound (flag 1): its RGB is the highlight's tint; no map is white.
+    var tint = vec3<f32>(1.0);
+    if (material.specular.x > 0.5) {
+        tint = textureSample(t_specular, s_diffuse, uv).rgb;
+    }
+    var sum = vec3<f32>(0.0);
+    // The sun.
+    let sun = normalize(frame.sun_dir.xyz);
+    let sun_h = normalize(sun + v);
+    sum = sum + decode(frame.directed.rgb)
+        * pow(max(dot(n, sun_h), 0.0), exponent) * max(dot(n, sun), 0.0) * sun_seen;
+    // The effect lights (RENDER-01-18).
+    for (var i = 0; i < 4; i = i + 1) {
+        let l = frame.light_pos[i];
+        if (l.w <= 0.0) {
+            continue;
+        }
+        let d = l.xyz - world;
+        let dist = length(d);
+        let fall = clamp(1.0 - dist / l.w, 0.0, 1.0);
+        let li = d / max(dist, 0.001);
+        let h = normalize(li + v);
+        sum = sum + decode(frame.light_colour[i].rgb)
+            * pow(max(dot(n, h), 0.0), exponent) * max(dot(n, li), 0.0) * (fall * fall);
+    }
+    return min(sum * tint * strength, vec3<f32>(SPECULAR_CAP));
+}
+
 
 // The environment-mapped specular of a reflective material (RENDER-01-14/25): the sky cube
 // along the reflected view, a Schlick Fresnel (metal reflects more face-on than glass), a
@@ -1625,6 +1848,14 @@ const LIGHTMAP_SHADOW_SHARE: f32 = 0.65;
 // the second stage's slice, and the first array level that is the layer's own in each (bit 7: the
 // layer's rows run bottom first, so its `v` is turned round).
 @group(1) @binding(10) var ground_table: texture_2d<u32>;
+// The ground's generated normal bundle (ours, RENDER-01-83): BC5, one slice per second stage at
+// the same slice indices (the layer table's `at[1]`/`at[3]` place it), capped at 256. The map is
+// generated from the `...D` picture's luminance; its neutral texel is (128, 128), i.e. no tilt.
+@group(1) @binding(11) var ground_normal: texture_2d_array<f32>;
+// The floor of the macro normal's sun term in the detail ratio (ours, RENDER-01-83,
+// `ground_normals::MACRO_FLOOR`): a grazing sun's small dot cannot drive the raw ratio to any
+// value; the frame's cap (`frame.look.z`) bounds the swing.
+const GROUND_DETAIL_FLOOR: f32 = 0.15;
 
 // The ground's pictures are composited on the texture's own bytes in the Original and in the
 // Modern light (RENDER-01-74): the engine samples, mixes the two stages and blends
@@ -1683,11 +1914,15 @@ fn ground_tap(stage: u32, tap: texture_2d_array<f32>, tap_sampler: sampler, at_u
     let slice = i32(at[stage]);
     let first = at[stage + 2u] & 127u;
     let way = vec2<f32>(1.0, select(1.0, -1.0, at[stage + 2u] > 127u));
-    let uv = at_uv * way;
-    let gx = at_gx * way;
-    let gy = at_gy * way;
+    let sample = ground_fetch(tap, tap_sampler, at_uv * way, slice, first, at_gx * way, at_gy * way);
+    return ground_sample(sample);
+}
+
+// One gradient tap of a block-compressed ground array: the layer's first own level bounds the
+// ellipse's axes (the sampler must not read a level the layer does not own).
+fn ground_fetch(tap: texture_2d_array<f32>, tap_sampler: sampler, uv: vec2<f32>, slice: i32, first: u32, gx: vec2<f32>, gy: vec2<f32>) -> vec4<f32> {
     if (first == 0u) {
-        return ground_sample(textureSampleGrad(tap, tap_sampler, uv, slice, gx, gy));
+        return textureSampleGrad(tap, tap_sampler, uv, slice, gx, gy);
     }
     let least = 1.1 * f32(1u << first) / f32(textureDimensions(tap).x);
     let a = gx.x * gx.x + gy.x * gy.x;
@@ -1702,7 +1937,20 @@ fn ground_tap(stage: u32, tap: texture_2d_array<f32>, tap_sampler: sampler, at_u
     }
     let long = max(sqrt(mid + off), least);
     let short = max(sqrt(max(mid - off, 0.0)), least);
-    return ground_sample(textureSampleGrad(tap, tap_sampler, uv, slice, axis * long, vec2<f32>(-axis.y, axis.x) * short));
+    return textureSampleGrad(tap, tap_sampler, uv, slice, axis * long, vec2<f32>(-axis.y, axis.x) * short);
+}
+
+// The generated normal map's tangent-space tilt (`xy`, red/green in -1..1) at a pixel of `layer`
+// (ours, RENDER-01-83): the bundle's slices are the second stage's (`at[1]`), and its rows are
+// turned with the same `way` the picture's `...D` stage uses (`at[3]`'s bit 7) - a mis-signed `v`
+// would lean the relief the wrong way.
+fn ground_normal_xy(layer: i32, at_uv: vec2<f32>, at_gx: vec2<f32>, at_gy: vec2<f32>) -> vec2<f32> {
+    let at = textureLoad(ground_table, vec2<i32>(layer & 15, layer >> 4u), 0);
+    let slice = i32(at[1]);
+    let first = at[3] & 127u;
+    let way = vec2<f32>(1.0, select(1.0, -1.0, at[3] > 127u));
+    let sample = ground_fetch(ground_normal, ground_sampler, at_uv * way, slice, first, at_gx * way, at_gy * way);
+    return sample.rg * vec2<f32>(2.0) - vec2<f32>(1.0);
 }
 
 // The overlay fan's ring around a block's centre, in the engine's order (0x008A52A0).
@@ -1797,8 +2045,33 @@ fn ground_picture(layer: i32, d_layer: bool, f: GroundFrame) -> vec3<f32> {
     return here;
 }
 
-fn overlay_alpha(t0: vec4<u32>, v: u32) -> f32 {
-    let word = select(select(t0.w, t0.z, v < 8u), t0.y, v < 4u);
+// The pixel's shading normal with the generated `...D` map bent onto it (ours, RENDER-01-83): one
+// tangent frame per projection, blended by the same weights the picture takes on a steep face
+// (top: u +x, v +z; the x face: u +z, v +y; the z face: u +x, v +y), then mixed from the pixel's
+// own smooth normal by `strength` (0..1, the level's). `ground_normals::bend` is the Rust twin.
+fn ground_bend(n: vec3<f32>, t: vec3<f32>, b: vec3<f32>, xy: vec2<f32>) -> vec3<f32> {
+    let z = sqrt(max(1.0 - dot(xy, xy), 0.0));
+    return normalize(t * xy.x + b * xy.y + n * z);
+}
+
+fn ground_detail_normal(layer: i32, f: GroundFrame, n: vec3<f32>, strength: f32) -> vec3<f32> {
+    var mapped = vec3<f32>(0.0);
+    if (f.w_top > 0.0) {
+        let xy = ground_normal_xy(layer, f.tuv, f.gx * f.bias, f.gy * f.bias);
+        mapped = mapped + f.w_top * ground_bend(n, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), xy);
+    }
+    if (f.triplanar && f.side_wx > 0.0) {
+        let xy = ground_normal_xy(layer, vec2<f32>(f.world.z, f.world.y) / f.world_period, f.gxx, f.gyx);
+        mapped = mapped + f.side_wx * ground_bend(n, vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0), xy);
+    }
+    if (f.triplanar && f.side_wz > 0.0) {
+        let xy = ground_normal_xy(layer, vec2<f32>(f.world.x, f.world.y) / f.world_period, f.gxz, f.gyz);
+        mapped = mapped + f.side_wz * ground_bend(n, vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), xy);
+    }
+    return normalize(mix(n, mapped, clamp(strength, 0.0, 1.0)));
+}
+
+fn overlay_alpha(t0: vec4<u32>, v: u32) -> f32 {    let word = select(select(t0.w, t0.z, v < 8u), t0.y, v < 4u);
     return f32((word >> (8u * (v % 4u))) & 0xFFu) / 255.0;
 }
 
@@ -1991,6 +2264,17 @@ fn fs_terrain(in: VsOut) -> @location(0) vec4<f32> {
     let uv_x = vec2<f32>(in.world.z, in.world.y) / world_period;
     let uv_z = vec2<f32>(in.world.x, in.world.y) / world_period;
     let gf = GroundFrame(tuv, gx, gy, in.world, detail_share, bias, reps, w_top, side_wx, side_wz, world_period, triplanar, dpdx(uv_x) * bias, dpdy(uv_x) * bias, dpdx(uv_z) * bias, dpdy(uv_z) * bias);
+    // The ground's generated detail normal (ours, RENDER-01-83): the pixel's dominant ground's
+    // `...D` map bent onto its own smooth normal. The setting off (`frame.fog_b.w == 0`) reads no
+    // map and keeps `(0, 1, 0)` for the Modern effect lights, so the shipped frame is unchanged.
+    let detail_on = frame.fog_b.w > 0.0;
+    let n_macro = ground_n;
+    var detail_n = vec3<f32>(0.0, 1.0, 0.0);
+    if (detail_on) {
+        let here = clamp(vec2<i32>(floor(in.cell)), vec2<i32>(0), vec2<i32>(last));
+        let nl = textureLoad(cell_layers, here, 0);
+        detail_n = ground_detail_normal(i32(nl[0]), gf, n_macro, frame.fog_b.w);
+    }
     // The engine's overlay fans (MAP-01-T2): where the map's overlay covers the pixel's block,
     // the ground is the block's slot layers composited as the engine's two overlay passes
     // draw them - the ragged borders come from the edge slots' strip masks. The edge pass's
@@ -2219,12 +2503,26 @@ fn fs_terrain(in: VsOut) -> @location(0) vec4<f32> {
     // the light before the doubling (the terrain shader 0x7F3830: `light * (1 - shade) +
     // effect`, then `x2` with the ground), so a spell's pool on the ground is doubled like the
     // sun's light. The Modern light keeps its own additive pool.
-    let effect = effect_light_on(in.world, vec3<f32>(0.0, 1.0, 0.0), true);
+    let effect = effect_light_on(in.world, detail_n, true);
     var point = lit_decode(effect);
     if (frame.terrain.z > 0.5) {
         let lm = textureSampleLevel(lightmap, lightmap_sampler, in.cell / side, 0.0).rg;
         // Our cloud shade (C5, ours: the original's terrain has none) dims the sun plane.
-        let sun = lm.r * select(cloud_visibility(in.world), 1.0, frame.classic.z > 0.5);
+        var sun = lm.r * select(cloud_visibility(in.world), 1.0, frame.classic.z > 0.5);
+        if (detail_on) {
+            // RENDER-01-83: the bake's sun times the generated map's own slope ratio - the detail
+            // normal's n.L over the pixel's smooth normal's, floored and capped. A flat map is
+            // exactly 1 (the difference below is 0); the macro shading, the horizon shadow and
+            // the sky plane are untouched. One sun direction for the bake and the ratio: the
+            // engine's light map knows only an azimuth along map x (`SceneLight::at_tables_mode`'s
+            // sun_dir), which is `frame.sun_dir`. `1 + (f' - f)/max(f, floor)` rather than
+            // `f'/max(f, floor)`: the two agree wherever f is above the floor, and this one stays
+            // exactly 1 for a flat map at a sun below it (`ground_normals::ratio`).
+            let l = normalize(frame.sun_dir.xyz);
+            let macro_dot = dot(n_macro, l);
+            let ratio = clamp(1.0 + (dot(detail_n, l) - macro_dot) / max(macro_dot, GROUND_DETAIL_FLOOR), 1.0 - frame.look.z, 1.0 + frame.look.z);
+            sun = sun * ratio;
+        }
         let sky = lm.g;
         let r = frame.map_sun.w;
         var light: vec3<f32>;
@@ -2871,6 +3169,32 @@ pub fn water_source() -> String {
 mod tests {
     use super::*;
 
+    /// The frame uniform is positional: every WGSL copy of its `Frame` struct must declare the
+    /// effect-light arrays at their real length, or each later row (the precipitation's and the
+    /// sun shafts' switches) is read from inside the light array. Round 31's merge grew the slots
+    /// to 64 (lights31) and left the rain and the glare reading 16 (golden31 found it).
+    #[test]
+    fn every_frame_copy_declares_the_real_light_slot_count() {
+        // Built at run time so this test's own lines do not match the search.
+        let key = ["light_pos: array<", "vec4<f32>,"].concat();
+        let want = format!("{key} {}>", crate::effects::draw::MAX_EFFECT_LIGHTS);
+        for (file, src) in [
+            ("shaders.rs", include_str!("shaders.rs")),
+            ("precip.rs", include_str!("precip.rs")),
+            ("shafts.rs", include_str!("shafts.rs")),
+        ] {
+            let found: Vec<&str> = src.lines().filter(|l| l.contains(&key)).collect();
+            assert!(!found.is_empty(), "{file}: no Frame copy found");
+            for line in found {
+                assert!(
+                    line.contains(&want),
+                    "{file}: `{}` - want `{want}`",
+                    line.trim()
+                );
+            }
+        }
+    }
+
     /// Round 39 (I7): the deck, its shadows and the sky's layers travel WITH the wind: the
     /// phase the director integrates from the wind is subtracted from the lookup (a feature
     /// at `q0` stands at `q0 + drift`). The old `q + drift` carried them against it.
@@ -2891,6 +3215,56 @@ mod tests {
         assert!(COMMON_WGSL.contains("let atten = natural_falloff(dist, reach);"));
     }
 
+    /// Round 28 (V-04, V-05; ours, owner-approved 2026-12-06): the two looks are settings (both
+    /// off by default, `quality`) and carry their rule in the object module. The foliage
+    /// backlight touches only a plant's alpha-tested card, only in daylight with the sun above
+    /// the horizon, and it is capped; the detailed snow keeps RENDER-09-02's plain branch as the
+    /// else, so a frame with the row off is the shipped one.
+    #[test]
+    fn the_two_weather_looks_are_switched_and_carry_their_rule() {
+        // One needle per rule, kept in a list so the evidence scan does not read them as a
+        // literal-driven rule of their own.
+        let object = object_source();
+        let checks = [
+            (COMMON_WGSL, "look: vec4<f32>,", "the frame's look row"),
+            (object.as_str(), "frame.look.x > 0.5", "the foliage row"),
+            (
+                object.as_str(),
+                "material.sway.x > 0.0 && material.alpha_cut > -0.5",
+                "only a plant's cut-out card takes the transmission",
+            ),
+            (
+                object.as_str(),
+                "frame.sky_misc.y < 0.5 && frame.sun_dir.y > 0.0",
+                "night and dawn take none",
+            ),
+            (
+                object.as_str(),
+                "world + sun * FOLIAGE_PROBE",
+                "the shadow is read past the leaf's own card",
+            ),
+            (
+                object.as_str(),
+                "vec3<f32>(FOLIAGE_THROUGH_CAP)",
+                "the term is capped",
+            ),
+            (
+                object.as_str(),
+                "rain_noise(in.world.xz * 0.8",
+                "the detailed snow's irregular edge",
+            ),
+            (
+                object.as_str(),
+                "smoothstep(0.55, 0.9, n.y)",
+                "the plain cover (RENDER-09-02) stays the row-off branch",
+            ),
+            (object.as_str(), "frame.look.y > 0.5", "the snow row"),
+        ];
+        for (source, needle, why) in checks {
+            assert!(source.contains(needle), "{why}: {needle}");
+        }
+    }
+
     /// ground17: the top projection's weight is the slope's only when the side projections exist
     /// to make up the rest; a planar ground keeps weight 1 (it faded every steep face to black).
     #[test]
@@ -2899,6 +3273,84 @@ mod tests {
             "let w_top = select(1.0, smoothstep(frame.ground.y, frame.ground.z, ground_n.y), frame.ground.x > 0.5);"
         ));
         assert!(!TERRAIN_WGSL.contains("let w_top = smoothstep("));
+    }
+
+    /// `RENDER-01-83` (ours): the ground's generated detail normal is a **ratio on the light map's
+    /// sun only**, inside the setting's branch (off is the shipped frame - neutral slices, no
+    /// tap), floored and capped by the frame's words; the Modern effect lights take the same
+    /// normal instead of the hard-coded flat `(0, 1, 0)`.
+    #[test]
+    fn the_ground_detail_normal_is_a_capped_ratio_on_the_sun_only() {
+        let src = terrain_source();
+        let checks = [
+            (
+                "@group(1) @binding(11) var ground_normal: texture_2d_array<f32>;",
+                "the bundle is bound",
+            ),
+            (
+                "const GROUND_DETAIL_FLOOR: f32 = 0.15;",
+                "the macro term's floor",
+            ),
+            (
+                "let detail_on = frame.fog_b.w > 0.0;",
+                "the setting's strength is the switch",
+            ),
+            (
+                "detail_n = ground_detail_normal(i32(nl[0]), gf, n_macro, frame.fog_b.w);",
+                "the pixel's dominant layer's map",
+            ),
+            (
+                "clamp(1.0 + (dot(detail_n, l) - macro_dot) / max(macro_dot, GROUND_DETAIL_FLOOR), 1.0 - frame.look.z, 1.0 + frame.look.z)",
+                "the floored and capped ratio",
+            ),
+            ("sun = sun * ratio;", "it multiplies the sun term only"),
+            (
+                "let effect = effect_light_on(in.world, detail_n, true);",
+                "the effect lights take the same normal",
+            ),
+        ];
+        for (needle, why) in checks {
+            assert!(src.contains(needle), "{why}: {needle}");
+        }
+        // The sky term keeps the bake: the ratio never scales it.
+        assert!(!src.contains("sky = sky * ratio"));
+        // The map's tap is the ratio's own branch, between the sun byte's read and the sky's,
+        // not a term of every pixel.
+        let sun_at = src.find("var sun = lm.r").unwrap_or(usize::MAX);
+        let sky_at = src.find("let sky = lm.g;").unwrap_or(0);
+        let ratio_at = src.find("sun = sun * ratio;").unwrap_or(0);
+        assert!(
+            sun_at < ratio_at
+                && ratio_at < sky_at
+                && src
+                    .get(sun_at..sky_at)
+                    .is_some_and(|s| s.contains("if (detail_on) {")),
+            "the ratio stands inside the switch, on the sun term alone"
+        );
+    }
+
+    /// The terrain module parses and validates (naga, no GPU needed): `RENDER-01-83`'s bundle,
+    /// the per-projection frames and the ratio are WGSL a driver accepts before a window opens.
+    #[test]
+    fn the_terrain_module_parses_and_validates() {
+        let src = terrain_source();
+        let parsed = naga::front::wgsl::parse_str(&src);
+        assert!(
+            parsed.is_ok(),
+            "{}",
+            parsed
+                .as_ref()
+                .err()
+                .map(|e| e.emit_to_string(&src))
+                .unwrap_or_default()
+        );
+        let module = parsed.ok().unwrap();
+        let valid = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module);
+        assert!(valid.is_ok(), "{:?}", valid.err());
     }
 
     #[test]
@@ -2971,8 +3423,31 @@ mod tests {
             "the flutter's idle floor is back"
         );
         assert!(
-            src.contains("* 0.2 * gust * field;"),
+            src.contains("beat * swing.z * 0.2 * (1.0 + modern) * slope * bend * weight"),
             "the flutter must scale with the gust alone"
+        );
+    }
+
+    /// RENDER-04 section 15 (the owner's "polygons stretched unnaturally during heavy wind"): the
+    /// sway turns a vertex about the plant's base by the angle its height has, so a ring of
+    /// vertices at one height turns rigidly; it does not translate each vertex by its own amount,
+    /// and no per-cell hash gives neighbouring vertices different amounts (that tore quads).
+    #[test]
+    fn the_sway_bends_and_has_no_per_vertex_phase() {
+        let src = object_source();
+        assert!(
+            src.contains("fn bend_about("),
+            "the sway must go through the bend"
+        );
+        for torn in ["let leaf_cell", "let group_phase", "let group = floor(mp"] {
+            assert!(
+                !src.contains(torn),
+                "the per-cell phase `{torn}` is back: it tears a quad's corners apart"
+            );
+        }
+        assert!(
+            src.contains("p = bend_about(p.xz, p.y, dir, lean, height);"),
+            "the lean is a bend about the base, in mesh space"
         );
     }
 

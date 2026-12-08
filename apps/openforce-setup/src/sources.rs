@@ -127,6 +127,30 @@ pub struct Found {
     /// A row whose archive is gone, but whose pack the install already holds from it: kept as it
     /// is (the words say so). Nothing is placed or converted for the row.
     pub kept: BTreeMap<Asset, String>,
+    /// The Extreme figure pack (ASSETS-03-18) one of the files holds, when the Models row is on a
+    /// pack.
+    pub extreme: Option<crate::packs::Pack>,
+    /// The install already holds `models_hd.ofpak`.
+    pub base_models_installed: bool,
+    /// The install already holds `models_hd_extreme.ofpak`.
+    pub extreme_installed: bool,
+}
+
+/// Why the "High-detail figures" box cannot be ticked.
+pub const FIGURES_FROM_PACK: &str =
+    "The HD model pack holds 3-segment figures: choose Build from my game files for the 4-segment \
+     ones, or add the Extreme figure pack.";
+pub const FIGURES_SKIPPED: &str =
+    "No HD models are installed: choose Build from my game files for 4-segment figures.";
+pub const FIGURES_INSTALLED: &str = "The Extreme figure pack is already installed.";
+
+/// The state of the "High-detail figures" box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FigureBox {
+    pub enabled: bool,
+    pub ticked: bool,
+    /// One line under a disabled box: why, and what to choose instead.
+    pub reason: Option<&'static str>,
 }
 
 /// One Workshop item a row needs.
@@ -178,6 +202,8 @@ pub struct Selection {
     /// (the window's checkbox; never remembered).
     pub remove_hrt_patches: bool,
     pub figure_high: bool,
+    /// The file that holds the Extreme figure pack, when it did not come with the Models row's.
+    pub extreme_archive: String,
     /// The file or folder a 7z / Download row works from.
     pub archive: BTreeMap<Asset, String>,
 }
@@ -212,6 +238,7 @@ impl Selection {
             allow_cpu_upscale: false,
             remove_hrt_patches: false,
             figure_high: false,
+            extreme_archive: String::new(),
             archive: BTreeMap::new(),
         }
     }
@@ -397,7 +424,11 @@ impl Selection {
                 }
                 Source::SevenZ | Source::Download => {
                     let path = self.archive_of(asset).trim();
-                    if found.kept.contains_key(&asset) {
+                    if found.kept.contains_key(&asset)
+                        || (asset == Asset::Models
+                            && path.is_empty()
+                            && self.adds_extreme_only(found))
+                    {
                         // The placed pack is what the row keeps: nothing to read or to pick.
                     } else if let Some(why) = found.refused.get(&asset) {
                         out.push(format!("{}: {why}", asset.label()));
@@ -419,6 +450,34 @@ impl Selection {
             }
         }
         out
+    }
+
+    /// The "High-detail figures" box: it converts at 4 segments when the models are built here,
+    /// and adds the Extreme figure pack when they come from a pack and that pack is at hand.
+    pub fn figure_box(&self, found: &Found) -> FigureBox {
+        let off = |ticked: bool, reason: &'static str| FigureBox {
+            enabled: false,
+            ticked,
+            reason: Some(reason),
+        };
+        let on = FigureBox {
+            enabled: true,
+            ticked: self.figure_high,
+            reason: None,
+        };
+        match self.models {
+            Source::Convert => on,
+            Source::Copy => off(false, FIGURES_SKIPPED),
+            _ if found.extreme.is_some() => on,
+            _ if found.extreme_installed => off(true, FIGURES_INSTALLED),
+            _ => off(false, FIGURES_FROM_PACK),
+        }
+    }
+
+    /// Whether the run only adds the Extreme figures to the HD model pack the install holds: no
+    /// file is needed for the Models row then.
+    fn adds_extreme_only(&self, found: &Found) -> bool {
+        self.figure_high && found.extreme.is_some() && found.base_models_installed
     }
 
     /// Write the choices into `plan` (the fields the matrix owns; the rest stay).
@@ -469,7 +528,7 @@ impl Selection {
             }
         }
         plan.model_pack = None;
-        plan.figure_segments = if self.figure_high {
+        plan.figure_segments = if self.figure_high && self.models == Source::Convert {
             sf_meshhd::FIGURE_SEGMENTS_HIGH
         } else {
             sf_meshhd::FIGURE_SEGMENTS_DEFAULT
@@ -482,7 +541,9 @@ impl Selection {
                 plan.model_pack = found.models.clone();
             }
             Source::SevenZ | Source::Download => {
-                if found.kept.contains_key(&Asset::Models) {
+                if found.kept.contains_key(&Asset::Models)
+                    || (path(Asset::Models).is_none() && self.adds_extreme_only(found))
+                {
                     plan.models = false;
                 } else if let Some(pack) = found.packs.get(&Asset::Models) {
                     plan.models = false;
@@ -491,6 +552,11 @@ impl Selection {
                     plan.models = true;
                     plan.model_pack = path(Asset::Models);
                 }
+            }
+        }
+        if self.on_pack(Asset::Models) && self.figure_high {
+            if let Some(pack) = &found.extreme {
+                plan.placed.push(pack.clone());
             }
         }
         plan.faces = self.faces == Source::Convert;
@@ -590,6 +656,7 @@ impl Selection {
             "upscale": self.upscale.map_or("none", Upscale::key),
             "cpu_upscale": self.allow_cpu_upscale,
             "figure_high": self.figure_high,
+            "extreme_archive": self.extreme_archive,
             "archive": archive,
         })
     }
@@ -644,6 +711,12 @@ impl Selection {
             .and_then(serde_json::Value::as_bool)
         {
             sel.figure_high = on;
+        }
+        if let Some(path) = value
+            .get("extreme_archive")
+            .and_then(serde_json::Value::as_str)
+        {
+            sel.extreme_archive = path.to_string();
         }
         Some(sel)
     }
@@ -900,6 +973,75 @@ mod tests {
         sel.set(Asset::Textures, Source::Copy).unwrap();
         sel.apply_to(&mut plan, &Found::default());
         assert!(!plan.textures && plan.upscale.is_none());
+    }
+
+    /// ASSETS-03-18 (owner 2026-12-07): the "High-detail figures" box is disabled with a reason
+    /// while the HD models come from a pack, unless the Extreme figure pack is at hand; ticked, it
+    /// places that pack beside the models'.
+    #[test]
+    fn the_figure_box_follows_where_the_hd_models_come_from() {
+        let extreme = crate::packs::Pack {
+            kind: crate::packs::Kind::ModelsHdExtreme,
+            origin: crate::packs::Origin::File(PathBuf::from("d/models_hd_extreme.ofpak")),
+            stamp: None,
+        };
+        let mut sel = Selection::default();
+        assert_eq!(sel.models, Source::Download);
+        let none = Found::default();
+        let state = sel.figure_box(&none);
+        assert!(!state.enabled && !state.ticked);
+        assert_eq!(state.reason, Some(FIGURES_FROM_PACK));
+        assert!(FIGURES_FROM_PACK.contains("Build from my game files"));
+        // A tick left over from another source converts and places nothing.
+        sel.figure_high = true;
+        assert!(!sel.figure_box(&none).ticked);
+        let mut plan = Plan::default();
+        sel.apply_to(&mut plan, &none);
+        assert_eq!(plan.figure_segments, sf_meshhd::FIGURE_SEGMENTS_DEFAULT);
+        // The Extreme pack is at hand: the box works and places it.
+        let offered = Found {
+            extreme: Some(extreme.clone()),
+            ..Found::default()
+        };
+        let state = sel.figure_box(&offered);
+        assert!(state.enabled && state.ticked && state.reason.is_none());
+        sel.apply_to(&mut plan, &offered);
+        assert_eq!(plan.placed, vec![extreme.clone()]);
+        sel.figure_high = false;
+        sel.apply_to(&mut plan, &offered);
+        assert!(plan.placed.is_empty(), "unticked: not placed");
+        // Added to an install that has the HD models already: no file for the row, no conversion.
+        sel.figure_high = true;
+        let added = Found {
+            base_models_installed: true,
+            ..offered.clone()
+        };
+        assert!(!sel
+            .blockers(&added)
+            .iter()
+            .any(|b| b.starts_with("HD models")));
+        assert!(sel
+            .blockers(&offered)
+            .iter()
+            .any(|b| b.starts_with("HD models")));
+        sel.apply_to(&mut plan, &added);
+        assert!(!plan.models);
+        assert_eq!(plan.placed, vec![extreme]);
+        // Installed before and not offered again: shown ticked, nothing to choose.
+        let installed = Found {
+            extreme_installed: true,
+            ..Found::default()
+        };
+        let state = sel.figure_box(&installed);
+        assert!(!state.enabled && state.ticked);
+        assert_eq!(state.reason, Some(FIGURES_INSTALLED));
+        sel.set(Asset::Models, Source::Copy).unwrap();
+        assert_eq!(sel.figure_box(&offered).reason, Some(FIGURES_SKIPPED));
+        sel.set(Asset::Models, Source::Convert).unwrap();
+        assert!(sel.figure_box(&none).enabled);
+        // The choice and the pack's file are remembered.
+        sel.extreme_archive = "d/x.7z".to_string();
+        assert_eq!(Selection::from_json(&sel.to_json()), Some(sel));
     }
 
     #[test]

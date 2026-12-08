@@ -43,6 +43,7 @@ use sf_render::R;
 use crate::assets::AssetLoader;
 use crate::hud::{rect, Area};
 use crate::paint::{Paint, TextAlign};
+use crate::scrollbar::{self, ScrollBarArt, ScrollBarParts, ScrollHit};
 use crate::skin::Skin;
 use crate::text::{FontSet, UiStrings};
 
@@ -131,13 +132,10 @@ pub fn tab_areas() -> [Area; 2] {
 /// The centre list grid and the detail grid (exact).
 const MAIN_GRID: Area = (351, 64, 238, 300);
 const DETAIL_GRID: Area = (640, 79, 248, 285);
-/// The scrollbars (exact): 40 x 267 art (`ui_oth_scrollbar_border`) at these corners; arrows at (3, 3) and (3, 234), 32 x 27;
-/// the track is (15, 36, 10, 192).
+/// The scrollbars (exact): 40 x 267 art (`ui_oth_scrollbar_border`) at these corners; each bar's
+/// own offsets are [`crate::scrollbar::ScrollBarParts::tall`] (`0x009B87A0`).
 const MAIN_SCROLL: (i32, i32) = (588, 74);
 const DETAIL_SCROLL: (i32, i32) = (886, 74);
-const ARROW_UP: Area = (3, 3, 32, 27);
-const ARROW_DOWN: Area = (3, 234, 32, 27);
-const TRACK: Area = (15, 36, 10, 192);
 /// Where the selected quest's title goes (draft: above the detail grid).
 const DETAIL_HEAD: (i32, i32) = (640, 52);
 /// Step indent per nesting level, in pixels (draft).
@@ -512,15 +510,23 @@ pub fn detail_lines(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Scroll {
     top: usize,
+    /// The rows the list holds and how many of them the grid shows (kept by every scroll so a
+    /// thumb drag needs no font measurement). Ours.
+    total: usize,
+    visible: usize,
 }
 
 impl Scroll {
     fn clamp(&mut self, total: usize, visible: usize) {
-        self.top = self.top.min(total.saturating_sub(visible));
+        self.total = total;
+        self.visible = visible.max(1);
+        self.top = self.top.min(total.saturating_sub(self.visible));
     }
     fn by(&mut self, delta: isize, total: usize, visible: usize) {
+        self.total = total;
+        self.visible = visible.max(1);
         let moved = self.top.saturating_add_signed(delta);
-        self.top = moved.min(total.saturating_sub(visible));
+        self.top = moved.min(total.saturating_sub(self.visible));
     }
 }
 
@@ -556,14 +562,16 @@ pub struct QuestWindow {
     close: Skin,
     page_border: Skin,
     tab_skins: [Skin; 3],
-    scroll_border: Skin,
-    arrow_up: Skin,
-    arrow_down: Skin,
+    /// The two bars' pictures, thumbs and pressed arrows (`sbQuestMain`, `sbQuestDetail`).
+    scroll_art: ScrollBarArt,
     page: Page,
     tab: Tab,
     chosen: Option<u32>,
     main_scroll: Scroll,
     detail_scroll: Scroll,
+    /// While a bar's thumb is dragged: the press position and the first row it started from,
+    /// one entry per list (0 main, 1 detail).
+    drag: [Option<(i32, usize)>; 2],
     pointer: Option<(i32, i32)>,
 }
 
@@ -599,14 +607,13 @@ impl QuestWindow {
                 Skin::load(loader, "ui_btn_standardgold_pressed")?,
                 Skin::load(loader, "ui_btn_standardgold_disabled")?,
             ],
-            scroll_border: Skin::load(loader, "ui_oth_scrollbar_border")?,
-            arrow_up: Skin::load(loader, "ui_btn_scrollbar_arrow_up_default")?,
-            arrow_down: Skin::load(loader, "ui_btn_scrollbar_arrow_down_default")?,
+            scroll_art: ScrollBarArt::tall(loader),
             page: Page::Equipment,
             tab: Tab::Active,
             chosen: None,
             main_scroll: Scroll::default(),
             detail_scroll: Scroll::default(),
+            drag: [None; 2],
             pointer: None,
         })
     }
@@ -750,6 +757,7 @@ impl QuestWindow {
         if self.page != Page::Questbook {
             return WindowClick::Inside;
         }
+        self.drag = [None; 2];
         if inside(at_window(TAB_ACTIVE), x, y) {
             self.set_tab(Tab::Active);
         } else if inside(at_window(TAB_SOLVED), x, y) {
@@ -766,24 +774,70 @@ impl QuestWindow {
                     self.choose(Some(quest));
                 }
             }
-            for (origin, scroll, total, visible) in [
-                (MAIN_SCROLL, &mut self.main_scroll, main.len(), main_visible),
-                (
-                    DETAIL_SCROLL,
-                    &mut self.detail_scroll,
-                    detail.len(),
-                    detail_visible,
-                ),
-            ] {
-                let base = at_window((origin.0, origin.1, 0, 0));
-                if inside(local(ARROW_UP, base), x, y) {
-                    scroll.by(-1, total, visible);
-                } else if inside(local(ARROW_DOWN, base), x, y) {
-                    scroll.by(1, total, visible);
+            // The bars: the arrows step, the groove pages, the thumb starts a drag.
+            let bars = self.bars();
+            for (i, parts) in bars.iter().enumerate() {
+                let (total, visible) = if i == 0 {
+                    (main.len(), main_visible.max(1))
+                } else {
+                    (detail.len(), detail_visible.max(1))
+                };
+                let scroll = if i == 0 {
+                    &mut self.main_scroll
+                } else {
+                    &mut self.detail_scroll
+                };
+                let hit = scrollbar::hit(parts, x, y, scroll.top, total, visible);
+                if !hit.is_bar() {
+                    continue;
+                }
+                if hit == ScrollHit::Thumb {
+                    if let Some(slot) = self.drag.get_mut(i) {
+                        *slot = Some((y, scroll.top));
+                    }
+                } else {
+                    scroll.top = scrollbar::step(hit, scroll.top, total, visible);
+                    scroll.clamp(total, visible);
                 }
             }
         }
         WindowClick::Inside
+    }
+
+    /// The two bars' parts in canvas pixels (`sbQuestMain`, `sbQuestDetail`).
+    pub fn bars(&self) -> [ScrollBarParts; 2] {
+        [
+            ScrollBarParts::tall(WINDOW_POS.0 + MAIN_SCROLL.0, WINDOW_POS.1 + MAIN_SCROLL.1),
+            ScrollBarParts::tall_detail(
+                WINDOW_POS.0 + DETAIL_SCROLL.0,
+                WINDOW_POS.1 + DETAIL_SCROLL.1,
+            ),
+        ]
+    }
+
+    /// The pointer moved: a grabbed thumb follows it (the lists' sizes are kept by the last
+    /// scroll, so no font measurement is needed here).
+    pub fn drag_to(&mut self, y: i32) {
+        if self.page != Page::Questbook {
+            return;
+        }
+        let bars = self.bars();
+        for (i, parts) in bars.iter().enumerate() {
+            let scroll = if i == 0 {
+                &mut self.main_scroll
+            } else {
+                &mut self.detail_scroll
+            };
+            let Some((grab, top0)) = self.drag.get(i).copied().flatten() else {
+                continue;
+            };
+            scroll.top = scrollbar::drag(parts, top0, scroll.total, scroll.visible, grab, y);
+        }
+    }
+
+    /// The button came up: the drags and the pressed arrows end.
+    pub fn pointer_up(&mut self) {
+        self.drag = [None; 2];
     }
 
     /// The wheel turned over a canvas position (`notches` > 0 scrolls down).
@@ -890,32 +944,15 @@ impl QuestWindow {
                 p.text(FONT, hx, hy, first, HEADER, TextAlign::Left);
             }
         }
-        // Scrollbars.
-        for (origin, scroll, total, grid) in [
-            (MAIN_SCROLL, self.main_scroll, main.len(), MAIN_GRID),
-            (DETAIL_SCROLL, self.detail_scroll, detail.len(), DETAIL_GRID),
+        // Scrollbars: each bar's own picture (both arrow heads included) and the thumb sized to
+        // the visible share and placed by the scroll.
+        let bars = self.bars();
+        for (parts, scroll, total, grid) in [
+            (bars[0], self.main_scroll, main.len(), MAIN_GRID),
+            (bars[1], self.detail_scroll, detail.len(), DETAIL_GRID),
         ] {
             let visible = (grid.3 as usize / usize::try_from(line).unwrap_or(1)).max(1);
-            let (sx, sy, _, _) = at_window((origin.0, origin.1, 0, 0));
-            p.skin(&self.scroll_border, sx, sy);
-            p.skin(&self.arrow_up, sx + ARROW_UP.0, sy + ARROW_UP.1);
-            p.skin(&self.arrow_down, sx + ARROW_DOWN.0, sy + ARROW_DOWN.1);
-            if total > visible {
-                let track = TRACK.3 as usize;
-                let thumb = (track * visible / total).clamp(12, track);
-                let room = track - thumb;
-                let max_top = total - visible;
-                let offset = room * scroll.top.min(max_top) / max_top.max(1);
-                p.fill(
-                    (
-                        sx + TRACK.0 + 1,
-                        sy + TRACK.1 + i32::try_from(offset).unwrap_or(0),
-                        TRACK.2.saturating_sub(2),
-                        u32::try_from(thumb).unwrap_or(12),
-                    ),
-                    [150, 120, 52, 255],
-                );
-            }
+            scrollbar::draw(p, &self.scroll_art, &parts, scroll.top, total, visible);
         }
         // The step under the pointer shows its text as the row's hint, drawn by the shell's
         // tooltip at the pointer ([`QuestWindow::hover_step`]; 0x009C7750).
@@ -956,10 +993,6 @@ impl QuestWindow {
             );
         }
     }
-}
-
-fn local(a: Area, origin: Area) -> Area {
-    (a.0 + origin.0, a.1 + origin.1, a.2, a.3)
 }
 
 /// The window's rectangle as a drawing [`Rect`].
@@ -1171,14 +1204,13 @@ mod tests {
                 close: crate::skin::Skin::empty(),
                 page_border: crate::skin::Skin::empty(),
                 tab_skins: Default::default(),
-                scroll_border: crate::skin::Skin::empty(),
-                arrow_up: crate::skin::Skin::empty(),
-                arrow_down: crate::skin::Skin::empty(),
+                scroll_art: ScrollBarArt::default(),
                 page: Page::Questbook,
                 tab: Tab::Active,
                 chosen: None,
                 main_scroll: Scroll::default(),
                 detail_scroll: Scroll::default(),
+                drag: [None; 2],
                 pointer: None,
             })
         }

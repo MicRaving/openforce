@@ -31,7 +31,7 @@ use sf_io::vfs::Vfs;
 
 use crate::assets_convert::{
     self, gpu_upscale, install_texture_stems, is_normal_map, mount_install, upscale_settings,
-    Entry, Manifest, MANIFEST_VERSION, TOOL, UPSCALE_CPU, UPSCALE_GPU, UPSCALE_PLACED,
+    Entry, Manifest, MANIFEST_VERSION, TOOL, UPSCALE_CPU, UPSCALE_PLACED,
 };
 use crate::folder_files::FolderFiles;
 use crate::packwrite;
@@ -734,7 +734,10 @@ pub fn cmd_assets_repair_with(
                     match outcome
                         .and_then(|(rgba, w, h)| finish_target(target, rgba, w, h, &hd_dir))
                     {
-                        Ok(done) => log.commit(target, Ok(done), UPSCALE_GPU, false),
+                        Ok(done) => {
+                            let id = gpu_upscale::upscale_id(&item.key);
+                            log.commit(target, Ok(done), id, false)
+                        }
                         Err(why) => {
                             log.refuse(target, format!("{why}; kept the CPU resize"));
                             let done = cpu_upscale_target(target, &hd_dir);
@@ -942,7 +945,7 @@ fn cpu_upscale_target(target: &Target, hd_dir: &Path) -> Result<(usize, PathBuf,
             source.width,
             source.height,
             tiled,
-            sf_render::texprep::is_terrain_level(&target.stem),
+            sf_assets::curated_textures::is_ground_stem(&target.stem),
         );
     }
     finish_target(target, rgba, w, h, hd_dir)

@@ -321,6 +321,12 @@ pub struct TerrainSurface {
     /// Per ground, the same size: its second stage (the `...D` map), mixed in as
     /// `BASE_SHARE * base + (1 - BASE_SHARE) * second`.
     pub detail_layers: std::sync::Arc<Vec<TextureData>>,
+    /// Per ground: its generated normal map of the **second stage** (`<...D>_n.ktx2`, ours,
+    /// `RENDER-01-83`), one slice per detail layer at the same slice indices. A ground without a
+    /// generated map (a painted or flat picture, or no HD tier) holds the neutral `(128, 128)`
+    /// texel, which is exactly no tilt; empty draws no detail normal at all. The bundle is capped
+    /// at 256² (`ground_array::NORMAL_SIDE`), unlike the colour stages.
+    pub normal_layers: std::sync::Arc<Vec<TextureData>>,
     /// Per ground: its second stage repeats its base's texels (the ground ships no `...D` map),
     /// so the renderer binds the base's array to both (PERF-01-RAM).
     pub detail_is_base: Vec<bool>,

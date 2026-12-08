@@ -85,16 +85,33 @@ pub fn apply_graphics(g: &sf_ui::options_levels::Graphics) {
     sf_render::set_mirror_half(g.mirror == Reflection::Half);
     sf_render::quality::set_texture_low(g.texture_low);
     sf_render::set_anisotropy(g.anisotropy);
+    // The post-process rows (ours, V-10, RENDER-01-R28-visaa31-1): anti-aliasing and the
+    // contrast-adaptive sharpening after it. Both act at once (the present chain reads them each
+    // frame) and both are off by default.
+    sf_render::quality::set_post_aa(g.post_aa);
+    sf_render::quality::set_sharpness(g.sharpness);
+    // The two weather looks of round 28 (V-04, V-05; ours): the leaves' backlight and the
+    // detailed snow cover on the still objects. Both act on the next frame.
+    sf_render::quality::set_foliage_backlight(g.foliage_backlight);
+    sf_render::quality::set_object_snow_detail(g.object_snow);
     // RND-10: the ground foliage's density, an engine row the renderer reads (0x00875330). It
     // acts on a scene as it is built, so a change lands on the next map, as the engine
     // regenerates the map's foliage when the row changes.
     sf_render::objects::set_adorn_mode(g.adorn);
+    // The generated normal-map look (ours, RENDER-01-R26-visnorm31-2): a scene drawn after the
+    // row changes reads it; the maps are made by `sfkit assets.convert normal_maps`.
+    super::normalmaps::apply(g);
     // The "Ground texture sharpness" and "Ground detail distance" rows were removed in round 17
     // (GND-2, owner 2026-11-23): measured on a Greyfell ground slope at 1080p-scale with
     // sub-pixel camera nudges, the sharpest level gave 12 % more high-frequency energy for 35 %
     // more shimmering pixels (7.65 % against 5.69 % changing by more than 24 levels), and the
     // doubled detail distance extends the high-contrast overlay that shimmers most. Nothing
     // reads the levels now, so `quality`'s ground scale functions keep their 1.0 default.
+    // The post chain (lane visao31): the ambient occlusion reads its switch every frame, so the
+    // row acts at once; the bloom's window target is chosen when the window opens (the row asks
+    // for a start, as the HDR row does).
+    sf_render::quality::set_ao(g.ao);
+    sf_render::quality::set_bloom(g.bloom);
 }
 
 /// Hand the window row and vsync to the window (r70): an open window changes at its next frame;
@@ -441,7 +458,7 @@ impl Shell {
         // loads from now on. Set at the start, before any map builds its models, so the first
         // load already honours it; the missing-folder warning is said once a map's art is open
         // (`hdmodels::apply`).
-        sf_render::hd_models::set_hd_models(super::hdmodels::enabled(s));
+        super::hdmodels::switch(s);
     }
 
     /// Carry the settings into the sound system and the running game.

@@ -1,0 +1,119 @@
+# monsel31_neutral (monsel31, owner 2026-12-06): three neutral-object regressions in one window.
+#
+# (a) A resource deposit (a tree, a stone) is no selectable entity: a left click on it selects
+#     nothing and the selection clears, while its hover ring (the gathering cursor's) stays and
+#     the right click keeps harvesting (INPUT-01-07; UI-01-R28-monsel-1).
+# (b) A claimed (own) monument keeps the blue ring: the ring is the Selectable cursor behaviour's
+#     category 9 (0x00A3AA30), not the selection list's own-monument category 1 green
+#     (UI-01-R28-monsel-2). Greyfell's first Human Monument (194,293) is unclaimed first and is
+#     claimed by the hero here.
+# (c) A selected bindstone and an unclaimed monument show their own model in the bottom-left
+#     detail view (the original's monument draw, 0x00A31E20 -> 0x00A336E0; UI-01-R28-monsel-3).
+#     Probe: `rts.monument_picture`.
+#
+# `setup deposit` stands a stone on Greyfell's open ground (the map carries no 0x14 stones).
+set covers ui,render
+set window 1280 720
+set autostart on
+# A fixed sun: the captures are references, and a daylight that follows the wall clock drifts
+# (the ring scenario's own flakiness, rings29).
+set daylight on
+set hour 12
+set speed 3
+set timeout 900s
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup vip
+setup peace
+setup reveal all
+setup hero_at 190 297
+setup deposit 256 186 300 50
+wait 1s
+
+# (a) A tree: the hover ring is the gather cursor's, a left click selects nothing.
+setup hero_at 205 285
+key space
+wait 1s
+pan_to resource tree
+wait 10f
+move resource tree
+wait 10f
+print rts.hover_rings
+expect rts.hover_rings.len == 1
+click resource tree
+wait 10f
+print rts.object
+expect rts.object == null
+expect rts.monument == null
+expect selection.len == 0
+capture tree_click
+
+# (a) A stone: same - no selection, the ring only under the pointer.
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 186 300
+wait 1s
+move cell 186 300
+wait 10f
+print rts.hover_rings
+expect rts.hover_rings.len == 1
+click cell 186 300
+wait 10f
+expect rts.object == null
+expect selection.len == 0
+capture stone_click
+
+# (c) The unclaimed monument: its own model fills the detail view.
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+wait 1s
+click monument
+wait 10f
+expect rts.monument != null
+wait_until rts.monument_picture == true within 30s
+capture monument_unclaimed
+
+# (b) The same stone claimed by the player: the hover ring is still the category 9 blue.
+speed 6
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+speed 1
+click cell 186 300
+wait 10f
+move cell 194 293
+wait 10f
+print rts.hover_rings
+expect rts.hover_rings.len == 1
+expect rts.hover_rings.0 == "Object"
+capture monument_claimed_hover
+
+# (c) An unclaimed bindstone: its own model fills the detail view, and after the claim too.
+setup bindpoint 150 270
+wait 1s
+setup hero_at 152 272
+key space
+wait 1s
+pan_to lastbindstone
+wait 10f
+click lastbindstone
+wait 10f
+expect rts.monument != null
+wait_until rts.monument_picture == true within 30s
+capture bindstone_unclaimed
+key space
+wait 1s
+rclick lastbindstone
+wait_until rts.claimed >= 2 within 240s
+click lastbindstone
+wait 10f
+expect rts.monument != null
+wait_until rts.monument_picture == true within 30s
+capture bindstone_claimed

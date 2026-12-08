@@ -8,7 +8,7 @@
 //!
 //! # What is here now
 //!
-//! * [`msb`] — the mesh reader and writer, and [`census`] — the whole-corpus measurement that
+//! * [`msb`] — the mesh reader and writer, and [`census()`] — the whole-corpus measurement that
 //!   turned `docs/FORMATS.md` §8 from an imported `[RW]` fact into a **rust-reverified** one.
 //! * The **animation and skeleton family** (`docs/FORMATS.md` §9): [`bob`] for the binary
 //!   local-pose tracks, [`bor`] for the named reference skeleton, [`bsi`] for the local bone

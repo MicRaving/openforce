@@ -85,6 +85,7 @@ mod language;
 mod loading;
 mod menu;
 mod mods;
+pub(crate) mod normalmaps;
 mod options;
 mod pregame;
 mod saving;

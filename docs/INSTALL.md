@@ -23,7 +23,8 @@ everywhere.
   **switched on, with every one of its ten options off** - so the game plays as the original until
   you switch parts on in the game's **Options > Mods**.
 * The two third-party tools are not in the download. When you upscale the textures yourself, the
-  setup downloads Real-ESRGAN (BSD-3-Clause) from its own repository, and when you fit the speaking
+  setup downloads Real-ESRGAN (BSD-3-Clause) and the 4x LSDIR Compact C3 model (CC-BY-4.0, by Helaman)
+  from their own repositories, and when you fit the speaking
   heads yourself it downloads ICT-FaceKit (MIT) and makes the face template from it (about 130 MB);
   both are checked against pinned checksums, and a ready-made pack from Nexus Mods needs neither.
   A failed download says which repository to get the tool from by hand.
@@ -188,6 +189,11 @@ them yourself. The combined pack is for your own computer; HRT comes with no per
 it on. Details: [HRT.md](HRT.md).
 
 ### The Nexus Mods packs (mod 100)
+
+A fourth pack, `models_hd_extreme.ofpak`, is optional: the figures at 4 segments per edge, which the
+game's Model quality *Extreme* draws (without them that entry is greyed). Give the setup the file
+(with the HD model pack or later) and tick *High-detail figures*. It is not published yet; with your
+own files the same box, under *Build from my game files*, converts the 4-segment figures.
 
 The HD textures, the HD models and the faces are published as asset packs: each is one `.ofpak` in a
 `.7z` (or all three in one `.7z`). The setup recognises a downloaded file by **what it holds**, not

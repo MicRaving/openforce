@@ -1,0 +1,91 @@
+# scrollbars31 (owner 2026-12-06, lane scroll31): the bind-point list scrolls like a list. The
+# bar is the engine's own art (`ui_oth_scrollbar_border_04` + `_bar_small`, `0x00A53ED0`: 40 x 208
+# at (354, 54) of the window, arrows (3, 4) and (3, 174) 32 x 27, groove (14, 37, 10, 133)) and the
+# list has more rows than it shows, so the wheel, a click in the groove, the arrows and a thumb
+# drag all move the first visible row (`travel.scroll`).
+set covers ui,save
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1200
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+
+# Claim Greyfell's stone at (187, 293): its window offers the bind-point button.
+setup clear cell 187 293
+setup hero_at 190 293
+key space
+wait 1s
+pan_to cell 187 293
+rclick cell 187 293
+wait_until bind.count == 2 within 240s
+expect bind.last == [187, 293]
+
+# Fourteen more points on this map: sixteen rows against the twelve the 200-px list shows.
+setup bind 70 250
+setup bind 72 252
+setup bind 74 254
+setup bind 76 256
+setup bind 78 258
+setup bind 80 260
+setup bind 82 262
+setup bind 84 264
+setup bind 86 266
+setup bind 88 268
+setup bind 90 270
+setup bind 92 272
+setup bind 94 274
+setup bind 96 276
+
+click cell 187 293
+wait 10f
+click rts BindPoints
+wait 10f
+expect travel.open == true
+expect travel.count == 16
+expect travel.scroll == 0
+capture bar_top
+
+# The wheel over the list moves the first visible row (away from the user scrolls up, so a turn
+# towards the user scrolls down).
+move canvas 420 330
+wheel -3
+wait 5f
+print travel.scroll
+expect travel.scroll == 3
+capture bar_wheel
+
+# A click in the groove below the thumb is one page down (twelve rows, clamped at the end).
+click canvas 678 430
+wait 5f
+print travel.scroll
+expect travel.scroll == 4
+capture bar_page
+
+# The up arrow steps one row back.
+click canvas 675 280
+wait 5f
+print travel.scroll
+expect travel.scroll == 3
+
+# The thumb drags the list: grabbed at its lower half and pulled to the groove's top, the first
+# row returns to the start; pulled down again it reaches the end.
+drag left canvas 678 400 to canvas 678 302
+wait 5f
+print travel.scroll
+expect travel.scroll == 0
+capture bar_drag_top
+drag left canvas 678 380 to canvas 678 432
+wait 5f
+print travel.scroll
+expect travel.scroll == 4
+capture bar_drag_end
+
+# Escape closes the window (the bar belongs to it).
+key escape
+wait 5f
+expect travel.open == false

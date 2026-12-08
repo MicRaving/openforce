@@ -32,20 +32,25 @@ expect selection.len == 0
 capture monument_ring
 
 # A tree: select size 2.0..3.2 for the tree ids (0x200..), the ring 1.0..1.6 world units.
-# The nearest tree to the monument stands inside the monument's drawn box, where the click picks the stone (L3-8, 5f534c9db): stand where a tree is clear of it.
+# **The tree is not selectable by a left click (monsel31, owner 2026-12-06, UI-01-R28-monsel-1):
+# the click selects nothing and clears the selection; the tree's ring is the gather cursor's
+# hover ring (mouse-over only).** The old expectation (rts.object == resource, ring, the detail
+# window's "Left: N") protected a branch removed with M-A L1's resource click; retired openly.
+# The nearest tree to the monument stands inside the monument's drawn box, where the click picks
+# the stone (L3-8, 5f534c9db): stand where a tree is clear of it.
 setup hero_at 205 285
 key space
 wait 1s
 pan_to resource tree
 wait 10f
+move resource tree
+wait 10f
+print rts.hover_rings
+expect rts.hover_rings.len == 1
 click resource tree
 wait 10f
-expect rts.object != null
-expect rts.object.kind == resource
-expect rts.object.ring > 0.9
-# The deposit has no panel in the original; ours shows its amount left in the detail window
-# (owner-requested deviation). On the base the panel title and lines are empty.
-expect rts.panel_lines contains Left:
+expect rts.object == null
+expect selection.len == 0
 capture tree_ring
 
 # A crushable stone would use object_resource_init.lua's SetSelectSize(2.5) (ring 1.25), but

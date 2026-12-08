@@ -400,6 +400,9 @@ pub struct GameUi {
     build_menu: Option<sf_ui::BuildMenuView>,
     build_menu_art: Option<sf_ui::BuildMenuArt>,
     build_press: Option<usize>,
+    /// The board's own bar's thumb being dragged: the press's y and the scroll it began at
+    /// (ours, round 31).
+    build_bar_drag: Option<(i32, i32)>,
     /// The queue place of the global build menu a press began on (ours, bqueue21): released over
     /// the same place it centres the camera, over another it moves the plan there.
     queue_press: Option<usize>,
@@ -648,6 +651,7 @@ impl GameUi {
             build_menu: None,
             build_menu_art: None,
             build_press: None,
+            build_bar_drag: None,
             queue_press: None,
             queue_actions: Vec::new(),
             plan_marks: Vec::new(),
@@ -886,6 +890,7 @@ impl GameUi {
             if places(&self.build_menu) != places(&menu) {
                 self.queue_press = None;
             }
+            self.build_bar_drag = None;
             self.build_menu = menu;
             // The menu lies at the top right, over the world: its own key ([`GameUi::build_key`])
             // repaints its box, old and new, with the windows' (O5-43).

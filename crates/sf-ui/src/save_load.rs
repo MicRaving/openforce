@@ -27,6 +27,7 @@ use sf_render::hud::{Rect, Surface};
 
 use crate::assets::AssetLoader;
 use crate::paint::{Paint, TextAlign};
+use crate::scrollbar::{self, ScrollBarArt, ScrollBarParts, ScrollHit};
 use crate::skin::{Skin, UiScale};
 use crate::text::{FontSet, UiStrings};
 use crate::tree::{Kept, Painted, Tree};
@@ -171,9 +172,12 @@ pub struct SaveLoadWindow {
     confirm_delete: bool,
     confirm_overwrite: bool,
     captions: Captions,
-    border: Skin,
-    arrow_up: Skin,
-    arrow_down: Skin,
+    /// The bar's own picture, its thumb and its arrows' pressed faces (`sbGames`).
+    scroll_art: ScrollBarArt,
+    /// While the thumb is dragged: the press's y and the first row it started from.
+    drag: Option<(i32, usize)>,
+    /// The press went down on the bar: the release is the bar's, not a row's or a button's.
+    bar_press: bool,
     /// The player's name under the header.
     player: String,
     /// The name edit shows its text selected until the first edit replaces it.
@@ -245,9 +249,11 @@ const INFO_TOP: i32 = 466;
 /// A single-line label's `y` is its bottom edge: the title, the name label and the edit text
 /// sit one font line above the stored `y` (measured on the capture, UI-01-64).
 const LINE: i32 = 16;
-/// `<Ctrl>sbGames` (UI-01-64): the 40 x 267 art at this corner; the arrows and track are the
-/// questbook scrollbar's (same art, same size).
+/// `<Ctrl>sbGames` (UI-01-64): the 40 x 267 art at this corner; the arrows and the groove are
+/// the questbook scrollbar's (same art, same size; `0x00A21870`).
 const SCROLLBAR: (i32, i32) = (670, 193);
+/// The popup's groove and its two arrow buttons, for the repaint book above and the harness's
+/// named targets (`ScrollBarParts::tall`'s offsets inside the 40 x 267 bar).
 const ARROW_UP: (i32, i32, u32, u32) = (SCROLLBAR.0 + 3, SCROLLBAR.1 + 3, 32, 27);
 const ARROW_DOWN: (i32, i32, u32, u32) = (SCROLLBAR.0 + 3, SCROLLBAR.1 + 234, 32, 27);
 const TRACK: (i32, i32, u32, u32) = (SCROLLBAR.0 + 15, SCROLLBAR.1 + 36, 10, 192);
@@ -305,6 +311,13 @@ fn geometry(style: ListStyle) -> &'static Geometry {
     match style {
         ListStyle::Popup => &POPUP_GEO,
         ListStyle::Pregame => &PREGAME_GEO,
+    }
+}
+
+impl Geometry {
+    /// The bar's parts in canvas pixels, where the layout draws one.
+    fn bar(&self) -> Option<ScrollBarParts> {
+        self.scrollbar.map(|(x, y)| ScrollBarParts::tall(x, y))
     }
 }
 
@@ -423,9 +436,9 @@ impl SaveLoadWindow {
             confirm_delete: false,
             confirm_overwrite: false,
             captions: Captions::new(strings),
-            border: Skin::load(loader, "ui_oth_scrollbar_border")?,
-            arrow_up: Skin::load(loader, "ui_btn_scrollbar_arrow_up_default")?,
-            arrow_down: Skin::load(loader, "ui_btn_scrollbar_arrow_down_default")?,
+            scroll_art: ScrollBarArt::tall(loader),
+            drag: None,
+            bar_press: false,
             player: String::new(),
             name_selected: false,
             run_tuning: None,
@@ -550,6 +563,10 @@ impl SaveLoadWindow {
 
     pub fn pointer_move(&mut self, x: i32, y: i32) {
         self.pointer = (x, y);
+        if let (Some((grab, top0)), Some(parts)) = (self.drag, self.geo.bar()) {
+            self.scroll =
+                scrollbar::drag(&parts, top0, self.entries.len(), self.geo.visible, grab, y);
+        }
     }
 
     /// The popup button at a canvas position (the pre-game list's buttons belong to the screen).
@@ -577,11 +594,35 @@ impl SaveLoadWindow {
     pub fn pointer_down(&mut self, x: i32, y: i32) {
         self.pointer = (x, y);
         self.down = self.popup_button_at(x, y);
+        self.drag = None;
+        self.bar_press = false;
+        // The bar acts on the press, as its buttons do: arrows step, the groove pages, the thumb
+        // starts a drag. The confirm box is modal: nothing behind it answers.
+        if self.style == ListStyle::Popup && self.pending_question().is_none() {
+            if let Some(parts) = self.geo.bar() {
+                let total = self.entries.len();
+                let visible = self.geo.visible;
+                match scrollbar::hit(&parts, x, y, self.scroll, total, visible) {
+                    ScrollHit::Outside => {}
+                    hit => {
+                        self.bar_press = true;
+                        if hit == ScrollHit::Thumb {
+                            self.drag = Some((y, self.scroll));
+                        } else {
+                            self.scroll = scrollbar::step(hit, self.scroll, total, visible);
+                        }
+                    }
+                }
+            }
+        }
     }
 
+    /// The button came up: the drag and the pressed arrow end, then the click lands on a row or
+    /// a button.
     pub fn pointer_up(&mut self, x: i32, y: i32) -> Option<SaveLoadEvent> {
         self.pointer = (x, y);
         self.down = None;
+        self.drag = None;
         // The question box is modal: OK answers yes, Back (or anywhere else on Back's button) no.
         if self.pending_question().is_some() {
             if in_rect(x, y, CONFIRM_OK) {
@@ -600,6 +641,10 @@ impl SaveLoadWindow {
         }
         // rows
         let g = self.geo;
+        if std::mem::take(&mut self.bar_press) {
+            // The press was the bar's: its release selects nothing.
+            return None;
+        }
         if in_rect(x, y, g.grid) {
             // The grid holds whole rows; the sliver under the last draws none.
             let row = ((y - g.rows_top).max(0) / ROW_H) as usize;
@@ -612,26 +657,6 @@ impl SaveLoadWindow {
         }
         // The pregame list's buttons belong to the screen (`Pregame::pointer_up`).
         if self.style == ListStyle::Pregame {
-            return None;
-        }
-        // The scrollbar: arrows step one row, the track pages.
-        if in_rect(x, y, ARROW_UP) {
-            self.wheel(-1);
-            return None;
-        }
-        if in_rect(x, y, ARROW_DOWN) {
-            self.wheel(1);
-            return None;
-        }
-        if in_rect(x, y, TRACK) {
-            let (thumb_y, thumb_h) = self.thumb();
-            self.wheel(if y < thumb_y {
-                -(g.visible as i32)
-            } else if y >= thumb_y + thumb_h as i32 {
-                g.visible as i32
-            } else {
-                0
-            });
             return None;
         }
         // Back
@@ -738,6 +763,20 @@ impl SaveLoadWindow {
                 ))
             }
             ["list"] => Some(g.grid),
+            ["arrowup"] | ["up"] => Some(ARROW_UP),
+            ["arrowdown"] | ["down"] => Some(ARROW_DOWN),
+            ["track"] => Some(TRACK),
+            // The thumb at the current scroll (the harness grabs it for a drag).
+            ["thumb"] => {
+                let parts = g.bar()?;
+                let (y, h) = scrollbar::thumb(&parts, self.scroll, self.entries.len(), g.visible);
+                Some((
+                    parts.track.0,
+                    y,
+                    parts.track.2,
+                    u32::try_from(h).unwrap_or(0),
+                ))
+            }
             ["confirm", "ok"] => Some(CONFIRM_OK),
             ["confirm", "back"] => Some(CONFIRM_BACK),
             _ => None,
@@ -749,20 +788,7 @@ impl SaveLoadWindow {
         self.pending_question().map(String::as_str)
     }
 
-    /// The thumb's top and height inside the track.
-    fn thumb(&self) -> (i32, u32) {
-        let track = TRACK.3 as usize;
-        let total = self.entries.len().max(1);
-        let visible = self.geo.visible;
-        if total <= visible {
-            return (TRACK.1, TRACK.3);
-        }
-        let thumb = (track * visible / total).clamp(12, track);
-        let room = track - thumb;
-        let offset = room * self.scroll / self.max_scroll().max(1);
-        (TRACK.1 + offset as i32, thumb as u32)
-    }
-
+    /// Draw the whole window.
     pub fn draw(&self, paint: &mut Paint) {
         self.draw_part(paint, DrawPart::All);
     }
@@ -864,12 +890,6 @@ impl SaveLoadWindow {
             }
         }
         if part == DrawPart::Frame {
-            // The scrollbar's fixed art, where the layout has one (the same skins as below).
-            if g.scrollbar.is_some() {
-                paint.skin(&self.border, SCROLLBAR.0, SCROLLBAR.1);
-                paint.skin(&self.arrow_up, ARROW_UP.0, ARROW_UP.1);
-                paint.skin(&self.arrow_down, ARROW_DOWN.0, ARROW_DOWN.1);
-            }
             return;
         }
         // rows: the label at the left, the saved date at the right
@@ -902,17 +922,17 @@ impl SaveLoadWindow {
                 TextAlign::Right,
             );
         }
-        // The scrollbar (`sbGames`), where the layout has one.
-        if g.scrollbar.is_some() {
-            if part == DrawPart::All {
-                paint.skin(&self.border, SCROLLBAR.0, SCROLLBAR.1);
-                paint.skin(&self.arrow_up, ARROW_UP.0, ARROW_UP.1);
-                paint.skin(&self.arrow_down, ARROW_DOWN.0, ARROW_DOWN.1);
-            }
-            if self.entries.len() > g.visible {
-                let (ty, th) = self.thumb();
-                paint.fill((TRACK.0 + 1, ty, TRACK.2 - 2, th), [150, 120, 52, 255]);
-            }
+        // The scrollbar (`sbGames`), where the layout has one: its own picture (both arrow heads
+        // included), the pressed arrow's face and the thumb.
+        if let (Some(parts), true) = (g.bar(), part == DrawPart::All) {
+            scrollbar::draw(
+                paint,
+                &self.scroll_art,
+                &parts,
+                self.scroll,
+                self.entries.len(),
+                g.visible,
+            );
         }
         // The info label: a pending question (the pre-game list's inline one; the in-game popup
         // asks in the standard confirm box, drawn last), else the selected save's three lines.

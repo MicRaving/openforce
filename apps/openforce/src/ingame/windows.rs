@@ -250,7 +250,8 @@ impl GameUi {
         if !CharWindow::contains(x, y) {
             return false;
         }
-        w.wheel(x, y, notches.round() as i32, &self.quest_data, &self.fonts);
+        // A wheel step away from the user scrolls the lists up (ours, the save list's rule).
+        w.wheel(x, y, -notches.round() as i32, &self.quest_data, &self.fonts);
         self.touch_windows();
         true
     }

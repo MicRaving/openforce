@@ -389,7 +389,7 @@ struct InstanceData {
     params: [f32; 4],
 }
 
-const INSTANCE_BYTES: u64 = std::mem::size_of::<InstanceData>() as u64;
+pub(crate) const INSTANCE_BYTES: u64 = std::mem::size_of::<InstanceData>() as u64;
 const _: () = assert!(INSTANCE_BYTES == 80);
 
 #[repr(C)]
@@ -415,6 +415,13 @@ struct ColorUniform {
     /// everything that does not sway. w: 1 and the mask's mip level for a cut-out whose magnified
     /// outline may be drawn smooth ([`outline_material`], RENDER-05-4).
     swing: [f32; 4],
+    /// The specular term (RENDER-01-R28-matlook-1, ours): x whether a `spcl` map is bound (1) or
+    /// the highlight is white (0), y the Blinn-Phong exponent, z the strength `0..1`, w unused.
+    /// All zero for an SF1 material with no term.
+    specular: [f32; 4],
+    /// The normal map (RENDER-01-R28-matlook-2): x the strength `0..1` (`0` draws the vertex
+    /// normal), yzw unused. Zero for a material with no map.
+    normal: [f32; 4],
 }
 
 /// The frame's uniform, as the shaders' `Frame` (`crate::shaders::COMMON_WGSL`).
@@ -465,9 +472,9 @@ struct FrameUniform {
     /// weight (strength x envelope, folded by the frame); a radius of 0 marks the slot unused.
     gushes: [[f32; 4]; 4],
     /// The effect lights' list (RENDER-01-18, plus the Modern pass's slots for its bounce): position xyz, reach w.
-    light_pos: [[f32; 4]; 16],
+    light_pos: [[f32; 4]; 64],
     /// Their encoded colours.
-    light_colour: [[f32; 4]; 16],
+    light_colour: [[f32; 4]; 64],
     /// The Modern light's bounce term (`lighting::SceneLight::bounce_light`): the ground's
     /// colour (linear) in rgb, its strength in w (0 draws none, the Classic path).
     bounce: [f32; 4],
@@ -490,9 +497,18 @@ struct FrameUniform {
     /// layers' own `WeatherCloudLayer` velocities, wrapped to `0..1`; zw unused. Its own row:
     /// the deck and the cloud shade keep `drift`.
     sky_layer: [f32; 4],
+    /// The round-28 weather looks (`crate::quality`, ours, both off by default): whether the
+    /// foliage cut-outs take the backlight/transmission term (x, V-04) and whether the still
+    /// objects draw the detailed snow cover (y, V-05); z the ground's detail-normal cap (`1 ± z`,
+    /// `0` off, RENDER-01-83); w unused.
+    look: [f32; 4],
+    /// The post chain's switches (lane visao31): x whether the ambient occlusion is on, y and z
+    /// the frame's reciprocal size (the AO image is sampled by screen position), w the AO's
+    /// strength 0..1. All zero when the setting is off, so a shipped frame is unchanged.
+    post: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<FrameUniform>() == 1232);
+const _: () = assert!(std::mem::size_of::<FrameUniform>() == 2800);
 
 /// What the last frame lit the ground with (the probe `render.ground.light`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -555,8 +571,10 @@ pub const ALPHA_CUT: f32 = 0.5 / 255.0;
 /// source holds 0) must not be drawn (`sf_image::ktx2::BC7_ALPHA_FLOOR`, ASSETS-02).
 pub const ALPHA_CUT_BC7: f32 = (sf_image::ktx2::BC7_ALPHA_FLOOR as f32 + 0.5) / 255.0;
 
-/// The material uniform must match the shader's `Material` struct: three `vec4`-aligned rows.
-const _: () = assert!(std::mem::size_of::<ColorUniform>() == 80);
+/// The material uniform must match the shader's `Material` struct: `color` (vec4), `uv_scale` +
+/// `alpha_cut` + `fog_mode` (one vec4), then five more vec4 rows (`shading`, `sway`, `swing`,
+/// `specular`, `normal`) — 7 rows, 112 bytes.
+const _: () = assert!(std::mem::size_of::<ColorUniform>() == 112);
 
 /// The side of the sun's shadow map in texels (ours). At the standard view's widest zoom one
 /// texel is about one 1080p pixel at the focus (measured in round 38), so it stays.
@@ -1376,9 +1394,11 @@ struct GpuTerrain {
     bind_parts: TerrainBindParts,
     cell_texels: Vec<u8>,
     /// The ground arrays (`_textures[0]` and `[1]`; the same texture twice when the second stage
-    /// is the base) and how many layers they hold.
+    /// is the base), how many layers they hold, and the normal bundle `[3]` (`RENDER-01-83`,
+    /// capped at 256²; its slices mirror `second`'s).
     ground: wgpu::Texture,
     second: wgpu::Texture,
+    normal: wgpu::Texture,
     shared_detail: bool,
     /// Every layer is its own full-size slice: the arrays [`GpuRenderer::grow_ground_layers`] can
     /// grow (the editor's).
@@ -1671,6 +1691,9 @@ pub struct GpuRenderer {
     cloud_quality: crate::clouds::CloudQuality,
     /// The rain and snow particles (RENDER-09-01, [`crate::precip`]).
     precip: crate::precip::PrecipGpu,
+    /// The wind's ambient particles (RENDER-04 V-07, [`crate::ambient`]): leaves over the trees,
+    /// dust in the open, embers at a fire.
+    ambient: crate::ambient::AmbientGpu,
     /// The ground's wetness and snow cover maps (RENDER-09-02, [`crate::wetness`]).
     wet_maps: crate::wetness::WetMaps,
     /// The fog of war veil (G2, [`crate::fogveil`]).
@@ -1696,6 +1719,12 @@ pub struct GpuRenderer {
     faces: Mutex<crate::face_morph::FaceSlots>,
     face_buffer: wgpu::Buffer,
     materials: Vec<wgpu::BindGroup>,
+    /// The water's material bind groups and their mapping (RENDER-01-R28-matlook-1/2): three-entry
+    /// layouts, kept apart from `materials` so a water draw binds under the 16-sampled-texture
+    /// limit. `water_material_of[i]` is the entry for scene material `i`, `None` for a material
+    /// that is not water.
+    water_materials: Vec<(wgpu::BindGroup, wgpu::Buffer)>,
+    water_material_of: Vec<Option<usize>>,
     terrain: Option<GpuTerrain>,
     light: SceneLight,
     world_light: bool,
@@ -1719,6 +1748,10 @@ pub struct GpuRenderer {
     /// The main pass's sample count (1 when the adapter cannot multisample the target).
     samples: u32,
     targets: Mutex<Option<Targets>>,
+    /// The post-process resolve of the scene image (ours, V-10, RENDER-01-R28-visaa31-1): built
+    /// while `Graphic.PostAA` or `Graphic.Sharpness` asks for it, and the images the scene is
+    /// drawn through while it does.
+    post_aa: Mutex<Option<std::sync::Arc<crate::post_aa::PostChain>>>,
     stats: Mutex<RenderStats>,
     started: std::time::Instant,
     /// The main pass's clear alpha (1 = opaque; 0 for a preview on the screen art).
@@ -1727,9 +1760,14 @@ pub struct GpuRenderer {
     /// material layout and sampler, the white fallback, each texture's view and identity, each
     /// mesh's identity, the terrain's.
     material_bgl: wgpu::BindGroupLayout,
+    /// The water's own material layout (RENDER-01-R28-matlook-1/2): three entries, so its
+    /// fragment stage stays under the downlevel 16-sampled-texture limit.
+    water_material_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     white_view: wgpu::TextureView,
     texture_views: Vec<wgpu::TextureView>,
+    /// The same textures read as numbers, for a normal map (RENDER-01-R28-matlook-2).
+    texture_linear: Vec<wgpu::TextureView>,
     texture_keys: Vec<(String, u32, u32)>,
     /// The textures taken from an earlier renderer of the same scene by name and size
     /// (PERF-01-SCENE-47): the streamed upload leaves them alone, their content is already there.
@@ -1754,6 +1792,16 @@ pub struct GpuRenderer {
     /// The terrain's ground arrays this build left empty for [`GpuRenderer::fill_ground`]
     /// (perf-r48). Empty once they are filled.
     pending_ground: Vec<GroundFill>,
+    /// The screen-space ambient occlusion (lane visao31): its fixed result image, the depth
+    /// prepass's pipeline and the resolve pass. Its image is bound in every material group; the
+    /// passes encode only while [`crate::quality::ao`] is on.
+    ao: crate::ao::AoPass,
+    /// Whether a material's texture may hold holes (a leaf, a hair card), by material index: the
+    /// AO depth prepass skips those submeshes (a leaf card's whole quad would occlude).
+    material_holes: Vec<bool>,
+    /// The cautious bloom (lane visao31), built only when [`crate::quality::bloom`] is on: it
+    /// adds the light above white back over the frame's linear target.
+    bloom: Option<crate::bloom::BloomChain>,
 }
 
 /// The sample count the adapter supports for both the colour format and depth, up to
@@ -1941,16 +1989,23 @@ fn reflection_target_size(width: u32, height: u32) -> (u32, u32) {
 
 /// A stage's ground array texture, made but not filled: [`write_ground_layer`] fills one layer
 /// (PERF-01-SCENE-47, perf-r48: the fill of a map's ground is 1.0-1.5 s and runs in slices).
+/// `normal` plans the ground's generated normal bundle instead (`RENDER-01-83`: BC5, linear,
+/// capped at [`crate::ground_array::NORMAL_SIDE`]).
 fn ground_texture(
     device: &wgpu::Device,
     stage: &'static str,
     layers: &[crate::scene::TextureData],
+    normal: bool,
 ) -> R<(wgpu::Texture, crate::ground_array::Stage)> {
     let blocks = device
         .features()
         .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-    let plan =
-        crate::ground_array::Stage::plan(layers, blocks, device.limits().max_texture_dimension_2d)?;
+    let max_side = device.limits().max_texture_dimension_2d;
+    let plan = if normal {
+        crate::ground_array::Stage::plan_normal(layers, blocks, max_side)?
+    } else {
+        crate::ground_array::Stage::plan(layers, blocks, max_side)?
+    };
     // One line a run, so a log says which form the ground went up as, and what it costs.
     eprintln!(
         "render: the ground array ({stage}): {} layers in {} slices of {side}x{side}, {} mips, {}, {:.1} MiB",
@@ -2128,6 +2183,7 @@ impl TerrainBindParts {
         device: &wgpu::Device,
         ground: &wgpu::Texture,
         second: &wgpu::Texture,
+        normal: &wgpu::Texture,
     ) -> wgpu::BindGroup {
         let array = |t: &wgpu::Texture| {
             t.create_view(&wgpu::TextureViewDescriptor {
@@ -2135,7 +2191,7 @@ impl TerrainBindParts {
                 ..Default::default()
             })
         };
-        let (ground_view, second_view) = (array(ground), array(second));
+        let (ground_view, second_view, normal_view) = (array(ground), array(second), array(normal));
         let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
         use wgpu::BindingResource::{Sampler, TextureView};
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2153,6 +2209,7 @@ impl TerrainBindParts {
                 entry(8, TextureView(&self.overlay_index)),
                 entry(9, TextureView(&self.overlay_records)),
                 entry(10, TextureView(&self.table)),
+                entry(11, TextureView(&normal_view)),
             ],
         })
     }
@@ -2198,6 +2255,8 @@ struct GroundFill {
     slot: usize,
     /// The detail stage's array (the second one), not the base.
     detail: bool,
+    /// The generated normal bundle (`RENDER-01-83`): `surface.normal_layers`.
+    normal: bool,
     /// The next layer to write.
     at: usize,
     /// How many layers the terrain has.
@@ -2208,6 +2267,22 @@ struct GroundFill {
 
 fn slices_of(stage: &crate::ground_array::Stage) -> Vec<u32> {
     stage.place.iter().map(|(slice, _)| *slice).collect()
+}
+
+/// The normal bundle's slices (`RENDER-01-83`): the second stage's, in layer order - the shader
+/// reads the second-stage slice byte from `ground_table`, so the two arrays must agree cell for
+/// cell even though their sides differ (the bundle is capped at 256²).
+fn normal_slices(
+    normal: &crate::ground_array::Stage,
+    second: &crate::ground_array::Stage,
+) -> R<Vec<u32>> {
+    if normal.place.len() != second.place.len() || normal.count != second.count {
+        return Err(err(
+            ErrorKind::Schema,
+            "the ground's normal bundle does not cover the second stage's layers",
+        ));
+    }
+    Ok(second.place.iter().map(|(slice, _)| *slice).collect())
 }
 
 fn texture_entry(
@@ -2793,6 +2868,16 @@ pub fn cull_draw_stats() -> (u32, u32) {
     )
 }
 
+/// The opaque submeshes the last ambient-occlusion depth prepass drew (the probe
+/// `render.post.ao_draws`; lane visao31). 0 with the setting off, and 0 with the setting on means
+/// the prepass found no solid geometry in view - the AO would then resolve to "no occlusion".
+static AO_DRAWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The `render.post.ao_draws` probe: the AO depth prepass's submesh draws of the last frame.
+pub fn ao_draw_stats() -> u32 {
+    AO_DRAWS.load(Ordering::Relaxed)
+}
+
 /// The last frame's precipitation pass: the instance slots drawn and the draw calls (the
 /// `render.rain` probe; `(0, 0)` on a frame without the pass).
 static PRECIP_SLOTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -2812,6 +2897,35 @@ pub fn precipitation_draw_stats() -> (u32, u32) {
         PRECIP_SLOTS.load(Ordering::Relaxed),
         PRECIP_DRAWS.load(Ordering::Relaxed),
     )
+}
+
+/// The last frame's ambient particle pass (RENDER-04 V-07): the slots the level allowed and the
+/// draws that carried them (0 with the setting off).
+static AMBIENT_SLOTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static AMBIENT_DRAWS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The last gather: sources, trees, fires (the probe's read of what the frame found).
+static AMBIENT_GATHER: std::sync::Mutex<[u32; 3]> = std::sync::Mutex::new([0; 3]);
+
+/// The `render.ambient` probe: `(slots, draws)` of the last frame's ambient particle pass.
+pub fn ambient_draw_stats() -> (u32, u32) {
+    (
+        AMBIENT_SLOTS.load(Ordering::Relaxed),
+        AMBIENT_DRAWS.load(Ordering::Relaxed),
+    )
+}
+
+/// The `render.ambient` probe's `gather`: the last emitter gather's `(sources, trees, fires)`.
+pub fn ambient_gather() -> [u32; 3] {
+    *AMBIENT_GATHER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Note a gather for the probe.
+pub(crate) fn note_gather(counts: [u32; 3]) {
+    *AMBIENT_GATHER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = counts;
 }
 
 /// The `render.decals` probe: the ground decals the last frame drew and the pair swaps counted
@@ -2898,10 +3012,77 @@ fn plant_heights_of(
     heights
 }
 
+/// The two extra maps a material may carry (RENDER-01-R28-matlook-1/2): its specular colour map
+/// and its tangent-space normal map, each a view the caller resolved (a 1-pixel stand-in
+/// otherwise). The flags in the material's uniform say whether each is read, so one pipeline
+/// serves every material.
+struct ExtraMaps<'a> {
+    specular: &'a wgpu::TextureView,
+    normal: &'a wgpu::TextureView,
+}
+
+/// The water's material bind groups (RENDER-01-R28-matlook-1/2): each water material bound
+/// against the three-entry water layout, so the water's fragment stage stays under the downlevel
+/// 16-sampled-texture limit the material layout's extra specular and normal maps would pass. The
+/// entries are the water material's own colour uniform (`water_color_uniform`) and its view;
+/// `water_material_of[i]` is the entry for scene material `i`, or `None` for a material that is not
+/// water. The buffers live with the groups (they are moved into the renderer together).
+fn water_bind_groups(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    sampler: &wgpu::Sampler,
+    scene: &Scene,
+    texture_views: &[wgpu::TextureView],
+    color_buffers: &[wgpu::Buffer],
+    white_view: &wgpu::TextureView,
+) -> (Vec<(wgpu::BindGroup, wgpu::Buffer)>, Vec<Option<usize>>) {
+    let mut groups = Vec::new();
+    let mut of = vec![None; scene.materials.len()];
+    for (index, material) in scene.materials.iter().enumerate() {
+        if !matches!(material.shading, crate::scene::Shading::Water(_)) {
+            continue;
+        }
+        let view = material
+            .texture
+            .and_then(|t| texture_views.get(t))
+            .unwrap_or(white_view);
+        // The water's material layout carries the same `ColorUniform` the main one does; the
+        // water reads only `color` and `shading.y`, and `color_buffers` already holds the buffer
+        // its own material upload wrote. Bind it as it is.
+        let Some(buffer) = color_buffers.get(index) else {
+            continue;
+        };
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sf-render water material"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: buffer.as_entire_binding(),
+                },
+            ],
+        });
+        if let Some(slot) = of.get_mut(index) {
+            *slot = Some(groups.len());
+        }
+        // The buffer is owned by the renderer's `_color_buffers` already; the entry keeps a clone.
+        groups.push((group, buffer.clone()));
+    }
+    (groups, of)
+}
+
 /// A material's bind group (its texture, the sampler, its uniform) and the uniform's buffer.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the device handles, the material and its two per-scene facts (plant height, metal switch)"
+    reason = "the device handles, the material and its per-scene facts (plant height, metal switch, the two extra maps, the AO image)"
 )]
 fn upload_material(
     device: &wgpu::Device,
@@ -2914,6 +3095,8 @@ fn upload_material(
     material: &crate::scene::Material,
     plant_height: f32,
     metal_enabled: bool,
+    extra: &ExtraMaps<'_>,
+    ao: (&wgpu::TextureView, &wgpu::Sampler),
 ) -> (wgpu::BindGroup, wgpu::Buffer) {
     let curated_bc7 = texture.is_some_and(|t| t.format() == wgpu::TextureFormat::Bc7RgbaUnormSrgb);
     let body = match material.shading {
@@ -2986,6 +3169,27 @@ fn upload_material(
                     [0.0, 0.0, 0.0, edge]
                 }
             },
+            specular: match material.specular.filter(|s| s.draws()) {
+                Some(s) => [
+                    if s.texture.is_some() { 1.0 } else { 0.0 },
+                    s.exponent,
+                    s.strength,
+                    0.0,
+                ],
+                None => [0.0; 4],
+            },
+            normal: [
+                if material.normal_map.is_some() {
+                    // The owner's levels reach 1.5 (RENDER-01-R26-visnorm31-2); the shader
+                    // extrapolates the map's tilt past 1.0.
+                    material.normal_strength.clamp(0.0, 2.0)
+                } else {
+                    0.0
+                },
+                0.0,
+                0.0,
+                0.0,
+            ],
         }),
     );
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -3003,6 +3207,22 @@ fn upload_material(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: color.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(extra.specular),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(extra.normal),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(ao.0),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::Sampler(ao.1),
             },
         ],
     });
@@ -3049,6 +3269,7 @@ struct Pipelines {
     sky_shader: wgpu::ShaderModule,
     frame_bgl: wgpu::BindGroupLayout,
     material_bgl: wgpu::BindGroupLayout,
+    water_material_bgl: wgpu::BindGroupLayout,
     shadow_bgl: wgpu::BindGroupLayout,
     terrain_bgl: wgpu::BindGroupLayout,
     material: Vec<wgpu::RenderPipeline>,
@@ -3182,8 +3403,53 @@ fn build_pipelines(
                 },
                 count: None,
             },
+            // The material's own specular colour map and tangent-space normal map (RENDER-01-
+            // R28-matlook-1/2), both sampled linearly by the fragment stage. A material without
+            // one binds a 1-pixel stand-in the uniform's flags ignore; the water's shader reads
+            // neither, and declares the same group so the pipelines share one layout.
+            texture_entry(
+                3,
+                wgpu::TextureSampleType::Float { filterable: true },
+                wgpu::TextureViewDimension::D2,
+            ),
+            texture_entry(
+                4,
+                wgpu::TextureSampleType::Float { filterable: true },
+                wgpu::TextureViewDimension::D2,
+            ),
+            // The screen-space ambient occlusion's result (lane visao31): the object fragment's
+            // `ambient_occlusion` samples it by screen position. Its own image, not the material's,
+            // so every material group holds the same view (`ao::AoPass::result`).
+            texture_entry(
+                5,
+                wgpu::TextureSampleType::Float { filterable: true },
+                wgpu::TextureViewDimension::D2,
+            ),
+            sampler_entry(6, wgpu::SamplerBindingType::Filtering),
         ],
     });
+    let water_material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sf-render water material layout"),
+        entries: &[
+            texture_entry(
+                0,
+                wgpu::TextureSampleType::Float { filterable: true },
+                wgpu::TextureViewDimension::D2,
+            ),
+            sampler_entry(1, wgpu::SamplerBindingType::Filtering),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(std::mem::size_of::<ColorUniform>() as u64),
+                },
+                count: None,
+            },
+        ],
+    });
+
     let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("sf-render shadow layout"),
         entries: &[
@@ -3275,6 +3541,12 @@ fn build_pipelines(
                 10,
                 wgpu::TextureSampleType::Uint,
                 wgpu::TextureViewDimension::D2,
+            ),
+            // The ground's generated normal bundle (RENDER-01-83): BC5, a vector (linear).
+            texture_entry(
+                11,
+                wgpu::TextureSampleType::Float { filterable: true },
+                wgpu::TextureViewDimension::D2Array,
             ),
         ],
     });
@@ -3625,6 +3897,7 @@ fn build_pipelines(
         sky_shader,
         frame_bgl,
         material_bgl,
+        water_material_bgl,
         shadow_bgl,
         terrain_bgl,
         material: pipelines,
@@ -3715,10 +3988,15 @@ impl GpuRenderer {
         let pipes = cached_pipelines(context, target_format);
         let frame_bgl = pipes.frame_bgl.clone();
         let material_bgl = pipes.material_bgl.clone();
+        let water_material_bgl = pipes.water_material_bgl.clone();
         let shadow_bgl = pipes.shadow_bgl.clone();
         let terrain_bgl = pipes.terrain_bgl.clone();
         let sky_shader = pipes.sky_shader.clone();
         let shader = pipes.shader.clone();
+        // The screen-space ambient occlusion (lane visao31): its result image is bound into every
+        // material's group, so it is made before them; the pass itself draws only while the
+        // setting is on (`crate::quality::ao`).
+        let ao_pass = crate::ao::AoPass::new(context, &frame_bgl);
         let sky = crate::environment::SkyGpu::new(device, queue, &frame_bgl, &sky_shader, scene)?;
         let sky_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("sf-render sky pipeline layout"),
@@ -4003,6 +4281,7 @@ impl GpuRenderer {
             &crate::environment::WaterPipelineParts {
                 frame_bgl: &frame_bgl,
                 material_bgl: &material_bgl,
+                water_material_bgl: &water_material_bgl,
                 shadow_bgl: &shadow_bgl,
                 buffers: &buffers,
                 primitive,
@@ -4032,6 +4311,9 @@ impl GpuRenderer {
         let sampler = world_sampler(device);
         let mut textures = Vec::with_capacity(scene.textures.len());
         let mut texture_views: Vec<wgpu::TextureView> = Vec::with_capacity(scene.textures.len());
+        // The same textures read as numbers: a normal map's texels are a vector, so its view is
+        // the linear twin of the colour view (RENDER-01-R28-matlook-2).
+        let mut texture_linear: Vec<wgpu::TextureView> = Vec::with_capacity(scene.textures.len());
         // The staging of the writes is recycled as the upload goes (PERF-01-VRAM).
         let mut flush = crate::vram::UploadFlush::default();
         // Whether the device samples the files' block formats (the format a reuse must match).
@@ -4086,17 +4368,28 @@ impl GpuRenderer {
                         },
                     );
                 }
-                texture_views.push(gpu.create_view(&wgpu::TextureViewDescriptor::default()));
+                let (colour_view, linear_view) = colour_and_linear_views(&gpu);
+                texture_views.push(colour_view);
+                texture_linear.push(linear_view);
                 textures.push(gpu);
             }
         });
         lap(&mut stages, &mut lap_at, "textures");
         let white = create_texture(device, queue, "white", 1, 1, &[255, 255, 255, 255])?;
         let white_view = white.create_view(&wgpu::TextureViewDescriptor::default());
+        // The 1-pixel stand-ins a material without a specular or normal map binds (its uniform's
+        // flags ignore them): white for the specular tint, flat (128, 128) for the normal. Both
+        // stay alive with the scene's textures.
+        let flat_normal = create_texture(device, queue, "flat normal", 1, 1, &[128, 128, 0, 255])?;
+        let flat_normal_view = flat_normal.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut stand_ins = vec![white.clone(), flat_normal];
 
         // Materials.
         let mut materials = Vec::with_capacity(scene.materials.len());
         let mut color_buffers = Vec::with_capacity(scene.materials.len());
+        // Whether a material's texture may hold holes (a leaf, a hair card): the AO depth prepass
+        // leaves those meshes out, because their whole quad would occlude (see `ao`'s module note).
+        let mut material_holes = Vec::with_capacity(scene.materials.len());
         let plant_heights = plant_heights(scene);
         for (index, material) in scene.materials.iter().enumerate() {
             let view = material
@@ -4104,6 +4397,19 @@ impl GpuRenderer {
                 .and_then(|t| texture_views.get(t))
                 .unwrap_or(&white_view);
             let gpu_texture = material.texture.and_then(|t| textures.get(t));
+            // A material's own specular map and normal map (RENDER-01-R28-matlook-1/2), each with
+            // its own index; a material without one binds the 1-pixel stand-in its flags ignore.
+            let specular_view = material
+                .specular
+                .and_then(|s| s.texture)
+                .and_then(|t| texture_views.get(t))
+                .unwrap_or(&white_view);
+            let normal_view = material
+                .normal_map
+                .and_then(|t| texture_linear.get(t))
+                .unwrap_or(&flat_normal_view);
+            let outline = outline_material(material, &scene.textures, gpu_texture);
+            material_holes.push(outline.is_some());
             let (bind_group, color) = upload_material(
                 device,
                 queue,
@@ -4111,15 +4417,33 @@ impl GpuRenderer {
                 &sampler,
                 view,
                 gpu_texture,
-                outline_material(material, &scene.textures, gpu_texture),
+                outline,
                 material,
                 plant_heights.get(index).copied().unwrap_or(0.0),
                 metal_enabled,
+                &ExtraMaps {
+                    specular: specular_view,
+                    normal: normal_view,
+                },
+                ao_pass.result(),
             );
             materials.push(bind_group);
             color_buffers.push(color);
         }
         lap(&mut stages, &mut lap_at, "materials");
+        // The water's own material groups (RENDER-01-R28-matlook-1/2): the material's same colour
+        // uniform and view, bound against the smaller water layout (three entries) so the water's
+        // fragment stage stays under the downlevel 16-sampled-texture limit. `water_material_of`
+        // maps a scene material index to its entry here; `None` for a material that is not water.
+        let (water_groups, water_material_of) = water_bind_groups(
+            device,
+            &water_material_bgl,
+            &sampler,
+            scene,
+            &texture_views,
+            &color_buffers,
+            &white_view,
+        );
 
         // The terrain surface.
         let mut pending_ground: Vec<GroundFill> = Vec::new();
@@ -4135,10 +4459,11 @@ impl GpuRenderer {
                 }
                 // The arrays are made empty here and filled by `fill_ground` (perf-r48: the fill
                 // is 1.0-1.5 s of decoding and mip chains per map and runs in slices).
-                let (ground, base_stage) = ground_texture(device, "base", &surface.layers)?;
+                let (ground, base_stage) = ground_texture(device, "base", &surface.layers, false)?;
                 pending_ground.push(GroundFill {
                     slot: 0,
                     detail: false,
+                    normal: false,
                     at: 0,
                     layers: surface.layers.len(),
                     slices: slices_of(&base_stage),
@@ -4152,16 +4477,41 @@ impl GpuRenderer {
                     (ground.clone(), base_stage.clone())
                 } else {
                     let (texture, stage) =
-                        ground_texture(device, "second", &surface.detail_layers)?;
+                        ground_texture(device, "second", &surface.detail_layers, false)?;
                     pending_ground.push(GroundFill {
                         slot: 1,
                         detail: true,
+                        normal: false,
                         at: 0,
                         layers: surface.detail_layers.len(),
                         slices: slices_of(&stage),
                     });
                     (texture, stage)
                 };
+                // The generated normal bundle (`RENDER-01-83`): one slice per detail layer at
+                // the second stage's own slice indices (the shader reads the second-stage slice
+                // byte from `ground_table`), capped at 256², a neutral slice where a ground has
+                // no map. A surface built without one (the editor's, a test fixture's) gets
+                // neutral slices for every layer, so a layer index is always valid.
+                let neutrals: Vec<crate::scene::TextureData>;
+                let normal_source: &[crate::scene::TextureData] =
+                    if surface.normal_layers.is_empty() {
+                        neutrals = (0..second_stage.count)
+                            .map(|i| crate::ground_array::neutral_normal(format!("neutral {i}")))
+                            .collect();
+                        &neutrals
+                    } else {
+                        &surface.normal_layers
+                    };
+                let (normal, normal_stage) = ground_texture(device, "normal", normal_source, true)?;
+                pending_ground.push(GroundFill {
+                    slot: 3,
+                    detail: false,
+                    normal: true,
+                    at: 0,
+                    layers: normal_source.len(),
+                    slices: normal_slices(&normal_stage, &second_stage)?,
+                });
                 let plain_arrays = base_stage.is_plain() && second_stage.is_plain();
                 let layer_table =
                     crate::ground_array::table(&base_stage, &second_stage, &surface.mirrored);
@@ -4243,7 +4593,7 @@ impl GpuRenderer {
                     overlay_records: view(&overlay_records),
                     table: ground_table(device, queue, &layer_table),
                 };
-                let bind_group = bind_parts.bind_group(device, &ground, &second);
+                let bind_group = bind_parts.bind_group(device, &ground, &second, &normal);
                 let (chunked, chunks) = scene
                     .meshes
                     .get(surface.mesh)
@@ -4288,17 +4638,16 @@ impl GpuRenderer {
                     layer_count,
                     ground: ground.clone(),
                     second: second.clone(),
-                    _textures: vec![ground, second, lightmap],
+                    normal: normal.clone(),
+                    _textures: vec![ground, second, lightmap, normal],
                 })
             }
             _ => None,
         };
 
-        // Keep the white texture alive alongside the others.
-        textures.push(white);
+        textures.append(&mut stand_ins);
 
         lap(&mut stages, &mut lap_at, "terrain");
-
         let shafts = if light.angle.is_some()
             && std::env::var("OPENFORCE_GODRAYS").ok().as_deref() != Some("0")
         {
@@ -4378,6 +4727,9 @@ impl GpuRenderer {
             target_format,
             samples,
         )?;
+        // The wind's ambient particles (RENDER-04 V-07, ours): their own small pass, drawn only
+        // when the setting asks for them (off by default).
+        let ambient = crate::ambient::AmbientGpu::new(device, &frame_bgl, target_format, samples)?;
 
         let fog_veil = crate::fogveil::FogVeilGpu::new(device, target_format, samples)?;
         lap(&mut stages, &mut lap_at, "passes");
@@ -4420,6 +4772,7 @@ impl GpuRenderer {
             clouds,
             cloud_quality,
             precip,
+            ambient,
             wet_maps,
             fog_veil,
             weather: crate::orchestra::Director::with_tiles(
@@ -4468,6 +4821,8 @@ impl GpuRenderer {
             faces: Mutex::new(crate::face_morph::FaceSlots::default()),
             face_buffer,
             materials,
+            water_materials: water_groups,
+            water_material_of,
             terrain,
             light,
             world_light: scene.light.is_some(),
@@ -4481,15 +4836,18 @@ impl GpuRenderer {
             target_format,
             samples,
             targets: Mutex::new(None),
+            post_aa: Mutex::new(None),
             stats: Mutex::new(RenderStats::default()),
             gpu_timer: crate::perf::GpuTimer::new(device, &context.queue),
             timings: Mutex::new(crate::perf::Spans::default()),
             started: std::time::Instant::now(),
             clear_alpha: 1.0,
             material_bgl,
+            water_material_bgl,
             sampler,
             white_view,
             texture_views,
+            texture_linear,
             texture_keys: texture_keys(scene),
             streamed_seen: std::sync::atomic::AtomicUsize::new(0),
             reused_keys,
@@ -4499,6 +4857,9 @@ impl GpuRenderer {
             terrain_key: terrain_key(scene),
             terrain_hash: terrain_fingerprint(scene),
             pending_ground,
+            ao: ao_pass,
+            material_holes,
+            bloom: crate::quality::bloom().then(|| crate::bloom::BloomChain::new(device)),
             _textures: textures,
             _color_buffers: color_buffers,
         };
@@ -4536,7 +4897,9 @@ impl GpuRenderer {
                 fill.at = fill.layers;
                 continue;
             };
-            let layers = if fill.detail {
+            let layers = if fill.normal {
+                &surface.normal_layers
+            } else if fill.detail {
                 &surface.detail_layers
             } else {
                 &surface.layers
@@ -4549,12 +4912,23 @@ impl GpuRenderer {
                 fill.at = fill.layers;
                 continue;
             };
-            while let Some(layer) = layers.get(fill.at) {
+            while fill.at < fill.layers {
                 if wrote > 0
                     && (budget.ms > 0.0 && started.elapsed().as_secs_f64() * 1000.0 >= budget.ms)
                 {
                     return false;
                 }
+                // The normal bundle's content is the surface's maps, or the neutral texel for a
+                // surface built without one (the editor's, a test fixture's) - and for a layer the
+                // list is short of (a later-grown layer).
+                let neutral = crate::ground_array::neutral_normal(format!("neutral {}", fill.at));
+                let layer = if fill.normal {
+                    surface.normal_layers.get(fill.at).unwrap_or(&neutral)
+                } else if let Some(layer) = layers.get(fill.at) {
+                    layer
+                } else {
+                    break;
+                };
                 // An alias is drawn from the slice of the layer that holds the file.
                 if layer.pixels_released() {
                     fill.at += 1;
@@ -4672,8 +5046,9 @@ impl GpuRenderer {
                     if new {
                         flush.wrote(device, queue, crate::vram::texture_bytes(&gpu));
                     }
-                    self.texture_views
-                        .push(gpu.create_view(&wgpu::TextureViewDescriptor::default()));
+                    let (colour_view, linear_view) = colour_and_linear_views(&gpu);
+                    self.texture_views.push(colour_view);
+                    self.texture_linear.push(linear_view);
                     // `_textures` is the scene's textures, then the 1x1 white fallback `new` kept
                     // alive: a new texture goes in at its scene index, not behind the fallback (an
                     // index shifted by one filled the streamed uploads into the wrong textures).
@@ -4713,6 +5088,19 @@ impl GpuRenderer {
                 .and_then(|t| self.texture_views.get(t))
                 .unwrap_or(&self.white_view);
             let gpu_texture = material.texture.and_then(|t| self._textures.get(t));
+            let specular_view = material
+                .specular
+                .and_then(|s| s.texture)
+                .and_then(|t| self.texture_views.get(t))
+                .unwrap_or(&self.white_view);
+            // A normal map joins its texture as a placeholder and is filled in only by this
+            // method's slice; its linear view is the one its material binds.
+            let normal_view = material
+                .normal_map
+                .and_then(|t| self.texture_linear.get(t))
+                .unwrap_or(&self.white_view);
+            let outline = outline_material(material, &scene.textures, gpu_texture);
+            self.material_holes.push(outline.is_some());
             let (bind_group, color) = upload_material(
                 device,
                 queue,
@@ -4720,14 +5108,31 @@ impl GpuRenderer {
                 &self.sampler,
                 view,
                 gpu_texture,
-                outline_material(material, &scene.textures, gpu_texture),
+                outline,
                 material,
                 plant_heights.get(index).copied().unwrap_or(0.0),
                 self.metal_enabled,
+                &ExtraMaps {
+                    specular: specular_view,
+                    normal: normal_view,
+                },
+                self.ao.result(),
             );
             self.materials.push(bind_group);
             self._color_buffers.push(color);
         }
+        // The water's three-entry groups follow the grown material list.
+        let (groups, of) = water_bind_groups(
+            device,
+            &self.water_material_bgl,
+            &self.sampler,
+            scene,
+            &self.texture_views,
+            &self._color_buffers,
+            &self.white_view,
+        );
+        self.water_materials = groups;
+        self.water_material_of = of;
         lap!("materials");
         self.material_blends = material_passes(scene);
         self.material_water = water_materials(scene);
@@ -5664,6 +6069,8 @@ impl GpuRenderer {
         light_vp: &Mat4,
         casts_shadows: bool,
         aspect: f32,
+        width: u32,
+        height: u32,
     ) -> FrameUniform {
         let l = &self.light;
         // One clock for everything this frame moves: the eye's own time and the gushes' ages.
@@ -5707,16 +6114,31 @@ impl GpuRenderer {
                     )
                 });
         // `fog_b.y` is the ground overlay's fade scale (graphics tweaks, r70), fog or not; `z` the
-        // cut-outs' smooth magnified outline (RENDER-05-4).
+        // cut-outs' smooth magnified outline (RENDER-05-4); `w` the ground's detail-normal
+        // strength (`0` off, RENDER-01-83 - the shader's switch).
         let outline = crate::cutout::frame_word();
         let fade_scale = crate::quality::detail_fade_scale();
         let (fog_on, fog_a, fog_b) = match self.fog() {
             Some(([a, b, c, d, e], shift, _)) => (
                 1.0,
                 [a + shift, b + shift, c, d + shift],
-                [e, fade_scale, outline, 0.0],
+                [
+                    e,
+                    fade_scale,
+                    outline,
+                    crate::devtweak::ground_normal_strength(),
+                ],
             ),
-            None => (0.0, [0.0; 4], [0.0, fade_scale, outline, 0.0]),
+            None => (
+                0.0,
+                [0.0; 4],
+                [
+                    0.0,
+                    fade_scale,
+                    outline,
+                    crate::devtweak::ground_normal_strength(),
+                ],
+            ),
         };
         let (right, up, forward) = camera_basis(&self.camera);
         let tan_v = (self.camera.fov_y_radians() * 0.5).tan();
@@ -5771,8 +6193,8 @@ impl GpuRenderer {
         } else {
             [0.0; 4]
         };
-        let mut light_pos = [[0.0f32; 4]; 16];
-        let mut light_colour = [[0.0f32; 4]; 16];
+        let mut light_pos = [[0.0f32; 4]; 64];
+        let mut light_colour = [[0.0f32; 4]; 64];
         if let Some(effects) = &self.effects {
             // The night emission (RENDER-02, round 33): the shipped lamps and fires carry the
             // night view, so their light burns `NIGHT_EMISSION`-fold while the moon holds — the
@@ -5787,10 +6209,12 @@ impl GpuRenderer {
                     (light_pos.get_mut(slot), light_colour.get_mut(slot))
                 {
                     *pos = [light.pos[0], light.pos[1], light.pos[2], light.range];
+                    // Every draw of the slot's light adds its colour (EFFECT-01-05).
+                    let sum = emission * light.draws as f32 * light.boost;
                     *colour = [
-                        light.colour[0] * emission,
-                        light.colour[1] * emission,
-                        light.colour[2] * emission,
+                        light.colour[0] * sum,
+                        light.colour[1] * sum,
+                        light.colour[2] * sum,
                         light.colour[3],
                     ];
                 }
@@ -5811,6 +6235,26 @@ impl GpuRenderer {
                 }
             }
         }
+        // The one wind, resolved as a row (RENDER-04 section 1): the director's wind where the
+        // sky is on (the map's drift and its short gusts included), the shipped cloud layer with
+        // the scenario's override where it is off. The cloth takes the same row and the same
+        // carried distance the crowns read their gust field at, so a cape moves with the gust a
+        // tree shows - same direction, same moment (RENDER-10-B step 2).
+        let (wind_row, wind_gustiness) = if sky_on {
+            let w = env.wind;
+            (
+                [w.direction[0], w.direction[1], w.sway_strength(), w.speed],
+                env.gustiness,
+            )
+        } else {
+            crate::wind::frame_wind(crate::environment::wind())
+        };
+        let carried = cloud_deck[1].max(1.0) * if sky_on && env.modern { 1.0 } else { 0.0 };
+        crate::cloth::set_frame_wind(
+            wind_row,
+            wind_gustiness,
+            [drift[0] * carried, drift[1] * carried],
+        );
         FrameUniform {
             view_proj: view_proj.to_arrays(),
             light_vp: light_vp.to_arrays(),
@@ -5890,21 +6334,12 @@ impl GpuRenderer {
                 // The director resolved the wind (RENDER-03-18: the override over the front-
                 // raised blend, smoothed); the shipped cloud layer where the sky is off, with the
                 // scenario's override (RENDER-04) over it.
-                if sky_on {
-                    let w = env.wind;
-                    [w.direction[0], w.direction[1], w.sway_strength(), w.speed]
-                } else {
-                    crate::wind::frame_wind(crate::environment::wind()).0
-                }
+                wind_row
             },
             wind_gust: {
                 // RENDER-04: the gustiness beside the wind row (the shader's field mixes it in);
                 // `z` the ground's wetness (RENDER-03-18).
-                let gustiness = if sky_on {
-                    env.gustiness
-                } else {
-                    crate::wind::frame_wind(crate::environment::wind()).1
-                };
+                let gustiness = wind_gustiness;
                 // `y` the coupling's foliage switch (round 39 I7): 1 Modern, the director's
                 // frame only; 0 where the sky is off and for the Original rules.
                 let modern = if sky_on && env.modern { 1.0 } else { 0.0 };
@@ -5977,6 +6412,27 @@ impl GpuRenderer {
                 publish_ground_light(l, look.light && self.world_light, layer[3]);
                 layer
             },
+            // The round-28 weather looks: the leaves' backlight (V-04) and the still objects'
+            // detailed snow (V-05), each off unless the settings' row asks for it; `z` the
+            // ground's detail-normal cap (`1 ± z`, `0` off, RENDER-01-83).
+            look: [
+                f32::from(u8::from(crate::quality::foliage_backlight())),
+                f32::from(u8::from(crate::quality::object_snow_detail())),
+                crate::devtweak::ground_normal_cap(),
+                0.0,
+            ],
+            // The post chain (lane visao31): the AO's switch, the frame's reciprocal size and its
+            // strength. All zero with the setting off, so the objects' shader skips the lookup.
+            post: if crate::quality::ao() {
+                [
+                    1.0,
+                    1.0 / width.max(1) as f32,
+                    1.0 / height.max(1) as f32,
+                    crate::ao::STRENGTH,
+                ]
+            } else {
+                [0.0; 4]
+            },
         }
     }
 
@@ -6030,6 +6486,37 @@ impl GpuRenderer {
     /// Whether metal and glass reflect (`OPENFORCE_METAL`; the cost rig's A/B).
     pub fn metal_enabled(&self) -> bool {
         self.metal_enabled
+    }
+
+    /// The post-process chain for a frame of `format` at `width x height`, when `Graphic.PostAA`
+    /// or `Graphic.Sharpness` asks for one (ours, V-10, RENDER-01-R28-visaa31-1).
+    ///
+    /// With `Some` the caller draws the scene into [`crate::post_aa::PostChain::source`] and then
+    /// resolves that image into the frame's own target, before the HUD is drawn; `None` leaves
+    /// the frame exactly as the original draws it (no pass runs, and nothing of it is created).
+    /// The chain is built on first use and rebuilt on a resize, and it is kept while the window
+    /// lives so switching the settings off and on costs no compile.
+    pub fn post_aa(
+        &self,
+        context: &GpuContext,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Option<std::sync::Arc<crate::post_aa::PostChain>> {
+        if !crate::quality::post_aa().is_on() && !crate::quality::sharpness().is_on() {
+            return None;
+        }
+        let (w, h) = (width.max(1), height.max(1));
+        let mut guard = self.post_aa.lock().ok()?;
+        let stale = guard
+            .as_ref()
+            .is_none_or(|chain| !chain.matches(format, w, h));
+        if stale {
+            *guard = Some(std::sync::Arc::new(crate::post_aa::PostChain::new(
+                context, format, w, h,
+            )));
+        }
+        guard.clone()
     }
 
     /// The multisampled targets for this size, created on first use and on a resize.
@@ -6324,6 +6811,27 @@ impl GpuRenderer {
         self.wet_maps.upload(queue);
         // The rain's minimum streak width is a pixel share of this target (RENDER-09-11).
         self.precip.set_viewport(queue, width, height);
+        // The wind's ambient particles (RENDER-04 V-07): the emitters around the eye, gathered
+        // once every half second of the run's own clock, and the level's slot count.
+        let ambient_slots = {
+            let eye = self.camera.eye;
+            let fires = || {
+                self.effects
+                    .as_ref()
+                    .map(|e| e.lights().iter().map(|l| l.pos).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            };
+            self.ambient.update(
+                queue,
+                scene,
+                fires,
+                [eye.x, eye.y, eye.z],
+                f64::from(self.seconds()),
+                crate::quality::ambient(),
+            )
+        };
+        AMBIENT_SLOTS.store(ambient_slots, Ordering::Relaxed);
+        AMBIENT_DRAWS.store(0, Ordering::Relaxed);
         // The view-projection depends on the aspect ratio, so it is written per render.
         let aspect = if height > 0 {
             width as f32 / height as f32
@@ -6370,7 +6878,14 @@ impl GpuRenderer {
             && sun.y > 0.02
             && self.shadow.side > 1
             && crate::quality::shadows() != crate::quality::Shadows::Simple;
-        let frame = self.frame_uniform(&view_projection, &light_vp, casts_shadows, aspect);
+        let frame = self.frame_uniform(
+            &view_projection,
+            &light_vp,
+            casts_shadows,
+            aspect,
+            width,
+            height,
+        );
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         if let (Some(shafts), true) = (&self.shafts, frame.shafts[3] > 0.5) {
             shafts.update(
@@ -7051,6 +7566,75 @@ impl GpuRenderer {
             mark(&mut encoder, "shadow_moving");
         }
 
+        // The screen-space ambient occlusion (lane visao31): a depth-only prepass of the solid
+        // scene at half size, then the resolve the objects' shaders read while they draw. It must
+        // come before the main pass, and it only runs while the setting is on.
+        if crate::quality::ao() {
+            if let Some(ao_depth) = self.ao.depth_target(device, width, height) {
+                {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("sf-render ao depth prepass"),
+                        color_attachments: &[],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &ao_depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(1.0),
+                                store: wgpu::StoreOp::Store,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(self.ao.depth_pipeline());
+                    pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                    pass.set_vertex_buffer(1, instance_buffer.slice(..));
+                    let mut bound_buffers: Option<usize> = None;
+                    let mut ao_draws = 0u32;
+                    for &(mesh_index, start, count) in visible_runs.iter() {
+                        let (Some(Some(gpu_mesh)), Some(mesh)) =
+                            (self.meshes.get(mesh_index), scene.meshes.get(mesh_index))
+                        else {
+                            continue;
+                        };
+                        // The solid occluders only: opaque, no hole in the texture (a leaf card's
+                        // quad would darken the ground around a tree), no swaying plant, no decal
+                        // or water, no terrain (it is not drawn here at all).
+                        if self.mesh_sway.get(mesh_index).copied().unwrap_or(0.0) > 0.0 {
+                            continue;
+                        }
+                        for submesh in &mesh.submeshes {
+                            let material = submesh.material;
+                            if self.blend_of(material) != Blend::Opaque
+                                || self.is_sheet(material)
+                                || self.material_water.get(material).copied().unwrap_or(false)
+                                || self.material_decal.get(material).copied().unwrap_or(false)
+                                || self.material_holes.get(material).copied().unwrap_or(false)
+                            {
+                                continue;
+                            }
+                            gpu_mesh.bind(&mut pass, mesh_index, &mut bound_buffers);
+                            let first = submesh.first_index as u32;
+                            let last = first.saturating_add(submesh.index_count as u32);
+                            let (indices, base) = gpu_mesh.draw_args(first, last);
+                            pass.draw_indexed(indices, base, start..start + count);
+                            ao_draws += 1;
+                        }
+                    }
+                    AO_DRAWS.store(ao_draws, Ordering::Relaxed);
+                }
+                self.ao.encode(
+                    device,
+                    queue,
+                    &mut encoder,
+                    &ao_depth,
+                    (camera.near, camera.far, 1.0 / tan_v, aspect),
+                    &camera,
+                    ((width / 2).max(1), (height / 2).max(1)),
+                );
+            }
+            mark(&mut encoder, "ao");
+        }
+
         // The fog of war veil (FOG-01): while it draws, the scene resolves into the veil's own
         // target and the veil's screen pass writes the frame (`crate::fogveil`).
         // `OPENFORCE_NO_VEIL` leaves it out (a measuring aid like `OPENFORCE_GODRAYS`).
@@ -7695,6 +8279,7 @@ impl GpuRenderer {
                 );
             }
             self.draw_weather(&mut pass, &mut stats);
+            self.draw_ambient(&mut pass, &mut stats);
         }
         mark(&mut encoder, "main");
         // The opaque depth resolved apart, so the water can fade into the shore instead of
@@ -7757,6 +8342,7 @@ impl GpuRenderer {
                 "translucent",
             );
             self.draw_weather(&mut pass, &mut stats);
+            self.draw_ambient(&mut pass, &mut stats);
         }
         mark(&mut encoder, "translucent");
         // The effects' adding parts, added in gamma space onto the resolved picture (EFFECT-02-06),
@@ -7777,6 +8363,15 @@ impl GpuRenderer {
             stats.draws += 1;
         }
         mark(&mut encoder, "fog_veil");
+        // The cautious bloom (lane visao31): only the light above white, added back over the
+        // frame's linear target before the present pass maps it. The UI draws after this (onto the
+        // surface on the SDR path), so the HUD never blooms.
+        if let Some(bloom) = &self.bloom {
+            if crate::quality::bloom() && self.target_format == wgpu::TextureFormat::Rgba16Float {
+                bloom.encode(device, queue, &mut encoder, target, width, height);
+                mark(&mut encoder, "bloom");
+            }
+        }
         if let Some(t) = timer {
             t.resolve(&mut encoder);
         }
@@ -7860,7 +8455,22 @@ impl GpuRenderer {
                 if second && !crate::classic::classic().water {
                     continue;
                 }
-                pass.set_bind_group(1, bind_group, &[]);
+                // The water binds its own three-entry material group (RENDER-01-R28-matlook-1/2),
+                // not the scene material's, so its fragment stage stays under the 16-sampled-
+                // texture limit. `lookup` found the main group only for its mesh/submesh/slot;
+                // the water group is keyed by the material index here.
+                let water_group_of = self
+                    .water_material_of
+                    .get(submesh.material)
+                    .copied()
+                    .flatten()
+                    .and_then(|k| self.water_materials.get(k))
+                    .map(|(g, _)| g);
+                if let Some(g) = water_group_of {
+                    pass.set_bind_group(1, g, &[]);
+                } else {
+                    pass.set_bind_group(1, bind_group, &[]);
+                }
                 let bump = |i: usize| {
                     WATER_DRAW_KINDS
                         .get(i)
@@ -8426,6 +9036,23 @@ impl GpuRenderer {
         }
     }
 
+    /// The wind's ambient particles (RENDER-04 V-07, [`crate::ambient`]): one instanced draw of
+    /// the level's slots into the main pass, depth-tested against the scene. Nothing with the
+    /// setting off, and nothing when the frame's gather found no finite eye.
+    fn draw_ambient(&self, pass: &mut wgpu::RenderPass<'_>, stats: &mut RenderStats) {
+        let slots = AMBIENT_SLOTS.load(Ordering::Relaxed);
+        if slots == 0 {
+            return;
+        }
+        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(1, &self.ambient.bind_group, &[]);
+        pass.set_pipeline(&self.ambient.pipeline);
+        stats.triangles += u64::from(slots) * 2;
+        stats.draws += 1;
+        AMBIENT_DRAWS.fetch_add(1, Ordering::Relaxed);
+        pass.draw(0..6, 0..slots);
+    }
+
     /// The camera's distance to what it looks at (the standard camera's zoom distance, the third
     /// person's distance to the hero): the fog curve begins that far beyond it (RENDER-01-10).
     /// `None` takes the distance to the camera's target.
@@ -8719,6 +9346,12 @@ impl GpuRenderer {
         } else {
             grown_ground_array(device, queue, &terrain.second, at, growth.detail)?
         };
+        // The normal bundle (`RENDER-01-83`) grows with the layers: a new ground has no generated
+        // map here (the editor's grounds are decoded), so it takes the neutral texel.
+        let neutral: Vec<crate::scene::TextureData> = (0..extra)
+            .map(|i| crate::ground_array::neutral_normal(format!("ground {at}+{i} neutral")))
+            .collect();
+        let normal = grown_ground_array(device, queue, &terrain.normal, at, &neutral)?;
         // The cells' layer indices at or past the gap moved up; the fourth channel is the under
         // ground's layer, the same index space.
         let moved = growth.insert_at;
@@ -8749,15 +9382,21 @@ impl GpuRenderer {
         if !growth.d_variant {
             terrain.d_from += extra as f32;
         }
-        terrain.bind_group = terrain.bind_parts.bind_group(device, &ground, &second);
+        terrain.bind_group = terrain
+            .bind_parts
+            .bind_group(device, &ground, &second, &normal);
         if let Some(slot) = terrain._textures.get_mut(0) {
             *slot = ground.clone();
         }
         if let Some(slot) = terrain._textures.get_mut(1) {
             *slot = second.clone();
         }
+        if let Some(slot) = terrain._textures.get_mut(3) {
+            *slot = normal.clone();
+        }
         terrain.ground = ground;
         terrain.second = second;
+        terrain.normal = normal;
         terrain.layer_count = before + extra;
         Ok(terrain.layer_count)
     }
@@ -9683,7 +10322,43 @@ impl StreamedFiles {
     }
 }
 
-/// A texture with no pixels yet, at its file's shape and format (PERF-01-RAM): the streaming
+/// The linear (non-sRGB) twin of a colour format, or `None` when the format has no srgb pair.
+/// A texture created with this as a `view_format` can be sampled as a **vector** (a normal map's
+/// texels are directions, not colours) as well as a colour (RENDER-01-R28-matlook-2).
+fn linear_format(format: wgpu::TextureFormat) -> Option<wgpu::TextureFormat> {
+    Some(match format {
+        wgpu::TextureFormat::Rgba8UnormSrgb => wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureFormat::Bgra8UnormSrgb => wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Bc1RgbaUnormSrgb => wgpu::TextureFormat::Bc1RgbaUnorm,
+        wgpu::TextureFormat::Bc2RgbaUnormSrgb => wgpu::TextureFormat::Bc2RgbaUnorm,
+        wgpu::TextureFormat::Bc3RgbaUnormSrgb => wgpu::TextureFormat::Bc3RgbaUnorm,
+        wgpu::TextureFormat::Bc7RgbaUnormSrgb => wgpu::TextureFormat::Bc7RgbaUnorm,
+        _ => return None,
+    })
+}
+
+/// A texture's colour view (its own declared format; the default) and its **linear** view (the
+/// same texels read as numbers, for a normal map). Uses `view_formats` the texture was created
+/// with; a format with no srgb pair keeps its own view for both.
+fn colour_and_linear_views(texture: &wgpu::Texture) -> (wgpu::TextureView, wgpu::TextureView) {
+    let colour = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let linear = match linear_format(texture.format()) {
+        Some(format) => texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(format),
+            ..Default::default()
+        }),
+        None => colour.clone(),
+    };
+    (colour, linear)
+}
+
+/// The `view_formats` a freshly created scene texture carries: its linear twin when it has one
+/// ([`linear_format`]), so [`colour_and_linear_views`] can make both views.
+fn linear_view_formats(format: wgpu::TextureFormat) -> Vec<wgpu::TextureFormat> {
+    linear_format(format).into_iter().collect()
+}
+
+/// The texture with no pixels yet, at its file's shape and format (PERF-01-RAM): the streaming
 /// load's placeholder, filled in by [`GpuRenderer::upload_released`]. Its format is the one
 /// [`upload_texture`] would have chosen (the block format when the device samples it, RGBA8
 /// otherwise).
@@ -9697,6 +10372,7 @@ fn placeholder_texture(
     let gpu_format = scene_texture_format(texture, block_device);
     let (width, height) = (texture.width.max(1), texture.height.max(1));
     let levels = scene_texture_levels(gpu_format, width, height);
+    let view_formats = linear_view_formats(gpu_format);
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(&texture.name),
         size: wgpu::Extent3d {
@@ -9709,7 +10385,7 @@ fn placeholder_texture(
         dimension: wgpu::TextureDimension::D2,
         format: gpu_format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
+        view_formats: &view_formats,
     })
 }
 
@@ -9809,7 +10485,7 @@ fn create_block_texture(
         dimension: wgpu::TextureDimension::D2,
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
+        view_formats: &linear_view_formats(format),
     });
     for (level, surface) in blocks.levels.iter().take(usable).enumerate() {
         let bytes_per_row = surface
@@ -9922,7 +10598,7 @@ fn upload_levels(
         dimension: wgpu::TextureDimension::D2,
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
+        view_formats: &linear_view_formats(wgpu::TextureFormat::Rgba8UnormSrgb),
     });
     for (level, (w, h, data)) in levels.iter().enumerate() {
         queue.write_texture(
@@ -11284,6 +11960,100 @@ mod tests {
                 wgpu::TextureFormat::Rgba8UnormSrgb,
             )
             .unwrap()
+    }
+
+    /// lights31: an effect light beside the floor lights it - the guard for "the lamp is drawn,
+    /// the light it casts is missing". A dark floor and one lantern light two units up and three
+    /// to the side: the centre pixel takes its colour through the effect-light pass (the Classic
+    /// falloff here; the Modern per-pixel path is photographed by `lights31_night`).
+    #[test]
+    fn the_effect_light_lights_the_floor() {
+        let _gpu = crate::capture::gpu_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut scene = Scene::empty();
+        scene.materials.push(crate::scene::Material::flat(
+            Some("stone".to_string()),
+            [0.8, 0.8, 0.8, 1.0],
+        ));
+        scene.meshes.push(
+            flat_quad(
+                "floor",
+                [(-30.0, -30.0), (30.0, -30.0), (30.0, 30.0), (-30.0, 30.0)],
+                0.0,
+            )
+            .into(),
+        );
+        scene.push_node(crate::scene::Node {
+            mesh: 0,
+            transform: Mat4::IDENTITY,
+            kind: NodeKind::Object,
+            label: "floor".to_string(),
+            skinned: false,
+        });
+        let mut light = crate::lighting::SceneLight::neutral();
+        light.ambient = [0.05, 0.05, 0.05];
+        light.directed = [0.0, 0.0, 0.0];
+        scene.light = Some(light);
+        scene.camera = crate::CameraSpec::named(
+            "effect light",
+            crate::camera::Camera::look_at(Vec3::new(0.0, 4.0, -0.01), Vec3::ZERO, Vec3::Y)
+                .with_clip(0.2, 500.0),
+        );
+        let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+        // The batch reaches the frame uniform only through the attached effects renderer
+        // (`set_effect_batch` is a no-op without it): an empty art is enough for a light.
+        let art = crate::effects::EffectArt::default();
+        renderer.attach_effects(&context, &art).unwrap();
+        renderer.set_clock(Some(0.0));
+        renderer.set_weather_clock(0);
+        renderer.set_camera(scene.camera.to_camera());
+        let centre = |f: &Frame| {
+            let at = (60 * 160 + 80) * 4;
+            [0, 1, 2].map(|k| f32::from(f.rgba8[at + k]) / 255.0)
+        };
+        let dark = centre(&draw(&context, &renderer, &scene));
+        renderer.set_effect_batch(crate::effects::draw::EffectBatch {
+            lights: vec![crate::effects::draw::EffectLight {
+                boost: 1.0,
+                pos: [3.0, 2.0, 0.0],
+                range: 8.0,
+                colour: [0.8, 0.4, 0.0, 3.3],
+                draws: 1,
+            }],
+            ..Default::default()
+        });
+        let lit = centre(&draw(&context, &renderer, &scene));
+        eprintln!("lights31 floor: dark {dark:?}, lit {lit:?}");
+        assert!(
+            lit[0] > dark[0] + 0.05,
+            "the lantern light reaches the floor: dark {dark:?}, lit {lit:?}"
+        );
+        assert!(
+            lit[0] > lit[2] + 0.1,
+            "the pool keeps the lantern's warm hue: {lit:?}"
+        );
+        // A slot's second draw adds its light again (EFFECT-01-05): dim enough not to clamp.
+        let shine = |draws: u32| {
+            renderer.set_effect_batch(crate::effects::draw::EffectBatch {
+                lights: vec![crate::effects::draw::EffectLight {
+                    boost: 1.0,
+                    pos: [3.0, 2.0, 0.0],
+                    range: 8.0,
+                    colour: [0.3, 0.3, 0.4, 3.3],
+                    draws,
+                }],
+                ..Default::default()
+            });
+            centre(&draw(&context, &renderer, &scene))
+        };
+        let (once, twice) = (shine(1), shine(2));
+        assert!(
+            twice[0] > once[0] + 0.02,
+            "two draws light more than one: {once:?} then {twice:?}"
+        );
     }
 
     /// Pixels that differ from the frame's top-left corner (the clear colour) by more than 24.

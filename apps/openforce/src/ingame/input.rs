@@ -100,6 +100,15 @@ impl GameUi {
         if self.menu_open() {
             return;
         }
+        // A grabbed scroll bar of the bind-point window follows the pointer (round 31).
+        self.travel_pointer_move(x, y);
+        // A grabbed thumb of the build menu's own bar follows the pointer (round 31).
+        if let Some((grab, top0)) = self.build_bar_drag {
+            if let Some(m) = self.build_menu.as_mut() {
+                let want = m.bar_drag(top0, grab, y);
+                m.set_scroll_px(want);
+            }
+        }
         self.hud.pointer_move(x, y);
         if let Some(w) = self.window.as_mut() {
             w.pointer_move(canvas);
@@ -143,6 +152,25 @@ impl GameUi {
         // The global build menu sits over the bottom panel (UI-01-52).
         if self.build_menu.is_some() {
             if pressed {
+                // The board's own bar (ours): the thumb starts a drag, its strip pages.
+                if let Some(hit) = self.build_menu.as_ref().and_then(|m| m.bar_hit(x, y)) {
+                    let top0 = self.build_menu.as_ref().map_or(0, |m| m.scroll_px());
+                    match hit {
+                        sf_ui::buildmenu::BarHit::Thumb => self.build_bar_drag = Some((y, top0)),
+                        sf_ui::buildmenu::BarHit::Above | sf_ui::buildmenu::BarHit::Below => {
+                            if let Some(m) = self.build_menu.as_mut() {
+                                let page = m.bar_page_px();
+                                let want = if hit == sf_ui::buildmenu::BarHit::Above {
+                                    top0 - page
+                                } else {
+                                    top0 + page
+                                };
+                                m.set_scroll_px(want);
+                            }
+                        }
+                    }
+                    return true;
+                }
                 // The pager flips one page of the board (the engine's plan-container pager,
                 // UI-01-39; the grid is ours).
                 if let Some(dir) = self.build_menu.as_ref().and_then(|m| m.pager_hit(x, y)) {
@@ -172,6 +200,9 @@ impl GameUi {
                 }
                 // A click outside goes on to the HUD or the world; the menu stays until its
                 // button closes it or a plan is chosen.
+            } else if self.build_bar_drag.take().is_some() {
+                // The release ends a bar drag: it picks nothing.
+                return true;
             } else if let Some(from) = self.queue_press.take() {
                 match self.queue_slot_under_pointer() {
                     Some(to) if to == from => self.queue_actions.push(QueueAction::Centre(from)),

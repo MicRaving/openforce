@@ -1,0 +1,29 @@
+# postaa31_cost4k: `postaa31_cost` at the 4K window, for the other half of the cost proof (ours,
+# V-10). Same view, same states, 8 s each; `OPENFORCE_PROFILE=1` prints the frame times.
+set covers render
+set window 3840 2160
+set autostart on
+set speed 6
+set timeout 420
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+wheel 3
+wait 2s
+clock 40
+sharpness off
+postaa off
+wait 8s
+postaa fxaa
+wait 8s
+sharpness high
+wait 8s
+postaa off
+sharpness off
+wait 8s

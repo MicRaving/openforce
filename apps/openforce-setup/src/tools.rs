@@ -28,8 +28,65 @@ pub const ESRGAN_PAGE: &str = "https://github.com/xinntao/Real-ESRGAN/releases/t
 pub const ICT_PAGE: &str = "https://github.com/ICT-VGL/ICT-FaceKit";
 /// The ICT-FaceKit commit the template is made from.
 pub const ICT_COMMIT: &str = "da5f95a607f5e6b37755b38d3385d7f2853732e5";
+/// The model the setup's upscaler runs (owner 2026-12-06, from the `upscale31` measurement):
+/// 4x LSDIR Compact C3, trained by Helaman, CC-BY-4.0. The ncnn conversion ships in the
+/// `upscayl/custom-models` repository; the two files are pinned below and fetched on the player's
+/// machine (as the Real-ESRGAN executable is), so nothing is redistributed by OpenForce.
+pub const MODEL_NAME: &str = "4xLSDIRCompactC3";
+/// The model's author (OpenModelDB's entry and the upscayl repository's credits).
+pub const MODEL_AUTHOR: &str = "Helaman";
+/// The model's licence, confirmed on its own release page (OpenModelDB) on 2026-12-06.
+pub const MODEL_LICENSE: &str = "CC-BY-4.0";
+/// The model's page: the licence, the training details and the download.
+pub const MODEL_PAGE: &str = "https://openmodeldb.info/models/4x-LSDIRCompactC3";
+/// The `upscayl/custom-models` commit the ncnn files are pinned at (a fixed ref, not `main`).
+pub const MODEL_COMMIT: &str = "4b6d2cfa59c7442af115dfc6e50fd8d7d40b96ef";
 /// The Real-ESRGAN licence (BSD-3-Clause), written beside the tool.
 const ESRGAN_LICENSE: &str = include_str!("../../../packaging/realesrgan/LICENSE.txt");
+
+/// The upscale model and its pinned files.
+#[derive(Clone, Debug)]
+pub struct UpscaleModel {
+    pub name: &'static str,
+    pub author: &'static str,
+    pub license: &'static str,
+    pub page: &'static str,
+    /// The `.bin` weights and the `.param` graph, in that order.
+    pub files: [Pin; 2],
+}
+
+/// The pinned 4xLSDIRCompact C3 files (the ncnn conversion, unchanged). The SHA-256 and the length
+/// were taken from the files at [`MODEL_COMMIT`] on 2026-12-06; the licence is CC-BY-4.0 (see
+/// [`MODEL_PAGE`]).
+pub fn upscale_model() -> UpscaleModel {
+    let file = |name: &str, bytes: u64, sha256: &str| Pin {
+        name: name.to_string(),
+        url: format!(
+            "https://raw.githubusercontent.com/upscayl/custom-models/{MODEL_COMMIT}/models/{name}"
+        ),
+        bytes,
+        sha256: sha256.to_string(),
+        page: MODEL_PAGE,
+    };
+    UpscaleModel {
+        name: MODEL_NAME,
+        author: MODEL_AUTHOR,
+        license: MODEL_LICENSE,
+        page: MODEL_PAGE,
+        files: [
+            file(
+                "4xLSDIRCompactC3.bin",
+                1_247_368,
+                "692aa5e70c86522ce2d72b94f372751339a2fee65f515d06da5d496d8cf93667",
+            ),
+            file(
+                "4xLSDIRCompactC3.param",
+                2_767,
+                "6e3795fb5b6c68b2c39822e78bf83b575c918f96e9db6c36934a79e7d491d5e1",
+            ),
+        ],
+    }
+}
 
 /// One pinned download.
 #[derive(Clone, Debug)]
@@ -53,12 +110,11 @@ pub struct Esrgan {
     pub exe: &'static str,
     /// Files kept beside it (the Windows build links Microsoft's OpenMP runtime).
     pub siblings: &'static [&'static str],
-    /// Model names, kept as `models/<name>.param` + `.bin` (the two the converter asks for).
-    pub models: &'static [&'static str],
 }
 
-const MODELS: [&str; 2] = ["realesrgan-x4plus", "realesrgan-x4plus-anime"];
-
+/// The archive's own model folders are not kept (owner 2026-12-06): the upscaler runs
+/// [`MODEL_NAME`], which is its own pinned download ([`ensure_models`]). The old x4plus and
+/// x4plus-anime weights in the zip are what the `upscale31` measurement rejected.
 fn esrgan(
     asset: &str,
     bytes: u64,
@@ -78,7 +134,6 @@ fn esrgan(
         },
         exe,
         siblings,
-        models: &MODELS,
     }
 }
 
@@ -209,11 +264,6 @@ pub fn ensure_upscaler(
     let _ = std::fs::remove_dir_all(&staging);
     let mut wanted: Vec<String> = vec![tool.exe.to_string()];
     wanted.extend(tool.siblings.iter().map(|s| (*s).to_string()));
-    for model in tool.models {
-        for ext in ["param", "bin"] {
-            wanted.push(format!("models/{model}.{ext}"));
-        }
-    }
     for name in &wanted {
         let member = zip
             .members
@@ -237,7 +287,9 @@ pub fn ensure_upscaler(
         format!(
             "Real-ESRGAN (realesrgan-ncnn-vulkan), BSD-3-Clause, see LICENSE.txt.\n\
              Downloaded by the OpenForce setup from {}\n\
-             {} (SHA-256 {})\n",
+             {} (SHA-256 {})\n\
+             The upscale model is a separate pinned download in models/: {MODEL_NAME} by\n\
+             {MODEL_AUTHOR}, {MODEL_LICENSE}, from {MODEL_PAGE}\n",
             tool.pin.url, tool.pin.name, tool.pin.sha256
         ),
     )
@@ -259,6 +311,97 @@ pub fn ensure_upscaler(
         fail(format!("cannot place {}: {e}", target.display()))
     })?;
     let _ = std::fs::remove_file(&zip_path);
+    Ok(true)
+}
+
+/// The model's folder inside the tool.
+fn models_dir(location: &Path) -> PathBuf {
+    location.join("tools").join("realesrgan").join("models")
+}
+
+/// Whether `path` is the pinned file: the exact length and SHA-256.
+fn pin_matches(path: &Path, pin: &Pin) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() == pin.bytes)
+        && sha256_file(path).is_ok_and(|h| h == pin.sha256)
+}
+
+/// Whether `<location>/tools/realesrgan/models` holds the upscale model.
+#[cfg(test)]
+pub fn has_model(location: &Path, model: &UpscaleModel) -> bool {
+    let dir = models_dir(location);
+    model
+        .files
+        .iter()
+        .all(|pin| pin_matches(&dir.join(&pin.name), pin))
+}
+
+/// The attribution written beside the weights (the CC-BY-4.0 notice the licence asks for).
+fn model_notice(model: &UpscaleModel) -> String {
+    format!(
+        "{} by {}, {}, see {}.\n\
+         The ncnn conversion is from the upscayl custom-models repository (commit {}), unchanged.\n\
+         Downloaded by the OpenForce setup, one file per pin, checked by length and SHA-256:\n\
+         {}\n",
+        model.name,
+        model.author,
+        model.license,
+        model.page,
+        MODEL_COMMIT,
+        model
+            .files
+            .iter()
+            .map(|pin| format!(
+                "  {} ({} bytes, SHA-256 {})",
+                pin.name, pin.bytes, pin.sha256
+            ))
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
+}
+
+/// Download the upscale model into `<location>/tools/realesrgan/models` when the pinned files are
+/// not there. `Ok(false)`: nothing to do (both files match: no request). Each file is checked
+/// against its pinned length and SHA-256 before it is placed; a partial download stays in `work`
+/// for the retry and the tool folder is not touched. The tools folder must exist
+/// ([`ensure_upscaler`] or a carried copy).
+pub fn ensure_models(
+    http: &dyn Http,
+    location: &Path,
+    work: &Path,
+    model: &UpscaleModel,
+    progress: &dyn Fn(u64, u64),
+    say: &dyn Fn(&str),
+) -> Result<bool, String> {
+    let dir = models_dir(location);
+    if model
+        .files
+        .iter()
+        .all(|pin| pin_matches(&dir.join(&pin.name), pin))
+    {
+        return Ok(false);
+    }
+    let total: u64 = model.files.iter().map(|p| p.bytes).sum();
+    say(&format!(
+        "textures: downloading the upscale model, {} by {} ({}, {:.1} MB), from {} ...",
+        model.name,
+        model.author,
+        model.license,
+        total as f64 / 1e6,
+        model.page
+    ));
+    for pin in &model.files {
+        download_checked(http, pin, &work.join(&pin.name), progress)?;
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for pin in &model.files {
+        let from = work.join(&pin.name);
+        std::fs::copy(&from, dir.join(&pin.name))
+            .map_err(|e| format!("{}: {e}", dir.join(&pin.name).display()))?;
+        let _ = std::fs::remove_file(&from);
+    }
+    let notice = dir.join(format!("{}.SOURCE.txt", model.name));
+    std::fs::write(&notice, model_notice(model))
+        .map_err(|e| format!("{}: {e}", notice.display()))?;
     Ok(true)
 }
 
@@ -375,13 +518,14 @@ mod tests {
         } else {
             "realesrgan-ncnn-vulkan"
         };
-        let mut members: Vec<(String, Vec<u8>)> = vec![(exe.to_string(), b"EXE".to_vec())];
-        for model in MODELS {
-            for ext in ["param", "bin"] {
-                members.push((format!("models/{model}.{ext}"), b"M".to_vec()));
-            }
-        }
-        members.push(("README.txt".to_string(), b"not kept".to_vec()));
+        let members: Vec<(String, Vec<u8>)> = vec![
+            (exe.to_string(), b"EXE".to_vec()),
+            (
+                "models/realesrgan-x4plus.param".to_string(),
+                b"old".to_vec(),
+            ),
+            ("README.txt".to_string(), b"not kept".to_vec()),
+        ];
         let refs: Vec<(&str, &[u8])> = members
             .iter()
             .map(|(n, b)| (n.as_str(), b.as_slice()))
@@ -401,9 +545,43 @@ mod tests {
                 "realesrgan-ncnn-vulkan"
             },
             siblings: &[],
-            models: &MODELS,
         };
         (zip, tool)
+    }
+
+    /// The stand-in model's two bodies (its pins' hashes are of these).
+    const BIN: &[u8] = b"WEIGHTS";
+    const GRAPH: &[u8] = b"GRAPH";
+
+    /// A stand-in model: two files at fake URLs with the real shape of a pin.
+    fn model() -> UpscaleModel {
+        let pin = |name: &str, url: &str, body: &[u8]| Pin {
+            name: name.to_string(),
+            url: url.to_string(),
+            bytes: body.len() as u64,
+            sha256: sha_hex(body),
+            page: MODEL_PAGE,
+        };
+        UpscaleModel {
+            name: MODEL_NAME,
+            author: MODEL_AUTHOR,
+            license: MODEL_LICENSE,
+            page: MODEL_PAGE,
+            files: [
+                pin("4xLSDIRCompactC3.bin", "http://x/model.bin", BIN),
+                pin("4xLSDIRCompactC3.param", "http://x/model.param", GRAPH),
+            ],
+        }
+    }
+
+    fn model_net() -> Fake {
+        let mut files = HashMap::new();
+        files.insert("http://x/model.bin".to_string(), BIN.to_vec());
+        files.insert("http://x/model.param".to_string(), GRAPH.to_vec());
+        Fake {
+            texts: HashMap::new(),
+            files,
+        }
     }
 
     #[test]
@@ -419,8 +597,10 @@ mod tests {
         .unwrap();
         assert!(done && has_upscaler(&location));
         let dir = location.join("tools/realesrgan");
-        assert!(dir.join("models/realesrgan-x4plus.param").is_file());
-        assert!(dir.join("models/realesrgan-x4plus-anime.bin").is_file());
+        assert!(
+            !dir.join("models").exists(),
+            "the archive's old models are not kept"
+        );
         assert!(dir.join("LICENSE.txt").is_file() && dir.join("SOURCE.txt").is_file());
         assert!(
             !dir.join("README.txt").exists(),
@@ -431,6 +611,95 @@ mod tests {
         assert!(said.borrow()[0].contains("Real-ESRGAN") && said.borrow()[0].contains(ESRGAN_PAGE));
         // Present: no request at all.
         assert!(!ensure_upscaler(&Never, &location, &work, &tool, &|_, _| {}, &|_| {}).unwrap());
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn the_upscale_model_is_downloaded_checked_and_placed_beside_the_tool() {
+        let (zip, tool) = tool_zip();
+        let location = scratch("tools-model");
+        let work = location.join(".work");
+        ensure_upscaler(
+            &fake("http://x/tool.zip", &zip),
+            &location,
+            &work,
+            &tool,
+            &|_, _| {},
+            &|_| {},
+        )
+        .unwrap();
+        let model = model();
+        let said = RefCell::new(Vec::new());
+        let placed = ensure_models(
+            &model_net(),
+            &location,
+            &work,
+            &model,
+            &|_, _| {},
+            &|line| said.borrow_mut().push(line.to_string()),
+        )
+        .unwrap();
+        assert!(placed && has_model(&location, &model));
+        let models = location.join("tools/realesrgan/models");
+        assert_eq!(
+            std::fs::read(models.join("4xLSDIRCompactC3.bin")).unwrap(),
+            BIN
+        );
+        assert_eq!(
+            std::fs::read(models.join("4xLSDIRCompactC3.param")).unwrap(),
+            GRAPH
+        );
+        // The attribution the CC-BY licence asks for travels with the weights.
+        let notice = std::fs::read_to_string(models.join("4xLSDIRCompactC3.SOURCE.txt")).unwrap();
+        assert!(
+            notice.contains("Helaman")
+                && notice.contains("CC-BY-4.0")
+                && notice.contains(MODEL_PAGE),
+            "{notice}"
+        );
+        assert!(said.borrow()[0].contains("CC-BY-4.0") && said.borrow()[0].contains(MODEL_PAGE));
+        assert!(
+            !work.join("4xLSDIRCompactC3.bin").exists(),
+            "the download is placed"
+        );
+        // Present: no request at all.
+        assert!(
+            !ensure_models(&Never, &location, &work, &model, &|_, _| {}, &|_| {}).unwrap(),
+            "a second run asks for nothing"
+        );
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
+    #[test]
+    fn a_changed_model_file_is_refused_and_nothing_is_placed() {
+        let (zip, tool) = tool_zip();
+        let location = scratch("tools-model-bad");
+        let work = location.join(".work");
+        ensure_upscaler(
+            &fake("http://x/tool.zip", &zip),
+            &location,
+            &work,
+            &tool,
+            &|_, _| {},
+            &|_| {},
+        )
+        .unwrap();
+        let model = model();
+        // Same length, other bytes: the hash refuses it, and the tool folder stays without it.
+        let mut net = model_net();
+        net.files.insert(
+            "http://x/model.bin".to_string(),
+            b"WEIGHTS".iter().map(|b| b ^ 0x20).collect(),
+        );
+        let err = ensure_models(&net, &location, &work, &model, &|_, _| {}, &|_| {}).unwrap_err();
+        assert!(
+            err.contains("checksum") && err.contains(MODEL_PAGE),
+            "{err}"
+        );
+        assert!(!has_model(&location, &model));
+        assert!(!location
+            .join("tools/realesrgan/models/4xLSDIRCompactC3.bin")
+            .exists());
         let _ = std::fs::remove_dir_all(&location);
     }
 
@@ -621,5 +890,15 @@ mod tests {
             assert!(tool.pin.url.contains("/v0.2.5.0/"));
             assert_eq!(tool.pin.sha256.len(), 64);
         }
+        // The model's pins are the ones the converter asks for by name, at a fixed ref.
+        let model = upscale_model();
+        assert_eq!(model.name, sfkit::assets_convert::UPSCALE_MODEL);
+        assert_eq!(model.license, "CC-BY-4.0");
+        for pin in &model.files {
+            assert_eq!(pin.sha256.len(), 64);
+            assert!(pin.url.contains(MODEL_COMMIT) && pin.url.ends_with(&pin.name));
+            assert!(pin.bytes > 0);
+        }
+        assert!(model.files[0].name.ends_with(".bin") && model.files[1].name.ends_with(".param"));
     }
 }

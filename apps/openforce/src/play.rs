@@ -515,8 +515,14 @@ pub struct Game {
     /// shared behind an `Arc`, so the per-tick panel hand-off copies a handle, not the pixels.
     building_portrait_worker: sf_ui::bustjob::BustWorker,
     building_portraits: std::collections::BTreeMap<u8, std::sync::Arc<sf_render::hud::Surface>>,
+    /// The selected monument's or bindstone's rendered picture (UI-01-R28-monsel-1), by its
+    /// engine object kind (0x301, 0x303..=0x309): the stone's own model, made on the same
+    /// worker as a building's portrait.
+    monument_portraits: std::collections::BTreeMap<u16, std::sync::Arc<sf_render::hud::Surface>>,
     /// The kinds a portrait was asked for, and when.
     building_portrait_asked: std::collections::BTreeMap<u8, std::time::Instant>,
+    /// The monument kinds a picture was asked for, and when.
+    monument_portrait_asked: std::collections::BTreeMap<u16, std::time::Instant>,
     /// Counts the building pictures that arrived: the panel's detail key sees a new picture by
     /// this, not by the `Arc`'s address (B1).
     building_portrait_rev: u64,
@@ -772,7 +778,9 @@ impl Game {
             rts: RtsUi::default(),
             building_portrait_worker: sf_ui::bustjob::BustWorker::new(),
             building_portraits: std::collections::BTreeMap::new(),
+            monument_portraits: std::collections::BTreeMap::new(),
             building_portrait_asked: std::collections::BTreeMap::new(),
+            monument_portrait_asked: std::collections::BTreeMap::new(),
             building_portrait_rev: 0,
             production_portraits: std::cell::RefCell::new(BTreeMap::new()),
             hero_slot_portraits: std::cell::RefCell::new(BTreeMap::new()),
@@ -3350,6 +3358,17 @@ pub fn run(args: &Args) -> R<()> {
     sf_render::set_hdr(sf_render::HdrOutput::from_setting(
         game.settings.int("Graphic", "Hdr", 1),
     ));
+    // The post chain (lane visao31): the screen-space ambient occlusion and the cautious bloom,
+    // both off by default. `OPENFORCE_AO` / `OPENFORCE_BLOOM` stand over the settings file, so a
+    // review run (or a scenario fixture) can ask for one without touching the player's settings.
+    let flag = |key: &str, env: &str| {
+        std::env::var(env)
+            .ok()
+            .map(|v| !matches!(v.trim(), "0" | "off" | "false"))
+            .unwrap_or_else(|| game.settings.int("Graphic", key, 0) != 0)
+    };
+    sf_render::quality::set_ao(flag("Ao", "OPENFORCE_AO"));
+    sf_render::quality::set_bloom(flag("Bloom", "OPENFORCE_BLOOM"));
     // The two cost rows of the Enhancements page (PERF-01-GPU-61): the samplers' anisotropy and
     // the mirror's size, read when the renderer is made. Defaults are today's look.
     crate::shell::apply_graphics(&sf_ui::options_levels::Graphics::of(&game.settings));

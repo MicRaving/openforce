@@ -33,6 +33,7 @@ use sf_render::R;
 use crate::assets::AssetLoader;
 use crate::hud::Area;
 use crate::paint::{Paint, TextAlign};
+use crate::scrollbar::{self, ScrollBarArt, ScrollBarParts, ScrollHit};
 use crate::skin::Skin;
 use crate::text::{FontSet, UiStrings};
 use crate::tooltip::Tip;
@@ -97,6 +98,14 @@ pub enum List {
     ShadowLevel,
     /// Off, Simple, Full: the facial animation.
     Facial,
+    /// Off, Low, High (ours, RENDER-04 V-07): the wind-blown ambient particles.
+    Ambient,
+    /// Off, Low, Medium, High (ours, RENDER-01-R26-visnorm31-2): the generated normal maps' relief.
+    NormalMaps,
+    /// Off, FXAA: the post-process anti-aliasing (ours, V-10).
+    PostAa,
+    /// Off, Low, High: the contrast-adaptive sharpening after it (ours, V-10).
+    Sharpness,
     /// A choice a mod offers (ours, r70): slot of its entries in `options_mods`.
     Mod(u16),
 }
@@ -139,6 +148,19 @@ impl List {
             List::LightingLevel => &crate::options_levels::LIGHTING_ENTRIES,
             List::ShadowLevel => &crate::options_levels::SHADOW_ENTRIES,
             List::Facial => &crate::options_levels::FACIAL_ENTRIES,
+            List::NormalMaps => &[
+                crate::options_ambient::LABEL_OFF,
+                crate::options_ambient::LABEL_LOW,
+                crate::options_normalmaps::LABEL_MEDIUM,
+                crate::options_ambient::LABEL_HIGH,
+            ],
+            List::Ambient => &[
+                crate::options_ambient::LABEL_OFF,
+                crate::options_ambient::LABEL_LOW,
+                crate::options_ambient::LABEL_HIGH,
+            ],
+            List::PostAa => &crate::options_levels::POST_AA_ENTRIES,
+            List::Sharpness => &crate::options_levels::SHARPNESS_ENTRIES,
             List::Mod(slot) => crate::options_mods::choice_entries(slot),
         }
     }
@@ -160,15 +182,17 @@ impl List {
 
 /// The window sizes the resolution drop-down offers (width, height). The original lists the
 /// display adapter's modes (`800x600x16` .. `1600x1200x32`); OpenForce draws into a window of
-/// any size, so it offers common window sizes instead (draft).
+/// any size, so it offers common window sizes instead, from Full HD up (owner 2026-12-07). The
+/// setting stores the index; a file of the older list is carried over (`options_levels::migrate`).
+/// The first entry is the default.
 pub const WINDOW_SIZES: [(u32, u32); 7] = [
-    (1024, 768),
-    (1280, 720),
-    (1280, 1024),
-    (1366, 768),
-    (1600, 900),
     (1920, 1080),
+    (1920, 1200),
+    (2560, 1080),
     (2560, 1440),
+    (2560, 1600),
+    (3440, 1440),
+    (3840, 2160),
 ];
 
 /// The control a setting uses.
@@ -311,9 +335,16 @@ pub const LABEL_MODS: u16 = 0xF0BC;
 /// the levels' entries (`0xF0F0`-`0xF0F2` reflections, `0xF0F8`-`0xF0FA` textures).
 pub const LABEL_SCOUT_VOICES: u16 = 0xF0F3;
 pub const LABEL_ATTACK_VOICES: u16 = 0xF0F4;
+/// The post-chain rows' labels (ours, lane visao31): the screen-space ambient occlusion and the
+/// cautious bloom, two checkboxes of the Graphics page's third column, both off by
+/// default. Three round-31 lanes each took `0xF0F5`/`0xF0F6`, so the merge (fxrows31) gives every
+/// row its own id: the level entries keep `0xF0F5`/`0xF0F6` (FXAA, High), these two take
+/// `0xF0FB`/`0xF0FC` and the two weather looks `0xF0FD`/`0xF0FE`; one id, one text.
+pub const LABEL_AO: u16 = 0xF0FB;
+pub const LABEL_BLOOM: u16 = 0xF0FC;
 /// The General tab's caption (ours).
 pub const LABEL_GENERAL: u16 = 0xF0EC;
-const OUR_LABELS: [(u16, &str); 49] = [
+const OUR_LABELS: [(u16, &str); 57] = [
     (LABEL_GENERAL, "General"),
     (
         crate::options_language::LABEL_TEXT_LANGUAGE,
@@ -343,6 +374,8 @@ const OUR_LABELS: [(u16, &str); 49] = [
     (LABEL_HDR_OFF, "Off"),
     (LABEL_HDR_AUTO, "Auto"),
     (LABEL_HDR_ON, "On"),
+    (LABEL_AO, "Ambient occlusion"),
+    (LABEL_BLOOM, "Bloom"),
     (LABEL_HEALTH_ALWAYS, "Always"),
     (LABEL_HEALTH_HURT, "When hurt"),
     (LABEL_HEALTH_KEY, "On key (Alt)"),
@@ -390,14 +423,27 @@ const OUR_LABELS: [(u16, &str); 49] = [
     ),
     (LABEL_ALLIED_AURAS, "Friendly auras on allies"),
     (LABEL_ORDER_STAGGER, "Spread large group orders over ticks"),
+    (
+        crate::options_ambient::LABEL_AMBIENT,
+        crate::options_ambient::TEXT,
+    ),
+    (crate::options_ambient::LABEL_OFF, "Off"),
+    (crate::options_ambient::LABEL_LOW, "Low"),
+    (crate::options_ambient::LABEL_HIGH, "High"),
+    (
+        crate::options_normalmaps::LABEL_NORMAL_MAPS,
+        crate::options_normalmaps::TEXT,
+    ),
+    (crate::options_normalmaps::LABEL_MEDIUM, "Medium"),
 ];
 
 /// All settings, in the dialog's page order (r70 settings-r70, owner 2026-11-18): General (the
 /// input and scrolling rows, the two languages, the volume sliders), Graphics (the video rows and
 /// the quality levels, `options_levels`), Game (the rules and the HUD), Controls (the key
 /// bindings, no rows here) and Mods (the rows that change the original's look). The `row` of each
-/// spec is its place on its page, in reading order (8 per column, 0x00A14630).
-pub const SPECS: [Spec; 47] = [
+/// spec is its place on its page, in reading order (8 per column, 0x00A14630) - except the Mods
+/// tab's, whose scrollable list lays the rows out by their order (`options_mods`).
+pub const SPECS: [Spec; 55] = [
     // Mode 0, General: the languages, the camera and input behaviour, then the volumes.
     Spec {
         mode: 0,
@@ -518,7 +564,7 @@ pub const SPECS: [Spec; 47] = [
         ("Graphic", "ScreenResolution"),
         (0x1A98, 0x144),
         Choice(List::Resolution),
-        1,
+        0,
         Now,
     ),
     spec(
@@ -631,10 +677,42 @@ pub const SPECS: [Spec; 47] = [
         1,
     ),
     // The "Ground texture sharpness" and "Ground detail distance" rows stood at 16 and 17 until
-    // round 17 (GND-2, owner 2026-11-23): the sharpest level added 35 % shimmering pixels for
-    // 12 % more high-frequency ground detail, so the rows are gone and an older file's keys are
-    // dropped (`options_levels::LEGACY`). The page keeps its rows 0..15 where they were.
-
+    // round 17 (GND-2, owner 2026-11-23). Rows 16..23 are the page's third column: OpenForce's own
+    // look rows (owner 2026-12-07; they stood on the Mods tab in round 31), all off by default,
+    // the long text the row's tooltip (`options_levels::effects_tip`).
+    // Wind-blown ambient particles (RENDER-04 V-07): Off, Low or High, applied at once.
+    crate::options_ambient::SPEC,
+    // Anti-aliasing (Off / FXAA) and the contrast-adaptive sharpening after it (Off / Low / High;
+    // V-10, owner 2026-12-06, `docs/PLAN.md` D19). Both act as soon as the dialog is accepted.
+    crate::options_levels::POST_AA,
+    crate::options_levels::SHARPNESS_ROW,
+    // The screen-space ambient occlusion (applied at once: the renderer reads the switch every
+    // frame) and the cautious bloom (the window's linear scene target is chosen when the window
+    // opens - the HDR row's rule - so its row asks for a restart). Lane visao31.
+    crate::options_levels::check(1, 19, "Ao", LABEL_AO, 0),
+    Spec {
+        honour: NextStart,
+        ..crate::options_levels::check(1, 20, "Bloom", LABEL_BLOOM, 0)
+    },
+    // The two weather looks of round 28 (V-04 the leaves' backlight, V-05 the detailed snow on the
+    // still objects; lane visshade31), both applied at once and both off by default.
+    crate::options_levels::check(
+        1,
+        21,
+        crate::options_levels::FOLIAGE_BACKLIGHT_KEY,
+        crate::options_levels::LABEL_FOLIAGE_BACKLIGHT,
+        0,
+    ),
+    crate::options_levels::check(
+        1,
+        22,
+        crate::options_levels::OBJECT_SNOW_KEY,
+        crate::options_levels::LABEL_OBJECT_SNOW,
+        0,
+    ),
+    // The generated normal maps' relief (RENDER-01-R26-visnorm31-2; owner 2026-12-06): Off, Low,
+    // Medium, High; read as a map's art is built, so a change lands on the next map.
+    crate::options_normalmaps::SPEC,
     // Mode 2, Game: the engine's difficulty row first. The engine's GameMode row is a
     // stored-only control in v1.66 too (no code path reads the value; the campaign's difficulty is
     // forced 0, UI-01-26b). **Deviation
@@ -925,17 +1003,28 @@ impl Settings {
             Kind::Check => value.clamp(0, 1),
         };
         self.set(spec.section, spec.key, value);
-        // The window size is stored beside its index, as plain numbers other tools can read.
+        // The window size is stored beside its index, as plain numbers other tools can read, and
+        // the list the index belongs to is marked (an unmarked index is the older list's).
         if (spec.section, spec.key) == ("Graphic", "ScreenResolution") {
-            let (w, h) = window_size_of(value);
-            self.set("Graphic", "WindowWidth", i32::try_from(w).unwrap_or(1280));
-            self.set("Graphic", "WindowHeight", i32::try_from(h).unwrap_or(720));
+            self.store_window_size(value);
         }
+    }
+
+    /// Store the size that belongs to resolution entry `index` and the list it is an entry of.
+    pub(crate) fn store_window_size(&mut self, index: i32) {
+        let (w, h) = window_size_of(index);
+        self.set("Graphic", "WindowWidth", i32::try_from(w).unwrap_or(1920));
+        self.set("Graphic", "WindowHeight", i32::try_from(h).unwrap_or(1080));
+        self.set(
+            "Graphic",
+            crate::options_levels::RESOLUTION_LIST_KEY,
+            crate::options_levels::RESOLUTION_LIST,
+        );
     }
 
     /// The window size the settings ask for.
     pub fn window_size(&self) -> (u32, u32) {
-        window_size_of(self.int("Graphic", "ScreenResolution", 1))
+        window_size_of(self.int("Graphic", "ScreenResolution", 0))
     }
 
     /// The text form: `Section.Key = value` lines in the table's order, then any other key.
@@ -1002,12 +1091,12 @@ fn default_of(spec: &Spec) -> i32 {
 
 /// The window size of a resolution index (out of range: the default entry).
 pub fn window_size_of(index: i32) -> (u32, u32) {
-    let i = usize::try_from(index).unwrap_or(1);
+    let i = usize::try_from(index).unwrap_or(0);
     WINDOW_SIZES
         .get(i)
-        .or_else(|| WINDOW_SIZES.get(1))
+        .or_else(|| WINDOW_SIZES.first())
         .copied()
-        .unwrap_or((1280, 720))
+        .unwrap_or((1920, 1080))
 }
 
 /// The settings whose change asks for a restart (the engine's Video page's rows 0, 1, 2, 3, 8, 10
@@ -1053,23 +1142,38 @@ pub fn row_rect(i: usize) -> Area {
     row_rect_in(0, i)
 }
 
-/// The rows a column of mode page `mode` holds: eight, as the original, except on the Graphics page
-/// (ours, r70), which keeps nine to a column at the same 50 px pitch (the ninth row ends at
-/// y 504, above the tab row at 521) so that removing the two ground rows in round 17 left every
-/// remaining row where it was.
-pub fn rows_per_column(mode: usize) -> usize {
-    if mode == 1 {
-        9
-    } else {
-        8
-    }
+/// The rows a column holds, as the original's.
+const ROWS_PER_COLUMN: usize = 8;
+
+/// The Graphics page's grid (ours, owner 2026-12-07, UI-01-R28-gfxtab32-1): three columns of
+/// eight, so the look rows have a column of their own. A slot is a label line and the control
+/// under it: no drop-down's label and box fit side by side in a third of the panel, while every
+/// label fits on one line above. A checkbox's label stands right of its box.
+const GFX_X: i32 = 52;
+const GFX_COLUMN_PITCH: i32 = 272;
+/// The width a column's label may take (the drop-down is 229 of it).
+const GFX_SLOT_W: u32 = 262;
+const GFX_TOP: i32 = 70;
+const GFX_ROW_PITCH: i32 = 52;
+const GFX_LABEL_H: i32 = 16;
+/// The gap between a checkbox and its label.
+const GFX_CHECK_GAP: i32 = 8;
+
+/// The top left corner of slot `i` on the Graphics page.
+fn gfx_slot(i: usize) -> (i32, i32) {
+    let col = i32::try_from(i / ROWS_PER_COLUMN).unwrap_or(0);
+    let r = i32::try_from(i % ROWS_PER_COLUMN).unwrap_or(0);
+    (GFX_X + GFX_COLUMN_PITCH * col, GFX_TOP + GFX_ROW_PITCH * r)
 }
 
 /// [`row_rect`] on page `mode`.
 pub fn row_rect_in(mode: usize, i: usize) -> Area {
-    let per = rows_per_column(mode);
-    let col = i32::from(i >= per);
-    let r = i32::try_from(i % per).unwrap_or(0);
+    if mode == 1 {
+        let (x, y) = gfx_slot(i);
+        return (x, y + GFX_LABEL_H, 229, 29);
+    }
+    let col = i32::from(i >= ROWS_PER_COLUMN);
+    let r = i32::try_from(i % ROWS_PER_COLUMN).unwrap_or(0);
     (180 + 430 * col, 75 + 50 * r, 229, 29)
 }
 
@@ -1083,9 +1187,6 @@ const MODS_VIEW: Area = (35, 118, 775, 392);
 /// (`ui_oth_scrollbar_border`, 40 wide) stretched to the viewport's height, its arrows and track at
 /// the offsets the art is drawn with.
 const MODS_BAR: Area = (818, 118, 40, 392);
-const MODS_ARROW_UP: Area = (3, 3, 32, 27);
-const MODS_ARROW_DOWN: Area = (3, MODS_BAR.3 as i32 - 30, 32, 27);
-const MODS_TRACK: Area = (15, 60, 10, MODS_BAR.3 - 124);
 /// One option row's height, the section header's, the label column's width and the gap from the
 /// label to the switch. A row is taller than the switch box so the boxes do not touch.
 const MODS_ROW_H: i32 = 33;
@@ -1098,6 +1199,29 @@ const MODS_BOX: i32 = 23;
 /// How many rows one wheel notch scrolls.
 const MODS_WHEEL_ROWS: i32 = 3;
 
+/// How many rows a click in the bar's groove pages: the viewport's height in rows (ours).
+fn page_rows() -> i32 {
+    (MODS_VIEW.3 as i32 / MODS_ROW_H).max(1)
+}
+
+/// How many rows (positive: down the list) a click on `hit` moves the Mods tab (ours). The list
+/// scrolls in pixels while `scrollbar::step` counts list units, so its 1 would be 1 px: an arrow
+/// moves one row of [`MODS_ROW_H`], the groove one viewport.
+fn bar_rows(hit: ScrollHit) -> i32 {
+    match hit {
+        ScrollHit::Up => -1,
+        ScrollHit::Down => 1,
+        ScrollHit::PageUp => -page_rows(),
+        ScrollHit::PageDown => page_rows(),
+        _ => 0,
+    }
+}
+
+/// The pixel offset `rows` rows on from `scroll`, held inside the list (ours).
+fn scrolled(scroll: i32, rows: i32, max: i32) -> i32 {
+    (scroll + rows * MODS_ROW_H).clamp(0, max)
+}
+
 /// The Mods tab's laid-out sections: where each header and option row sits at the current scroll
 /// and fold, and the scroll bar that moves the list.
 struct ModsLayout {
@@ -1107,9 +1231,12 @@ struct ModsLayout {
     rows: Vec<Option<(Area, Area)>>,
     /// How far the list may scroll.
     max_scroll: i32,
+    /// The bar's parts (ours: the quest book's 267-px offsets, the groove stretched).
+    parts: ScrollBarParts,
+    /// The list's content height (the bar's total) and its viewport (the bar's page).
+    content: usize,
     up: Area,
     down: Area,
-    thumb: Area,
 }
 
 impl OptionsWindow {
@@ -1128,7 +1255,7 @@ impl OptionsWindow {
     /// Scroll the Mods tab by `lines` (positive scrolls the list down) and clamp to its end.
     fn mods_scroll_by(&mut self, lines: i32) {
         let max = self.mods_layout().max_scroll;
-        self.mods_scroll = (self.mods_scroll + lines * MODS_ROW_H).clamp(0, max);
+        self.mods_scroll = scrolled(self.mods_scroll, lines, max);
     }
 
     /// The Mods tab's scroll offset, its section count and which sections are folded (one entry
@@ -1213,30 +1340,16 @@ fn layout_mods(
     }
     let content_h = y;
     let max_scroll = (content_h - MODS_VIEW.3 as i32).max(0);
-    let scroll = scroll.clamp(0, max_scroll);
-    let up = shift(MODS_ARROW_UP, (MODS_BAR.0, MODS_BAR.1));
-    let down = shift(MODS_ARROW_DOWN, (MODS_BAR.0, MODS_BAR.1));
-    let track = shift(MODS_TRACK, (MODS_BAR.0, MODS_BAR.1));
-    let track_h = MODS_TRACK.3 as i32;
-    let thumb_h = if content_h <= 0 {
-        track_h
-    } else {
-        (track_h * MODS_VIEW.3 as i32 / content_h).clamp(24, track_h)
-    };
-    let room = (track_h - thumb_h).max(0);
-    let thumb_y = track.1
-        + if max_scroll == 0 {
-            0
-        } else {
-            room * scroll / max_scroll
-        };
+    let parts = ScrollBarParts::of_height(MODS_BAR.0, MODS_BAR.1, MODS_BAR.3);
+    let (up, down) = (parts.up, parts.down);
     ModsLayout {
         headers,
         rows,
         max_scroll,
+        parts,
+        content: usize::try_from(content_h.max(0)).unwrap_or(0),
         up,
         down,
-        thumb: (track.0, thumb_y, track.2, thumb_h as u32),
     }
 }
 
@@ -1245,10 +1358,35 @@ pub fn label_rect(i: usize) -> Area {
     label_rect_in(0, i)
 }
 
-/// [`label_rect`] on page `mode`.
+/// What row `i`'s control of `kind` covers: [`row_rect_in`], except that a checkbox of the
+/// Graphics page is its square box alone.
+pub fn row_rect_for(mode: usize, i: usize, kind: Kind) -> Area {
+    let (x, y, w, h) = row_rect_in(mode, i);
+    if mode == 1 && kind == Kind::Check {
+        return (x, y, h, h);
+    }
+    (x, y, w, h)
+}
+
+/// [`label_rect`] on page `mode`: left of the control, or above it on the Graphics page.
 pub fn label_rect_in(mode: usize, i: usize) -> Area {
+    if mode == 1 {
+        let (x, y) = gfx_slot(i);
+        return (x, y, GFX_SLOT_W, GFX_LABEL_H as u32);
+    }
     let (x, y, _, h) = row_rect_in(mode, i);
     (x - 145, y, 140, h)
+}
+
+/// [`label_rect_in`] for a row whose control is `kind`: on the Graphics page a checkbox's label
+/// stands right of its box.
+pub fn label_rect_for(mode: usize, i: usize, kind: Kind) -> Area {
+    if mode == 1 && kind == Kind::Check {
+        let (x, y, _, h) = row_rect_in(mode, i);
+        let at = h + GFX_CHECK_GAP as u32;
+        return (x + at as i32, y, GFX_SLOT_W - at, h);
+    }
+    label_rect_in(mode, i)
 }
 
 /// The Controls page's binding rows (ours, INPUT-02-KEYS): three columns of [`KEY_ROWS`] rows,
@@ -1394,10 +1532,8 @@ struct Art {
     slide_border: Skin,
     slide_bar: Skin,
     confirm_box: Skin,
-    /// The Mods tab's scroll bar (ours): the quest book's own art.
-    scroll_border: Skin,
-    scroll_up: Skin,
-    scroll_down: Skin,
+    /// The Mods tab's scroll bar (ours): the quest book's own art, 40 px wide over the viewport.
+    scroll: ScrollBarArt,
 }
 
 fn trio(loader: &mut AssetLoader, base: &str) -> R<Arc<crate::widget::ButtonSkins>> {
@@ -1428,9 +1564,7 @@ impl Art {
             slide_border: Skin::load(loader, "ui_oth_slidebar_border")?,
             slide_bar: Skin::load(loader, "ui_oth_slidebar_bar")?,
             confirm_box: Skin::load(loader, "ui_savegame_menu_dialogue")?,
-            scroll_border: Skin::load(loader, "ui_oth_scrollbar_border")?,
-            scroll_up: Skin::load(loader, "ui_btn_scrollbar_arrow_up_default")?,
-            scroll_down: Skin::load(loader, "ui_btn_scrollbar_arrow_down_default")?,
+            scroll: ScrollBarArt::tall(loader),
         })
     }
 }
@@ -1536,6 +1670,8 @@ pub struct OptionsWindow {
     /// The Mods tab's list: how far it is scrolled and which sections are folded (ours).
     mods_scroll: i32,
     mods_fold: Vec<bool>,
+    /// The Mods bar's thumb being dragged: the press's y and the scroll it started from (ours).
+    mods_drag: Option<(i32, i32)>,
 }
 
 impl OptionsWindow {
@@ -1570,6 +1706,7 @@ impl OptionsWindow {
             epoch: 0,
             mods_scroll: 0,
             mods_fold: Vec::new(),
+            mods_drag: None,
         })
     }
 
@@ -1880,7 +2017,9 @@ impl OptionsWindow {
             }
             return (0, 0, 0, 0);
         }
-        shift(row_rect_in(self.mode, i), o)
+        let kind = self.specs().get(i).map(|s| s.kind);
+        let kind = kind.unwrap_or(Kind::Check);
+        shift(row_rect_for(self.mode, i, kind), o)
     }
 
     /// The click target of row `i`: a Mods row's whole (possibly tall) band, clamped to the list's
@@ -1893,7 +2032,12 @@ impl OptionsWindow {
             }
             return (0, 0, 0, 0);
         }
-        self.row_area(i)
+        let a = self.row_area(i);
+        // A Graphics checkbox takes the click and the tooltip over its label too (ours).
+        if self.mode == 1 && matches!(self.specs().get(i).map(|s| s.kind), Some(Kind::Check)) {
+            return (a.0, a.1, GFX_SLOT_W, a.3);
+        }
+        a
     }
 
     /// The label's block of row `i`: the shared label column, or a Mods row's own column.
@@ -1910,7 +2054,8 @@ impl OptionsWindow {
             }
             return (0, 0, 0, 0);
         }
-        shift(label_rect_in(self.mode, i), o)
+        let kind = self.specs().get(i).map(|s| s.kind);
+        shift(label_rect_for(self.mode, i, kind.unwrap_or(Kind::Check)), o)
     }
 
     /// The area of the Controls page's binding row `i`.
@@ -2087,12 +2232,43 @@ impl OptionsWindow {
 
     // ----- the pointer --------------------------------------------------------------------------
 
+    /// The Mods tab's bar in canvas pixels, when that tab is up.
+    fn mods_bar(&self) -> Option<ScrollBarParts> {
+        if self.page != 1
+            || self.mode != usize::from(crate::options_mods::MODE)
+            || crate::options_mods::sections().is_empty()
+        {
+            return None;
+        }
+        let o = self.origin();
+        let mut parts = self.mods_layout().parts;
+        parts.bar = shift(parts.bar, o);
+        parts.up = shift(parts.up, o);
+        parts.down = shift(parts.down, o);
+        parts.track = shift(parts.track, o);
+        Some(parts)
+    }
+
     /// The pointer moved (canvas pixels); a dragged slider follows it. True when the picture
     /// changes (a new hover or a dragged value), so a screen that caches its picture can keep it
     /// while the pointer moves inside one control.
     pub fn pointer_move(&mut self, x: i32, y: i32) -> bool {
         self.pointer = (x, y);
         let was_dragging = self.drag.is_some();
+        // A grabbed bar thumb follows the pointer (ours).
+        if let (Some((grab, top0)), Some(parts)) = (self.mods_drag, self.mods_bar()) {
+            let layout = self.mods_layout();
+            let top = scrollbar::drag(
+                &parts,
+                usize::try_from(top0).unwrap_or(0),
+                layout.content.max(1),
+                MODS_VIEW.3 as usize,
+                grab,
+                y,
+            );
+            self.mods_scroll = i32::try_from(top).unwrap_or(0);
+            return true;
+        }
         let before = self.hover;
         if let Some(row) = self.drag {
             self.set_slider(row, x);
@@ -2104,6 +2280,25 @@ impl OptionsWindow {
     /// The primary button went down.
     pub fn pointer_down(&mut self, x: i32, y: i32) {
         self.pointer = (x, y);
+        self.mods_drag = None;
+        // The Mods tab's bar: the arrows step, the groove pages, the thumb starts a drag (ours).
+        if let Some(parts) = self.mods_bar() {
+            let layout = self.mods_layout();
+            let content = layout.content.max(1);
+            let page = MODS_VIEW.3 as usize;
+            let top = usize::try_from(self.mods_scroll).unwrap_or(0);
+            let hit = scrollbar::hit(&parts, x, y, top, content, page);
+            if hit.is_bar() {
+                self.pressed = None;
+                self.hover = None;
+                if hit == ScrollHit::Thumb {
+                    self.mods_drag = Some((y, self.mods_scroll));
+                } else {
+                    self.mods_scroll_by(bar_rows(hit));
+                }
+                return;
+            }
+        }
         let hit = self.hit_at(x, y);
         self.hover = hit;
         self.pressed = hit;
@@ -2126,6 +2321,11 @@ impl OptionsWindow {
     /// The primary button went up: the click lands on the control it began on.
     pub fn pointer_up(&mut self, x: i32, y: i32) -> Option<OptionsEvent> {
         self.pointer = (x, y);
+        if self.mods_drag.take().is_some() {
+            // The release ends a thumb drag: it selects nothing.
+            self.pressed = None;
+            return None;
+        }
         let pressed = self.pressed.take();
         let was_dragging = self.drag.take().is_some();
         let hit = self.hit_at(x, y);
@@ -2308,10 +2508,11 @@ impl OptionsWindow {
         crate::options_levels::greyed(&self.work, spec.key)
     }
 
-    /// Whether entry `n` of the open list is greyed (a language without its data).
+    /// Whether entry `n` of the open list is greyed (a language without its data, Extreme
+    /// without the 4-segment figures).
     fn entry_disabled(&self, n: usize) -> bool {
         self.open_list()
-            .is_some_and(|list| !crate::options_language::entry_enabled(list, n))
+            .is_some_and(|list| !crate::options_levels::entry_enabled(list, n))
     }
 
     fn choose(&mut self, row: usize, entry: usize) {
@@ -2321,7 +2522,8 @@ impl OptionsWindow {
         let old = self.work.value(spec);
         let value = i32::try_from(entry).unwrap_or(0);
         self.work.set_spec(spec, value);
-        if old != value && needs_restart(spec) {
+        // A stored Extreme that is drawn as High changes nothing by being set to High.
+        if crate::options_levels::shown_value(spec.key, old) != value && needs_restart(spec) {
             self.restart_note = true;
         }
     }
@@ -2357,6 +2559,8 @@ impl OptionsWindow {
                         .map(str::to_string)
                         .unwrap_or_else(|| self.caption(spec.label));
                     Tip::new("", crate::own_text::tr(&text))
+                } else if let Some(text) = crate::options_levels::effects_tip(spec.label) {
+                    Tip::new("", crate::own_text::tr(text))
                 } else {
                     self.words.tips.get(&spec.tip)?.clone()
                 }
@@ -2370,9 +2574,9 @@ impl OptionsWindow {
             },
             // Reset goes to the defaults of the page, not to the saved values (ours).
             Hit::Reset => Tip::new("", crate::own_text::tr(RESET_TIP)),
-            // A greyed language says why (ours, LANG-01).
+            // A greyed language or Extreme says why (ours, LANG-01, ASSETS-03-18).
             Hit::Entry(n) => {
-                let reason = crate::options_language::disabled_reason(self.open_list()?, n)?;
+                let reason = crate::options_levels::disabled_reason(self.open_list()?, n)?;
                 Tip::new("", reason)
             }
             _ => return None,
@@ -2648,7 +2852,9 @@ impl OptionsWindow {
                 let head = self.row_area(row);
                 paint.fill(head, [0, 0, 0, 255]);
                 paint.skin_in(&self.art.drop_border, head);
-                let chosen_value = specs.get(row).map_or(0, |s| self.work.value(s));
+                let chosen_value = specs.get(row).map_or(0, |s| {
+                    crate::options_levels::shown_value(s.key, self.work.value(s))
+                });
                 let head_text = specs
                     .get(row)
                     .map_or_else(|| self.entry_text(list, 0), |s| self.head_text(list, s));
@@ -2681,7 +2887,7 @@ impl OptionsWindow {
                         );
                     }
                     let text = self.entry_text(list, n);
-                    let ink = if !crate::options_language::entry_enabled(list, n) {
+                    let ink = if !crate::options_levels::entry_enabled(list, n) {
                         DISABLED_INK
                     } else if chosen {
                         GOLD
@@ -2762,7 +2968,7 @@ impl OptionsWindow {
     /// is not the window's: the stored index said "1280x720" over a 1920x1080 window (S-010a).
     /// Once the player picks an entry the box shows that entry, the size the next start will use.
     fn head_text(&self, list: List, spec: &Spec) -> String {
-        let value = self.work.value(spec);
+        let value = crate::options_levels::shown_value(spec.key, self.work.value(spec));
         if list == List::Resolution && value == self.saved.value(spec) {
             if let Some(live) = self.work.live_window {
                 if live != window_size_of(value) {
@@ -2835,10 +3041,19 @@ impl OptionsWindow {
                 self.draw_row(paint, i, spec, true);
             }
         });
-        paint.skin_in(&self.art.scroll_border, shift(MODS_BAR, o));
-        paint.skin_in(&self.art.scroll_up, shift(layout.up, o));
-        paint.skin_in(&self.art.scroll_down, shift(layout.down, o));
-        paint.fill(shift(layout.thumb, o), [150, 120, 52, 255]);
+        let mut parts = layout.parts;
+        parts.bar = shift(parts.bar, o);
+        parts.up = shift(parts.up, o);
+        parts.down = shift(parts.down, o);
+        parts.track = shift(parts.track, o);
+        scrollbar::draw(
+            paint,
+            &self.art.scroll,
+            &parts,
+            usize::try_from(self.mods_scroll).unwrap_or(0),
+            layout.content.max(1),
+            MODS_VIEW.3 as usize,
+        );
     }
 
     fn draw_row(&self, paint: &mut Paint<'_>, i: usize, spec: &Spec, one_line: bool) {
@@ -2846,9 +3061,10 @@ impl OptionsWindow {
         let la = self.label_area(i);
         // The label's text: the engine's UI-2 string, or one of ours where the table has none.
         let label = self.caption(spec.label);
-        let labels: Vec<String> = if one_line {
-            // A Mods row is one line; a label too long for the column is cut with an ellipsis, the
-            // full text staying in the row's tooltip (ours).
+        let labels: Vec<String> = if one_line || self.mode == 1 {
+            // A Mods row and a Graphics row are one line; a label too long for the column is cut
+            // with an ellipsis, the full text staying in the row's tooltip (ours). Every Graphics
+            // label fits (`every_graphics_label_fits_its_slot_in_every_language`).
             vec![one_line_text(&label, la.2, &|t| paint.text_width(6, t))]
         } else {
             wrap_two(&label, la.2, &|t| paint.text_width(6, t))
@@ -2856,7 +3072,12 @@ impl OptionsWindow {
         let lh = paint.line_height(6);
         let total = lh * i32::try_from(labels.len()).unwrap_or(1);
         let greyed = self.greyed(spec);
-        for (n, line) in labels.iter().enumerate() {
+        // A label the open list covers (on the Graphics page it stands above its control) is not
+        // drawn: it would ghost among the entries.
+        let covered = self.mode == 1
+            && self.open != Some(i)
+            && self.open_sheet().is_some_and(|s| overlaps_area(s, la));
+        for (n, line) in labels.iter().enumerate().filter(|_| !covered) {
             paint.text(
                 6,
                 la.0,
@@ -2885,8 +3106,7 @@ impl OptionsWindow {
                 // centred in the row: the boxes of two rows never touch.
                 let side: u32 = if one_line { MODS_BOX as u32 } else { a.3 };
                 let by = a.1 + (a.3 as i32 - side as i32) / 2;
-                let boxed = (a.0, by, side, side);
-                paint.skin_in(&self.art.drop_border, boxed);
+                self.draw_check_frame(paint, (a.0, by, side, side));
                 if self.work.value(spec) != 0 {
                     let ink = if greyed {
                         [DISABLED_INK[0], DISABLED_INK[1], DISABLED_INK[2], 255]
@@ -2932,6 +3152,20 @@ impl OptionsWindow {
                 );
             }
         }
+    }
+
+    /// A checkbox's frame: the drop-down's art, its left end and its right end. Squeezed whole
+    /// into a square, the art's narrow side edges fall under a pixel and vanish.
+    fn draw_check_frame(&self, paint: &mut Paint<'_>, (x, y, side, h): Area) {
+        let full = row_rect_in(self.mode, 0).2;
+        let half = side / 2;
+        clipped(paint, (x, y, half, h), |paint| {
+            paint.skin_in(&self.art.drop_border, (x, y, full, h));
+        });
+        clipped(paint, (x + half as i32, y, side - half, h), |paint| {
+            let left = x + side as i32 - full as i32;
+            paint.skin_in(&self.art.drop_border, (left, y, full, h));
+        });
     }
 
     fn draw_confirm(&self, paint: &mut Paint<'_>, confirm: Confirm) {
@@ -3012,6 +3246,12 @@ pub fn own_label_texts() -> Vec<&'static str> {
         .iter()
         .map(|(_, t)| *t)
         .chain(crate::options_levels::LABELS.iter().map(|(_, t)| *t))
+        // One tooltip per look row of the Graphics page.
+        .chain(
+            crate::options_levels::EFFECTS_TIPS
+                .iter()
+                .map(|(_, tip)| *tip),
+        )
         .collect()
 }
 
@@ -3106,20 +3346,149 @@ mod tests {
 
     #[test]
     fn the_pages_hold_the_engines_counts() {
-        // The dialog's pages (r70): General 15 (languages, input, volumes), Graphics 16 (the video
-        // rows, the levels and the checkboxes; its last two rows, the ground sharpness and detail
-        // distance, went in round 17), Game 16 (rally-r70 rows 9-10,
-        // icons-r70 row 11, voices-r70 rows 12-13, auras-r70 row 14, the order-stagger row 15),
-        // Controls no rows (its bindings are the keymap's), Mods 1.
+        // The dialog's pages (r70): General 15 (languages, input, volumes), Graphics 24 (the video
+        // rows, the levels and the checkboxes in rows 0..15, the eight look rows in 16..23),
+        // Game 15 (the engine's rows, then order-stagger), Controls none (its bindings are the
+        // keymap's) and Mods 1: the tab's own ragdoll row. A registered mod's options follow in
+        // `specs_of`, not here.
         let counts: Vec<usize> = (0..MODE_CAPTIONS.len())
             .map(|m| specs_of(m).count())
             .collect();
-        assert_eq!(counts, vec![15, 16, 15, 0, 1]);
+        assert_eq!(counts, vec![15, 24, 15, 0, 1]);
         for m in 0..MODE_CAPTIONS.len() {
             let rows: Vec<u8> = specs_of(m).map(|s| s.row).collect();
             assert_eq!(rows, (0..rows.len() as u8).collect::<Vec<_>>());
         }
         assert!(specs_of(KEYS_MODE).next().is_none());
+    }
+
+    /// Owner 2026-12-07: the eight look rows are the Graphics page's third column, off by default,
+    /// each with its tooltip; the Mods tab keeps the mods' own options (and the ragdoll row).
+    #[test]
+    fn the_look_rows_are_the_graphics_pages_third_column() {
+        use crate::options_levels::effects_tip;
+        let rows: Vec<(u8, &str, Honour)> = SPECS
+            .iter()
+            .filter(|s| s.mode == 1 && s.row >= 16)
+            .map(|s| (s.row, s.key, s.honour))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (16, "AmbientParticles", Honour::Now),
+                (17, "PostAA", Honour::NextStart),
+                (18, "Sharpness", Honour::NextStart),
+                (19, "Ao", Honour::Now),
+                (20, "Bloom", Honour::NextStart),
+                (21, "FoliageBacklight", Honour::Now),
+                (22, "ObjectSnowDetail", Honour::Now),
+                (23, "NormalMaps", Honour::Now),
+            ],
+            "the column's rows, in reading order"
+        );
+        for s in SPECS.iter().filter(|s| s.mode == 1 && s.row >= 16) {
+            assert_eq!(s.default, 0, "{} ships on", s.key);
+            assert!(effects_tip(s.label).is_some(), "{} has no tooltip", s.key);
+            assert_eq!(row_rect_in(1, usize::from(s.row)).0, row_rect_in(1, 16).0);
+        }
+        assert_eq!(SPECS.iter().filter(|s| s.mode == 4).count(), 1);
+    }
+
+    /// Hovering a look row, on its box or its label, shows its long text.
+    #[test]
+    fn a_look_row_shows_its_tooltip() {
+        let mut window = window_with(Settings::defaults(), 1, None);
+        let ao = specs_of(1).position(|s| s.key == "Ao").unwrap();
+        let a = window.hit_row_area(ao);
+        window.pointer_move(a.0 + a.2 as i32 - 4, a.1 + a.3 as i32 / 2);
+        assert_eq!(
+            window.hover,
+            Some(Hit::Row(ao)),
+            "the label is part of the row"
+        );
+        assert!(window.hover_tip().is_some());
+    }
+
+    /// Every label of the Graphics page fits its one line, and every drop-down entry its box, in
+    /// all seven languages, measured with the game's canvas face (the widest the window draws:
+    /// a wider window narrows the text). Needs the install and the corpus.
+    #[test]
+    fn every_graphics_label_fits_its_slot_in_every_language() {
+        let (Ok(install), Ok(corpus)) = (
+            std::env::var("SPELLFORCE_INSTALL"),
+            std::env::var("SPELLFORCE_CORPUS"),
+        ) else {
+            return;
+        };
+        let Ok(db) = sf_data::Database::load(
+            &std::path::Path::new(&install)
+                .join("data")
+                .join("GameData.cff"),
+        ) else {
+            return;
+        };
+        let mut loader = crate::AssetLoader::new(crate::DirSource::new(&corpus));
+        // A face measures by the codes of the *process's* text language. Rather than set that
+        // global under the other tests, spell each text with the characters whose English code is
+        // the language's own cell.
+        let english: BTreeMap<u8, char> = (1..0x2500_u32)
+            .rev()
+            .filter_map(char::from_u32)
+            .filter_map(|c| {
+                sf_data::language::font_code_in(c, sf_data::language::ENGLISH).map(|b| (b, c))
+            })
+            .collect();
+        let cells = |t: &str, language: u8| -> String {
+            t.chars()
+                .map(|c| {
+                    sf_data::language::font_code_in(c, language)
+                        .and_then(|code| english.get(&code).copied())
+                        .unwrap()
+                })
+                .collect()
+        };
+        let mut wide = Vec::new();
+        for language in sf_data::language::LANGUAGES {
+            let fonts = FontSet::load_in(&mut loader, 768, &[6], language.index).unwrap();
+            let face = fonts.get(6).unwrap();
+            let words = Words::new(&UiStrings::from_database(&db, language.index));
+            let text = |id: u16| {
+                words.map.get(&id).cloned().unwrap_or_else(|| {
+                    builtin_label(id)
+                        .map(|e| crate::own_text::tr_in(e, language.index))
+                        .unwrap_or_default()
+                })
+            };
+            let mut check = |what: String, t: String, room: u32| {
+                let is = face.text_width(&cells(&t, language.index));
+                if t.is_empty() || is > room {
+                    wide.push(format!("{} {what}: {t:?} is {is} of {room}", language.tag));
+                }
+            };
+            for (i, s) in specs_of(1).enumerate() {
+                let room = label_rect_for(1, i, s.kind).2;
+                check(format!("{} label", s.key), text(s.label), room);
+                let Kind::Choice(list) = s.kind else {
+                    continue;
+                };
+                // The entry's text starts 8 px in; the arrow takes the box's right end.
+                let room = u32::try_from(ARROW_RECT.0 - 8).unwrap_or(0);
+                for n in 0..list.len() {
+                    let entry = match list {
+                        List::Resolution => {
+                            let (w, h) = WINDOW_SIZES[n];
+                            format!("{w}x{h}")
+                        }
+                        List::WindowMode => {
+                            crate::own_text::tr_in(WINDOW_MODE_NAMES[n], language.index)
+                        }
+                        other => text(other.strings()[n]),
+                    };
+                    check(format!("{} entry {n}", s.key), entry, room);
+                }
+            }
+        }
+        assert!(wide.is_empty(), "{wide:#?}");
     }
 
     #[test]
@@ -3165,9 +3534,9 @@ mod tests {
         let list = List::Resolution;
         let chosen = usize::try_from(window.work.value(spec_of("ScreenResolution"))).unwrap_or(0);
         let head_text = window.entry_text(list, chosen);
-        assert_eq!(head_text, "1280x720");
+        assert_eq!(head_text, "1920x1200");
         assert_ne!(window.entry_text(list, 0), head_text);
-        assert_eq!(window.row_area(0), (180 + 69, 75 + 50, 229, 29));
+        assert_eq!(window.row_area(0), (52 + 69, 70 + 16 + 50, 229, 29));
         // The text the head's draw call receives is that one, and it is not the first entry's.
         let drawn = window.entry_text(list, chosen);
         assert_eq!(drawn, window.entry_text(list, 1));
@@ -3179,21 +3548,21 @@ mod tests {
     #[test]
     fn the_resolution_box_shows_the_real_window_size() {
         let mut settings = Settings::defaults();
-        settings.set_spec(spec_of("ScreenResolution"), 1);
-        let settings = settings.with_live_window((1920, 1080));
+        settings.set_spec(spec_of("ScreenResolution"), 3);
+        let settings = settings.with_live_window((1280, 720));
         let mut window = window_with(settings, 1, None);
         let spec = spec_of("ScreenResolution");
-        assert_eq!(window.head_text(List::Resolution, spec), "1920x1080");
-        // A size the list offers and the window has: the entry's own text.
-        window.work.live_window = Some((1280, 720));
         assert_eq!(window.head_text(List::Resolution, spec), "1280x720");
+        // A size the list offers and the window has: the entry's own text.
+        window.work.live_window = Some((2560, 1440));
+        assert_eq!(window.head_text(List::Resolution, spec), "2560x1440");
         // A pick replaces the real size: the next start's size.
-        window.work.live_window = Some((1920, 1080));
-        window.work.set_spec(spec, 0);
-        assert_eq!(window.head_text(List::Resolution, spec), "1024x768");
+        window.work.live_window = Some((1280, 720));
+        window.work.set_spec(spec, 6);
+        assert_eq!(window.head_text(List::Resolution, spec), "3840x2160");
         // The accepted settings carry no live size.
-        window.work.set_spec(spec, 1);
-        assert_eq!(window.work.live_window, Some((1920, 1080)));
+        window.work.set_spec(spec, 3);
+        assert_eq!(window.work.live_window, Some((1280, 720)));
     }
 
     /// A dialog with no art (it draws nothing) on the given page, the given values and an open
@@ -3225,9 +3594,7 @@ mod tests {
                 slide_border: Skin::empty(),
                 slide_bar: Skin::empty(),
                 confirm_box: Skin::empty(),
-                scroll_border: Skin::empty(),
-                scroll_up: Skin::empty(),
-                scroll_down: Skin::empty(),
+                scroll: ScrollBarArt::default(),
             },
             words: Words::default(),
             context: Context::InGame,
@@ -3251,7 +3618,46 @@ mod tests {
             epoch: 0,
             mods_scroll: 0,
             mods_fold: Vec::new(),
+            mods_drag: None,
         }
+    }
+
+    #[test]
+    fn a_mods_tab_arrow_moves_one_row_and_the_groove_one_page() {
+        // A list longer than the viewport, laid out as the tab lays it out.
+        let sections = [crate::options_mods::SectionMeta {
+            id: "m".into(),
+            name: "M".into(),
+            version: "1".into(),
+            first: 0,
+            count: 40,
+        }];
+        let layout = layout_mods(40, &sections, &[], 0);
+        let (parts, content) = (layout.parts, layout.content);
+        let view = MODS_VIEW.3 as usize;
+        let click = |(x, y, w, h): Area, scroll: i32| {
+            let top = usize::try_from(scroll).unwrap();
+            let hit = scrollbar::hit(
+                &parts,
+                x + w as i32 / 2,
+                y + h as i32 / 2,
+                top,
+                content,
+                view,
+            );
+            scrolled(scroll, bar_rows(hit), layout.max_scroll)
+        };
+        // The two ends of the groove: below the thumb at the top, above it further down.
+        let (tx, ty, tw, th) = parts.track;
+        let low = (tx, ty + th as i32 - 2, tw, 2);
+        let high = (tx, ty, tw, 2);
+        assert_eq!(click(parts.down, 0), MODS_ROW_H);
+        assert_eq!(click(parts.up, 3 * MODS_ROW_H), 2 * MODS_ROW_H);
+        assert_eq!(click(parts.up, 0), 0);
+        let page = page_rows() * MODS_ROW_H;
+        assert_eq!(page, 11 * 33);
+        assert_eq!(click(low, 0), page);
+        assert_eq!(click(high, page + MODS_ROW_H), MODS_ROW_H);
     }
 
     #[test]
@@ -3365,9 +3771,9 @@ mod tests {
                     rects.push((format!("key row {i}"), key_row_rect(i)));
                 }
             }
-            for (i, _) in specs_of(mode).enumerate() {
-                rects.push((format!("row {i}"), row_rect_in(mode, i)));
-                rects.push((format!("label {i}"), label_rect_in(mode, i)));
+            for (i, s) in specs_of(mode).enumerate() {
+                rects.push((format!("row {i}"), row_rect_for(mode, i, s.kind)));
+                rects.push((format!("label {i}"), label_rect_for(mode, i, s.kind)));
             }
             for (name, a) in &rects {
                 assert!(
@@ -3603,8 +4009,8 @@ mod tests {
         let back = Settings::from_text(&s.to_text());
         assert_eq!(back, s);
         assert_eq!(back.get("Sound", "VolumeMusic"), Some(37));
-        assert_eq!(back.window_size(), (1920, 1080));
-        assert_eq!(back.get("Graphic", "WindowWidth"), Some(1920));
+        assert_eq!(back.window_size(), (3440, 1440));
+        assert_eq!(back.get("Graphic", "WindowWidth"), Some(3440));
         assert_eq!(
             Settings::from_text("garbage\n# c\nA.b = x\nA.c = 3").get("A", "c"),
             Some(3)

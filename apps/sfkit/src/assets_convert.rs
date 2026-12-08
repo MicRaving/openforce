@@ -70,6 +70,18 @@ fn resample_plane(
             0.0
         }
     };
+    // The weights depend on the output position alone: made once per pass, not once per texel
+    // (two `sin` calls a tap were most of an HD run's CPU time).
+    let taps: Vec<(usize, Vec<f32>, f32)> = (0..nout)
+        .map(|o| {
+            let (centre, first, last) = window(o);
+            let weights: Vec<f32> = (first..=last)
+                .map(|i| lanczos3((i as f32 - centre) * filter_scale))
+                .collect();
+            let weight_sum = weights.iter().fold(0.0f32, |sum, w| sum + w);
+            (first as usize, weights, weight_sum)
+        })
+        .collect();
     let mut out = vec![0.0f32; lines * nout];
     if along_x {
         // Work unit: one source row -> one output row (`out_stride` = the new width, long).
@@ -77,32 +89,29 @@ fn resample_plane(
             .enumerate()
             .for_each(|(line, o_row)| {
                 let src = &plane[line * stride..line * stride + line_len];
-                for (o, slot) in o_row.iter_mut().enumerate().take(nout) {
-                    let (centre, first, last) = window(o);
-                    let (mut sum, mut weight_sum) = (0.0f32, 0.0f32);
-                    for i in first..=last {
-                        let weight = lanczos3((i as f32 - centre) * filter_scale);
-                        sum += src[i as usize] * weight;
-                        weight_sum += weight;
+                for (slot, (first, weights, weight_sum)) in o_row.iter_mut().zip(&taps) {
+                    let mut sum = 0.0f32;
+                    for (value, weight) in src[*first..].iter().zip(weights) {
+                        sum += value * weight;
                     }
-                    *slot = normalise(sum, weight_sum);
+                    *slot = normalise(sum, *weight_sum);
                 }
             });
     } else {
         // A y pass writes row `o`, column `line` (the plane stays row-major over the new
-        // width): work unit = one output row, every source column.
+        // width): work unit = one output row, summed source row by source row.
         out.par_chunks_mut(out_stride)
             .enumerate()
             .for_each(|(o, o_row)| {
-                let (centre, first, last) = window(o);
-                for (line, slot) in o_row.iter_mut().enumerate().take(lines) {
-                    let (mut sum, mut weight_sum) = (0.0f32, 0.0f32);
-                    for i in first..=last {
-                        let weight = lanczos3((i as f32 - centre) * filter_scale);
-                        sum += plane[i as usize * stride + line] * weight;
-                        weight_sum += weight;
+                let (first, weights, weight_sum) = &taps[o];
+                for (tap, weight) in weights.iter().enumerate() {
+                    let row = &plane[(first + tap) * stride..][..lines];
+                    for (slot, value) in o_row.iter_mut().zip(row) {
+                        *slot += value * weight;
                     }
-                    *slot = normalise(sum, weight_sum);
+                }
+                for slot in o_row.iter_mut().take(lines) {
+                    *slot = normalise(*slot, *weight_sum);
                 }
             });
     }
@@ -228,8 +237,20 @@ pub const TOOL: &str = sf_assets::curated_textures::CONVERTER_TOOL;
 /// HD textures on every install without the Real-ESRGAN tool, regress17), 2 the fixed one. A
 /// recorded `lanczos-N` other than this revision is stale and is made again, without a flag.
 pub const UPSCALE_CPU: &str = "lanczos-2";
-/// The upscaler id of a source Real-ESRGAN made (its own models; never judged stale by us).
-pub const UPSCALE_GPU: &str = "realesrgan";
+/// The upscaler id an HD entry records for a source the setup's model made. It names the model
+/// (owner 2026-12-06, `gpu_upscale::RECIPE_ID`): a folder upscaled with another model is stale
+/// and made again once, the same per-output staleness a Lanczos kernel bump gets. The blend the
+/// equipment class uses has its own id ([`UPSCALE_GPU_BLEND`]), so the two are never confused.
+pub const UPSCALE_GPU: &str = gpu_upscale::RECIPE_ID;
+/// The upscaler id of a source the 50:50 model/Lanczos blend made (the `equipment` class).
+pub const UPSCALE_GPU_BLEND: &str = gpu_upscale::RECIPE_ID_BLEND;
+/// The model the upscale runs, by the name the tool folder asks it by
+/// (`gpu_upscale::MODEL`): the setup downloads that file (`openforce-setup`'s `tools.rs`).
+pub const UPSCALE_MODEL: &str = gpu_upscale::MODEL;
+/// The id every Real-ESRGAN source before the model was named recorded (the old x4plus/anime
+/// models, owner 2026-12-06): stale once when the model can run, so the owner's folder is rebuilt
+/// with `4xLSDIRCompact C3` and never again.
+const UPSCALE_GPU_LEGACY: &str = gpu_upscale::LEGACY_ID;
 /// An HD source of an older run that recorded no upscaler and whose pixels are not a nearest copy
 /// (checked once, then stamped so later runs do not decode it again).
 const UPSCALE_VERIFIED: &str = "verified";
@@ -265,7 +286,16 @@ pub fn upscale_is_stale(
 ) -> bool {
     match recorded {
         "" => nearest_copy(),
-        r if r == UPSCALE_GPU || r == UPSCALE_VERIFIED || r == UPSCALE_KEPT => false,
+        r if r == UPSCALE_GPU
+            || r == UPSCALE_GPU_BLEND
+            || r == UPSCALE_VERIFIED
+            || r == UPSCALE_KEPT =>
+        {
+            false
+        }
+        // The old Real-ESRGAN models (x4plus, x4plus-anime) made this source: rebuilt once when
+        // the model can run (owner 2026-12-06), and left alone on a machine without the GPU.
+        r if r == UPSCALE_GPU_LEGACY => gpu.is_some(),
         r if r.starts_with(gpu_upscale::REFUSED) => match r.strip_prefix(gpu_upscale::REFUSED) {
             Some(rest) => gpu.is_some_and(|now| rest.trim_start_matches('-') != now),
             None => false,
@@ -291,8 +321,9 @@ pub(crate) fn cpu_upscale_policy(
         ))),
         gpu_upscale::Backend::Lanczos(why) => Err(format!(
             "the HD upscale needs the GPU backend: {why}. The setup places the Real-ESRGAN tool \
-             under <gamedata>/tools/realesrgan and needs a working Vulkan device; pass \
-             --allow-cpu-upscale to use the CPU filter knowingly"
+             and its {} model under <gamedata>/tools/realesrgan and needs a working Vulkan \
+             device; pass --allow-cpu-upscale to use the CPU filter knowingly",
+            gpu_upscale::MODEL
         )),
     }
 }
@@ -2038,6 +2069,12 @@ pub fn cmd_assets_convert_with(
         .unwrap_or(false);
     // `dry`: report what a run would do and write nothing (the setup's `--dry-run`).
     let dry = params.get("dry").and_then(Value::as_bool).unwrap_or(false);
+    // `normal_maps`: generate the tangent-space normal maps of the ground and building textures
+    // from their HD colour (ours, RENDER-01-R26-visnorm31-2). `filter` narrows the stems.
+    let normal_maps = params
+        .get("normal_maps")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     // The setup's own stage record's outputs (`openforce-setup.json`): an install packed by a
     // build that did not embed the converter's manifest has no per-entry record, and the stage
     // record (same tool, same settings, same install) is then the only evidence. It is consulted
@@ -2059,7 +2096,11 @@ pub fn cmd_assets_convert_with(
     // refusal that names what a conversion run says, before the install is walked. `limit: 0`
     // selects nothing and answers dryly. A `pack_source` alone is a bounded job (one folder), so
     // it is not a parameterless reach.
-    if filter.is_empty() && limit == usize::MAX && params.get("pack_source").is_none() {
+    if filter.is_empty()
+        && limit == usize::MAX
+        && params.get("pack_source").is_none()
+        && !normal_maps
+    {
         return Err(Error::new(ErrorKind::Schema)
             .context(
                 "assets.convert: name what to convert (filter, or limit for the whole install); \
@@ -2094,6 +2135,9 @@ pub fn cmd_assets_convert_with(
     // sources a dry run would make (hours): both belong to the stage's census.
     let mut hd_current_without_png = 0usize;
     let mut hd_would_generate = 0usize;
+    // The current HD outputs an older Real-ESRGAN model made (owner 2026-12-06): the set the
+    // setup upscales again once with 4xLSDIRCompact C3. The setup shows its size before the work.
+    let mut hd_old_model = 0usize;
     // How many outputs this run keeps because the setup's own stage record names them (the
     // folder's record has no entry: an install packed before the records were embedded).
     let mut install_adopted = 0usize;
@@ -2416,6 +2460,12 @@ pub fn cmd_assets_convert_with(
                             }
                             continue;
                         };
+                        // An output an older model made: the mismatch is what makes the folder
+                        // rebuild once, whatever else makes it stale. Counted before the tool
+                        // check, so a folder a converter bump also reaches still says why.
+                        if entry.upscale == UPSCALE_GPU_LEGACY {
+                            hd_old_model += 1;
+                        }
                         if !sf_assets::curated_textures::entry_tool_is_current(&key, &entry.tool) {
                             continue;
                         }
@@ -2609,7 +2659,7 @@ pub fn cmd_assets_convert_with(
                             // Batches of textures per launch; memory stays bounded. Each batch moves
                             // the stage's line and its work (the batch's input pixels); a stop is
                             // obeyed between batches, so a four-hour pass is not a four-hour wait.
-                            for (batch, batch_px) in sources.chunks(128).zip(work_px.chunks(128)) {
+                            for (batch, batch_px) in sources.chunks(256).zip(work_px.chunks(256)) {
                                 let mut decoded: Vec<(String, String, sf_image::DecodedImage)> =
                                     Vec::new();
                                 for (write_stem, key) in batch {
@@ -2623,7 +2673,10 @@ pub fn cmd_assets_convert_with(
                                                 key,
                                                 image.width,
                                                 image.height,
-                                                hd_upscale,
+                                                gpu_upscale::output_factor(
+                                                    hd_upscale,
+                                                    hd_downscale,
+                                                ),
                                             )
                                             .is_some()
                                             {
@@ -2654,39 +2707,63 @@ pub fn cmd_assets_convert_with(
                                         height: image.height,
                                     })
                                     .collect();
-                                let results =
-                                    gpu_upscale::upscale_batch(tool, &items, hd_upscale, &scratch);
-                                for ((write_stem, key, image), result) in
-                                    decoded.iter().zip(results)
+                                // Each texture is halved and written as it comes off the GPU,
+                                // on every core, while the tool runs the next chunk.
+                                let outcomes = gpu_upscale::upscale_batch_with(
+                                    tool,
+                                    &items,
+                                    hd_upscale,
+                                    &scratch,
+                                    |index, result| {
+                                        let Some((write_stem, key, image)) = decoded.get(index)
+                                        else {
+                                            return (String::new(), None, Err(String::new()));
+                                        };
+                                        let (id, refusal, outcome) = match result {
+                                            Ok(up) => (
+                                                gpu_upscale::upscale_id(key).to_string(),
+                                                None,
+                                                Ok(up),
+                                            ),
+                                            // The GPU pass failed on this one: Lanczos keeps the
+                                            // source, and the refusal is recorded with the tool's
+                                            // stamp so the next run does not run it through the
+                                            // GPU again. The owner's policy: it is a warning,
+                                            // listed, and `--strict-upscale` turns the list into
+                                            // a failure.
+                                            Err(why) => (
+                                                gpu_stamp.clone().map_or_else(
+                                                    || UPSCALE_CPU.to_string(),
+                                                    |v| format!("{}-{v}", gpu_upscale::REFUSED),
+                                                ),
+                                                Some(why),
+                                                lanczos(image),
+                                            ),
+                                        };
+                                        let written = outcome.and_then(|(rgba, w, h)| {
+                                            finish(write_stem, rgba, w, h)
+                                        });
+                                        (id, refusal, written)
+                                    },
+                                );
+                                for ((write_stem, key, _), (id, refusal, written)) in
+                                    decoded.iter().zip(outcomes)
                                 {
-                                    let (id, outcome) = match result {
-                                        Ok(up) => (UPSCALE_GPU.to_string(), Ok(up)),
-                                        // The GPU pass failed on this one: Lanczos keeps the source,
-                                        // and the refusal is recorded with the tool's stamp so the
-                                        // next run does not run it through the GPU again. The owner's
-                                        // policy: it is a warning, listed, and `--strict-upscale`
-                                        // turns the list into a failure.
-                                        Err(why) => {
-                                            eprintln!(
+                                    if let Some(why) = refusal {
+                                        eprintln!(
                                             "[assets.convert]   {write_stem}: GPU pass failed ({why}); kept the CPU resize, retried when the tool changes"
                                         );
-                                            hd_refused += 1;
-                                            if hd_refusals.len() < 100 {
-                                                hd_refusals.push(format!("{write_stem}: {why}"));
-                                            }
-                                            let id = gpu_stamp.clone().map_or_else(
-                                                || UPSCALE_CPU.to_string(),
-                                                |v| format!("{}-{v}", gpu_upscale::REFUSED),
-                                            );
-                                            (id, lanczos(image))
+                                        hd_refused += 1;
+                                        if hd_refusals.len() < 100 {
+                                            hd_refusals.push(format!("{write_stem}: {why}"));
                                         }
-                                    };
-                                    match outcome
-                                        .and_then(|(rgba, w, h)| finish(write_stem, rgba, w, h))
-                                    {
+                                    }
+                                    match written {
                                         Ok(()) => {
                                             generated += 1;
-                                            gpu_done += usize::from(id == UPSCALE_GPU);
+                                            gpu_done += usize::from(
+                                                id == UPSCALE_GPU || id == UPSCALE_GPU_BLEND,
+                                            );
                                             made.insert(write_stem.clone(), id);
                                         }
                                         Err(reason) => {
@@ -3103,6 +3180,33 @@ pub fn cmd_assets_convert_with(
         pack_failed = pack_totals.failed.len();
     }
     let psnr_stats = psnr_summary(&manifest);
+    // The generated normal maps (ours, RENDER-01-R26-visnorm31-2): `normal_maps` runs the pass
+    // over the HD tier's ground and building colours; `filter` narrows it. The run reports what
+    // it wrote and why a texture was skipped (painted lighting, flat, not a ground/building).
+    let normal_report = if normal_maps {
+        Some(sf_convert::normal::generate_for_folder(
+            &gd,
+            &filter,
+            sf_convert::normal::Settings::default(),
+            force,
+        )?)
+    } else {
+        None
+    };
+    let normal = normal_report.as_ref().map_or(Value::Null, |r| {
+        json!({
+            "written": r.written.len(),
+            "skipped": r.skipped.len(),
+            "painted_lighting": r.skipped_count(sf_convert::normal::Skip::PaintedLighting),
+            "flat": r.skipped_count(sf_convert::normal::Skip::Flat),
+            "not_eligible": r.skipped_count(sf_convert::normal::Skip::NotEligible),
+            "unreadable": r.skipped_count(sf_convert::normal::Skip::Unreadable),
+            "no_colour": r.skipped_count(sf_convert::normal::Skip::NoColour),
+            "textures": r.written.iter().take(20).map(|(s, b, w, h)| json!({
+                "stem": s, "bytes": b, "width": w, "height": h,
+            })).collect::<Vec<_>>(),
+        })
+    });
     let cap = |v: &Vec<String>| v.iter().take(20).cloned().collect::<Vec<_>>();
     let mib = |b: u64| b as f64 / 1_048_576.0;
     // The release check (owner 2026-11-27): a CPU backend or a per-texture GPU refusal makes a
@@ -3166,6 +3270,7 @@ pub fn cmd_assets_convert_with(
             "found": hd_found,
             "upscale_backend": hd_backend,
             "upscale_would_generate": hd_would_generate,
+            "upscale_old_model": hd_old_model,
             "sources_changed": hd_changed_source,
             "adopted": hd_adopted,
             "written": hd_totals.written,
@@ -3181,6 +3286,7 @@ pub fn cmd_assets_convert_with(
         },
         "manifest_entries": manifest.entries.len(),
         "psnr": psnr_stats,
+        "normal_maps": normal,
     });
     if let Some(why) = report
         .get("strict_reason")
@@ -3540,6 +3646,15 @@ mod tests {
             !upscale_is_stale(UPSCALE_GPU, Some(TOOL), look),
             "Real-ESRGAN"
         );
+        // The model's own id is current; the blend's id is too (owner 2026-12-06).
+        assert!(!upscale_is_stale(UPSCALE_GPU_BLEND, Some(TOOL), look));
+        // A source the old x4plus/anime models made is rebuilt **once**, when the model can run;
+        // without it the old source stays (there is nothing to rebuild it with).
+        assert!(
+            upscale_is_stale("realesrgan", Some(TOOL), look),
+            "the old model's source"
+        );
+        assert!(!upscale_is_stale("realesrgan", None, look));
         // Without it, the fixed CPU kernel is current and only the old blocky one is not.
         assert!(!upscale_is_stale(UPSCALE_CPU, None, look));
         assert!(upscale_is_stale("lanczos-1", None, look), "the old kernel");
@@ -3576,6 +3691,48 @@ mod tests {
 
     /// The pixel test on both kernels' outputs: the nearest copy a 0.1.5 install holds is
     /// found, the fixed Lanczos upscale of the same picture is not.
+    /// The weight table and the row-wise y pass write the bytes of the plain per-texel sum.
+    #[test]
+    fn the_tabled_resample_is_the_per_texel_sum_bit_for_bit() {
+        let (w, h) = (23usize, 17usize);
+        let plane: Vec<f32> = (0..w * h).map(|i| ((i * 97 + 13) % 256) as f32).collect();
+        for (nw, nh) in [(92usize, 68usize), (11, 8), (23, 17)] {
+            let one = |at: &dyn Fn(usize) -> f32, len: usize, n: usize, o: usize| -> f32 {
+                let scale = n as f32 / len as f32;
+                let filter = scale.min(1.0);
+                let support = (3.0 / filter).ceil().max(1.0) as i64;
+                let centre = (o as f32 + 0.5) / scale - 0.5;
+                let first = (centre.ceil() as i64 - support).max(0);
+                let last = (centre.floor() as i64 + support).min(len as i64 - 1);
+                let (mut sum, mut weights) = (0.0f32, 0.0f32);
+                for i in first..=last {
+                    let weight = lanczos3((i as f32 - centre) * filter);
+                    sum += at(i as usize) * weight;
+                    weights += weight;
+                }
+                if weights.abs() > 1.0e-6 {
+                    sum / weights
+                } else {
+                    0.0
+                }
+            };
+            let tmp = resample_plane(&plane, w, h, w, nw, nw, true);
+            for y in 0..h {
+                for x in 0..nw {
+                    let want = one(&|i| plane[y * w + i], w, nw, x);
+                    assert_eq!(tmp[y * nw + x].to_bits(), want.to_bits());
+                }
+            }
+            let out = resample_plane(&tmp, nw, nw, h, nh, nw, false);
+            for y in 0..nh {
+                for x in 0..nw {
+                    let want = one(&|i| tmp[i * nw + x], h, nh, y);
+                    assert_eq!(out[y * nw + x].to_bits(), want.to_bits());
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_nearest_copy_is_told_from_a_lanczos_upscale() {
         let (w, h) = (24usize, 24usize);

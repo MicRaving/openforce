@@ -1,0 +1,98 @@
+# groundrelief32_review: the owner's live review of the ground's generated detail normal (ours,
+# RENDER-01-83; the plan is `target/groundnormR/REPORT.md` 5.3). Borderless at the monitor's size,
+# 20 s per state, on Greyfell's plaza (the start) and the cliff east of the start, at a 17:00 sun
+# (~20 degrees, still lit) and a 07:00 sun (the dawn side), each at Off / Low / Medium / High.
+#
+# The run boots with the generated maps (`set normalmaps medium` + `set hdtextures on`: the
+# ground's array carries them), and the `normalmaps` step switches the ratio's strength and cap
+# live - so the four levels are held on the same view, same hour, same weather. Off is the shipped
+# frame (the shader's branch is skipped; the bound bundle is the neutral slice) and is the
+# reference every other state is judged against.
+#
+# What to look for: the relief leaning WITH the face (its shadows deepen and its lit slope lifts,
+# not its outline), no dark band at the ground's strip seams, no shimmer while the camera moves,
+# and Off exactly the picture this build shipped (vis_ground_r48_review is the same two spots).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1800s
+set hdtextures on
+set normalmaps medium
+set hour 17
+
+wait_until cutscene == true within 400s
+key escape
+wait_until cutscene == false within 120s
+setup peace
+setup reveal all
+weather clear
+# Pin the clock the clouds and the water move by, so every level sees the same cloud shade:
+# on the free clock the deck drifts between states and moves the whole ground's sun.
+clock 30
+wait 2s
+
+# 1. The plaza (the Greyfell start), 17:00.
+pan_to cell 69 267
+hour 17
+normalmaps off
+wait 20s
+capture 01_plaza_17_off
+normalmaps low
+wait 20s
+capture 02_plaza_17_low
+normalmaps medium
+wait 20s
+capture 03_plaza_17_medium
+normalmaps high
+wait 20s
+capture 04_plaza_17_high
+
+# 2. The plaza at 07:00.
+hour 7
+normalmaps off
+wait 20s
+capture 05_plaza_07_off
+normalmaps low
+wait 20s
+capture 06_plaza_07_low
+normalmaps medium
+wait 20s
+capture 07_plaza_07_medium
+normalmaps high
+wait 20s
+capture 08_plaza_07_high
+
+# 3. The cliff east of the start, 17:00.
+pan_to cell 92 273
+wheel -5
+hour 17
+normalmaps off
+wait 20s
+capture 09_cliff_17_off
+normalmaps low
+wait 20s
+capture 10_cliff_17_low
+normalmaps medium
+wait 20s
+capture 11_cliff_17_medium
+normalmaps high
+wait 20s
+capture 12_cliff_17_high
+
+# 4. The cliff at 07:00.
+hour 7
+normalmaps off
+wait 20s
+capture 13_cliff_07_off
+normalmaps low
+wait 20s
+capture 14_cliff_07_low
+normalmaps medium
+wait 20s
+capture 15_cliff_07_medium
+normalmaps high
+wait 20s
+capture 16_cliff_07_high
+
+handover

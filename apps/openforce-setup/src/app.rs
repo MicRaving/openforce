@@ -473,6 +473,9 @@ impl Setup {
         found.packs = self.pack_facts.packs.clone();
         found.refused = self.pack_facts.refused.clone();
         found.kept = self.pack_facts.kept.clone();
+        found.extreme = self.pack_facts.extreme.clone();
+        found.base_models_installed = self.pack_facts.base_models_installed;
+        found.extreme_installed = self.pack_facts.extreme_installed;
         found
     }
 
@@ -541,7 +544,47 @@ impl Setup {
                 }
             }
         }
+        self.refresh_extreme(&mut facts);
         self.pack_facts = facts;
+    }
+
+    /// The Extreme figure pack of the Models row: its own file, else the row's (one archive may
+    /// hold both), and what the install already has of the two model packs.
+    fn refresh_extreme(&mut self, facts: &mut Found) {
+        if !self.sel.on_pack(Asset::Models) {
+            return;
+        }
+        let location = PathBuf::from(self.location.trim());
+        let installed = |kind: crate::packs::Kind| {
+            !self.location.trim().is_empty() && location.join(kind.file()).is_file()
+        };
+        facts.base_models_installed = installed(crate::packs::Kind::ModelsHd);
+        facts.extreme_installed = installed(crate::packs::Kind::ModelsHdExtreme);
+        for path in [
+            self.sel.extreme_archive.trim().to_string(),
+            self.sel.archive_of(Asset::Models).trim().to_string(),
+        ] {
+            if path.is_empty() || !Path::new(&path).exists() {
+                continue;
+            }
+            let scan = self
+                .scans
+                .entry(path.clone())
+                .or_insert_with(|| crate::packs::scan(Path::new(&path)));
+            let Ok(found) = scan else {
+                continue;
+            };
+            match crate::packs::pick(found, crate::packs::Kind::ModelsHdExtreme) {
+                Some((pack, verdict)) => match verdict.refusal() {
+                    Some(why) => {
+                        facts.refused.insert(Asset::Models, why.to_string());
+                    }
+                    None => facts.extreme = Some(pack.clone()),
+                },
+                None => continue,
+            }
+            return;
+        }
     }
 
     /// What stops an install now (a Workshop item that is not subscribed, a file not picked).
@@ -1068,6 +1111,16 @@ impl Setup {
         let scan = crate::packs::scan(&path).unwrap_or_default();
         let mut taken: Vec<&str> = Vec::new();
         for pack in &scan.packs {
+            // The Extreme figures add to the Models row; they never become its file.
+            if pack.kind == crate::packs::Kind::ModelsHdExtreme {
+                self.sel.extreme_archive = text.clone();
+                self.sel.figure_high = true;
+                if !self.sel.on_pack(Asset::Models) {
+                    self.choose(Asset::Models, Source::Download);
+                }
+                taken.push(pack.kind.label());
+                continue;
+            }
             let asset = pack.kind.asset();
             self.sel.archive.insert(asset, text.clone());
             self.choose(asset, Source::Download);
@@ -2001,10 +2054,7 @@ impl Setup {
                              softer than Real-ESRGAN; a release needs the GPU",
                         );
                     }
-                    ui.checkbox(
-                        &mut self.sel.figure_high,
-                        "High-detail figures (4 segments per edge, a 500 MB figure set)",
-                    );
+                    self.figure_box(ui);
                     ui.checkbox(&mut self.pack, "Pack the data folders into .ofpak files");
                     ui.checkbox(
                         &mut self.recreate_hd_sources,
@@ -2020,6 +2070,24 @@ impl Setup {
                     );
                 });
             });
+    }
+
+    /// "High-detail figures", disabled with its reason when the models cannot give them.
+    fn figure_box(&mut self, ui: &mut egui::Ui) {
+        let state = self.sel.figure_box(&self.facts());
+        let mut ticked = state.ticked;
+        let label = if self.sel.on_pack(Asset::Models) {
+            "High-detail figures (4 segments per edge, the Extreme figure pack)"
+        } else {
+            "High-detail figures (4 segments per edge, a 500 MB figure set)"
+        };
+        let response = ui.add_enabled(state.enabled, egui::Checkbox::new(&mut ticked, label));
+        if response.changed() {
+            self.sel.figure_high = ticked;
+        }
+        if let Some(reason) = state.reason {
+            ui.label(egui::RichText::new(reason).small().weak());
+        }
     }
 
     /// The Assets section: one row per part, a ready-made pack or the game's own files.
@@ -3201,6 +3269,48 @@ mod tests {
         assert!(setup
             .status
             .contains("no Steam Workshop item carries videos"));
+    }
+
+    /// ASSETS-03-18: a downloaded Extreme figure pack joins the Models row without becoming its
+    /// file, whether it comes alone or in one archive with the HD models.
+    #[test]
+    fn a_downloaded_extreme_pack_adds_to_the_models_row() {
+        use crate::packs::{self, tests as pack_tests};
+        let dir = pack_tests::scratch("app-extreme");
+        let base = pack_tests::build_ofpak(&dir, packs::Kind::ModelsHd, &[]);
+        let extreme = pack_tests::build_ofpak(&dir, packs::Kind::ModelsHdExtreme, &[]);
+        let mut setup = fixture();
+        setup.apply_request(Request::File(base.clone()));
+        setup.refresh_packs();
+        assert!(!setup.sel.figure_box(&setup.facts()).enabled);
+        setup.apply_request(Request::File(extreme.clone()));
+        setup.refresh_packs();
+        assert_eq!(
+            setup.sel.archive_of(Asset::Models),
+            base.display().to_string()
+        );
+        assert_eq!(setup.sel.extreme_archive, extreme.display().to_string());
+        let state = setup.sel.figure_box(&setup.facts());
+        assert!(state.enabled && state.ticked);
+        let placed: Vec<packs::Kind> = setup.plan().placed.iter().map(|p| p.kind).collect();
+        assert!(placed.contains(&packs::Kind::ModelsHd));
+        assert!(placed.contains(&packs::Kind::ModelsHdExtreme));
+        // One archive with both.
+        let both = pack_tests::seven_z(
+            &dir,
+            "both.7z",
+            &[
+                ("models_hd.ofpak", &std::fs::read(&base).unwrap()),
+                ("models_hd_extreme.ofpak", &std::fs::read(&extreme).unwrap()),
+            ],
+        );
+        let mut setup = fixture();
+        setup.apply_request(Request::File(both));
+        setup.refresh_packs();
+        let placed: Vec<packs::Kind> = setup.plan().placed.iter().map(|p| p.kind).collect();
+        assert!(placed.contains(&packs::Kind::ModelsHd));
+        assert!(placed.contains(&packs::Kind::ModelsHdExtreme));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The owner's route (11-26): the packs were placed from `.7z` files and the archives were then

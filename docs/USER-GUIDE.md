@@ -118,7 +118,7 @@ cutscene timing always follows the install's recordings, so every language plays
 
 | setting | key | choices |
 |---|---|---|
-| Window size | `Graphic.ScreenResolution` | 1024×768, 1280×720*, 1280×1024, 1366×768, 1600×900, 1920×1080, 2560×1440 |
+| Window size | `Graphic.ScreenResolution` | 1920×1080*, 1920×1200, 2560×1080, 2560×1440, 2560×1600, 3440×1440, 3840×2160 (a size saved from the older, smaller list becomes 1920×1080 unless it is still offered) |
 | Window mode | `Graphic.WindowMode` | windowed / borderless* / fullscreen |
 | VSync | `Graphic.VSync` | off / on* |
 | Reflections | `Graphic.Reflections` | simple (no mirror) / half / full* |
@@ -135,8 +135,29 @@ cutscene timing always follows the install's recordings, so every language plays
 | Classic sky | `Graphic.ClassicSky` | off* / on (the original's sky and weather) |
 | Building destruction | `Graphic.BuildingCollapse` | off = the original's building sinks / on* = it breaks into pieces |
 
-HDR adds no bloom: the picture keeps the original's look with brighter highlights. The high texture
-and model levels need the converted HD art (the setup's textures and HD-model stages).
+HDR adds no bloom by itself: the picture keeps the original's look with brighter highlights (the
+"Next start" rows read their new value when the game starts again). The high texture and model
+levels need the converted HD art (the setup's textures and HD-model stages).
+
+### Graphics effects (the Graphics page's third column)
+
+OpenForce's own look settings, with the full text of each on hover; all of them are off in the
+shipped look:
+
+| setting | key | choices |
+|---|---|---|
+| Ambient particles | `Graphic.AmbientParticles` | off* / low / high (leaves drifting from the trees that sway, dust in the open air and embers over a fire, carried by the map's wind) |
+| Anti-aliasing | `Graphic.PostAA` | off* (the original's stair-stepped edges) / FXAA (smooth edges; the HUD is never blurred) |
+| Sharpness | `Graphic.Sharpness` | off* / low / high (contrast-adaptive, gives back the crispness the anti-aliasing takes) |
+| Ambient occlusion | `Graphic.Ao` | off* / on (a small contact darkening where objects meet the ground and each other) |
+| Bloom | `Graphic.Bloom` | off* / on (only the light well above white glows: fires, spells, highlights) — next start |
+| Foliage backlight | `Graphic.FoliageBacklight` | off* / on (the crowns glow from within when the sun stands behind them) |
+| Snow detail on objects | `Graphic.ObjectSnowDetail` | off* / on (a detailed snow cover on the still objects: a ragged edge, the stone showing through) |
+
+The optional bloom is a separate, cautious glow that only shows on light well above white; the
+ambient occlusion adds a thin contact darkening where an object meets the ground, in a
+building's inner corners and under its eaves, on the ambient light only — neither is on in the
+shipped look.
 
 ### Game
 
@@ -219,7 +240,7 @@ table, so it names every key the dialog writes, its default and whether it acts 
 
 <!-- options-table:begin (generated; do not edit) -->
 
-All 48 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods tab also lists the rows each loaded mod offers.
+All 55 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods tab also lists the rows each loaded mod offers.
 
 | page | row | key | control | default | acts |
 |---|---|---|---|---|---|
@@ -238,7 +259,7 @@ All 48 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods
 | General | 12 | `Sound.VolumeEnv` | slider 0..100 | 100 | at once |
 | General | 13 | `Sound.VolumeSpeech` | slider 0..100 | 100 | at once |
 | General | 14 | `Sound.SpeakerType` | choice (Speakers) | 1 | at once |
-| Graphics | 0 | `Graphic.ScreenResolution` | choice (Resolution) | 1 | at once |
+| Graphics | 0 | `Graphic.ScreenResolution` | choice (Resolution) | 0 | at once |
 | Graphics | 1 | `Graphic.WindowMode` | choice (WindowMode) | 1 | at once |
 | Graphics | 2 | `Graphic.VSync` | off / on | 1 | at once |
 | Graphics | 3 | `Graphic.Reflections` | choice (Reflection) | 2 | at once |
@@ -254,6 +275,14 @@ All 48 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods
 | Graphics | 13 | `Graphic.ClassicWater` | checkbox | 0 | at once |
 | Graphics | 14 | `Graphic.ClassicSky` | checkbox | 0 | at once |
 | Graphics | 15 | `Graphic.BuildingCollapse` | checkbox | 1 | at once |
+| Graphics | 16 | `Graphic.AmbientParticles` | choice (Ambient) | 0 | at once |
+| Graphics | 17 | `Graphic.PostAA` | choice (PostAa) | 0 | at once |
+| Graphics | 18 | `Graphic.Sharpness` | choice (Sharpness) | 0 | at once |
+| Graphics | 19 | `Graphic.Ao` | checkbox | 0 | at once |
+| Graphics | 20 | `Graphic.Bloom` | checkbox | 0 | next start |
+| Graphics | 21 | `Graphic.FoliageBacklight` | checkbox | 0 | at once |
+| Graphics | 22 | `Graphic.ObjectSnowDetail` | checkbox | 0 | at once |
+| Graphics | 23 | `Graphic.NormalMaps` | choice (NormalMaps) | 0 | at once |
 | Game | 0 | `UserInterface.GameMode` | choice (Difficulty) | 0 | at once |
 | Game | 1 | `Game.AiKnowledge` | choice (AiKnowledge) | 0 | next start |
 | Game | 2 | `Game.AvatarAutoAttack` | choice (AutoAttack) | 0 | at once |
@@ -263,12 +292,12 @@ All 48 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods
 | Game | 6 | `UserInterface.GlobalBuildMenu` | off / on | 1 | at once |
 | Game | 7 | `UserInterface.CommandBar` | off / on | 1 | at once |
 | Game | 8 | `UserInterface.ExtendedTooltips` | off / on | 1 | at once |
+| Game | 9 | `Game.OrderStagger` | checkbox | 0 | at once |
 | Game | 10 | `Game.DropPoint` | off / on | 1 | at once |
 | Game | 11 | `UserInterface.ExtendedStatusIcons` | off / on | 0 | at once |
 | Game | 12 | `Game.ScoutVoices` | off / on | 0 | at once |
 | Game | 13 | `Game.AttackVoices` | off / on | 0 | at once |
 | Game | 14 | `Game.AlliedAuras` | checkbox | 0 | at once |
-| Game | 15 | `Game.OrderStagger` | checkbox | 0 | at once |
 | Mods | 0 | `Graphic.Ragdolls` | off / on | 0 | at once |
 
 <!-- options-table:end -->

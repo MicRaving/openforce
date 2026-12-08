@@ -422,9 +422,30 @@ pub(crate) fn apply_run_pins(scenario: &Scenario, realtime: bool, inject: bool) 
     }
     // The goldens draw the calibrated (Classic) light: since the settings' Lighting level
     // (r70) the player's default is the Modern light, so a run pins the old one unless the
-    // environment already chose (`OPENFORCE_LIGHTING=new` for a lighting review).
-    if true {
+    // environment already chose (`OPENFORCE_LIGHTING=new` for a lighting review; the warm
+    // runner reset it unconditionally in warmrun29, so a lane could no longer photograph the
+    // Modern light at all - lights31).
+    let review_light = std::env::var("OPENFORCE_LIGHTING")
+        .map(|v| {
+            let v = v.trim().to_ascii_lowercase();
+            v == "new" || v == "modern"
+        })
+        .unwrap_or(false);
+    if !review_light {
         std::env::set_var("OPENFORCE_LIGHTING", "old");
+    }
+    // `set lighting modern` stands over that pin for this scenario alone: the override is read
+    // each frame (the environment only once per process), so a warm batch's next scenario is
+    // back on its own light. Without the line the override is left alone: the player's settings
+    // set it too (`shell/settings.rs`), and clearing it here dropped their light level
+    // (settingsload20, sun21); only an override a previous scenario put there is cleared.
+    static SCENARIO_LIGHT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if scenario.settings.modern_light {
+        sf_render::quality::set_light_override(Some(true));
+        SCENARIO_LIGHT.store(true, std::sync::atomic::Ordering::Relaxed);
+    } else if SCENARIO_LIGHT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        sf_render::quality::set_light_override(None);
     }
     // The golden clock pins the water/cloud/wind clock; a `wallclock` demo lets it run, and so
     // does a `--realtime` run: the rain's fall is a function of this clock alone, so a pinned
@@ -839,9 +860,22 @@ pub fn apply(scenario: &Scenario, options: &mut ShellOptions) {
     options.cloak = s.cloak;
     crate::shell::hdtextures::force(s.hd_textures);
     crate::shell::hdmodels::force(s.hd_models);
+    crate::shell::normalmaps::force(s.normal_maps);
     crate::shell::force_avatar_head(s.avatar_head);
-    if s.figure_segments.is_some() {
-        sf_ui::options_levels::set_installed_figure_segments(s.figure_segments);
+    // The post chain (lane visao31): the ambient occlusion and the cautious bloom, from the
+    // environment (`OPENFORCE_AO`, `OPENFORCE_BLOOM`; off when unset, the shipped look). A
+    // scenario run has no player settings file to read them from, and the bloom has to be chosen
+    // before the window opens (it decides the scene's target format).
+    let env_flag = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|v| !matches!(v.trim(), "0" | "off" | "false"))
+            .unwrap_or(false)
+    };
+    sf_render::quality::set_ao(env_flag("OPENFORCE_AO"));
+    sf_render::quality::set_bloom(env_flag("OPENFORCE_BLOOM"));
+    if let Some(segments) = s.figure_segments {
+        sf_ui::options_levels::set_installed_figure_segments(&[segments]);
     }
     options.no_scripts = !s.scripts;
     if let Some((x, y)) = s.hero {

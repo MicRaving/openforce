@@ -2038,6 +2038,9 @@ impl CharWindow {
     pub fn pointer_move(&mut self, at: Option<(i32, i32)>) {
         self.pointer = at;
         self.quest.pointer_move(at);
+        if let Some((_, y)) = at {
+            self.quest.drag_to(y);
+        }
     }
 
     pub fn wheel(&mut self, x: i32, y: i32, notches: i32, data: &QuestbookData, fonts: &FontSet) {
@@ -2824,6 +2827,8 @@ impl CharWindow {
     /// before the pick-up model: the direct action ([`CharWindow::right_click`]).
     pub fn release(&mut self, x: i32, y: i32, view: &CharView) -> Option<CharEvent> {
         self.dirty.set(true);
+        // A scroll bar's thumb that was dragged ends here (the release selects nothing).
+        self.quest.pointer_up();
         // The item riding the mouse drops on an item area (or leaves the window: a spell
         // dropped out of it is forgotten); a click on a control acts and keeps the item.
         if self.carried.is_some() && (self.item_area_at(x, y) || !CharWindow::contains(x, y)) {

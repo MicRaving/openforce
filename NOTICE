@@ -124,17 +124,17 @@ OpenForce does not ship this tool. When the player upscales the textures himself
 stage without a ready-made pack), the setup downloads the pinned release archive of the player's
 platform from the project's own repository (`github.com/xinntao/Real-ESRGAN`, release v0.2.5.0; the
 URL and SHA-256 are in `apps/openforce-setup/src/tools.rs`) into `<install>/tools/realesrgan/`:
-`realesrgan-ncnn-vulkan` (`.exe` on Windows), its two ncnn models `realesrgan-x4plus` and
-`realesrgan-x4plus-anime`, Microsoft's Visual C++ OpenMP runtime `vcomp140.dll` the Windows
-executable links, and this licence as `LICENSE.txt`. `assets.convert` runs it for the HD texture
-upscale (and falls back to its own CPU Lanczos filter when the tool is missing or no Vulkan device
-answers).
+`realesrgan-ncnn-vulkan` (`.exe` on Windows), Microsoft's Visual C++ OpenMP runtime
+`vcomp140.dll` the Windows executable links, and this licence as `LICENSE.txt`. The archive's own
+`realesrgan-x4plus` and `realesrgan-x4plus-anime` weights are not kept: the executable runs the
+model described below instead. `assets.convert` runs it for the HD texture upscale (and falls back
+to its own CPU Lanczos filter when the tool, the model or a Vulkan device is missing).
 
     Real-ESRGAN, (c) 2021 Xintao Wang
     https://github.com/xinntao/Real-ESRGAN (release v0.2.5.0)
 
-    The models are derived from the Real-ESRGAN and BasicSR projects
-    (https://github.com/XPixelGroup/BasicSR, Apache-2.0) and are run through ncnn
+    The framework is derived from the Real-ESRGAN and BasicSR projects
+    (https://github.com/XPixelGroup/BasicSR, Apache-2.0) and is run through ncnn
     (https://github.com/Tencent/ncnn, BSD-3-Clause).
 
     BSD 3-Clause License
@@ -170,6 +170,28 @@ answers).
 `vcomp140.dll` is part of Microsoft's Visual C++ Redistributable, redistributed under its own
 licence (Microsoft Visual Studio 2015-2022 redistributable terms); it is shipped unmodified beside
 the executable that links it.
+
+
+4x LSDIR Compact C3 (the upscale model)
+---------------------------------------
+
+OpenForce does not ship these weights. When the player upscales the textures himself, the setup
+downloads the pinned ncnn conversion of them from the upscaling community's own repository
+(`github.com/upscayl/custom-models`; URL, commit, byte length and SHA-256 of both files are in
+`apps/openforce-setup/src/tools.rs`) into `<install>/tools/realesrgan/models/`. The weights are
+unchanged; the attribution travels beside them as `4xLSDIRCompactC3.SOURCE.txt`.
+
+    LSDIR Compact C3 (4x), by Helaman
+    https://openmodeldb.info/models/4x-LSDIRCompactC3
+
+    Licensed under the Creative Commons Attribution 4.0 International License (CC-BY-4.0):
+    https://creativecommons.org/licenses/by/4.0/
+
+    The ncnn conversion is from the upscayl custom-models repository
+    (https://github.com/upscayl/custom-models), unchanged.
+
+The upscaled textures the player's setup makes on his own machine are his own derivatives of his
+own game data; OpenForce distributes neither the weights nor the outputs.
 
 
 The Rust crates

@@ -193,6 +193,20 @@ fn queue_columns() -> usize {
     usize::try_from((room - w as i32) / pitch.max(1) + 1).unwrap_or(1)
 }
 
+/// What a press in the board's own scroll bar is (ours, round 31).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarHit {
+    /// The thumb itself: a press starts a drag.
+    Thumb,
+    /// The strip above the thumb: one page up.
+    Above,
+    /// The strip below the thumb: one page down.
+    Below,
+}
+
+/// The board's own bar's width, in canvas pixels (ours).
+const BAR_WIDTH: i32 = 3;
+
 impl BuildMenuView {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty() && self.tabs.is_empty()
@@ -342,10 +356,74 @@ impl BuildMenuView {
     }
 
     /// The scroll in pixels, clamped to the board.
-    fn scroll_px(&self) -> i32 {
+    pub fn scroll_px(&self) -> i32 {
         i32::try_from(self.scroll)
             .unwrap_or(0)
             .clamp(0, self.max_scroll())
+    }
+
+    /// Put the scroll at these pixels, clamped to the board (a thumb drag, ours).
+    pub fn set_scroll_px(&mut self, px: i32) {
+        self.scroll = u32::try_from(px.clamp(0, self.max_scroll())).unwrap_or(0);
+    }
+
+    /// The board's own bar at the panel's right edge, when the board is taller than it: the
+    /// strip it runs in and the thumb (ours, 3 px wide). The draw and the clicks share it.
+    pub fn bar_parts(&self) -> Option<(Area, Area)> {
+        let max = self.max_scroll();
+        if max <= 0 {
+            return None;
+        }
+        let area = self.area();
+        let track_top = area.1 + self.head();
+        let track_h = (i32::try_from(area.3).unwrap_or(0) - self.head() - self.foot()).max(1);
+        let thumb_h = (track_h * track_h / self.content_height()).clamp(12, track_h);
+        let off = (track_h - thumb_h) * self.scroll_px() / max;
+        let track = (
+            area.0 + i32::try_from(area.2).unwrap_or(0) - BAR_WIDTH,
+            track_top,
+            BAR_WIDTH as u32,
+            u32::try_from(track_h).unwrap_or(1),
+        );
+        let thumb = (
+            track.0,
+            track_top + off,
+            BAR_WIDTH as u32,
+            u32::try_from(thumb_h).unwrap_or(3),
+        );
+        Some((track, thumb))
+    }
+
+    /// What a press in the board's bar is: the thumb, the strip above it or the strip below.
+    pub fn bar_hit(&self, x: i32, y: i32) -> Option<BarHit> {
+        let (track, thumb) = self.bar_parts()?;
+        let in_strip = x >= track.0 && x < track.0 + track.2 as i32 && y >= track.1;
+        if !in_strip || y >= track.1 + track.3 as i32 {
+            return None;
+        }
+        Some(if y < thumb.1 {
+            BarHit::Above
+        } else if y >= thumb.1 + thumb.3 as i32 {
+            BarHit::Below
+        } else {
+            BarHit::Thumb
+        })
+    }
+
+    /// The scroll a thumb drag asks for, from a press at `grab_y` that began at `top0` (pixels).
+    pub fn bar_drag(&self, top0: i32, grab_y: i32, y: i32) -> i32 {
+        let Some((track, thumb)) = self.bar_parts() else {
+            return self.scroll_px();
+        };
+        let room =
+            (i32::try_from(track.3).unwrap_or(1) - i32::try_from(thumb.3).unwrap_or(0)).max(1);
+        let want = top0 + (y - grab_y) * self.max_scroll() / room;
+        want.clamp(0, self.max_scroll())
+    }
+
+    /// One page of the board in pixels (a click in the bar's strip scrolls this far, ours).
+    pub fn bar_page_px(&self) -> i32 {
+        (self.page_height() / ROW_STEP).max(1) * ROW_STEP
     }
 
     /// Scroll by `rows` (positive is down), clamped to the board. Returns the new offset.
@@ -685,20 +763,10 @@ impl BuildMenuView {
                 }
             }
         }
-        // A scrollbar on the right edge while the board is taller than the panel.
-        if self.max_scroll() > 0 {
-            let track_top = y + self.head();
-            let track_h = (i32::try_from(h).unwrap_or(0) - self.head() - self.foot()).max(1);
-            let thumb_h = (track_h * track_h / self.content_height()).clamp(12, track_h);
-            let max = self.max_scroll().max(1);
-            let off = (track_h - thumb_h) * self.scroll_px() / max;
-            let bar = (
-                x + i32::try_from(w).unwrap_or(0) - 3,
-                track_top + off,
-                3,
-                u32::try_from(thumb_h).unwrap_or(3),
-            );
-            p.fill(bar, [150, 120, 70, 200]);
+        // The board's own bar at the panel's right edge while the board is taller than it (ours:
+        // the thumb is one rule for the draw and the clicks).
+        if let Some((_, thumb)) = self.bar_parts() {
+            p.fill(thumb, [150, 120, 70, 200]);
         }
         // The pager: the engine's toggle arrows with the page number between them, in the
         // footer's right end, while the board has more than one page (UI-01-39's `navLeft`).
@@ -1061,6 +1129,42 @@ mod tests {
         };
         assert_eq!(small.max_scroll(), 0);
         assert_eq!(small.scroll_by(4), 0);
+    }
+
+    #[test]
+    fn the_board_bar_steps_pages_and_drags() {
+        let mut view = BuildMenuView {
+            entries: (0..40).map(|i| entry(i, 1)).collect(),
+            selected: None,
+            queued: 0,
+            scroll: 0,
+            ..BuildMenuView::default()
+        };
+        let (track, thumb) = view.bar_parts().expect("a tall board has a bar");
+        assert_eq!(track.2, BAR_WIDTH as u32);
+        assert_eq!(thumb.1, track.1, "the thumb starts at the strip's top");
+        let x = track.0 + 1;
+        // A press on the thumb grabs it; the same point above it pages up, below it pages down.
+        assert_eq!(view.bar_hit(x, thumb.1 + 2), Some(BarHit::Thumb));
+        let below = track.1 + i32::try_from(track.3).unwrap_or(0) - 2;
+        assert_eq!(view.bar_hit(x, below), Some(BarHit::Below));
+        let page = view.bar_page_px().min(view.max_scroll());
+        view.set_scroll_px(page);
+        assert_eq!(view.scroll_px(), page);
+        assert_eq!(view.bar_hit(x, track.1 + 2), Some(BarHit::Above));
+        // A drag of the whole room reaches the end, and the strip clamps at both ends.
+        let (_, thumb) = view.bar_parts().expect("bar");
+        let room = i32::try_from(track.3).unwrap_or(0) - i32::try_from(thumb.3).unwrap_or(0);
+        let grab = thumb.1 + i32::try_from(thumb.3).unwrap_or(0) / 2;
+        assert_eq!(view.bar_drag(0, grab, grab + room + 100), view.max_scroll());
+        assert_eq!(view.bar_drag(0, grab, grab - room - 100), 0);
+        // A board that fits has no bar.
+        let small = BuildMenuView {
+            entries: vec![entry(4, 1)],
+            ..BuildMenuView::default()
+        };
+        assert!(small.bar_parts().is_none());
+        assert_eq!(small.bar_hit(0, 0), None);
     }
 
     #[test]

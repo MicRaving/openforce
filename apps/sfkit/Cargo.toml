@@ -28,6 +28,7 @@ sf-testkit = { path = "../../crates/sf-testkit" }
 sf-io = { path = "../../crates/sf-io" }
 sf-data = { path = "../../crates/sf-data" }
 sf-map = { path = "../../crates/sf-map" }
+sf-convert = { path = "../../crates/sf-convert" }
 sf-save = { path = "../../crates/sf-save" }
 sf-assets = { path = "../../crates/sf-assets" }
 # ASSETS-04-PACK: the game folder's archive, built by `pack.build` and read by `pack.measure`.

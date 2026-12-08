@@ -169,10 +169,18 @@ pub fn base_pack_names(install: &Path) -> Vec<String> {
     }
 }
 
-/// The folders the installer packs one by one (<root>/<folder>.ofpak, entries named
-/// <folder>/...). A pack is read in front of its loose folder when the loose folder is gone (the
+/// The folders the installer packs one by one (`<root>/<folder>.ofpak`, entries named
+/// `<folder>/...`). A pack is read in front of its loose folder when the loose folder is gone (the
 /// installer removes it once the pack verifies) or OPENFORCE_GAMEDATA_ARCHIVE=1 asks for it.
-pub const FOLDER_PACKS: [&str; 5] = ["textures", "textures_hd", "models_hd", "faces", "audio"];
+pub const FOLDER_PACKS: [&str; 6] = [
+    "textures",
+    "textures_hd",
+    "models_hd",
+    // The optional 4-segment figure set Model quality Extreme reads (ASSETS-03-18).
+    "models_hd_extreme",
+    "faces",
+    "audio",
+];
 
 /// Set to `1` to read the game folder from its archive first (ASSETS-04-PACK-2: the archive is
 /// not the faster path for the curated folder's already-compressed KTX2, so it is opt-in).

@@ -1,5 +1,6 @@
 # modopts29_hd: the settings' Mods tab as a scrollable list of collapsible sections, at 1920x1080.
-# The same proof as modopts29_pack (two sections, fold, scroll, tooltip, a stored switch).
+# The same proof as modopts29_pack (two mods under the tab's ragdoll row: fold, scroll, tooltip, a
+# stored switch).
 # env OPENFORCE_MODS_ROOT=fixtures/mods_modopts29
 set covers ui
 set window 1920 1080
@@ -14,6 +15,7 @@ wait 3f
 expect options.mode == 4
 expect options.mods_sections == 2
 capture hd_sections
+# The first mod's header.
 click options modheader 0
 wait 3f
 expect options.mods_folded.0 == true
@@ -21,7 +23,8 @@ capture hd_folded
 click options modheader 0
 wait 3f
 expect options.mods_folded.0 == false
-# Hover an option row: its full description is the tooltip.
+# Hover an option row: its full description is the tooltip (row 1 is the first mod option; row 0
+# is the tab's ragdoll row).
 move options row 1
 wait 3f
 expect options.tip == true
@@ -30,6 +33,9 @@ click options moddownscroll
 wait 3f
 expect options.mods_scroll > 0
 capture hd_scrolled
+# Toggle the sixth restored-content option (row 6, rows 1..10 are the mod's).
+move options row 6
+wait 3f
 click options row 6
 wait 3f
 expect options.value.mods_stored contains "restored-content.dwarf-traders=1"

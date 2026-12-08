@@ -42,6 +42,12 @@ wait 20f
 # A tree/deposit at two angles: its trunk hides the part of the ring behind it, the back arc
 # beside the trunk stays visible.
 # The nearest tree to the monument stands inside the monument's drawn box, where the click picks the stone (L3-8, 5f534c9db): stand where a tree is clear of it.
+# Retired (fix31): `expect rts.object != null` after the left click on the tree, and the tree's
+# selection ring in the two captures. Both protected a selection of resources that monsel31
+# removed (UI-01-R28-monsel-1, owner 2026-12-06): the click selects nothing, and the spec says the
+# deposit's hover ring stays. The two captures keep their names and now show that hover ring
+# against the trunk. (The original rings a deposit only with a worker selected; ours rings it
+# under any selection, listed as read and not built in UI-01-R26-rings29-1.)
 setup hero_at 205 285
 key space
 wait 1s
@@ -49,12 +55,21 @@ pan_to resource tree
 wait 10f
 click resource tree
 wait 10f
-expect rts.object != null
-move px 640 700
+expect rts.object == null
+expect selection.len == 0
+move resource tree
 wait 10f
+expect rts.hover_rings.len == 1
 capture tree_ring
+# The turn carries the tree out from under the pointer, so point at a tree again (the one nearest
+# the middle of the turned view) or no ring is drawn. The yaw is checked right after the turn:
+# auto-north starts turning the view back once the key is released, and a key held through the
+# pointing keeps the view turning under the pointer (fix31b's run: the ring landed on the stone).
 hold e 8s
 expect camera.yaw < -0.6
+move resource tree
+wait 3f
+expect rts.hover_rings.len == 1
 capture tree_ring_side
 hold q 8s
 wait 20f

@@ -176,12 +176,15 @@ pub struct RtsView {
     /// The picture of the selected building: its plan board item, the same UI picture the
     /// building's plan button shows (the owner's D7: the detail view had no portrait).
     pub picture: Option<u16>,
-    /// The selected building's kind (r48): the key the rendered portrait is asked for by.
-    pub building_kind: Option<u8>,
+    /// The selected building's kind (r48): the key the rendered portrait is asked for by. A
+    /// selected monument or bindstone carries its engine object kind here instead (0x301,
+    /// 0x303..=0x309; UI-01-R28-monsel-3): the one rendered picture the detail view fills with.
+    pub building_kind: Option<u16>,
     /// The selected building's rendered portrait (r48, ours): the building's own mesh seen
-    /// from the game's angle, rendered like a bust; `None` keeps the plan board tile. Shared
-    /// behind an `Arc`: the panel is set every tick and the picture is a full-size surface, so
-    /// the client must not clone its pixels per tick.
+    /// from the game's angle, rendered like a bust; `None` keeps the plan board tile. A selected
+    /// monument or bindstone fills the same field with its own model (UI-01-R28-monsel-3).
+    /// Shared behind an `Arc`: the panel is set every tick and the picture is a full-size
+    /// surface, so the client must not clone its pixels per tick.
     pub building: Option<std::sync::Arc<Surface>>,
     /// A revision of the picture in [`RtsView::building`], counted by the producer: the HUD's
     /// detail key sees a new picture by this, never by the `Arc`'s address, which a later render

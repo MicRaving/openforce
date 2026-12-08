@@ -1,0 +1,67 @@
+# fxrows31_effects: the eight look rows on the Graphics page, in the real window, in the game at
+# 1280x720 (round 31's merge gave them a section of the Mods tab; owner 2026-12-07 moved them to the
+# Graphics page's third column, lane gfxtab32). A look row's long text is its tooltip; the ambient
+# occlusion and the anti-aliasing are switched on and back off through the real rows, and each state
+# is read in the dialog's values and in the settings file.
+#
+# The third column, rows of the page in reading order: 16 ambient particles, 17 anti-aliasing
+# (Off / FXAA), 18 sharpness, 19 ambient occlusion, 20 bloom, 21 foliage backlight, 22 snow detail
+# on objects, 23 surface relief.
+# Run: cargo xtask scenarios --only fxrows31_effects --profile dev
+set covers ui
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 1s
+key escape
+wait 5f
+click options menu 0
+wait 5f
+expect options.open == true
+click options mode 1
+wait 3f
+expect options.mode == 1
+move options row 19
+wait 3f
+expect options.tip == true
+capture section
+# On: the ambient occlusion (a checkbox) and the anti-aliasing (Off / FXAA, its second entry).
+click options row 19
+wait 3f
+expect options.value.Graphic.Ao == 1
+click options row 17
+wait 3f
+click options entry 1
+wait 3f
+expect options.value.Graphic.PostAA == 1
+capture effects_on
+click options accept
+wait 10f
+expect settings_file.Graphic.Ao == 1
+expect settings_file.Graphic.PostAA == 1
+# Back into the dialog, the same rows off again: the anti-aliasing back to "Off".
+key escape
+wait 5f
+click options menu 0
+wait 5f
+click options mode 1
+wait 3f
+click options row 19
+wait 3f
+expect options.value.Graphic.Ao == 0
+click options row 17
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Graphic.PostAA == 0
+capture effects_off
+click options accept
+wait 10f
+expect settings_file.Graphic.Ao == 0
+expect settings_file.Graphic.PostAA == 0

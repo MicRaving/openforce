@@ -1,0 +1,102 @@
+# viswind31_review: the round-28 render review of the one wind (RENDER-04 V-07 and section 15,
+# ours, owner 2026-12-06) - live, borderless fullscreen, real time, each state held 26 s or more:
+#
+#   1. calm air over the grove, the ambient particles OFF: the reference;
+#   2. calm air, the particles HIGH: sparse leaves drifting from the trees, dust in the open;
+#   3. a gale, OFF: the trees bend (the new sway) and the hero's robe answers the same wind;
+#   4. the same gale, HIGH: the leaves ride the same gusts the crowns show;
+#   5. a tree close up in the gale, two moments 20 s apart: the bend, no stretched polygons (the
+#      owner's "polygons stretched unnaturally during heavy wind");
+#   6. the hero and his burning hut close up in the gale: the robe's cloth and the embers over
+#      the flame, two moments 20 s apart.
+#
+# Run it with the built copy:
+#   target\review\openforce-viswind31.exe run --scenario viswind31_review --realtime --no-audio
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1800s
+# The sway, the gusts and the particles move on the wall clock (a live review, not a golden).
+set wallclock on
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+speed 1
+setup reveal all
+setup peace
+setup vip
+# Cloth on: the hero's robe and its skirt answer the frame's resolved wind (RENDER-10-B step 2).
+cloth on
+setup hero_at 190 297
+# A hut of the player's at the monument, damaged past a quarter so it burns: the embers' source
+# (the engine's own fire light, `render.effects.named`).
+setup building 4 194 300 complete
+wait 2s
+setup building_damage 4 30
+wait 3s
+expect render.effects.named contains BuildingFire
+# The grove the round-40 review used, from the same camera (a known tree stand at the lake bank).
+view 303.8,26.5,382.0,306.6,32.0,359.8
+wait 2s
+
+# ---------------------------------------------------------------- 1-2. calm air, off and on
+wind 45 2 0.2
+ambient off
+wait 26s
+capture calm_off
+print render.ambient
+ambient high
+wait 26s
+capture calm_on
+print render.ambient
+
+# ---------------------------------------------------------------- 3-4. a gale, off and on
+wind 90 22 0.9
+ambient off
+wait 26s
+capture gale_off
+ambient high
+wait 26s
+capture gale_on
+print render.ambient
+# ---------------------------------------------------------------- 5. a tree close up in the gale
+# `pan_to resource tree` finds a *harvestable* tree - Greyfell's felled trunk/log pile, not a
+# crowned tree - so the close-up is an explicit camera too: the grove's own camera (the round-40
+# review's, `view 303.8,26.5,382.0,306.6,32.0,359.8`) moved 8 units forward along its look, where
+# the tree stand fills the frame. `view off` is kept for the game camera of the next state.
+view 304.8,28.4,374.4,306.6,32.0,359.8
+ambient off
+wait 26s
+capture tree_gale_off
+ambient high
+wait 26s
+capture tree_gale_on
+print render.ambient
+wait 20s
+capture tree_gale_later
+# A second, closer aim at the big spruce that fills the wide view's right third, in case the
+# forward move frames the crowns' edge: one of the two pairs shows a trunk and crown up close.
+view 303.8,26.5,382.0,311.0,29.4,370.7
+ambient off
+wait 20s
+capture spruce_gale_off
+ambient high
+wait 20s
+capture spruce_gale_on
+view off
+
+# ---------------------------------------------------------------- 6. the cloth and the embers
+# The hero in his robe, close (the cloth answers the frame's wind)...
+pan_to cell 190 297
+wheel 2
+wait 26s
+capture hero_gale
+print render.ambient
+# ...then the burning hut the site chose (a building of kind 4), close: the embers over its flame.
+pan_to building 4
+wheel 1
+wait 26s
+capture fire_gale
+print render.ambient

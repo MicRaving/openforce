@@ -93,14 +93,14 @@ fn the_main_menus_dialog_draws_and_edits() {
     click(&mut w, "row 0");
     assert_eq!(w.open_row(), Some(0));
     shot(&w, &fonts, "options_menu_video_open.png");
-    click(&mut w, "entry 5");
-    assert_eq!(w.working().window_size(), (1920, 1080));
+    click(&mut w, "entry 3");
+    assert_eq!(w.working().window_size(), (2560, 1440));
     // The window row applies at once, so no restart note (r70).
     assert!(!w.restart_note());
     shot(&w, &fonts, "options_menu_video_restart.png");
     match click(&mut w, "accept") {
         Some(OptionsEvent::Accepted(s)) => {
-            assert_eq!(s.window_size(), (1920, 1080));
+            assert_eq!(s.window_size(), (2560, 1440));
             assert!((40..=60).contains(&s.int("Sound", "VolumeMusic", -1)));
         }
         other => panic!("accept gave {other:?}"),

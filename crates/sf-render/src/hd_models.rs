@@ -3,6 +3,9 @@
 //! curated folder holds `models_hd/<stem>.glb`, a model loads that refined mesh instead of the
 //! shipped `.msb`; otherwise the shipped mesh loads, exactly as before.
 //!
+//! Model quality Extreme ([`set_extreme_figures`], ASSETS-03-18) reads a figure from the optional
+//! 4-segment set `models_hd_extreme/` first and from `models_hd/` when that set lacks it.
+//!
 //! The HD mesh becomes the engine's own [`Mesh`] (u32 indices, the same `Vertex` layout and, for
 //! a figure, [`SkinVertex`]es indexing the same `.bor` skeleton), so the renderer draws it by
 //! the one path it draws every mesh, and a figure goes through the same skinning (the GPU
@@ -34,6 +37,10 @@ type VertexMoves = Vec<(u32, [f32; 3])>;
 
 struct State {
     enabled: bool,
+    /// Figures are read from the 4-segment set first ([`set_extreme_figures`]).
+    extreme: bool,
+    /// Where that set and the face heads are looked for, built on the first such lookup.
+    extreme_sources: Option<Sources>,
     dir: Option<GamedataDir>,
     /// Where the files are read from ([`pack_sources`]), built on the first lookup.
     sources: Option<Sources>,
@@ -53,6 +60,8 @@ fn state() -> &'static Mutex<State> {
             .unwrap_or(false);
         Mutex::new(State {
             enabled,
+            extreme: false,
+            extreme_sources: None,
             dir: GamedataDir::resolve(),
             sources: None,
             cache: HashMap::new(),
@@ -70,6 +79,18 @@ pub fn set_hd_models(enabled: bool) {
             s.under_hair.clear();
         }
         s.enabled = enabled;
+    }
+}
+
+/// Read the figures that load from now on from the 4-segment set first (Model quality Extreme).
+/// Without such a set the switch changes nothing.
+pub fn set_extreme_figures(extreme: bool) {
+    if let Ok(mut s) = state().lock() {
+        if s.extreme != extreme {
+            s.cache.clear();
+            s.under_hair.clear();
+        }
+        s.extreme = extreme;
     }
 }
 
@@ -110,6 +131,7 @@ pub fn set_gamedata_dir(dir: GamedataDir) {
     if let Ok(mut s) = state().lock() {
         s.dir = Some(dir);
         s.sources = None;
+        s.extreme_sources = None;
         s.cache.clear();
         s.under_hair.clear();
     }
@@ -147,6 +169,23 @@ pub fn hd_models_loaded() -> u64 {
     HD_MODELS_LOADED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The refined files loaded and still cached whose stem `wanted` takes, and their triangles
+/// together: what those models are drawn from (a probe: over the figures it tells a 3-segment set
+/// from a 4-segment one, O5-42).
+pub fn loaded_matching(wanted: impl Fn(&str) -> bool) -> (usize, usize) {
+    let Ok(s) = state().lock() else {
+        return (0, 0);
+    };
+    s.cache
+        .iter()
+        .filter(|(name, _)| wanted(name))
+        .filter_map(|(_, mesh)| mesh.as_ref())
+        .fold((0, 0), |(files, triangles), mesh| {
+            let own: usize = mesh.submeshes.iter().map(|sm| sm.indices.len() / 3).sum();
+            (files + 1, triangles + own)
+        })
+}
+
 /// The parsed HD file for `stem`, when the switch is on and one exists.
 fn lookup(stem: &str) -> Option<Arc<HdMesh>> {
     let mut s = state().lock().ok()?;
@@ -161,47 +200,78 @@ fn lookup(stem: &str) -> Option<Arc<HdMesh>> {
         s.cache.clear();
         s.under_hair.clear();
         s.sources = None;
+        s.extreme_sources = None;
     }
     let key = stem.to_ascii_lowercase();
     if let Some(hit) = s.cache.get(&key) {
         return hit.clone();
     }
-    if s.sources.is_none() {
-        s.sources = s.dir.as_ref().map(pack_sources);
-    }
-    // The cooked twin first (`cooked_mesh`, ASSETS-03-17): a file that does not read falls back
-    // to the glTF, so a stale or damaged cooked file never hides a model.
-    let cooked = s
-        .sources
-        .as_ref()
-        .and_then(|src| {
-            src.read(&format!(
-                "models_hd/{key}.{}",
-                crate::cooked_mesh::EXTENSION
-            ))
-        })
-        .and_then(|b| crate::cooked_mesh::read_ofm(&b).ok());
-    let found = cooked.or_else(|| {
-        let from_pack = s
-            .sources
-            .as_ref()
-            .and_then(|src| src.read(&format!("models_hd/{key}.glb")));
-        // The loose folder's own case-insensitive probe stays the fallback (a case-sensitive
-        // file system, a name the converter wrote in mixed case).
-        let bytes = from_pack.or_else(|| {
-            s.dir
-                .as_ref()
-                .and_then(|d| d.hd_model(stem))
-                .and_then(|path| std::fs::read(path).ok())
-        });
-        bytes.and_then(|b| read_glb(&b).ok())
-    });
+    let found = extreme_lookup(&mut s, &key).or_else(|| base_lookup(&mut s, stem, &key));
     let found = found.map(Arc::new);
     if found.is_some() {
         HD_MODELS_LOADED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     s.cache.insert(key, found.clone());
     found
+}
+
+/// `<set>/<key>` from `sources`: the cooked twin first (`cooked_mesh`, ASSETS-03-17), the glTF
+/// when there is none or it does not read.
+fn read_set(sources: &Sources, set: &str, key: &str) -> Option<HdMesh> {
+    sources
+        .read(&format!("{set}/{key}.{}", crate::cooked_mesh::EXTENSION))
+        .and_then(|b| crate::cooked_mesh::read_ofm(&b).ok())
+        .or_else(|| {
+            sources
+                .read(&format!("{set}/{key}.glb"))
+                .and_then(|b| read_glb(&b).ok())
+        })
+}
+
+/// The figure of the 4-segment set, when it is asked for and serves this one (ASSETS-03-18).
+///
+/// Two figures stay with the base set. One with a modelled face head (`faces/heads/<stem>.glb`):
+/// the head's list of host triangles to hide was made for the base set's mesh and is refused over
+/// any other (FACE-02-20), so the figure would lose its face. And one a mod refines itself without
+/// a 4-segment file of its own: the mod's file beats the game folder's.
+fn extreme_lookup(s: &mut State, key: &str) -> Option<HdMesh> {
+    if !s.extreme || sf_meshhd::Category::of_name(key) != sf_meshhd::Category::Figure {
+        return None;
+    }
+    let dir = s.dir.as_ref()?;
+    let sources = s
+        .extreme_sources
+        .get_or_insert_with(|| Sources::for_dir(dir));
+    if sources.contains(&format!("faces/heads/{key}.glb")) {
+        return None;
+    }
+    let layers = Sources::layers_only();
+    let layered = |set: &str| {
+        layers.contains(&format!("{set}/{key}.glb"))
+            || layers.contains(&format!("{set}/{key}.{}", crate::cooked_mesh::EXTENSION))
+    };
+    if layered(sf_meshhd::BASE_SET) && !layered(sf_meshhd::EXTREME_SET) {
+        return None;
+    }
+    read_set(sources, sf_meshhd::EXTREME_SET, key)
+}
+
+fn base_lookup(s: &mut State, stem: &str, key: &str) -> Option<HdMesh> {
+    if s.sources.is_none() {
+        s.sources = s.dir.as_ref().map(pack_sources);
+    }
+    s.sources
+        .as_ref()
+        .and_then(|src| read_set(src, sf_meshhd::BASE_SET, key))
+        .or_else(|| {
+            // The loose folder's own case-insensitive probe stays the fallback (a case-sensitive
+            // file system, a name the converter wrote in mixed case).
+            s.dir
+                .as_ref()
+                .and_then(|d| d.hd_model(stem))
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|b| read_glb(&b).ok())
+        })
 }
 
 /// Whether the HD file was made from this very mesh: the same submesh split and bounding box.
@@ -367,8 +437,12 @@ mod tests {
         }
     }
 
+    /// The tests that set the process-wide folder and switches take turns.
+    static SWITCHES: Mutex<()> = Mutex::new(());
+
     #[test]
     fn a_model_set_in_a_pack_loads_and_a_loose_file_is_the_fallback() {
+        let _one = SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!("of-hdpack-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let dir = GamedataDir::at(&root);
@@ -417,6 +491,74 @@ mod tests {
         assert!(lookup("in_pack").is_some());
         let _ = std::fs::remove_dir_all(&again);
 
+        set_hd_models(false);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// ASSETS-03-18: Extreme reads a figure from the 4-segment set and everything else, a figure
+    /// with a face head and one the set lacks from the base set; High reads the base set alone.
+    #[test]
+    fn extreme_reads_the_second_figure_set_and_falls_back_to_the_base_one() {
+        let _one = SWITCHES.lock().unwrap_or_else(|e| e.into_inner());
+        let root = std::env::temp_dir().join(format!("of-hd-extreme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = GamedataDir::at(&root);
+        let of = |submeshes: usize| {
+            let mut mesh = tri_mesh(false);
+            mesh.submeshes.truncate(submeshes);
+            sf_assets::gltf::write_glb(&mesh)
+        };
+        // One submesh in the base set, two in the extreme one: the answer tells them apart.
+        let pack = |folder: &str, entries: &[(&str, usize)]| {
+            let mut writer = sf_pack::PackWriter::new();
+            for (name, submeshes) in entries {
+                writer.add(sf_pack::EntryInput::new(*name, of(*submeshes)));
+            }
+            std::fs::write(dir.folder_pack_path(folder), writer.finish().unwrap()).unwrap();
+        };
+        pack(
+            "models_hd",
+            &[
+                ("models_hd/figure_body.glb", 1),
+                ("models_hd/figure_face.glb", 1),
+                ("models_hd/figure_base_only.glb", 1),
+                ("models_hd/building_house.glb", 1),
+            ],
+        );
+        pack(
+            "models_hd_extreme",
+            &[
+                ("models_hd_extreme/figure_body.glb", 2),
+                ("models_hd_extreme/figure_face.glb", 2),
+                ("models_hd_extreme/building_house.glb", 2),
+            ],
+        );
+        pack("faces", &[("faces/heads/figure_face.glb", 1)]);
+        set_gamedata_dir(dir);
+        set_hd_models(true);
+        let submeshes = |stem: &str| lookup(stem).map(|m| m.submeshes.len());
+        set_extreme_figures(false);
+        assert_eq!(submeshes("figure_body"), Some(1), "High reads the base set");
+        set_extreme_figures(true);
+        assert_eq!(
+            submeshes("Figure_Body"),
+            Some(2),
+            "Extreme reads the second set"
+        );
+        assert_eq!(
+            submeshes("figure_face"),
+            Some(1),
+            "a face head keeps its host"
+        );
+        assert_eq!(submeshes("figure_base_only"), Some(1), "what the set lacks");
+        assert_eq!(submeshes("building_house"), Some(1), "only figures");
+        set_extreme_figures(false);
+        assert_eq!(
+            submeshes("figure_body"),
+            Some(1),
+            "back to High: the cache is dropped"
+        );
         set_hd_models(false);
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -940,7 +940,7 @@ impl FluidGpu {
             label: Some("sf-render water pipeline layout"),
             bind_group_layouts: &[
                 Some(parts.frame_bgl),
-                Some(parts.material_bgl),
+                Some(parts.water_material_bgl),
                 Some(parts.shadow_bgl),
                 Some(&render_layout),
             ],

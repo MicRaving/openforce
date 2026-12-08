@@ -868,16 +868,79 @@ pub struct Material {
     /// units, `SF2-RENDER-WATER`) sets the level and the surface draws exactly like a lake, in the
     /// sea's colour. `WaterBody::Sea` without it is SF1's grid; with it, the submesh's own surface.
     pub water_level: Option<f32>,
+    /// The material's **specular highlight** ([`Specular`], RENDER-01-R28-matlook-1), or `None`
+    /// for a surface with none — which is every SF1 material: its block
+    /// (`VEC_Material::Parse_Diffuse` 0x005F71C0) carries no specular map and no exponent, so an
+    /// SF1 scene leaves the field unset and draws exactly as before.
+    pub specular: Option<Specular>,
+    /// Index into the owning [`Scene`]'s texture list of the material's **tangent-space normal
+    /// map**, or `None` for the vertex normal (RENDER-01-R28-matlook-2).
+    ///
+    /// The map holds the layout the renderer samples: the packed form SF2 ships (`<stem>_n.dds`,
+    /// DXT5) has **x in the alpha channel, y in green**, each `0..255` meaning `-1..1`;
+    /// [`TextureData::packed_normal_map`] rearranges it to **x in red, y in green** (z
+    /// reconstructed in the shader); the renderer binds a **non-sRGB** view of the map (it is a
+    /// vector, not a colour). A mesh needs no tangent attribute: the basis is derived per pixel
+    /// from the position and UV derivatives (`crate::shaders` `tangent_basis`), so SF1's vertex
+    /// format and every SF1 draw stay as they were.
+    pub normal_map: Option<usize>,
+    /// How strongly [`Material::normal_map`] bends the shading normal, `0..=1` (`1` for the map as
+    /// shipped). `0` with a map set draws the vertex normal.
+    pub normal_strength: f32,
+}
+
+/// A material's own specular highlight (RENDER-01-R28-matlook-1). **Ours**: SF1's engine has no
+/// such term (its material image carries no specular map, `scene.rs`'s [`Shading`] note), so the
+/// fields are an API a scene sets, not a rule read from SF1's data. SpellForce 2's materials
+/// carry exactly these two things per material: a `spcl` texture (RGB the highlight's colour, its
+/// alpha the team-colour mask) and a `spcl` parameter block whose `f32` is the shininess/exponent
+/// (1,983 of Gold's 2,496 blocks are 16.0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Specular {
+    /// Index into the owning [`Scene`]'s texture list of the highlight's colour map (`spcl`'s
+    /// RGB), or `None` for a white highlight. The map is sampled with the material's own UVs;
+    /// its alpha is not read (it is SF2's team-colour mask, not a coverage).
+    pub texture: Option<usize>,
+    /// The Blinn-Phong exponent (the data's `spcl` parameter, shininess): larger is a smaller,
+    /// sharper highlight. A value of 0 or less draws none.
+    pub exponent: f32,
+    /// The highlight's weight, `0..=1`: how much of the sun's and the lights' specular reaches the
+    /// eye. `0` draws none.
+    pub strength: f32,
+}
+
+impl Specular {
+    /// The specular term a material's own data asks for: the exponent is used as it is, the
+    /// strength is clamped and the renderer caps the sum ([`crate::shaders`] `SPECULAR_CAP`) so a
+    /// bright map cannot blow out.
+    pub fn new(texture: Option<usize>, exponent: f32, strength: f32) -> Specular {
+        Specular {
+            texture,
+            exponent,
+            strength: if strength.is_finite() {
+                strength.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// Whether the term draws at all: a positive, finite exponent and a non-zero strength.
+    pub fn draws(&self) -> bool {
+        self.strength > 0.0 && self.exponent.is_finite() && self.exponent > 0.0
+    }
 }
 
 /// How a material is shaded beyond texture x light (RENDER-01-13/14/24/25).
 ///
 /// The material image carries no specular, shine or environment field (`VEC_Material::
 /// Parse_Diffuse` 0x005F71C0 reads `Diffuse`, `Opacity`, `SelfIllumination`, the transparency
-/// type and the flags, nothing else), so which surfaces reflect is ours. Which surfaces are
-/// *metal or glass* is the game's data, read once when the material is built
-/// ([`material_class`]): a weapon's chunk-2015 `WeaponMaterial`, the mesh's material word, and
-/// only as a last resort the texture's name (RENDER-01-24).
+/// type and the flags, nothing else), so a **specular** term is a scene-set API of its own
+/// ([`Material::specular`], RENDER-01-R28-matlook-1) rather than a variant here; this enum is the
+/// reflection path. Which surfaces reflect is ours. Which surfaces are *metal or glass* is the
+/// game's data, read once when the material is built ([`material_class`]): a weapon's chunk-2015
+/// `WeaponMaterial`, the mesh's material word, and only as a last resort the texture's name
+/// (RENDER-01-24).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Shading {
     /// Texture x light, as the original draws every material.
@@ -1246,6 +1309,9 @@ impl Material {
             coverage_sheet: false,
             lake_anim: [0.0; 2],
             water_level: None,
+            specular: None,
+            normal_map: None,
+            normal_strength: 1.0,
         }
     }
 
@@ -1287,6 +1353,9 @@ impl Material {
             coverage_sheet: false,
             lake_anim: [0.0; 2],
             water_level: None,
+            specular: None,
+            normal_map: None,
+            normal_strength: 1.0,
         }
     }
 
@@ -1672,6 +1741,59 @@ impl TextureData {
         freed
     }
 
+    /// A tangent-space normal map from a shipped **packed** picture ([`Material::normal_map`],
+    /// RENDER-01-R28-matlook-2): the two varying channels of the file are rearranged to the
+    /// layout the renderer samples — **x into red, y into green**, blue left at 0 (z is
+    /// reconstructed in the shader), alpha opaque.
+    ///
+    /// `x_channel` and `y_channel` name the byte each axis sits in (0 red, 1 green, 2 blue, 3
+    /// alpha), so the same helper reads SpellForce 2's `<stem>_n.dds` (x alpha, y green —
+    /// `packed_normal_map(name, image, 3, 1)`) and a conventional `+X +Y +Z` RGB map (x red, y
+    /// green — `(0, 1)`) without a second rule. Alpha is opaque so the texture is not a cut-out
+    /// and the cut-out colour bleed leaves the vector texels alone; the renderer binds a
+    /// non-sRGB view of it (a vector, not a colour).
+    ///
+    /// # Errors
+    ///
+    /// A picture whose texels do not fill its size.
+    pub fn packed_normal_map(
+        name: impl Into<String>,
+        image: &DecodedImage,
+        x_channel: usize,
+        y_channel: usize,
+    ) -> R<TextureData> {
+        let want = (image.width as usize)
+            .saturating_mul(image.height as usize)
+            .saturating_mul(4);
+        if image.pixels.len() != want {
+            return Err(err(
+                ErrorKind::Schema,
+                format!(
+                    "{}: {} bytes for a {want}-byte normal map",
+                    image.width,
+                    image.pixels.len()
+                ),
+            ));
+        }
+        let mut pixels = Vec::with_capacity(want);
+        for texel in image.pixels.as_chunks::<4>().0 {
+            let px = |c: usize| texel.get(c).copied().unwrap_or(128);
+            let x = px(x_channel);
+            let y = px(y_channel);
+            // R and G carry the two axes, B is unused (z is reconstructed) and alpha stays
+            // opaque, so the texture is not a cut-out: the renderer's cut-out colour bleed and
+            // its alpha-weighted mip chain leave a vector map's texels alone.
+            pixels.extend_from_slice(&[x, y, 0, 255]);
+        }
+        Ok(TextureData {
+            name: name.into(),
+            width: image.width,
+            height: image.height,
+            pixels: TexturePixels::rgba(pixels),
+            verdicts: None,
+        })
+    }
+
     pub fn from_decoded(name: impl Into<String>, image: &DecodedImage) -> R<TextureData> {
         let want = (image.width as usize)
             .saturating_mul(image.height as usize)
@@ -2008,6 +2130,14 @@ pub struct SceneStats {
     /// Materials that carry a **second texture stage** (the block's name buffer at `0x62`).
     #[serde(default)]
     pub materials_second_textured: usize,
+    /// Materials that carry a specular term ([`Material::specular`], RENDER-01-R28-matlook-1).
+    /// SF1's own scenes keep this at 0.
+    #[serde(default)]
+    pub materials_specular: usize,
+    /// Materials that carry a normal map ([`Material::normal_map`], RENDER-01-R28-matlook-2).
+    /// SF1's own scenes keep this at 0.
+    #[serde(default)]
+    pub materials_normal_mapped: usize,
     /// Unique textures.
     pub textures: usize,
     /// Unique vertices across the unique meshes.
@@ -2296,6 +2426,8 @@ impl Scene {
         for mut material in materials {
             material.promote_translucent_sheet(material.texture.and_then(|t| textures.get(t)));
             material.texture = material.texture.map(|t| t + texture_base);
+            // A generated normal map is a scene texture of its own (RENDER-01-R26-visnorm31-2).
+            material.normal_map = material.normal_map.map(|t| t + texture_base);
             self.materials.push(material);
         }
         for sm in &mut mesh.submeshes {
@@ -2459,6 +2591,9 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
             coverage_sheet: false,
             lake_anim: [0.0; 2],
             water_level: None,
+            specular: None,
+            normal_map: None,
+            normal_strength: 1.0,
         };
         let mesh_index = scene.add_model(mesh, vec![material], textures);
         scene.push_node(Node {
@@ -2564,6 +2699,16 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
         .materials
         .iter()
         .filter(|m| m.second_texture.is_some())
+        .count();
+    stats.materials_specular = scene
+        .materials
+        .iter()
+        .filter(|m| m.specular.is_some_and(|s| s.draws()))
+        .count();
+    stats.materials_normal_mapped = scene
+        .materials
+        .iter()
+        .filter(|m| m.normal_map.is_some() && m.normal_strength > 0.0)
         .count();
     stats.textures = scene.textures.len();
     stats.unique_vertices = scene.meshes.iter().map(|m| m.vertex_count() as u64).sum();
@@ -2778,6 +2923,9 @@ fn load_msb(path: &Path, texture: Option<&Path>, texture_root: Option<&Path>) ->
             coverage_sheet: false,
             lake_anim: [0.0; 2],
             water_level: None,
+            specular: None,
+            normal_map: None,
+            normal_strength: 1.0,
         };
         // A standalone mesh has no item column: its name is the label, the texture the last
         // resort (RENDER-01-24).
@@ -2872,6 +3020,9 @@ fn load_msh(path: &Path, texture_root: Option<&Path>) -> R<LoadedModel> {
             coverage_sheet: false,
             lake_anim: [0.0; 2],
             water_level: None,
+            specular: None,
+            normal_map: None,
+            normal_strength: 1.0,
         };
         // The `.msh` path labels by the file stem and the diffuse map, like the `.msb` path
         // (RENDER-01-24).
@@ -3056,6 +3207,9 @@ fn figure_textures(
             coverage_sheet: false,
             lake_anim: [0.0; 2],
             water_level: None,
+            specular: None,
+            normal_map: None,
+            normal_strength: 1.0,
         };
         built.classify(0, Some(mesh), sm.material_texture_name().as_deref());
         materials.push(built);

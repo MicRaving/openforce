@@ -866,6 +866,22 @@ impl ObjectLibrary {
             .collect()
     }
 
+    /// The mesh stems a selected monument's or bindstone's picture shows (UI-01-R28-monsel-3):
+    /// the object row's meshes without the ground decal (0x301 `worlditem_player_monument_main`
+    /// plus `..._decal`, 0x303.. `building_<race>_monument_main` plus `..._decal`; `sql_object.lua`
+    /// 769 and 771..776).
+    pub fn monument_portrait_stems(&self, id: u16) -> Vec<String> {
+        let Some(object) = self.object(id) else {
+            return Vec::new();
+        };
+        object
+            .meshes
+            .iter()
+            .filter(|n| !is_decal(&n.to_ascii_lowercase()))
+            .cloned()
+            .collect()
+    }
+
     pub fn building(&self, id: u8) -> Option<&ObjectArt> {
         self.buildings.get(&u16::from(id))
     }
@@ -1308,6 +1324,26 @@ impl TextureCache {
         self.by_name.insert(name.to_string(), loaded);
         loaded
     }
+
+    /// The generated normal map of the texture `name` (ours, RENDER-01-R26-visnorm31-2), when the
+    /// normal-map setting is on and the HD tier holds `<stem>_n.ktx2`. Keyed `<name>_n`, so a
+    /// kind's map is uploaded once like its colour. A streamed texture joins the scene without
+    /// pixels and is filled from its file by the renderer, as every scene texture is.
+    pub(crate) fn normal(&mut self, art: &Art, scene: &mut Scene, name: &str) -> Option<usize> {
+        if !crate::devtweak::normal_maps_on() {
+            return None;
+        }
+        let key = format!("{name}_n");
+        if let Some(found) = self.by_name.get(&key) {
+            return *found;
+        }
+        let loaded = art.normal_texture(name).map(|t| {
+            scene.textures.push(t);
+            scene.textures.len() - 1
+        });
+        self.by_name.insert(key, loaded);
+        loaded
+    }
 }
 
 /// Read one library mesh (`mesh/<name>.msb`, else `skinning/b20/<name>.msb`).
@@ -1517,6 +1553,16 @@ fn append_part(
         // A placed object has no item column: its mesh name is the label, the texture the last
         // resort (RENDER-01-24).
         material.classify(0, Some(name), texture_name.as_deref());
+        // The generated tangent-space normal map beside the colour (ours,
+        // RENDER-01-R26-visnorm31-2): only when the setting asks for it and the HD tier holds
+        // `<stem>_n.ktx2`.
+        if let Some(map) = texture_name
+            .as_deref()
+            .and_then(|t| textures.normal(art, scene, t))
+        {
+            material.normal_map = Some(map);
+            material.normal_strength = crate::devtweak::normal_strength();
+        }
         scene.materials.push(material);
         if let Some(t) = ask {
             textures.sheets.ask(scene, scene.materials.len() - 1, t);
@@ -2050,6 +2096,31 @@ impl DrawableCache {
         }
     }
 
+    /// The generated normal maps beside an **animated building body's** colour textures (ours,
+    /// `RENDER-01-R26-visnorm31-2`): the body is a looped [`FigureModel`] built by the figure path, so
+    /// each of its materials whose scene texture has `<stem>_n.ktx2` in the HD tier gets that map, and
+    /// the model's own texture list is extended for it. Off unless the setting is generated.
+    fn attach_normal_maps(art: &Art, model: &mut FigureModel) {
+        if !crate::devtweak::normal_maps_on() {
+            return;
+        }
+        let (materials, textures) = (&mut model.materials, &mut model.textures);
+        for material in materials.iter_mut() {
+            let Some(index) = material.texture else {
+                continue;
+            };
+            let Some(name) = textures.get(index).map(|t| t.name.clone()) else {
+                continue;
+            };
+            let Some(map) = art.normal_texture(&name) else {
+                continue;
+            };
+            textures.push(map);
+            material.normal_map = Some(textures.len() - 1);
+            material.normal_strength = crate::devtweak::normal_strength();
+        }
+    }
+
     /// The body model of a building kind with a moving part (RENDER-01-31), loaded once per kind
     /// and kept (placestutter20): every placement poses this same model into its own mesh.
     pub fn anim_model(
@@ -2062,7 +2133,9 @@ impl DrawableCache {
             return Some(std::sync::Arc::clone(model));
         }
         let stems = library.building_anim(kind)?;
-        let model = std::sync::Arc::new(FigureModel::load_object(art, stems)?);
+        let mut model = FigureModel::load_object(art, stems)?;
+        DrawableCache::attach_normal_maps(art, &mut model);
+        let model = std::sync::Arc::new(model);
         self.anim_models.insert(kind, std::sync::Arc::clone(&model));
         Some(model)
     }
@@ -2093,7 +2166,9 @@ impl DrawableCache {
                             .iter()
                             .filter_map(|&kind| {
                                 let stems = library.building_anim(kind)?;
-                                Some((kind, FigureModel::load_object(&art, stems)?))
+                                let mut model = FigureModel::load_object(&art, stems)?;
+                                DrawableCache::attach_normal_maps(&art, &mut model);
+                                Some((kind, model))
                             })
                             .collect::<Vec<_>>()
                     })
@@ -2180,6 +2255,8 @@ impl DrawableCache {
                         material.second_texture = material
                             .second_texture
                             .and_then(|t| texture(scene, cache, t));
+                        material.normal_map =
+                            material.normal_map.and_then(|t| texture(scene, cache, t));
                         scene.materials.push(material);
                         let at = scene.materials.len() - 1;
                         material_at.insert(sm.material, at);

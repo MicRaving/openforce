@@ -40,7 +40,7 @@ original, what got faster, what was fixed).
 
    | job | runner | artifact |
    |---|---|---|
-   | `windows` | `windows-latest` | `openforce-<tag>-windows-x86_64.zip` - `openforce.exe`, `openforce-editor.exe`, `openforce-setup.exe`, `NOTICE.txt`, `LICENSE.txt`, `README.txt` (no third-party tool and no mod folder: the mod `assets/mods/restored-content` is embedded in the setup by its `build.rs` and written as one `.ofpak` by every install; Real-ESRGAN and ICT-FaceKit are downloaded by the setup from their own repositories when the player needs them); and, beside it, `openforce-<tag>-windows-x86_64-setup.exe` - the same `openforce-setup.exe` on its own (a lone setup fetches the game and the editor from the zip of its own version; its name is not the zip's, so the updater, which takes only the zip, never mistakes it for it) |
+   | `windows` | `windows-latest` | `openforce-<tag>-windows-x86_64.zip` - `openforce.exe`, `openforce-editor.exe`, `openforce-setup.exe`, `NOTICE.txt`, `LICENSE.txt`, `README.txt` (no third-party tool and no mod folder: the mod `assets/mods/restored-content` is embedded in the setup by its `build.rs` and written as one `.ofpak` by every install; Real-ESRGAN, its upscale model and ICT-FaceKit are downloaded by the setup from their own repositories when the player needs them); and, beside it, `openforce-<tag>-windows-x86_64-setup.exe` - the same `openforce-setup.exe` on its own (a lone setup fetches the game and the editor from the zip of its own version; its name is not the zip's, so the updater, which takes only the zip, never mistakes it for it) |
    | `linux-flatpak` | the Flatpak GitHub Actions image (`freedesktop-26.08`) | `openforce-<tag>-linux-x86_64.flatpak` (runtime `org.freedesktop.Platform`) - `openforce`, `openforce-setup`, `openforce-editor`, each with a menu entry and an icon |
    | `macos` | `macos-latest` | `openforce-<tag>-macos-universal.dmg` - three universal (`arm64` + `x86_64`) apps: `OpenForce.app`, `OpenForce Setup.app`, `OpenForce Editor.app` |
 
@@ -71,13 +71,9 @@ original, what got faster, what was fixed).
 
 ## Rehearsing the Windows package locally
 
-`cargo xtask package <out-dir>` builds the same programs as the `windows` job, packs the face
-template (`ict-facekit.ofpak`, from `ICT_FACEKIT`, `../external/ICT-FaceKit`, or a clone of the
-pinned commit) and lays the folder out exactly as the zip (`--no-build` reuses the release
-binaries under the target dir). It also fetches the pinned Real-ESRGAN archive, verifies its
-SHA-256 and lays `tools/realesrgan/` out (`target/realesrgan/<asset>` caches the download; a
-maintainer's copy can be passed with `--realesrgan <zip or folder>` or `REALESRGAN_ASSET`, and
-`--esrgan-only` lays out just that folder). Then
+`cargo xtask package <out-dir>` builds the same programs as the `windows` job and lays the folder out
+exactly as the zip (`--no-build` reuses the release binaries under the target dir). The third-party tools
+are not packed: the setup downloads them when a conversion needs them. Then
 `<out-dir>\openforce-setup.exe --run --original <install> --location <dir>` installs it
 (`docs/INSTALL.md`).
 
@@ -133,14 +129,9 @@ elsewhere, or `<exe>/gamedata` beside a portable copy; the Flatpak and the macOS
 
 ## Open items
 
-* **The texture upscaler ships with the Windows zip only.** The flatpak and the macOS `.app` are
-  built without `tools/realesrgan` (their jobs would fetch the same pinned archive; the setup
-  falls back to its CPU Lanczos filter there and says so). `esrgan_for_platform` in
-  `xtask/src/package.rs` carries the linux and macOS assets and hashes already, so a job that
-  wants them only has to run `cargo xtask package <dir> --esrgan-only`.
 * **`NOTICE`** lists the third-party Rust crates' licence expressions (generated from
-  `cargo metadata`), the ICT-FaceKit face template (MIT) that the Windows zip carries as
-  `ict-facekit.ofpak`, and SFSF (GPL-3.0), whose adapted code carries per-file attribution headers
+  `cargo metadata`), what the setup downloads on demand (Real-ESRGAN, the 4x LSDIR Compact C3 upscale
+  model, ICT-FaceKit) and SFSF (GPL-3.0), whose adapted code carries per-file attribution headers
   (`docs/ATTRIBUTION.md`). Regenerate the crate list when dependencies change. A full per-crate
   licence text collection (`cargo about`) would be better than the licence expressions and is not
   done.

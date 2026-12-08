@@ -1,0 +1,57 @@
+# postaa31_ab: the post-process anti-aliasing and sharpening pair (ours, V-10, owner 2026-12-06;
+# `docs/spec/RENDER-01.md` RENDER-01-R28-visaa31-1). One fixed 1280x720 window on the Greyfell
+# monument's yard: the monument's stone edges, the houses' roofs and walls, the fences and the tree
+# trunks all meet the sky and each other here. The water's and the clouds' clock is pinned, so the
+# five captures of the same view differ only by the pass (and by the sim's own idle motion, which
+# `05_off_again` measures).
+#
+#   01_off            the original's picture: stair-stepped edges, the soft magnified textures;
+#   02_fxaa           the same view with the anti-aliasing on;
+#   03_fxaa_sharp     the anti-aliasing and the strongest sharpening;
+#   04_sharp_only     the sharpening alone (what it adds to the untouched picture);
+#   05_off_again      off again: the control for the scene's own motion between the captures.
+#
+# The HUD is drawn over the resolved scene in every capture: the resource bar of 01 and 02 must be
+# identical pixel for pixel (`tools/postaa31_compare.py` reads the runs).
+set covers render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 420
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+wheel 3
+wait 2s
+# Freeze everything that would move between the five captures: the sun's hour (the game clock
+# would otherwise walk the light 20 degrees across these 15 s), the water's and the clouds' clock,
+# the wind (no swaying foliage), the rain (none) and the sim (a tenth of real time). What is left
+# moving is the hero's idle animation; `05_off_again` measures it.
+hour 10
+weather clear
+wind 0 0 0
+setup peace
+clock 40
+speed 0.1
+sharpness off
+postaa off
+wait 3s
+capture 01_off
+postaa fxaa
+wait 3s
+capture 02_fxaa
+sharpness high
+wait 3s
+capture 03_fxaa_sharp
+postaa off
+wait 3s
+capture 04_sharp_only
+sharpness off
+wait 3s
+capture 05_off_again

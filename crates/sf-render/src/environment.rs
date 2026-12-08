@@ -799,6 +799,10 @@ impl SkyGpu {
 pub struct WaterPipelineParts<'a> {
     pub frame_bgl: &'a wgpu::BindGroupLayout,
     pub material_bgl: &'a wgpu::BindGroupLayout,
+    /// The water's own material layout (RENDER-01-R28-matlook-1/2): the three entries its
+    /// shader reads, without the scene materials' specular and normal maps, so its fragment
+    /// stage stays under the downlevel 16-sampled-texture limit it was already near.
+    pub water_material_bgl: &'a wgpu::BindGroupLayout,
     pub shadow_bgl: &'a wgpu::BindGroupLayout,
     pub buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
     pub primitive: wgpu::PrimitiveState,

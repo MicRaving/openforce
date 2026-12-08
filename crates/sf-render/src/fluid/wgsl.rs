@@ -334,13 +334,18 @@ fn cs_surface(@builtin(global_invocation_id) id: vec3<u32>) {
 /// The water's vertex and fragment stages.
 const RENDER: &str = r#"
 // `material` is the body's: its colour (the script's bytes, encoded) and `shading.y` 1 sea,
-// 2 lake.
+// 2 lake. The struct is `ColorUniform`'s (a uniform block is matched whole), so it carries the
+// lanes the water does not read.
 struct Material {
     color: vec4<f32>,
     uv_scale: vec2<f32>,
     alpha_cut: f32,
     fog_mode: f32,
     shading: vec4<f32>,
+    sway: vec4<f32>,
+    swing: vec4<f32>,
+    specular: vec4<f32>,
+    normal: vec4<f32>,
 };
 @group(1) @binding(0) var t_unused: texture_2d<f32>;
 @group(1) @binding(1) var s_unused: sampler;

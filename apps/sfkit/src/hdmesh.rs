@@ -8,6 +8,9 @@
 //!
 //! Resumable and incremental (`ASSETS-r41.md`): an entry whose source hash and tool version match
 //! the manifest is skipped, so a rerun only converts what changed.
+//!
+//! `extreme` makes the second figure set of ASSETS-03-18 instead: every figure at 4 segments into
+//! `models_hd_extreme/`, sealed as `models_hd_extreme.ofpak` beside it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -85,7 +88,11 @@ pub fn run_with(ctx: &Context, params: &Value, watcher: &crate::jobs::Watcher) -
             "failures": [],
         }));
     }
-    if params.get("category").is_none() && params.get("names").is_none() {
+    let extreme = params
+        .get("extreme")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if params.get("category").is_none() && params.get("names").is_none() && !extreme {
         return Err(Error::new(ErrorKind::Schema)
             .context(
                 "assets.hdmesh: name what to convert (category, names); a parameterless call \
@@ -95,7 +102,12 @@ pub fn run_with(ctx: &Context, params: &Value, watcher: &crate::jobs::Watcher) -
     }
 
     let out_root = resolve_out(params);
-    let models_dir = out_root.join("models_hd");
+    let set = if extreme {
+        sf_meshhd::EXTREME_SET
+    } else {
+        sf_meshhd::BASE_SET
+    };
+    let models_dir = out_root.join(set);
     // `dry`: report what a run would do and write nothing (the setup's `--dry-run`).
     let dry = params.get("dry").and_then(Value::as_bool).unwrap_or(false);
     // The setup's own stage record's outputs (`openforce-setup.json`): consulted only when the
@@ -112,7 +124,7 @@ pub fn run_with(ctx: &Context, params: &Value, watcher: &crate::jobs::Watcher) -
         })
         .unwrap_or_default();
     // The folder as a re-run sees it: the loose files, with `models_hd.ofpak` behind them.
-    let files = crate::folder_files::FolderFiles::open(&out_root, "models_hd");
+    let files = crate::folder_files::FolderFiles::open(&out_root, set);
     if !dry {
         std::fs::create_dir_all(&models_dir).map_err(|e| {
             Error::new(ErrorKind::Io)
@@ -121,10 +133,14 @@ pub fn run_with(ctx: &Context, params: &Value, watcher: &crate::jobs::Watcher) -
         })?;
     }
 
-    let only: Option<Category> = params
-        .get("category")
-        .and_then(Value::as_str)
-        .and_then(category_of);
+    let only: Option<Category> = if extreme {
+        Some(Category::Figure)
+    } else {
+        params
+            .get("category")
+            .and_then(Value::as_str)
+            .and_then(category_of)
+    };
     let names: Vec<String> = params
         .get("names")
         .and_then(Value::as_array)
@@ -153,6 +169,11 @@ pub fn run_with(ctx: &Context, params: &Value, watcher: &crate::jobs::Watcher) -
         .map_or(FIGURE_SEGMENTS_DEFAULT, |v| {
             (v as u32).clamp(FIGURE_SEGMENTS_DEFAULT, FIGURE_SEGMENTS_HIGH)
         });
+    let figure_segments = if extreme {
+        FIGURE_SEGMENTS_HIGH
+    } else {
+        figure_segments
+    };
     // `max_levels` (1 or 2) caps the Loop levels; a different cap needs its own `out` folder
     // (or `force`), because the manifest keys entries by source and tool version only.
     let opts = HdOptions {
@@ -317,8 +338,17 @@ pub fn run_with(ctx: &Context, params: &Value, watcher: &crate::jobs::Watcher) -
         sf_render::cooked_mesh::cook_stale(&models_dir)?
     };
 
+    // The whole second set is sealed; a partial run (names, a limit, a failure) is not a set.
+    let whole = names.is_empty() && limit == 0 && failed.is_empty() && !cancelled;
+    let pack = if extreme && !dry && whole {
+        Some(seal_extreme(&out_root)?)
+    } else {
+        None
+    };
+
     let _ = ctx;
     Ok(json!({
+        "pack": pack,
         "out": out_root.display().to_string(),
         "dry": dry,
         "would_write": would_convert,
@@ -330,6 +360,48 @@ pub fn run_with(ctx: &Context, params: &Value, watcher: &crate::jobs::Watcher) -
         "failed": failed.len(),
         "cancelled": cancelled,
         "failures": failed,
+    }))
+}
+
+/// Seal `<out>/models_hd_extreme` as `<out>/models_hd_extreme.ofpak`: the models, their cooked
+/// twins and the stamp the setup reads (`openforce-setup`'s `packs`). The converter's manifest
+/// stays out: it records this machine's paths and the pack is made to be published.
+fn seal_extreme(out_root: &Path) -> R<Value> {
+    let set = sf_meshhd::EXTREME_SET;
+    let dir = out_root.join(set);
+    let stamp = json!({
+        "format": 1,
+        "pack": set,
+        "tool": TOOL_VERSION,
+        "settings": format!("figure figure_segments {FIGURE_SEGMENTS_HIGH}"),
+        "setup_version": env!("CARGO_PKG_VERSION"),
+    });
+    write_json(&dir.join("pack-info.json"), &stamp)?;
+    let io = |what: &str, e: String| {
+        Error::new(ErrorKind::Io)
+            .context(format!("{what} {}", dir.display()))
+            .context(e)
+    };
+    let mut inputs = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|e| io("read", e.to_string()))? {
+        let path = entry.map_err(|e| io("read", e.to_string()))?.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name == "pack-info.json" || name.ends_with(".glb") || name.ends_with(".ofm") {
+            inputs.push(sf_pack::StreamInput::new(format!("{set}/{name}"), &path));
+        }
+    }
+    inputs.sort_by(|a, b| a.name.cmp(&b.name));
+    let out = out_root.join(format!("{set}.{}", sf_pack::PACK_EXTENSION));
+    let temp = out.with_extension("ofpak.tmp");
+    let report =
+        sf_pack::pack_files(&temp, inputs, &mut |_| true).map_err(|e| io("pack", e.to_string()))?;
+    std::fs::rename(&temp, &out).map_err(|e| io("replace the pack of", e.to_string()))?;
+    Ok(json!({
+        "path": out.display().to_string(),
+        "entries": report.entries.len(),
+        "bytes": report.file_len,
     }))
 }
 

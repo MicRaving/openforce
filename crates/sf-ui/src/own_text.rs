@@ -167,6 +167,7 @@ mod tests {
                 crate::options_language::NEEDS_FONTS,
                 crate::options_language::NO_TEXT_ROWS,
                 crate::options_language::NO_SPEECH,
+                crate::options_levels::NO_EXTREME,
             ]
             .map(str::to_string),
         );

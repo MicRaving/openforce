@@ -64,16 +64,21 @@ impl Game {
         self.figure(slot).map(|f| self.side_of(f))
     }
 
-    /// The ring category of a monument or bindstone (`0x009A1D80`: the player's own 1, an owner
-    /// the player is hostile to 5, any other or none 9; UI-01-294).
+    /// The ring category of a monument or bindstone under the pointer or selected: category 9,
+    /// the steady blue of the `Selectable` cursor behaviour (`0x00A3AA30` answers 9 for a map
+    /// object, `0x00A3B4F0` accepts of the map objects only a monument; UI-01-R26-rings29-1,
+    /// UI-01-294). The owner's own stone keeps the blue (owner 2026-12-06: "Claimed monuments
+    /// and bindstones should still have their blue circle"): its ring is the pointer's, not the
+    /// selection list's own-monument category 1 (`0x009A1D80`, whose green we do not draw here).
+    /// A stone an owner the player is hostile to holds takes category 5.
     pub(super) fn side_of_monument(&self, owner: u16) -> sf_render::marks::Side {
         use sf_render::marks::Side;
-        let hero_owner = self.figure(self.hero).map(|f| f.owner);
         if owner == 0 {
             return Side::Monument;
         }
+        let hero_owner = self.figure(self.hero).map(|f| f.owner);
         if Some(owner) == hero_owner {
-            return Side::OwnBuilding;
+            return Side::Monument;
         }
         let race = self.world.player_race(owner).unwrap_or(0);
         match self.side_of_building(owner, race) {

@@ -8,7 +8,7 @@
 //! lower case without directory or extension, so one name serves `x.dds`, `x.tga` and the
 //! engine's `x_l<level>` mip-suffix files alike.
 //!
-//! The bytes come from the folder's [`Sources`](super::source::Sources): the archive first,
+//! The bytes come from the folder's [`Sources`]: the archive first,
 //! then the loose folder. This module is names and paths; the KTX2 bytes are read by
 //! `sf-image`.
 
@@ -27,7 +27,7 @@ pub const TEXTURES_HD_DIR: &str = "textures_hd";
 /// when the encoder, its settings, or the alpha/colour rules change; an entry stamped otherwise is
 /// stale (r45: the owner's folder stayed at `texfmt-2` after the transparency fix).
 ///
-/// `texfmt-8` adds the cut-out mask rule ([`sf_render::texprep::take_cut_out_mask`], assets21): an
+/// `texfmt-8` adds the cut-out mask rule (`sf_render::texprep::take_cut_out_mask`, assets21): an
 /// HD copy of a cut-out draws the shipped cut-out's mask. The converter re-examines every HD
 /// `texfmt-7` output for it and rewrites only the ones whose drawn set differs; the others are
 /// re-stamped (`assets_convert::cut_out_mask_pending`).

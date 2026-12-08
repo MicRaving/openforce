@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::golden;
+use crate::quarantine;
 use crate::relevance;
 
 /// How a scenario ended.
@@ -150,6 +151,9 @@ pub struct Options<'a> {
     /// proven list is built (`--warm`, or `OPENFORCE_SCENARIOS_WARM=1`); `--cold` forces one
     /// process per scenario.
     pub warm: bool,
+    /// `--no-quiet`: this run's windows do not wait for the lead's gate ticket
+    /// (`sf_testkit::slots::take_gate`: a full suite or golden pass holds the machine).
+    pub no_quiet: bool,
 }
 
 /// The build profile of the game the scenarios play.
@@ -372,28 +376,35 @@ pub(crate) fn pid_alive(pid: u64) -> bool {
     #[cfg(windows)]
     {
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        /// `STILL_ACTIVE`: the only exit code a running process reports.
+        const STILL_ACTIVE: u32 = 259;
         extern "system" {
             fn OpenProcess(
                 desired_access: u32,
                 inherit_handle: i32,
                 process_id: u32,
             ) -> *mut core::ffi::c_void;
+            fn GetExitCodeProcess(handle: *mut core::ffi::c_void, code: *mut u32) -> i32;
             fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
         }
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32) };
-        if !handle.is_null() {
-            unsafe {
-                CloseHandle(handle);
+        if handle.is_null() {
+            // OpenProcess fails for a dead pid (ERROR_INVALID_PARAMETER); a live but protected
+            // process (e.g. pid 4) fails with ERROR_ACCESS_DENIED instead, so treat that as alive.
+            extern "system" {
+                fn GetLastError() -> u32;
             }
-            return true;
+            let err = unsafe { GetLastError() };
+            return err != 87; // ERROR_INVALID_PARAMETER
         }
-        // OpenProcess fails for a dead pid (ERROR_INVALID_PARAMETER); a live but protected
-        // process (e.g. pid 4) fails with ERROR_ACCESS_DENIED instead, so treat that as alive.
-        extern "system" {
-            fn GetLastError() -> u32;
+        // A process that ended can still be opened while whoever started it holds its handle (a
+        // test rig's `Process` object): its exit code is then no longer STILL_ACTIVE.
+        let mut code: u32 = 0;
+        let running = unsafe { GetExitCodeProcess(handle, &mut code) } != 0 && code == STILL_ACTIVE;
+        unsafe {
+            CloseHandle(handle);
         }
-        let err = unsafe { GetLastError() };
-        err != 87 // ERROR_INVALID_PARAMETER
+        running
     }
     #[cfg(not(windows))]
     {
@@ -609,6 +620,8 @@ pub fn run(rust_root: &Path, options: Options<'_>) -> i32 {
         );
         return 1;
     }
+    // --no-quiet (and OPENFORCE_NO_QUIET): this run's windows do not wait for the lead's pass.
+    sf_testkit::slots::set_quiet_disabled(options.no_quiet);
     let (install, corpus) = corpus_roots(rust_root);
     let dir = rust_root.join("apps").join("openforce").join("scenarios");
     let wanted: Option<Vec<&str>> = options.only.map(|o| o.split(',').map(str::trim).collect());
@@ -669,8 +682,9 @@ pub fn run(rust_root: &Path, options: Options<'_>) -> i32 {
             Ok(paths) => {
                 let i = relevance::impact_of(&paths);
                 println!(
-                    "[scenarios] {} changed path(s) since {base}: {}",
+                    "[scenarios] {} changed path(s) {} {base}: {}",
                     paths.len(),
+                    if base.starts_with('@') { "in" } else { "since" },
                     if i.all {
                         "everything".to_string()
                     } else {
@@ -695,15 +709,34 @@ pub fn run(rust_root: &Path, options: Options<'_>) -> i32 {
         println!("[scenarios] {note}");
     }
     if options.list {
+        let durations = list_durations(rust_root);
+        let mut measured = 0.0;
+        let mut unmeasured = 0;
         for n in &names {
             let meta = read_meta(&dir, n);
+            match durations.get(n.as_str()) {
+                Some(s) => measured += s,
+                None => unmeasured += 1,
+            }
             println!(
-                "  {n:<24} {:?} covers [{}]",
+                "  {n:<24} {:?} covers [{}] {}",
                 meta.tier(),
-                meta.covers.iter().cloned().collect::<Vec<_>>().join(",")
+                meta.covers.iter().cloned().collect::<Vec<_>>().join(","),
+                match durations.get(n.as_str()) {
+                    Some(s) => format!("{s:.0} s"),
+                    None => "-".to_string(),
+                }
             );
         }
-        println!("[scenarios] {} scenario(s) would play", names.len());
+        let jobs = options.jobs.map_or_else(default_jobs, |n| n.max(1));
+        println!(
+            "[scenarios] {} scenario(s) would play, {:.0} s of scenario time measured ({} \
+             unmeasured), about {:.1} h at {jobs} slot(s)",
+            names.len(),
+            measured,
+            unmeasured,
+            measured / jobs as f64 / 3600.0
+        );
         return 0;
     }
     if names.is_empty() {
@@ -731,7 +764,14 @@ pub fn run(rust_root: &Path, options: Options<'_>) -> i32 {
     // Concurrent suites lost the Vulkan device when more than that many windows ran at once
     // (`docs/TESTING.md`); the slots bound the whole machine, not one suite, so lanes interleave
     // instead of waiting for each other's suites. `--force` takes over a live slot.
-    let _ = SLOT_HOME.set((sf_testkit::slots::slot_home(rust_root), options.force));
+    // A full suite is the quiet machine (measure A of `target/speedplan30/REPORT.md` s.2): it
+    // holds the machine's gate ticket while it plays, so every other window run waits for it. A
+    // lane's `--only` run and the gate's own determinism subset do not (the gate holds one around
+    // its whole scenario part); `--packed` is its own install and never holds it.
+    let slot_home = sf_testkit::slots::slot_home(rust_root);
+    let _gate_ticket =
+        (wanted.is_none() && !options.packed).then(|| sf_testkit::slots::take_gate(&slot_home));
+    let _ = SLOT_HOME.set((slot_home, options.force));
     let built = Command::new("cargo")
         .args(options.profile.build_args())
         .current_dir(rust_root)
@@ -760,15 +800,30 @@ pub fn run(rust_root: &Path, options: Options<'_>) -> i32 {
         run_root,
     };
     let warm = options.warm;
-    let first = if warm {
+    if options.twice {
+        println!(
+            "[twice] {} scenario(s) played twice: {}",
+            names.len(),
+            names.join(", ")
+        );
+    }
+    let mut first = if warm {
         play_suite_warm(&exe, rust_root, target, &names, jobs)
     } else {
         play_suite(&exe, rust_root, target, &names, jobs)
     };
+    // A known load-flaky scenario that failed the suite is played once more, right away
+    // (`xtask/src/quarantine.rs`): a load flake used to cost a whole CI rerun (speedplan30 §2 B).
+    // Only the suite: an `--only` run is a lane's own evidence and reports what it saw.
+    if options.only.is_none() {
+        first = retry_quarantined(&exe, rust_root, target, warm, first, jobs);
+    }
     let second = if options.twice && first.iter().all(|o| o.verdict != Verdict::Fail) {
-        // Keep the first run's captures and logs, play again, then compare.
+        // Keep the first run's captures and logs, play again, then compare. Only the scenarios
+        // this run played are copied: the whole run root is gigabytes, and the gate's
+        // determinism pass is a subset of the suite.
         let snapshot = rust_root.join("target").join(format!("{run_root}-pass1"));
-        if let Err(e) = copy_tree(&runs, &snapshot) {
+        if let Err(e) = copy_scenarios(&runs, &snapshot, &names) {
             println!("[twice] FAIL cannot keep the first run: {e}");
             return 1;
         }
@@ -946,6 +1001,64 @@ fn play_suite(
     rows.extend(play_group(exe, rust_root, target, &demos, 1));
     rows.sort_by_key(|(i, _)| *i);
     rows.into_iter().map(|(_, o)| o).collect()
+}
+
+/// Play the known load-flaky scenarios that failed once more, each with its own process, and
+/// return the rows with those replaced by the retry's (the retry's run folder is the one the
+/// golden comparison and the `--twice` snapshot see).
+fn retry_quarantined(
+    exe: &Path,
+    rust_root: &Path,
+    target: Target<'_>,
+    warm: bool,
+    rows: Vec<Outcome>,
+    jobs: usize,
+) -> Vec<Outcome> {
+    let retry: Vec<String> = rows
+        .iter()
+        .filter(|o| {
+            o.verdict == Verdict::Fail && quarantine::scenario_is_quarantined(&o.name).is_some()
+        })
+        .map(|o| o.name.clone())
+        .collect();
+    if retry.is_empty() {
+        return rows;
+    }
+    println!(
+        "[quarantine] {} known load-flaky scenario(s) failed; retrying each once: {}",
+        retry.len(),
+        retry.join(", ")
+    );
+    let jobs = jobs.min(retry.len()).max(1);
+    let again = if warm {
+        play_suite_warm(exe, rust_root, target, &retry, jobs)
+    } else {
+        play_suite(exe, rust_root, target, &retry, jobs)
+    };
+    let mut rows = rows;
+    for outcome in again {
+        let reason = quarantine::scenario_is_quarantined(&outcome.name)
+            .map(|e| format!("{} (since {})", e.reason, e.since))
+            .unwrap_or_default();
+        match outcome.verdict {
+            Verdict::Pass | Verdict::KnownFailure => println!(
+                "[quarantine] {} PASS on its one retry - known load-flaky: {reason}",
+                outcome.name
+            ),
+            _ => println!(
+                "[quarantine] {} still FAILS after its one retry - known load-flaky: {reason}",
+                outcome.name
+            ),
+        }
+        if let Some(row) = rows.iter_mut().find(|r| r.name == outcome.name) {
+            let retried = Outcome {
+                line: format!("{} (retried once)", outcome.line),
+                ..outcome
+            };
+            *row = retried;
+        }
+    }
+    rows
 }
 
 /// Play the named scenarios `jobs` at a time, returning `(index, outcome)`.
@@ -1431,6 +1544,21 @@ fn load_durations(rust_root: &Path) -> std::collections::BTreeMap<String, f64> {
         .unwrap_or_default()
 }
 
+/// The durations a `--list` estimate reads: this tree's own, else the one the build directory
+/// carries (a lane's `CARGO_TARGET_DIR` may hold the lead's last run). Empty when neither exists.
+fn list_durations(rust_root: &Path) -> std::collections::BTreeMap<String, f64> {
+    let own = load_durations(rust_root);
+    if !own.is_empty() {
+        return own;
+    }
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .map(|dir| dir.join("scenario-durations.json"))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
 /// Remember `seconds` as `name`'s wall time. Several scenarios finish at once, so the file is
 /// re-read and written under one lock; a failed write only costs the next run its order.
 fn record_duration(rust_root: &Path, name: &str, seconds: f64) {
@@ -1509,7 +1637,9 @@ fn needs_gamedata(text: &str) -> Option<&str> {
         words.next() == Some("set")
             && matches!(
                 (words.next(), words.next()),
-                (Some("hdtextures" | "hdmodels"), Some("on")) | (Some("gamedata"), Some("needed"))
+                (Some("hdtextures" | "hdmodels"), Some("on"))
+                    | (Some("normalmaps"), Some("generated" | "on"))
+                    | (Some("gamedata"), Some("needed"))
             )
     })
 }
@@ -2613,6 +2743,80 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Copy the run directories of `names` only ([`copy_tree`] for a subset): the determinism pass of
+/// the gate plays a part of the suite, and the whole run root is gigabytes of captures.
+fn copy_scenarios(from: &Path, to: &Path, names: &[String]) -> std::io::Result<()> {
+    if to.exists() {
+        std::fs::remove_dir_all(to)?;
+    }
+    std::fs::create_dir_all(to)?;
+    for name in names {
+        let src = from.join(name);
+        if src.is_dir() {
+            copy_tree(&src, &to.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// The determinism set of the merge gate (measure D of `target/speedplan30/REPORT.md` s.2): the
+/// gate plays the suite **once**, and plays these scenarios twice (`--twice`) and compares. It is
+/// the `direct` set of a changed `.scn` or golden file, plus every standard scenario of the
+/// `render` area when a renderer file changed (the only place nondeterminism has ever shown:
+/// `nondet28`, `capture29`), measured from `base` (`--base <ref>`; `origin/main` when it exists,
+/// else `main~1`). `changed` (the gate's own `--changed <base>`) overrides the base.
+///
+/// Returns the base and the names; a name whose `.scn` is gone is reported and left out.
+pub fn twice_set(
+    rust_root: &Path,
+    changed: Option<&str>,
+    base: Option<&str>,
+) -> Result<(String, Vec<String>), String> {
+    let base = match changed.or(base) {
+        Some(b) => b.to_string(),
+        None => default_base(rust_root),
+    };
+    let paths = relevance::changed_paths(rust_root, &base)?;
+    let impact = relevance::impact_of(&paths);
+    let dir = scenario_folder(rust_root);
+    let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for name in &impact.direct {
+        if dir.join(format!("{name}.scn")).is_file() {
+            names.insert(name.clone());
+        } else {
+            println!("[gate] the determinism set names {name}, which has no .scn any more");
+        }
+    }
+    // A renderer change: every standard scenario that says it covers `render`. An unclassified
+    // path (`impact.all`) cannot name its areas, so it takes the same set: the captures are where
+    // a determinism loss shows, and playing the whole suite twice is what this measure removes.
+    if impact.areas.contains("render") || impact.all {
+        for name in scenario_names(&dir) {
+            let meta = read_meta(&dir, &name);
+            if meta.tier() == relevance::Tier::Standard && meta.covers.contains("render") {
+                names.insert(name);
+            }
+        }
+    }
+    Ok((base, names.into_iter().collect()))
+}
+
+/// The base the determinism set is measured from when the caller names none: `origin/main` when
+/// the checkout has it (the lead's merge batch: everything the batch brought in), else the
+/// previous commit of `main`.
+fn default_base(rust_root: &Path) -> String {
+    let has = Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "origin/main"])
+        .current_dir(rust_root)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has {
+        "origin/main".to_string()
+    } else {
+        "main~1".to_string()
+    }
 }
 
 /// Compare the captures of the passing scenarios with the references; `code` is the exit

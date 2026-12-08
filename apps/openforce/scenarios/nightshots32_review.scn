@@ -1,0 +1,135 @@
+# nightshots32_review (lane nightshots32): night pictures of the elf, dwarf and dark elf building
+# lanterns for the owner to judge. Each race gets its own start of Greyfell, so every settlement
+# stands on the same open meadow (about cell 220,276, at most a handful of map objects) and no
+# other race's light falls into its pictures. Two captures per race: close and wide.
+#
+# Kinds (GameData chunk 2029 race byte and sql_building meshes): race 3 = elf (22 headquarters,
+# 20 small headquarters, 25 hall of the ancient, 30 iron armory), race 2 = dwarf (43, 45 great
+# armory, 134 sanctuary, 135 truesilver forge), race 6 = dark elf (87, 98 arcanum, 56 master
+# forge, 133 shadow forge). All are kinds whose lanterns burn without a worker inside.
+set covers render
+set retired owner review pictures (elf/dwarf/dark-elf lights at night), not a golden; play it by name
+set lighting modern
+set window 1920 1080
+set autostart on
+set hour 23
+set speed 6
+set timeout 1800
+
+# ---- elf ----
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+setup hero_at 199 292
+key space
+wait 2s
+setup building 22 220 283 complete for 1
+wait 10f
+setup building 25 206 274 complete for 1
+wait 10f
+setup building 30 234 274 complete for 1
+wait 10f
+setup building 20 220 266 complete for 1
+wait 3s
+
+view 308,52,346,308,24,388
+wait 5s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "BuildingLightElf"
+capture elf_wide
+
+view 309,33,363,309,24.5,373
+wait 5s
+clock 40
+wait 2f
+expect render.effects.named contains "BuildingLightElf"
+capture elf_close
+
+# ---- dwarf ----
+view off
+speed 6
+set map map map/campaign/000_Greyfell.map
+wait 20s
+wait_until phase == InGame within 240s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+setup hero_at 199 292
+key space
+wait 2s
+setup building 43 220 283 complete for 1
+wait 10f
+setup building 45 206 274 complete for 1
+wait 10f
+setup building 134 234 274 complete for 1
+wait 10f
+setup building 135 220 266 complete for 1
+wait 3s
+
+view 308,52,346,308,24,388
+wait 5s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "BuildingLightDwarf"
+capture dwarf_wide
+
+view 309,33,363,309,24.5,373
+wait 5s
+clock 40
+wait 2f
+expect render.effects.named contains "BuildingLightDwarf"
+capture dwarf_close
+
+# ---- darkelf ----
+view off
+speed 6
+set map map map/campaign/000_Greyfell.map
+wait 20s
+wait_until phase == InGame within 240s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+setup hero_at 199 292
+key space
+wait 2s
+setup building 87 220 283 complete for 1
+wait 10f
+setup building 98 206 274 complete for 1
+wait 10f
+setup building 56 234 274 complete for 1
+wait 10f
+setup building 133 220 266 complete for 1
+wait 3s
+
+view 308,52,346,308,24,388
+wait 5s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "BuildingLightDarkelf"
+capture darkelf_wide
+
+view 309,33,363,309,24.5,373
+wait 5s
+clock 40
+wait 2f
+expect render.effects.named contains "BuildingLightDarkelf"
+capture darkelf_close

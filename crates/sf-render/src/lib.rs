@@ -34,9 +34,12 @@
 //! side-by-side comparison against the owner's retail screenshots, with the tier
 //! (`docs/PARITY.md` §4) and the stated tolerance recorded and the retail side a fill-in.
 
+pub mod ambient;
 pub mod anim;
+pub mod ao;
 pub mod art;
 pub mod black_sheet;
+pub mod bloom;
 pub mod building_effects;
 pub mod building_flag;
 pub mod camera;
@@ -68,6 +71,7 @@ pub mod gpu;
 pub mod ground_array;
 pub mod ground_bake;
 pub mod ground_bc7;
+pub mod ground_normals;
 pub mod hd_models;
 pub mod hero_preview;
 pub mod hud;
@@ -83,6 +87,7 @@ pub mod objects;
 pub mod orchestra;
 pub mod panel;
 pub mod perf;
+pub mod post_aa;
 pub mod precip;
 pub mod quality;
 pub mod review;
@@ -183,7 +188,7 @@ pub use review::{
 pub use scene::{
     build_scene, world_from_map_file, Environment, FigureAssets, Material, Mesh, MeshSource, Node,
     NodeKind, Scene, SceneBuildOptions, SceneContent, SceneStats, Shading, Skeleton, SkeletonBone,
-    SkinBinding, SkinVertex, SubMeshRange, TextureData, TexturePixels, Vertex, WaterBody,
+    SkinBinding, SkinVertex, Specular, SubMeshRange, TextureData, TexturePixels, Vertex, WaterBody,
     VERTEX_BYTES,
 };
 pub use std_camera::{

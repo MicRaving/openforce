@@ -99,11 +99,11 @@ click options row 0
 wait 3f
 capture menu_video_list
 expect options.open_row == 0
-click options entry 5
+click options entry 3
 wait 3f
 capture menu_video_restart
 expect options.restart_note == false
-expect options.value.Graphic.ScreenResolution == 5
+expect options.value.Graphic.ScreenResolution == 3
 
 # Classic water is switched on and off again (Reset is the General tab's last row now, see enh_reset_r60);
 # the Graphics page is then open again for the changes below.
@@ -114,7 +114,7 @@ click options row 13
 expect options.value.Graphic.ClassicWater == 0
 click options mode 1
 click options row 0
-click options entry 5
+click options entry 3
 click options mode 0
 move options slider 10 0.0
 down left
@@ -123,15 +123,15 @@ up left
 wait 3f
 click options accept
 wait_until phase == MainMenu within 10s
-expect settings_file.Graphic.ScreenResolution == 5
-expect settings_file.Graphic.WindowWidth == 1920
+expect settings_file.Graphic.ScreenResolution == 3
+expect settings_file.Graphic.WindowWidth == 2560
 
 # A restart reads the file again: the dialog opens with what was accepted.
 setup reload_settings
 click button Options
 wait_until phase == Options within 10s
 expect options.value.Sound.VolumeMusic >= 55
-expect options.value.Graphic.ScreenResolution == 5
+expect options.value.Graphic.ScreenResolution == 3
 expect options.value.UserInterface.InvertZoomKey == 1
 click options mode 0
 wait 3f

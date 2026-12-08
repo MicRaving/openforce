@@ -45,6 +45,139 @@ pub fn set_bc7_alpha_floor(on: bool) {
     BC7_FLOOR.store(on, Ordering::Relaxed);
 }
 
+/// The normal-map look (ours, `RENDER-01-R26-visnorm31-2`; owner decision 2026-12-06): Off / Low /
+/// Medium / High with relief strengths 0.6 / 1.0 / 1.5. The maps are generated once at **1.0**
+/// (full relief) and the level scales `Material::normal_strength` as the material's uniform is
+/// made - no map is regenerated for a level. Medium is the level a player gets when they turn the
+/// look on (`from_name("on")`). SF1's shipped second texture stage is not a normal map
+/// (`RENDER-01-R26-visnorm31-1`), so there is no "shipped" level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NormalMaps {
+    /// The SF1 look (the default).
+    #[default]
+    Off,
+    /// 0.6 of the map's relief (the first pilot's look).
+    Low,
+    /// 1.0: the map as generated (the level "on" picks).
+    Medium,
+    /// 1.5: the map's relief pressed past its own strength.
+    High,
+}
+
+static NORMAL_MAPS: AtomicU32 = AtomicU32::new(0);
+
+impl NormalMaps {
+    /// The mode a settings file's value names (0 off, 1 low, 2 medium, 3 high; anything else off).
+    pub fn from_int(value: i32) -> NormalMaps {
+        match value {
+            1 => NormalMaps::Low,
+            2 => NormalMaps::Medium,
+            3 => NormalMaps::High,
+            _ => NormalMaps::Off,
+        }
+    }
+
+    /// The mode as the small integer the settings file carries.
+    pub fn to_int(self) -> i32 {
+        match self {
+            NormalMaps::Off => 0,
+            NormalMaps::Low => 1,
+            NormalMaps::Medium => 2,
+            NormalMaps::High => 3,
+        }
+    }
+
+    /// The mode a scenario's word names (`off`, `low`, `medium`, `high`; `on` is medium).
+    pub fn from_name(name: &str) -> Option<NormalMaps> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "off" | "0" => Some(NormalMaps::Off),
+            "low" | "1" => Some(NormalMaps::Low),
+            "medium" | "med" | "on" | "2" => Some(NormalMaps::Medium),
+            "high" | "3" => Some(NormalMaps::High),
+            _ => None,
+        }
+    }
+
+    /// The mode's word (`off`, `low`, `medium`, `high`).
+    pub fn name(self) -> &'static str {
+        match self {
+            NormalMaps::Off => "off",
+            NormalMaps::Low => "low",
+            NormalMaps::Medium => "medium",
+            NormalMaps::High => "high",
+        }
+    }
+
+    /// The relief strength the level hands `Material::normal_strength` (`0` off). The scale is the
+    /// owner's mapping onto a map generated at 1.0.
+    pub fn strength(self) -> f32 {
+        match self {
+            NormalMaps::Off => 0.0,
+            NormalMaps::Low => 0.6,
+            NormalMaps::Medium => 1.0,
+            NormalMaps::High => 1.5,
+        }
+    }
+
+    /// The **ground's** detail-normal cap (`RENDER-01-83`, ours): how far the generated map may
+    /// move the light map's sun term, as `1 ± cap`. Low 0.20 keeps the relief inside the ground
+    /// picture's own contrast (the report's ±15-19 % at a 45° sun); Medium 0.35 is the report's
+    /// number (the raw ratio reaches ±93 % at a 10° sun, so a cap is not optional); High 0.50 is
+    /// 1.43× that, the strongest before the term dominates the bake (the report's §6 rejects 0.6
+    /// as painted rock). Off: no term.
+    pub fn ground_cap(self) -> f32 {
+        match self {
+            NormalMaps::Off => 0.0,
+            NormalMaps::Low => 0.20,
+            NormalMaps::Medium => 0.35,
+            NormalMaps::High => 0.50,
+        }
+    }
+
+    /// The strength the ground's detail normal blends the map into the pixel's own normal by
+    /// (`0` off): the level's object strength clamped to 1 (a mix past 1 extrapolates past the
+    /// map's own tilt; the ground's levels differ by their cap then). The renderer reads it every
+    /// frame, so a live change of the setting shows on the next frame - the ground's array must
+    /// have been built with the maps (a run that loads with Off binds neutral slices).
+    pub fn ground_strength(self) -> f32 {
+        self.strength().min(1.0)
+    }
+}
+
+/// The normal-map look as last set (the default is [`NormalMaps::Off`]).
+pub fn normal_maps() -> NormalMaps {
+    NormalMaps::from_int(NORMAL_MAPS.load(Ordering::Relaxed) as i32)
+}
+
+/// Set the normal-map look; neutral by default, so a golden capture and a scenario run that does
+/// not ask for it are exactly the SF1 look.
+pub fn set_normal_maps(mode: NormalMaps) {
+    NORMAL_MAPS.store(mode.to_int() as u32, Ordering::Relaxed);
+}
+
+/// Whether a material draws a normal map at all.
+pub fn normal_maps_on() -> bool {
+    normal_maps() != NormalMaps::Off
+}
+
+/// The relief strength a material sets on `Material::normal_strength` (`0` off; the map itself is
+/// generated at 1.0 and this scales it).
+pub fn normal_strength() -> f32 {
+    normal_maps().strength()
+}
+
+/// The ground's detail-normal strength (`0` off, `RENDER-01-83`): read every frame for the
+/// terrain's `frame.fog_b.w`, the switch the shader skips the ratio on.
+pub fn ground_normal_strength() -> f32 {
+    normal_maps().ground_strength()
+}
+
+/// The ground's detail-normal cap (`1 ± cap`, `0` when off; `RENDER-01-83`): read every frame for
+/// the terrain's `frame.look.z`.
+pub fn ground_normal_cap() -> f32 {
+    normal_maps().ground_cap()
+}
+
 /// NaN bits: no override.
 const UNSET: u32 = 0x7FC0_0000;
 static RAIN: AtomicU32 = AtomicU32::new(UNSET);

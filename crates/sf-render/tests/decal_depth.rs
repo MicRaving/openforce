@@ -132,6 +132,7 @@ fn scene(depth_write: bool, half_cells: f32) -> (Scene, Vec3) {
         side,
         layers: vec![red.clone()].into(),
         detail_layers: vec![red].into(),
+        normal_layers: Vec::new().into(),
         detail_is_base: vec![false],
         mirrored: Vec::new(),
         d_variant_from: 1,

@@ -31,6 +31,9 @@ sf-map = { path = "../sf-map" }
 sf-game = { path = "../sf-game" }
 # Layer 2: the read-only world view the renderer is generic over (SpellForce 1 and 2 implement it).
 sf-view = { path = "../sf-view" }
+# Layer 3: the names of the HD model sets and which files are figures (`hd_models`, ASSETS-03-18);
+# `tests/object_hd.rs` also converts the animated objects' refined meshes with it (OBJECT-01-08).
+sf-meshhd = { path = "../sf-meshhd" }
 # Layer 3: the figure library tables ship as Lua bytecode (`script/sql_item.lua`).
 sf-lua = { path = "../sf-lua" }
 # D5: the approved render backend, behind one abstraction layer so a second backend stays possible.
@@ -56,8 +59,6 @@ sf-script = { path = "../sf-script" }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
-# The animated objects' refined meshes are converted in-process by `tests/object_hd.rs` (OBJECT-01-08).
-sf-meshhd = { path = "../sf-meshhd" }
 # `tests/face_head_seam.rs` reads a head asset the way the app does (layer 3, below the renderer).
 sf-face = { path = "../sf-face" }
 # `hd_models`'s test packs a model set into an `.ofpak` (a published HD set arrives as one).

@@ -174,6 +174,102 @@
    "rus": "Погодные эффекты",
    "pol": "Efekty pogodowe"
   },
+  "Foliage backlight": {
+   "ger": "Blattwerk-Gegenlicht",
+   "fra": "Contre-jour du feuillage",
+   "spa": "Contraluz del follaje",
+   "ita": "Controlluce del fogliame",
+   "rus": "Контровой свет на листве",
+   "pol": "Światło wsteczne listowia"
+  },
+  "Snow detail on objects": {
+   "ger": "Schneedetail auf Objekten",
+   "fra": "Détail de neige sur les objets",
+   "spa": "Detalle de nieve en objetos",
+   "ita": "Dettaglio neve sugli oggetti",
+   "rus": "Детализация снега на объектах",
+   "pol": "Szczegóły śniegu na obiektach"
+  },
+  "Ambient occlusion": {
+   "ger": "Umgebungsverdeckung",
+   "fra": "Occlusion ambiante",
+   "spa": "Oclusión ambiental",
+   "ita": "Occlusione ambientale",
+   "rus": "Затенение окружения",
+   "pol": "Zaciemnienie otoczenia"
+  },
+  "Bloom": {
+   "ger": "Bloom",
+   "fra": "Bloom",
+   "spa": "Resplandor",
+   "ita": "Bloom",
+   "rus": "Свечение",
+   "pol": "Poświata"
+  },
+  "Wind-blown leaves and dust": {
+   "ger": "Vom Wind getriebene Blätter und Staub",
+   "fra": "Feuilles et poussière portées par le vent",
+   "spa": "Hojas y polvo arrastrados por el viento",
+   "ita": "Foglie e polvere portate dal vento",
+   "rus": "Листья и пыль, гонимые ветром",
+   "pol": "Liście i pył niesione wiatrem"
+  },
+  "Leaves drifting from the trees that sway, dust in the open air and embers over a fire, all carried by the map's wind. Off keeps the original's calm air.": {
+   "ger": "Von schwankenden Bäumen wehende Blätter, Staub im Freien und Glut über einem Feuer, alles vom Wind der Karte getragen. Aus lässt die Luft ruhig wie im Original.",
+   "fra": "Des feuilles détachées des arbres qui ondulent, de la poussière en plein air et des braises au-dessus d'un feu, tous portés par le vent de la carte. Désactivé garde l'air calme de l'original.",
+   "spa": "Hojas que se desprenden de los árboles que se mecen, polvo al aire libre y brasas sobre un fuego, todo llevado por el viento del mapa. Desactivado mantiene el aire calmado del original.",
+   "ita": "Foglie che si staccano dagli alberi che ondeggiano, polvere all'aperto e braci sopra un fuoco, tutto portato dal vento della mappa. Disattivato mantiene l'aria calma dell'originale.",
+   "rus": "Листья, срывающиеся с качающихся деревьев, пыль на открытом воздухе и искры над костром - всё несёт ветер карты. Выкл. оставляет воздух спокойным, как в оригинале.",
+   "pol": "Liście spadające z kołyszących się drzew, pył na otwartym powietrzu i żar nad ogniskiem - wszystko niesie wiatr mapy. Wył. zostawia powietrze spokojne jak w oryginale."
+  },
+  "Smooths the stair-stepped edges of the picture with a cheap post-process pass after the scene. Off draws the original's edges.": {
+   "ger": "Glättet die Treppeneffekte des Bildes mit einem günstigen Nachbearbeitungsschritt nach der Szene. Aus zeichnet die Kanten des Originals.",
+   "fra": "Lisse les bords en escalier de l'image avec un passage de post-traitement léger après la scène. Désactivé dessine les bords de l'original.",
+   "spa": "Suaviza los bordes escalonados de la imagen con un paso de posproceso ligero tras la escena. Desactivado dibuja los bordes del original.",
+   "ita": "Leviga i bordi a scalini dell'immagine con un passaggio di post-elaborazione leggero dopo la scena. Disattivato disegna i bordi dell'originale.",
+   "rus": "Сглаживает ступенчатые края изображения дешёвым пост-проходом после сцены. Выкл. рисует края оригинала.",
+   "pol": "Wygładza postrzępione krawędzie obrazu tanim przebiegiem po scenie. Wył. rysuje krawędzie oryginału."
+  },
+  "A contrast-adaptive mask that gives back the crispness the anti-aliasing takes from the original's magnified textures.": {
+   "ger": "Eine kontrastangepasste Maske, die die Schärfe zurückgibt, die die Kantenglättung den vergrößerten Texturen des Originals nimmt.",
+   "fra": "Un masque adapté au contraste qui rend la netteté que l'anticrénelage retire aux textures agrandies de l'original.",
+   "spa": "Una máscara adaptada al contraste que devuelve la nitidez que el suavizado quita a las texturas ampliadas del original.",
+   "ita": "Una maschera adattata al contrasto che restituisce la nitidezza che l'antialiasing toglie alle texture ingrandite dell'originale.",
+   "rus": "Маска, подстроенная под контраст: возвращает резкость, которую сглаживание отнимает у увеличенных текстур оригинала.",
+   "pol": "Maska dostosowana do kontrastu, która przywraca ostrość odbieraną powiększonym teksturom oryginału przez wygładzanie."
+  },
+  "A soft darkening in the corners where objects meet the ground and each other, on the ambient light only.": {
+   "ger": "Eine weiche Abdunklung in den Ecken, wo Objekte auf den Boden und aufeinander treffen, nur auf dem Umgebungslicht.",
+   "fra": "Un assombrissement doux dans les angles où les objets touchent le sol et se touchent, sur la lumière ambiante seulement.",
+   "spa": "Un oscurecimiento suave en las esquinas donde los objetos tocan el suelo y entre sí, solo en la luz ambiental.",
+   "ita": "Un oscuramento morbido negli angoli in cui gli oggetti toccano il suolo e tra loro, solo sulla luce ambientale.",
+   "rus": "Мягкое затемнение в углах, где предметы касаются земли и друг друга, только на окружающем свете.",
+   "pol": "Miękkie przyciemnienie w narożnikach, gdzie obiekty stykają się z ziemią i ze sobą, tylko na świetle otoczenia."
+  },
+  "The light well above white - a spell, a fire, the sun's glare - spreads as a soft glow. Takes effect at the next start.": {
+   "ger": "Das Licht deutlich über Weiß - ein Zauber, ein Feuer, der Sonnenglanz - breitet sich als weicher Schein aus. Wirkt beim nächsten Start.",
+   "fra": "La lumière bien au-dessus du blanc - un sort, un feu, l'éclat du soleil - s'étale en un halo doux. Prend effet au prochain démarrage.",
+   "spa": "La luz muy por encima del blanco - un hechizo, un fuego, el resplandor del sol - se extiende como un brillo suave. Surte efecto en el próximo inicio.",
+   "ita": "La luce ben oltre il bianco - un incantesimo, un fuoco, il bagliore del sole - si diffonde come un alone morbido. Ha effetto al prossimo avvio.",
+   "rus": "Свет заметно выше белого - заклинание, огонь, солнечный блик - расходится мягким ореолом. Действует при следующем запуске.",
+   "pol": "Światło znacznie powyżej bieli - czar, ogień, blask słońca - rozchodzi się jako miękka poświata. Działa przy następnym uruchomieniu."
+  },
+  "The light shines through the leaves' edges when the sun stands behind them: the crowns glow from within, the trunks and the ground do not.": {
+   "ger": "Das Licht scheint durch die Blattränder, wenn die Sonne dahinter steht: die Kronen leuchten von innen, Stämme und Boden nicht.",
+   "fra": "La lumière traverse le bord des feuilles quand le soleil est derrière elles : les couronnes luisent de l'intérieur, pas les troncs ni le sol.",
+   "spa": "La luz atraviesa los bordes de las hojas cuando el sol está detrás: las copas brillan desde dentro, los troncos y el suelo no.",
+   "ita": "La luce passa attraverso i bordi delle foglie quando il sole sta dietro: le chiome brillano dall'interno, i tronchi e il suolo no.",
+   "rus": "Свет проходит сквозь края листьев, когда солнце позади: кроны светятся изнутри, стволы и земля - нет.",
+   "pol": "Światło przenika brzegi liści, gdy słońce jest z tyłu: korony świecą od wewnątrz, pnie i ziemia nie."
+  },
+  "A detailed snow cover on the still objects: a ragged edge on a sloped cap or ledge, the stone showing through more than under the smooth cover.": {
+   "ger": "Eine detaillierte Schneedecke auf den stehenden Objekten: ausgefranste Ränder an schrägen Abdeckungen und Simsen, der Stein scheint stärker durch als unter der glatten Decke.",
+   "fra": "Une couche de neige détaillée sur les objets immobiles : un bord irrégulier sur un chaperon ou un rebord incliné, la pierre transparaît plus que sous la couverture lisse.",
+   "spa": "Una capa de nieve detallada en los objetos quietos: un borde irregular en un remate o una repisa inclinada, la piedra se ve más que bajo la capa lisa.",
+   "ita": "Un manto di neve dettagliato sugli oggetti fermi: un bordo irregolare su un cappello o una sporgenza inclinata, la pietra traspare più che sotto il manto liscio.",
+   "rus": "Подробный снежный покров на неподвижных предметах: рваный край на наклонном скате или выступе, камень просвечивает сильнее, чем под гладким покровом.",
+   "pol": "Szczegółowa pokrywa śnieżna na nieruchomych obiektach: postrzępiony brzeg na pochyłym daszku lub gzymsie, kamień prześwituje bardziej niż pod gładką pokrywą."
+  },
   "Units behind objects": {
    "ger": "Einheiten hinter Objekten",
    "fra": "Unités derrière les objets",
@@ -995,6 +1091,14 @@
    "ita": "Nessun parlato {} su questo computer: metti i file in languages\\{}\\ accanto al gioco.",
    "rus": "Речь ({}) на этом компьютере не найдена: положите файлы в languages\\{}\\ рядом с игрой.",
    "pol": "Brak mowy {} na tym komputerze: umieść pliki w languages\\{}\\ obok gry."
+  },
+  "Needs the 4-segment figures: add the Extreme figure pack in openforce-setup, or build the HD models there with \"High-detail figures\" ticked.": {
+   "ger": "Benötigt die Figuren mit 4 Segmenten: in openforce-setup das Extrem-Figurenpaket hinzufügen oder dort die HD-Modelle mit \"High-detail figures\" erzeugen.",
+   "fra": "Nécessite les personnages à 4 segments : ajoutez le pack de personnages Extrême dans openforce-setup, ou créez-y les modèles HD avec « High-detail figures » coché.",
+   "spa": "Requiere los personajes de 4 segmentos: añade el paquete de personajes Extremo en openforce-setup o crea allí los modelos HD con \"High-detail figures\" marcado.",
+   "ita": "Richiede i personaggi a 4 segmenti: aggiungi il pacchetto di personaggi Estremo in openforce-setup oppure crea lì i modelli HD con \"High-detail figures\" selezionato.",
+   "rus": "Нужны фигуры с 4 сегментами: добавьте набор фигур «Экстрим» в openforce-setup или создайте там HD-модели с флажком \"High-detail figures\".",
+   "pol": "Wymaga postaci o 4 segmentach: dodaj w openforce-setup pakiet postaci Ekstremalny albo utwórz tam modele HD z zaznaczoną opcją \"High-detail figures\"."
   },
   "Ctrl": {
    "ger": "Strg",
@@ -1844,6 +1948,47 @@
    "ita": "Il router usa una mappatura diversa per ogni destinazione (NAT simmetrico): il codice di accesso potrebbe non passare; gioca in LAN o tramite IP.",
    "rus": "Маршрутизатор задаёт для каждого адресата свой порт (симметричный NAT): код подключения может не пройти; играйте по локальной сети или по IP.",
    "pol": "Router używa osobnego mapowania dla każdego celu (symetryczny NAT): kod dołączenia może nie przejść; graj w sieci lokalnej albo przez IP."
+  },
+  "Anti-aliasing": {
+   "ger": "Kantenglättung",
+   "fra": "Anticrénelage",
+   "spa": "Suavizado de bordes",
+   "ita": "Antialiasing",
+   "rus": "Сглаживание",
+   "pol": "Wygładzanie krawędzi"
+  },
+  "Sharpness": {
+   "ger": "Schärfe",
+   "fra": "Netteté",
+   "spa": "Nitidez",
+   "ita": "Nitidezza",
+   "rus": "Резкость",
+   "pol": "Ostrość"
+  },
+  "FXAA": {
+   "ger": "FXAA",
+   "fra": "FXAA",
+   "spa": "FXAA",
+   "ita": "FXAA",
+   "rus": "FXAA",
+   "pol": "FXAA",
+   "from": "a name (Lottes, NVIDIA FXAA): the same letters in every language"
+  },
+  "Surface relief": {
+   "ger": "Oberflächenrelief",
+   "fra": "Relief des surfaces",
+   "spa": "Relieve de superficies",
+   "ita": "Rilievo delle superfici",
+   "rus": "Рельеф поверхностей",
+   "pol": "Rzeźba powierzchni"
+  },
+  "Relief on building walls and roofs from normal maps generated from their own pictures: joints, planks and stones catch the light. Takes effect on the next map.": {
+   "ger": "Relief auf Gebäudewänden und Dächern aus Normal-Maps, die aus ihren eigenen Bildern erzeugt werden: Fugen, Bretter und Steine fangen das Licht. Wirkt ab der nächsten Karte.",
+   "fra": "Du relief sur les murs et les toits des bâtiments grâce à des normal maps générées à partir de leurs propres images : joints, planches et pierres captent la lumière. Prend effet à la carte suivante.",
+   "spa": "Relieve en muros y tejados de los edificios a partir de mapas normales generados desde sus propias imágenes: juntas, tablones y piedras captan la luz. Se aplica en el siguiente mapa.",
+   "ita": "Rilievo su muri e tetti degli edifici da normal map generate dalle loro stesse immagini: giunti, assi e pietre catturano la luce. Ha effetto dalla mappa successiva.",
+   "rus": "Рельеф на стенах и крышах зданий по картам нормалей, созданным из их собственных текстур: швы, доски и камни ловят свет. Действует со следующей карты.",
+   "pol": "Rzeźba na ścianach i dachach budynków z map normalnych wygenerowanych z ich własnych obrazów: spoiny, deski i kamienie łapią światło. Działa od następnej mapy."
   }
  }
 }

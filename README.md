@@ -105,6 +105,7 @@ OpenForce is free software under the **GNU General Public License v3.0 or later*
 [`LICENSE`](LICENSE)). Code adapted from SFSF (GPL-3.0) carries an attribution line. No
 SpellForce game data is part of this repository or of any release. Third-party material that
 the setup downloads on demand from its own repository (the MIT-licensed ICT-FaceKit face template,
-used to fit the speaking heads, and the BSD-3-Clause Real-ESRGAN upscaler) is listed with its licence in
+used to fit the speaking heads, the BSD-3-Clause Real-ESRGAN upscaler and the CC-BY-4.0 LSDIR Compact
+upscale model) is listed with its licence in
 [`NOTICE`](NOTICE).
 

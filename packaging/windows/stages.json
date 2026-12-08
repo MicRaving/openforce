@@ -1,3 +1,6 @@
 {
-  "stages": []
+  "stages": [
+    { "name": "textures" },
+    { "name": "models_hd" }
+  ]
 }

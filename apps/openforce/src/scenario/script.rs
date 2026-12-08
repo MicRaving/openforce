@@ -45,6 +45,9 @@ pub struct Settings {
     /// The HD models setting forced for the run (`set hdmodels on|off`, ASSETS-03-9); unset reads
     /// `Graphic.HDModels` from the settings file.
     pub hd_models: Option<bool>,
+    /// The normal-map look forced for the run (`set normalmaps off|shipped|generated`, ours
+    /// RENDER-01-R26-visnorm31-2); unset reads `Graphic.NormalMaps` from the settings file.
+    pub normal_maps: Option<sf_render::devtweak::NormalMaps>,
     /// The segments the game folder's converted figures are said to have (set figuresegments 3|4,
     /// O5-42): what the settings screen compares Model quality with; unset reads the setup's record.
     pub figure_segments: Option<u32>,
@@ -60,6 +63,9 @@ pub struct Settings {
     /// the same as `OPENFORCE_HUD_VERIFY`): a scenario that asserts `hud.mismatches` needs them on
     /// in the suite too, where nobody sets the variable.
     pub hud_verify: bool,
+    /// Draw the Modern light (`set lighting modern`) instead of the calibrated one the harness
+    /// pins.
+    pub modern_light: bool,
     /// The hour of day (0..24) the run draws the world's light at; `None` uses the golden hour
     /// (10) unless `OPENFORCE_HOUR` says otherwise (`set hour 22`). `M-A L4 vis-l7`.
     pub hour: Option<u8>,
@@ -115,11 +121,13 @@ impl Default for Settings {
             cloak: false,
             hd_textures: None,
             hd_models: None,
+            normal_maps: None,
             figure_segments: None,
             avatar_head: None,
             speed: 1.0,
             daylight: false,
             hud_verify: false,
+            modern_light: false,
             hour: None,
             wallclock: false,
             campaigns: None,
@@ -582,6 +590,9 @@ pub enum Setup {
     /// Run the script action `AddBindPoint{X,Y}`'s sim path (CAMPAIGN-01-17): spawn a bindstone
     /// through the same handler the script output reaches, then leave claiming it to the clicks.
     BindPoint(u16, u16),
+    /// Append a bind point of the played map to the player's list (harness only; round 31 uses it
+    /// to give the travel window more rows than it shows).
+    Bind(u16, u16),
     /// Mark every cell of the rectangle x0 y0 x1 y1 (inclusive) blocked, the way a placed building or a
     /// fence run blocks ground (r68, the wide-obstacle walk scenario).
     Block(u16, u16, u16, u16),
@@ -685,18 +696,40 @@ pub enum Op {
     /// only; the sim never reads it.
     Classic(sf_render::classic::ClassicLook),
     GroundTone(sf_render::lighting::GroundTone),
+    /// The screen-space ambient occlusion (lane visao31): `ao on|off` - the objects' small-radius
+    /// contact darkening from the next frame on. Presentation only; the sim never reads it.
+    Ao(bool),
+    /// The cautious bloom (lane visao31): `bloom on|off` - the light above white added back from
+    /// the next frame on. It needs the process to have started with the setting on (the window
+    /// then draws the scene into its linear target); `bloom off` there is the identical picture
+    /// without the glow, so a review can hold the pair in one run.
+    Bloom(bool),
+    /// The ground's detail-normal level from the next frame on (ours, `RENDER-01-83`):
+    /// `normalmaps off|low|medium|high`. The ground's array carries the generated maps when the
+    /// run boots with a level on; this step switches the ratio's strength and cap live, so one
+    /// take can hold Off/Low/Medium/High on the same view. Presentation only; a material built
+    /// with a level keeps its own strength.
+    NormalMaps(sf_render::devtweak::NormalMaps),
     /// The cloth switch (RENDER-10): `cloth on|off` - capes and robe skirts swing from here on.
     /// Presentation only; the sim never reads it.
     Cloth(bool),
     /// `cloth full`: the cloth on, and every figure in view running it however small
     /// (PERF-01-106); `cloth on` gives the tuning key back.
     ClothFull,
+    /// The wind's ambient particles (RENDER-04 V-07, ours): `ambient off|low|high` - the leaves,
+    /// the dust and the embers ride the map's wind from here on. Presentation only.
+    Ambient(sf_render::quality::Ambient),
     /// The cut-outs' smooth magnified outline (RENDER-05-4): `cutoutedge
     /// on|off|auto` (`auto`: the light decides), and `cutoutedge sheets` (on, the HD black sheets
     /// too). Presentation only.
     CutoutEdge(Option<bool>, bool),
     /// The dialog countershot switch (DIALOG-01-20): `dialogcam on|off`. Presentation only.
     DialogCam(bool),
+    /// The post-process anti-aliasing (ours, V-10): `postaa off|fxaa`. Presentation only; the A/B
+    /// of the review scenario, which holds each state for the owner to judge.
+    PostAa(sf_render::post_aa::Preset),
+    /// The contrast-adaptive sharpening after it: `sharpness off|low|high`. Presentation only.
+    Sharpness(sf_render::post_aa::Sharpness),
     /// Pin the day hour mid-run (`hour H`, 0..24): the light, fog and sky jump to it and
     /// hold; `hour off` gives the boot pin's or the game clock's hour back.
     Hour(Option<f32>),
@@ -1150,11 +1183,28 @@ fn setting(settings: &mut Settings, t: &[&str]) -> Result<(), String> {
         }
         "hdtextures" => settings.hd_textures = Some(flag(need()?)?),
         "hdmodels" => settings.hd_models = Some(flag(need()?)?),
+        // The generated normal-map look (ours, RENDER-01-R26-visnorm31-2; owner 2026-12-06):
+        // off (the SF1 look), low (0.6), medium (1.0, what "on" picks) or high (1.5).
+        "normalmaps" => {
+            let word = need()?;
+            settings.normal_maps = Some(
+                sf_render::devtweak::NormalMaps::from_name(word)
+                    .ok_or_else(|| format!("normalmaps off|low|medium|high, not '{word}'"))?,
+            );
+        }
         "figuresegments" => {
             settings.figure_segments = Some(num::<u32>(t.get(1), "figuresegments")?)
         }
         "daylight" => settings.daylight = flag(need()?)?,
         "hud_verify" => settings.hud_verify = flag(need()?)?,
+        // `set lighting modern`: this run draws the Modern light (the player's Moderate level)
+        // although the harness pins the calibrated one for every other scenario.
+        "lighting" => {
+            settings.modern_light = match need()? {
+                "modern" => true,
+                other => return Err(format!("lighting modern, not '{other}'")),
+            }
+        }
         "hour" => {
             let h = num::<f32>(t.get(1), "hour")?;
             settings.hour = Some((h.rem_euclid(24.0)).round() as u8 % 24);
@@ -1415,11 +1465,40 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                 .and_then(|w| sf_render::lighting::GroundTone::from_name(w))
                 .ok_or("groundtone is off|rolloff|match")?,
         ),
+        // The post chain (lane visao31): `ao on|off` and `bloom on|off`, from the next frame on.
+        "ao" => match rest.first().copied() {
+            Some("on") => Op::Ao(true),
+            Some("off") => Op::Ao(false),
+            _ => return Err("ao is on|off".into()),
+        },
+        "bloom" => match rest.first().copied() {
+            Some("on") => Op::Bloom(true),
+            Some("off") => Op::Bloom(false),
+            _ => return Err("bloom is on|off".into()),
+        },
+        // The ground's detail normal live (ours, RENDER-01-83): the level's strength and cap
+        // from the next frame on (the setting's own words, without `set`).
+        "normalmaps" => {
+            let word = rest
+                .first()
+                .copied()
+                .ok_or("normalmaps off|low|medium|high")?;
+            Op::NormalMaps(
+                sf_render::devtweak::NormalMaps::from_name(word)
+                    .ok_or_else(|| format!("normalmaps off|low|medium|high, not '{word}'"))?,
+            )
+        }
         "cloth" => match rest.first().copied() {
             Some("on") => Op::Cloth(true),
             Some("off") => Op::Cloth(false),
             Some("full") => Op::ClothFull,
             _ => return Err("cloth is on|off|full".into()),
+        },
+        "ambient" => match rest.first().copied() {
+            Some("off") => Op::Ambient(sf_render::quality::Ambient::Off),
+            Some("low") => Op::Ambient(sf_render::quality::Ambient::Low),
+            Some("high") => Op::Ambient(sf_render::quality::Ambient::High),
+            _ => return Err("ambient is off|low|high".into()),
         },
         "cutoutedge" => match rest.first().copied() {
             Some("on") => Op::CutoutEdge(Some(true), false),
@@ -1433,6 +1512,22 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
             Some("off") => Op::DialogCam(false),
             _ => return Err("dialogcam is on|off".into()),
         },
+        // The post-process chain (ours, V-10): `postaa off|fxaa` and `sharpness off|low|high`.
+        // Presentation only, for the review's A/B: the same view holds each state for 20 s.
+        "postaa" => {
+            let word = rest.first().copied().ok_or("postaa is off|fxaa")?;
+            let preset = match word {
+                "on" => sf_render::post_aa::Preset::Fxaa,
+                _ => sf_render::post_aa::Preset::parse(word).ok_or("postaa is off|fxaa")?,
+            };
+            Op::PostAa(preset)
+        }
+        "sharpness" => {
+            let word = rest.first().copied().ok_or("sharpness is off|low|high")?;
+            Op::Sharpness(
+                sf_render::post_aa::Sharpness::parse(word).ok_or("sharpness is off|low|high")?,
+            )
+        }
         "hour" if rest.first() == Some(&"off") => Op::Hour(None),
         "hour" => {
             // `hour H` (0..24): pin the day hour from here on (the boot `set hour` stays the
@@ -1815,6 +1910,7 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     Some(only_target(args)?)
                 }),
                 "bindpoint" => Setup::BindPoint(num(args.first(), "x")?, num(args.get(1), "y")?),
+                "bind" => Setup::Bind(num(args.first(), "x")?, num(args.get(1), "y")?),
                 "block" => Setup::Block(
                     num(args.first(), "x0")?,
                     num(args.get(1), "y0")?,
@@ -2103,6 +2199,49 @@ mod tests {
         ));
         assert!(Scenario::parse("t", "devmenu row\n").is_err());
         assert!(Scenario::parse("t", "devmenu\n").is_err());
+    }
+
+    /// Our `RENDER-01-83`: the ground's detail-normal level is a runtime step (the setting's own
+    /// words without `set`), so a review can hold Off/Low/Medium/High on one view; a word the
+    /// setting does not know is refused, and the `set` form stays the boot setting.
+    #[test]
+    fn the_surface_relief_level_is_a_runtime_step() {
+        let s = Scenario::parse(
+            "t",
+            "normalmaps off\nnormalmaps low\nnormalmaps medium\nnormalmaps high\n",
+        )
+        .unwrap();
+        let modes: Vec<_> = s
+            .steps
+            .iter()
+            .map(|s| match &s.op {
+                Op::NormalMaps(m) => Some(*m),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            modes,
+            vec![
+                Some(sf_render::devtweak::NormalMaps::Off),
+                Some(sf_render::devtweak::NormalMaps::Low),
+                Some(sf_render::devtweak::NormalMaps::Medium),
+                Some(sf_render::devtweak::NormalMaps::High),
+            ]
+        );
+        assert!(Scenario::parse("t", "normalmaps brighter\n").is_err());
+        assert!(Scenario::parse("t", "normalmaps\n").is_err());
+        // `set normalmaps` is still the boot setting (it is not a step), and the plain word is
+        // the runtime step that follows it.
+        let boot = Scenario::parse("t", "set normalmaps medium\nnormalmaps high\n").unwrap();
+        assert_eq!(
+            boot.settings.normal_maps,
+            Some(sf_render::devtweak::NormalMaps::Medium)
+        );
+        assert_eq!(boot.steps.len(), 1);
+        assert!(matches!(
+            boot.steps.first().map(|s| &s.op),
+            Some(Op::NormalMaps(sf_render::devtweak::NormalMaps::High))
+        ));
     }
 
     /// round 26: `body T` names a figure's drawn body whatever the pick says there; anything but

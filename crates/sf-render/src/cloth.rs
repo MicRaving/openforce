@@ -909,13 +909,66 @@ fn bench_repeat() -> Option<u32> {
 }
 
 /// The wind's push on cloth at the figure's drawn position (renderer space, ground plane) at
-/// `seconds`: metres per second squared. The weather's direction and speed, the gust field the
-/// leaves and the water read, the override the scenarios set.
+/// `seconds`: metres per second squared. The frame's own resolved wind ([`set_frame_wind`]: the
+/// director's `EnvFrame.wind`, the direction and speed the crowns lean with), the gust field the
+/// leaves and the water read - sampled upwind by the distance the air was carried, exactly as
+/// `wind_shift` reads it (RENDER-04 section 9) - and the override a scenario set (RENDER-04).
 pub fn wind_push(position: [f32; 3], seconds: f32) -> [f32; 3] {
-    let (row, _) = crate::wind::frame_wind(crate::environment::wind());
-    let gust = crate::wind::gust_field(position[0], position[2], seconds);
+    let (row, gustiness, carried) = match frame_wind() {
+        Some(w) => (w.row, w.gustiness, w.carried),
+        None => {
+            let (row, gustiness) = crate::wind::frame_wind(crate::environment::wind());
+            (row, gustiness, [0.0, 0.0])
+        }
+    };
+    let field =
+        crate::wind::gust_field(position[0] - carried[0], position[2] - carried[1], seconds);
+    // The gustiness mixes the field around the base (`1 + (field - 1) * gustiness`), the same
+    // mix the plants take (`wind_gust_at` + `frame.wind_gust.x`).
+    let gust = 1.0 + (field - 1.0) * gustiness.clamp(0.0, 1.0);
     let push = row[3] * gust * tune::WIND_PUSH;
     [row[0] * push, 0.0, row[1] * push]
+}
+
+/// The frame's resolved wind as the cloth takes it (RENDER-04 section 1: the director's wind,
+/// which carries the map's schedule - the drift and the short gusts - on top of the weather's
+/// kind), so a cape moves with the gusts the trees show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameWind {
+    /// The frame's `wind` row: direction (x, z), the sway strength, the speed.
+    pub row: [f32; 4],
+    /// The frame's gustiness (`wind_gust.x`), 0..=1.
+    pub gustiness: f32,
+    /// The distance the wind has carried the air (the deck's drift x its size, world units): the
+    /// field is read upwind by it, so a crest reaches the cape when it reaches the tree.
+    pub carried: [f32; 2],
+}
+
+static FRAME_WIND: std::sync::Mutex<Option<FrameWind>> = std::sync::Mutex::new(None);
+
+/// Hand the cloth the frame's resolved wind (called once a frame where the frame uniform is
+/// built). A non-finite row is refused and the previous frame's stands.
+pub fn set_frame_wind(row: [f32; 4], gustiness: f32, carried: [f32; 2]) {
+    if !row.iter().all(|v| v.is_finite())
+        || !gustiness.is_finite()
+        || !carried.iter().all(|v| v.is_finite())
+    {
+        return;
+    }
+    *FRAME_WIND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(FrameWind {
+        row,
+        gustiness: gustiness.clamp(0.0, 1.0),
+        carried,
+    });
+}
+
+/// The frame's resolved wind as the last frame handed it.
+pub fn frame_wind() -> Option<FrameWind> {
+    *FRAME_WIND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The part of a frame's turn `turn` (radians) the cloth is carried round with: all of it beyond
@@ -2073,5 +2126,47 @@ mod tests {
         let p = wind_push([10.0, 0.0, 10.0], 3.0);
         assert_eq!(p[1], 0.0);
         assert!(p[0].is_finite() && p[2].is_finite());
+    }
+
+    #[test]
+    fn the_cloth_takes_the_frames_resolved_wind() {
+        // RENDER-04 / RENDER-10-B step 2: the cloth's push is the frame's resolved wind (the
+        // director's, which carries the map's drift and short gusts), times the shared gust
+        // field, mixed by the frame's gustiness and read upwind by the carried distance.
+        set_frame_wind([1.0, 0.0, 1.0, 12.0], 0.0, [0.0, 0.0]);
+        let near = wind_push([0.0, 0.0, 0.0], 4.0);
+        let far = wind_push([40.0, 0.0, 40.0], 4.0);
+        assert!(
+            (near[0] - 3.0).abs() < 1e-4,
+            "12 u/s x 0.25, along the frame's +x: {}",
+            near[0]
+        );
+        assert!(near[2].abs() < 1e-6, "the frame's wind blows along +x only");
+        assert!(
+            (near[0] - far[0]).abs() < 1e-5,
+            "gustiness 0 is still air's field: one push everywhere"
+        );
+        set_frame_wind([1.0, 0.0, 1.0, 12.0], 1.0, [0.0, 0.0]);
+        let base = wind_push([0.0, 0.0, 0.0], 4.0);
+        let live = wind_push([40.0, 0.0, 40.0], 4.0);
+        assert!(
+            (live[0] - far[0]).abs() > 1e-4,
+            "a lively field differs from place to place"
+        );
+        assert!(live[0] > 0.0, "and always pushes downwind");
+        // The carried distance is the crowns' own: sampled upwind, the field at 40 is the base
+        // point's, so a crest reaches the cape when it reaches the tree.
+        set_frame_wind([1.0, 0.0, 1.0, 12.0], 1.0, [40.0, 40.0]);
+        let carried = wind_push([40.0, 0.0, 40.0], 4.0);
+        assert!(
+            (carried[0] - base[0]).abs() < 1e-4,
+            "a carried sample reads upwind: {carried:?} against {base:?}"
+        );
+        set_frame_wind([1.0, 0.0, 1.0, 0.0], 0.0, [0.0, 0.0]);
+        assert_eq!(
+            wind_push([5.0, 0.0, 5.0], 1.0),
+            [0.0; 3],
+            "calm air pushes nothing"
+        );
     }
 }

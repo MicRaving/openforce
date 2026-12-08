@@ -1319,6 +1319,7 @@ fn surface_terrain(
         side: side_usize,
         layers: layers.into(),
         detail_layers: detail_layers.into(),
+        normal_layers: Vec::new().into(),
         detail_is_base,
         mirrored: Vec::new(),
         d_variant_from,

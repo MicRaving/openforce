@@ -134,16 +134,27 @@ pub struct HdMesh {
 // Writing
 // ---------------------------------------------------------------------------
 
-/// Accumulates the binary blob, its `bufferView`s and its `accessor`s.
+/// Accumulates the binary blob together with its `bufferView` and `accessor` entries.
+///
+/// Each view starts on a 4-byte boundary, in bytes; the entries are kept in insertion order so
+/// an index returned by [`Bin::view`] or [`Bin::accessor`] stays valid. Constructing one is
+/// infallible ([`Default`]).
 #[derive(Default)]
-struct Bin {
-    bytes: Vec<u8>,
-    views: Vec<Value>,
-    accessors: Vec<Value>,
+pub struct Bin {
+    /// The binary chunk's bytes (buffer 0), unpadded at the end; [`encode_container`] pads it.
+    pub bytes: Vec<u8>,
+    /// The `bufferViews` array entries, in insertion order.
+    pub views: Vec<Value>,
+    /// The `accessors` array entries, in insertion order.
+    pub accessors: Vec<Value>,
 }
 
 impl Bin {
-    fn view(&mut self, data: &[u8], target: u32) -> usize {
+    /// Appends `data` (bytes) to the blob, padded to a 4-byte boundary, and records it as one
+    /// `bufferView` of buffer 0 with the glTF `target` (34962 array, 34963 element).
+    ///
+    /// Returns the new view's index. Infallible: no input is refused.
+    pub fn view(&mut self, data: &[u8], target: u32) -> usize {
         while !self.bytes.len().is_multiple_of(4) {
             self.bytes.push(0);
         }
@@ -158,8 +169,13 @@ impl Bin {
         self.views.len().saturating_sub(1)
     }
 
+    /// Records one `accessor` over the `bufferView` with index `view`: `count` elements of the
+    /// glTF `component_type` (e.g. 5126 float) and attribute `atype` (`"VEC3"`, `"SCALAR"`, …),
+    /// with optional per-component `minmax` bounds.
+    ///
+    /// Returns the new accessor's index. Infallible: it only appends the entry.
     #[allow(clippy::too_many_arguments)]
-    fn accessor(
+    pub fn accessor(
         &mut self,
         view: usize,
         component_type: u32,
@@ -307,8 +323,13 @@ pub fn write_glb(mesh: &HdMesh) -> Vec<u8> {
     encode_container(&json_bytes, &bin.bytes)
 }
 
-/// Wrap the JSON and binary chunks in the GLB container (12-byte header, two chunks).
-fn encode_container(json_bytes: &[u8], bin: &[u8]) -> Vec<u8> {
+/// Wrap the JSON and binary chunks in the GLB container: a 12-byte header (magic `glTF`,
+/// version 2, total length) and the two chunks, the JSON padded with spaces and the binary
+/// chunk with zeros to a 4-byte alignment. All lengths are in bytes.
+///
+/// Infallible: it returns the container bytes. The length fields are `u32`, so a pair larger
+/// than 4 GiB would truncate them.
+pub fn encode_container(json_bytes: &[u8], bin: &[u8]) -> Vec<u8> {
     let mut json_padded = json_bytes.to_vec();
     while !json_padded.len().is_multiple_of(4) {
         json_padded.push(b' ');
@@ -377,7 +398,11 @@ fn pack_u32(rows: &[u32]) -> Vec<u8> {
     out
 }
 
-fn min_max(rows: &[[f32; 3]]) -> (Vec<f64>, Vec<f64>) {
+/// The per-axis minimum and maximum of `rows` as `(min, max)` `f64` vectors (x, y, z), the
+/// shape a glTF accessor's `min`/`max` takes. An empty slice gives zeros on both sides.
+///
+/// Infallible. The values are the rows' own units, widened to `f64`.
+pub fn min_max(rows: &[[f32; 3]]) -> (Vec<f64>, Vec<f64>) {
     let mut min = [f32::INFINITY; 3];
     let mut max = [f32::NEG_INFINITY; 3];
     for p in rows {
@@ -543,8 +568,14 @@ pub fn read_glb(bytes: &[u8]) -> R<HdMesh> {
     })
 }
 
-/// Split a GLB container into its JSON chunk and its binary chunk.
-pub(crate) fn split_container(bytes: &[u8]) -> R<(Vec<u8>, Vec<u8>)> {
+/// Split a GLB container into its JSON chunk and its binary chunk, returned as stored (each
+/// 4-byte padded); a container without a binary chunk yields an empty one. All lengths are in
+/// bytes.
+///
+/// Fails with `Parse` when the input is shorter than its header, its magic is not `glTF`, it
+/// declares more bytes than are present, a chunk runs past it, or it has no JSON chunk;
+/// `Unsupported` for a version other than 2; `Limit` when a chunk length overflows.
+pub fn split_container(bytes: &[u8]) -> R<(Vec<u8>, Vec<u8>)> {
     let header = bytes
         .get(..12)
         .ok_or_else(|| Error::new(ErrorKind::Parse).context("hd glb is shorter than its header"))?;
@@ -631,8 +662,14 @@ fn prim_index(prim: &Value) -> R<usize> {
         .ok_or_else(|| Error::new(ErrorKind::Schema).context("hd glb primitive has no indices"))
 }
 
-/// The exact byte slice one accessor reads, with the `count × component size` tamper check.
-fn accessor_bytes<'a>(
+/// The exact byte slice accessor `ai` reads from `bin`, with the tamper check that its
+/// `count × component` (component = bytes per element) equals its bufferView's `byteLength`.
+/// `views` and `accessors` are the parsed JSON chunk's arrays.
+///
+/// Fails with `Schema` when the accessor is out of range or lacks a bufferView/count, when its
+/// view is absent or its length disagrees; `Limit` when the byte count or offset overflows;
+/// `Parse` when the slice lies outside `bin`.
+pub fn accessor_bytes<'a>(
     bin: &'a [u8],
     views: &[Value],
     accessors: &[Value],
@@ -677,7 +714,10 @@ fn accessor_bytes<'a>(
     })
 }
 
-fn read_vec3(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<Vec<[f32; 3]>> {
+/// Reads accessor `ai` as `[f32; 3]` rows (positions or normals, 12 bytes per element).
+///
+/// Fails exactly as [`accessor_bytes`] does.
+pub fn read_vec3(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<Vec<[f32; 3]>> {
     let bytes = accessor_bytes(bin, views, accessors, ai, 12)?;
     Ok(bytes
         .as_chunks::<12>()
@@ -693,7 +733,10 @@ fn read_vec3(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<V
         .collect())
 }
 
-fn read_vec2(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<Vec<[f32; 2]>> {
+/// Reads accessor `ai` as `[f32; 2]` rows (texture coordinates, 8 bytes per element).
+///
+/// Fails exactly as [`accessor_bytes`] does.
+pub fn read_vec2(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<Vec<[f32; 2]>> {
     let bytes = accessor_bytes(bin, views, accessors, ai, 8)?;
     Ok(bytes
         .as_chunks::<8>()
@@ -708,12 +751,18 @@ fn read_vec2(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<V
         .collect())
 }
 
-fn read_u32(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<Vec<u32>> {
+/// Reads accessor `ai` as `u32` scalars (triangle indices, 4 bytes per element).
+///
+/// Fails exactly as [`accessor_bytes`] does.
+pub fn read_u32(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<Vec<u32>> {
     let bytes = accessor_bytes(bin, views, accessors, ai, 4)?;
     Ok(bytes.as_chunks::<4>().0.iter().map(|c| le_u32(c)).collect())
 }
 
-fn read_u8x4(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<Vec<[u8; 4]>> {
+/// Reads accessor `ai` as `[u8; 4]` rows (joint indices, 4 bytes per element).
+///
+/// Fails exactly as [`accessor_bytes`] does.
+pub fn read_u8x4(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<Vec<[u8; 4]>> {
     let bytes = accessor_bytes(bin, views, accessors, ai, 4)?;
     Ok(bytes
         .as_chunks::<4>()
@@ -730,7 +779,10 @@ fn read_u8x4(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<V
         .collect())
 }
 
-fn read_f32x4(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<Vec<[f32; 4]>> {
+/// Reads accessor `ai` as `[f32; 4]` rows (skin weights, 16 bytes per element).
+///
+/// Fails exactly as [`accessor_bytes`] does.
+pub fn read_f32x4(bin: &[u8], views: &[Value], accessors: &[Value], ai: usize) -> R<Vec<[f32; 4]>> {
     let bytes = accessor_bytes(bin, views, accessors, ai, 16)?;
     Ok(bytes
         .as_chunks::<16>()

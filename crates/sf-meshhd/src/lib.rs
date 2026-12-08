@@ -40,6 +40,15 @@ pub use normals::{corner_normals, DEFAULT_SPLIT_ANGLE_DEG};
 pub use pn::{ControlNormals, Patch};
 pub use topology::{blend_influences, CornerMesh, Skin4, DEFAULT_WELD_EPSILON};
 
+/// The HD model set of a game folder: the folder (and `<folder>.ofpak`) the models High draws are
+/// in, entries named `<folder>/<stem>.glb`.
+pub const BASE_SET: &str = "models_hd";
+
+/// The optional second set (`models_hd_extreme/`, `models_hd_extreme.ofpak`): only the figures, at
+/// [`FIGURE_SEGMENTS_HIGH`], which Model quality Extreme draws in front of [`BASE_SET`]'s
+/// (ASSETS-03-18). Everything else, and High, reads the base set.
+pub const EXTREME_SET: &str = "models_hd_extreme";
+
 /// The pipeline's version, stamped into the conversion manifest so a rerun skips a model whose
 /// source and tool version are unchanged (`ASSETS-r41.md`). **Bump the revision whenever the
 /// output of [`build`] changes**, or a rerun keeps stale models.

@@ -9,6 +9,9 @@
 //!   `faces.ofpak` (in any folder);
 //! * a folder - it holds such files.
 //!
+//! A fourth, optional pack goes with the HD models: `models_hd_extreme.ofpak`, the figures at 4
+//! segments per edge that Model quality Extreme draws (ASSETS-03-18).
+//!
 //! Installing a pack **places the `.ofpak` into the install as it is** (no conversion, no
 //! re-pack) and records the stage in the setup manifest, so the local Real-ESRGAN upscale, the
 //! model conversion and the face fit are skipped for it.
@@ -40,23 +43,31 @@ use crate::sources::Asset;
 /// The stamp's file name.
 pub const STAMP_NAME: &str = "pack-info.json";
 
-/// Which of the three packs.
+/// Which pack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     TexturesHd,
     ModelsHd,
     Faces,
+    /// The second figure set, beside [`Kind::ModelsHd`] (never instead of it).
+    ModelsHdExtreme,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::TexturesHd, Kind::ModelsHd, Kind::Faces];
+    pub const ALL: [Kind; 4] = [
+        Kind::TexturesHd,
+        Kind::ModelsHd,
+        Kind::Faces,
+        Kind::ModelsHdExtreme,
+    ];
 
     /// The data folder the pack replaces (and the prefix of its entries).
     pub fn folder(self) -> &'static str {
         match self {
             Kind::TexturesHd => "textures_hd",
-            Kind::ModelsHd => "models_hd",
+            Kind::ModelsHd => sf_meshhd::BASE_SET,
             Kind::Faces => "faces",
+            Kind::ModelsHdExtreme => sf_meshhd::EXTREME_SET,
         }
     }
 
@@ -69,11 +80,12 @@ impl Kind {
     pub fn asset(self) -> Asset {
         match self {
             Kind::TexturesHd => Asset::Textures,
-            Kind::ModelsHd => Asset::Models,
+            Kind::ModelsHd | Kind::ModelsHdExtreme => Asset::Models,
             Kind::Faces => Asset::Faces,
         }
     }
 
+    /// The row's own pack (the Extreme figures only add to the Models row's).
     pub fn of_asset(asset: Asset) -> Option<Kind> {
         Kind::ALL.into_iter().find(|k| k.asset() == asset)
     }
@@ -87,7 +99,7 @@ impl Kind {
     pub fn shipped_tool(self) -> String {
         match self {
             Kind::TexturesHd => sf_assets::curated_textures::CONVERTER_TOOL.to_string(),
-            Kind::ModelsHd => sf_meshhd::TOOL_VERSION.to_string(),
+            Kind::ModelsHd | Kind::ModelsHdExtreme => sf_meshhd::TOOL_VERSION.to_string(),
             Kind::Faces => sf_facefit::pipeline::tool_tag(),
         }
     }
@@ -96,7 +108,7 @@ impl Kind {
     fn family(self) -> &'static str {
         match self {
             Kind::TexturesHd => "texfmt-",
-            Kind::ModelsHd => "sf-meshhd",
+            Kind::ModelsHd | Kind::ModelsHdExtreme => "sf-meshhd",
             Kind::Faces => "faceinsert/",
         }
     }
@@ -105,6 +117,7 @@ impl Kind {
         match self {
             Kind::TexturesHd => "HD textures",
             Kind::ModelsHd => "HD models",
+            Kind::ModelsHdExtreme => "Extreme figures",
             Kind::Faces => "faces",
         }
     }
@@ -447,7 +460,7 @@ fn kind_of_stamp_file(name: &str) -> Option<Kind> {
 
 /// Which pack an `.ofpak`'s entries make: the folder most entries sit under.
 fn kind_of_entries(archive: &Archive) -> Option<Kind> {
-    let mut counts = [0usize; 3];
+    let mut counts = [0usize; 4];
     for entry in archive.entries() {
         let first = entry.name.split('/').next().unwrap_or("");
         if let Some(at) = Kind::ALL.iter().position(|k| k.folder() == first) {
@@ -520,7 +533,7 @@ pub fn probe(archive: &Archive, kind: Kind) -> Result<(), String> {
             }
             Ok(())
         })?,
-        Kind::ModelsHd => {
+        Kind::ModelsHd | Kind::ModelsHdExtreme => {
             let ofm = sample(archive, folder, ".ofm", "model", &|b| {
                 if b.get(..4) != Some(sf_render::cooked_mesh::MAGIC.as_slice()) {
                     return Err("not an OpenForce model".to_string());
@@ -577,7 +590,7 @@ pub fn probe(archive: &Archive, kind: Kind) -> Result<(), String> {
             "the pack holds no {} files under {folder}/",
             match kind {
                 Kind::TexturesHd => ".ktx2",
-                Kind::ModelsHd => ".ofm",
+                Kind::ModelsHd | Kind::ModelsHdExtreme => ".ofm",
                 Kind::Faces => ".facerig",
             }
         ));
@@ -1102,7 +1115,7 @@ pub(crate) mod tests {
             Kind::TexturesHd => (0..4)
                 .map(|i| (format!("{f}/tex{i}.ktx2"), ktx2()))
                 .collect(),
-            Kind::ModelsHd => (0..4)
+            Kind::ModelsHd | Kind::ModelsHdExtreme => (0..4)
                 .flat_map(|i| {
                     [
                         (format!("{f}/m{i}.ofm"), ofm()),

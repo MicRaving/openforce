@@ -25,6 +25,11 @@ use crate::scene::{TextureData, TexturePixels};
 pub const MAX_RGBA8_SIDE: u32 = 1024;
 /// The sides of the layer table's texture: room for the 255 layers a cell's layer byte can name.
 pub const TABLE_SIDE: u32 = 16;
+/// The cap on the side of the ground's **normal** array (ours, `RENDER-01-83`): 64 texels per cell,
+/// the information bound `ground_bake::MAX_TEXELS_PER_CELL` chose. A 256² BC5 slice is 64 KiB;
+/// with its chain and the map's ~212 generated grounds the array is ~18 MB. Built at the HD
+/// colour's own 512 or 2048 it would be 4× to 64× that, for relief no eye reads.
+pub const NORMAL_SIDE: u32 = 256;
 
 /// One stage's array: its shape and where each of the terrain's layers is in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +42,9 @@ pub struct Stage {
     pub count: u32,
     /// Per terrain layer: its slice and the first array level that is its own.
     pub place: Vec<(u32, u32)>,
+    /// The stage is the ground's **normal** array (ours, `RENDER-01-83`): its bytes are a vector,
+    /// so an RGBA8 array of it is linear, never sRGB (a normal is not a colour).
+    pub normal: bool,
 }
 
 impl Stage {
@@ -48,57 +56,20 @@ impl Stage {
     /// bounds it - a GPU that cannot take a 4096 side is given the largest it can hold, and the
     /// layer is written at that size; a ground smaller than the array keeps its own levels.
     pub fn plan(layers: &[TextureData], blocks: bool, max_side: u32) -> R<Stage> {
-        let held = || layers.iter().filter(|l| !l.pixels_released());
-        if layers
-            .iter()
-            .any(|l| l.width != l.height || !l.width.is_power_of_two())
-        {
-            return Err(schema("a ground layer is not a square power of two"));
-        }
-        let largest = held().map(|l| l.width).max().unwrap_or(0);
-        if largest == 0 {
-            return Err(schema("the terrain surface has no ground"));
-        }
-        let form = if blocks && largest >= 4 {
-            stage_form(layers)
-        } else {
-            None
-        };
-        let limit = max_side.max(4);
-        let side = match form {
-            Some(_) => largest.min(limit),
-            None => largest.min(MAX_RGBA8_SIDE).min(limit),
-        };
-        let levels = match form {
-            Some(_) => block_level_count(side, side),
-            None => side.ilog2() + 1,
-        };
-        let mut slices: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
-        let mut count = 0u32;
-        let mut place = Vec::with_capacity(layers.len());
-        for layer in layers {
-            // A flat layer's one colour fills every level.
-            let first = if is_flat(layer) {
-                0
-            } else {
-                side.ilog2().saturating_sub(layer.width.ilog2())
-            };
-            let slice = if layer.pixels_released() {
-                slices.get(layer.name.as_str()).copied().unwrap_or(0)
-            } else {
-                slices.entry(layer.name.as_str()).or_insert(count);
-                count += 1;
-                count - 1
-            };
-            place.push((slice, first));
-        }
-        Ok(Stage {
-            side,
-            form,
-            levels,
-            count,
-            place,
-        })
+        let form = stage_form(layers, blocks);
+        let (side, levels) = shape(layers, form, max_side, MAX_RGBA8_SIDE, 0)?;
+        Ok(place(layers, form, side, levels, false))
+    }
+
+    /// The ground's **normal** array (`RENDER-01-83`, ours): BC5 when every held layer carries
+    /// blocks, else a linear RGBA8 array, and never wider than [`NORMAL_SIDE`]. `place` is the
+    /// layers' own layout; the caller binds it to `ground_second`'s slices
+    /// (`plan_normal` counts the same dedup, but the arrays' sides differ, so the table's
+    /// second-stage slice is what the shader reads).
+    pub fn plan_normal(layers: &[TextureData], blocks: bool, max_side: u32) -> R<Stage> {
+        let form = normal_form(layers, blocks);
+        let (side, levels) = shape(layers, form, max_side, NORMAL_SIDE, NORMAL_SIDE)?;
+        Ok(place(layers, form, side, levels, true))
     }
 
     /// The array's bytes, every level.
@@ -129,6 +100,14 @@ impl Stage {
     }
 
     pub fn format(&self) -> wgpu::TextureFormat {
+        if self.normal {
+            return match self.form {
+                Some(PixelFormat::Bc5) => wgpu::TextureFormat::Bc5RgUnorm,
+                // A device without BC: the normals decode into linear RGBA8 (never sRGB - the
+                // bytes are a vector, not a colour).
+                _ => wgpu::TextureFormat::Rgba8Unorm,
+            };
+        }
         match self.form {
             Some(PixelFormat::Bc1) => wgpu::TextureFormat::Bc1RgbaUnormSrgb,
             Some(PixelFormat::Bc2) => wgpu::TextureFormat::Bc2RgbaUnormSrgb,
@@ -136,6 +115,77 @@ impl Stage {
             Some(_) => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
             None => wgpu::TextureFormat::Rgba8UnormSrgb,
         }
+    }
+}
+
+/// The array's side and level count for `form`: the largest held layer's side, bounded by the
+/// device (`max_side`), by the RGBA8 bound and by `cap` ([`NORMAL_SIDE`] for the normal array).
+fn shape(
+    layers: &[TextureData],
+    form: Option<PixelFormat>,
+    max_side: u32,
+    rgba8_cap: u32,
+    cap: u32,
+) -> R<(u32, u32)> {
+    let held = || layers.iter().filter(|l| !l.pixels_released());
+    if layers
+        .iter()
+        .any(|l| l.width != l.height || !l.width.is_power_of_two())
+    {
+        return Err(schema("a ground layer is not a square power of two"));
+    }
+    let largest = held().map(|l| l.width).max().unwrap_or(0);
+    if largest == 0 {
+        return Err(schema("the terrain surface has no ground"));
+    }
+    let limit = max_side.max(4);
+    let bound = if cap == 0 { u32::MAX } else { cap };
+    let side = match form {
+        Some(_) => largest.min(limit).min(bound),
+        None => largest.min(rgba8_cap).min(limit).min(bound),
+    };
+    let levels = match form {
+        Some(_) => block_level_count(side, side),
+        None => side.ilog2() + 1,
+    };
+    Ok((side, levels))
+}
+
+/// Where each layer goes in an array of `side`: its slice (a file two layers draw is one slice)
+/// and the first array level that is its own.
+fn place(
+    layers: &[TextureData],
+    form: Option<PixelFormat>,
+    side: u32,
+    levels: u32,
+    normal: bool,
+) -> Stage {
+    let mut slices: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+    let mut count = 0u32;
+    let mut at = Vec::with_capacity(layers.len());
+    for layer in layers {
+        // A flat layer's one colour fills every level.
+        let first = if is_flat(layer) {
+            0
+        } else {
+            side.ilog2().saturating_sub(layer.width.ilog2())
+        };
+        let slice = if layer.pixels_released() {
+            slices.get(layer.name.as_str()).copied().unwrap_or(0)
+        } else {
+            slices.entry(layer.name.as_str()).or_insert(count);
+            count += 1;
+            count - 1
+        };
+        at.push((slice, first));
+    }
+    Stage {
+        side,
+        form,
+        levels,
+        count,
+        place: at,
+        normal,
     }
 }
 
@@ -178,8 +228,11 @@ pub fn table(base: &Stage, second: &Stage, mirrored: &[[bool; 2]]) -> Vec<[u8; 4
 
 /// The block form every held layer fits: `None` when no layer has blocks (the editor's decoded
 /// grounds) or `OPENFORCE_GROUND_BC7=0` asks for RGBA8 (the A/B switch of the measurements).
-fn stage_form(layers: &[TextureData]) -> Option<PixelFormat> {
+fn stage_form(layers: &[TextureData], blocks: bool) -> Option<PixelFormat> {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !blocks || !largest_is_whole(layers) {
+        return None;
+    }
     if !*ON.get_or_init(|| std::env::var("OPENFORCE_GROUND_BC7").map_or(true, |v| v != "0")) {
         return None;
     }
@@ -210,6 +263,68 @@ fn stage_form(layers: &[TextureData]) -> Option<PixelFormat> {
     })
 }
 
+/// Whether the largest held layer is at least one whole 4x4 block (a BC array cannot hold less).
+fn largest_is_whole(layers: &[TextureData]) -> bool {
+    layers
+        .iter()
+        .filter(|l| !l.pixels_released())
+        .map(|l| l.width)
+        .max()
+        .is_some_and(|w| w >= 4)
+}
+
+/// The normal array's form: BC5 when the device samples BC textures and **every** held layer is
+/// already BC5 blocks (a generated map is, and the neutral layer is built as one); a mixed or
+/// decoded set takes linear RGBA8, which `write_layer` fills from the decoded texels.
+fn normal_form(layers: &[TextureData], blocks: bool) -> Option<PixelFormat> {
+    if !blocks || !largest_is_whole(layers) {
+        return None;
+    }
+    let every = layers
+        .iter()
+        .filter(|l| !l.pixels_released())
+        .all(|l| matches!(&l.pixels, TexturePixels::Blocks(b) if b.format == PixelFormat::Bc5));
+    every.then_some(PixelFormat::Bc5)
+}
+
+/// The neutral texel of a generated normal map (`(128, 128)`), as one BC5 block: both channels'
+/// endpoints equal 128 and every index 0, so the block decodes to `(128, 128)` (z = 1, no tilt).
+pub fn neutral_block() -> [u8; 16] {
+    let channel = [128u8, 128, 0, 0, 0, 0, 0, 0];
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&channel);
+    out[8..].copy_from_slice(&channel);
+    out
+}
+
+/// A 4x4 BC5 layer that is the neutral texel everywhere: the slice of a ground whose generated
+/// normal map does not exist (a painted or flat picture, or no HD tier). Its `name` must be unique
+/// per layer: the array plans one slice per held layer, and a shared name would dedup them.
+pub fn neutral_normal(name: impl Into<String>) -> TextureData {
+    let image = BlockImage {
+        format: PixelFormat::Bc5,
+        width: 4,
+        height: 4,
+        levels: vec![BlockSurface {
+            width: 4,
+            height: 4,
+            data: neutral_block().to_vec(),
+        }],
+        alpha: sf_image::AlphaCoverage {
+            holes: false,
+            opaque: true,
+            partial: false,
+        },
+    };
+    TextureData {
+        name: name.into(),
+        width: 4,
+        height: 4,
+        pixels: TexturePixels::blocks(image),
+        verdicts: None,
+    }
+}
+
 /// Write `layer` into `texture`'s slice `index`: its own levels at the array levels of their size,
 /// its mean colour above them.
 pub fn write_layer(
@@ -223,6 +338,8 @@ pub fn write_layer(
         wgpu::TextureFormat::Bc2RgbaUnormSrgb => Some(PixelFormat::Bc2),
         wgpu::TextureFormat::Bc3RgbaUnormSrgb => Some(PixelFormat::Bc3),
         wgpu::TextureFormat::Bc7RgbaUnormSrgb => Some(PixelFormat::Bc7),
+        // The ground's normal array (`RENDER-01-83`).
+        wgpu::TextureFormat::Bc5RgUnorm => Some(PixelFormat::Bc5),
         _ => None,
     };
     let surfaces = layer_surfaces(layer, form)?;
@@ -482,6 +599,14 @@ fn solid_block(form: PixelFormat, c: [u8; 4]) -> Vec<u8> {
             .and_then(|b| b.levels.into_iter().next())
             .map_or_else(|| vec![0; 16], |s| s.data);
     }
+    if form == PixelFormat::Bc5 {
+        // Red's block, then green's: the channel's two endpoints at its byte, every index 0.
+        let channel = [c[0], c[0], 0, 0, 0, 0, 0, 0];
+        let mut out = [0u8; 16];
+        out[..8].copy_from_slice(&channel);
+        out[8..].copy_from_slice(&[c[1], c[1], 0, 0, 0, 0, 0, 0]);
+        return out.to_vec();
+    }
     let part = |v: u8, max: u16| (u16::from(v) * max + 127) / 255;
     let packed = (part(c[0], 31) << 11) | (part(c[1], 63) << 5) | part(c[2], 31);
     let [lo, hi] = packed.to_le_bytes();
@@ -721,5 +846,40 @@ mod tests {
                 assert_eq!(p[3], 255);
             }
         }
+    }
+
+    /// `RENDER-01-83`: the normal stage is BC5, capped at [`NORMAL_SIDE`], and a map larger than
+    /// the cap goes in at its own 256 level; the neutral layer is the `(128, 128)` texel.
+    #[test]
+    fn the_normal_array_is_bc5_capped_and_neutral_when_empty() {
+        let layers = [
+            blocks("landscape_island_002_grassd_n", 512, PixelFormat::Bc5),
+            neutral_normal("neutral a"),
+        ];
+        let stage = Stage::plan_normal(&layers, true, 8192).unwrap();
+        assert_eq!((stage.side, stage.levels, stage.count), (256, 7, 2));
+        assert_eq!(stage.form, Some(PixelFormat::Bc5));
+        assert_eq!(stage.format(), wgpu::TextureFormat::Bc5RgUnorm);
+        assert!(stage.normal);
+        assert_eq!(
+            stage.place,
+            vec![(0, 0), (1, 6)],
+            "a 512 map keeps its own 256 level at the array's level 0; the 4x4 neutral is level 6"
+        );
+        // BC5 is 16 bytes a block: 64 KiB of mip 0 a slice, and the whole chain is 87,376 B.
+        assert_eq!(stage.bytes(), 2 * 87_376);
+        // Without BC the array is linear RGBA8, never sRGB (a normal is a vector).
+        let decoded = [rgba("n a", 256, [128, 128, 255, 255])];
+        let linear = Stage::plan_normal(&decoded, false, 8192).unwrap();
+        assert_eq!(linear.form, None);
+        assert_eq!(linear.format(), wgpu::TextureFormat::Rgba8Unorm);
+        // The neutral block decodes to the middle of both channels.
+        let px = decode(PixelFormat::Bc5, &neutral_block());
+        for p in px.chunks(4) {
+            assert_eq!((p[0], p[1]), (128, 128));
+        }
+        // The neutral layer alone makes a small array; its own place is level 0.
+        let only = Stage::plan_normal(&[neutral_normal("x")], true, 8192).unwrap();
+        assert_eq!((only.side, only.count, only.place[0].1), (4, 1, 0));
     }
 }

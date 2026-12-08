@@ -29,14 +29,23 @@ pub(super) fn enabled(settings: &sf_ui::Settings) -> bool {
     sf_ui::options_levels::Graphics::of(settings).hd_models
 }
 
+/// Hand Model quality to the renderer's model loader: HD models on or off, and with them the
+/// 4-segment figures of Extreme (ASSETS-03-18; High while they are not installed). Returns
+/// whether HD models are on.
+pub(super) fn switch(settings: &sf_ui::Settings) -> bool {
+    let on = enabled(settings);
+    sf_render::hd_models::set_hd_models(on);
+    let extreme = sf_ui::options_levels::Graphics::of(settings).figure_segments == 4;
+    sf_render::hd_models::set_extreme_figures(on && extreme);
+    on
+}
+
 /// Hand the setting to the renderer's model loader, and say so when it cannot do anything: the
 /// refined meshes live in the curated folder's `models_hd`, and the owner's folder has none
 /// (ASSETS-03-12 rule 4). The game log then names the command that makes them, instead of the
 /// switch silently drawing the shipped meshes.
 pub(super) fn apply(art: &Art, settings: &sf_ui::Settings) {
-    let on = enabled(settings);
-    sf_render::hd_models::set_hd_models(on);
-    if !on {
+    if !switch(settings) {
         return;
     }
     let folder = sf_render::hd_models::gamedata_dir();

@@ -65,6 +65,10 @@ fn every_family_resolves_from_an_install_with_only_packs() {
         ("textures", "textures/effect_flame.ktx2"),
         ("textures_hd", "textures_hd/effect_flame.ktx2"),
         ("models_hd", "models_hd/building_human_house.glb"),
+        (
+            "models_hd_extreme",
+            "models_hd_extreme/figure_human_body.glb",
+        ),
         ("faces", "faces/heads/figure_elf_ranger_cold2.glb"),
         ("audio", "audio/sound/boom.opus"),
     ];

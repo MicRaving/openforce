@@ -400,6 +400,40 @@ pub fn plant_push(rows: &[[f32; 4]], at: [f32; 2]) -> f32 {
 /// last [`reset`], world units.
 static PROBE_PEAK: Mutex<f32> = Mutex::new(0.0);
 
+/// Bend a plant's vertex by `angle` radians at the crown, turning it about the plant's base round
+/// the horizontal axis across `axis`: the CPU twin of the shader's `bend_about` (RENDER-04
+/// section 15). `p` is mesh space, (x, z) its ground offset from the root, y its height. A ring
+/// of vertices at one height turns rigidly, so the mesh leans instead of stretching.
+pub fn bend_vertex(p: [f32; 3], axis: [f32; 2], angle: f32, _height: f32) -> [f32; 3] {
+    let across = [-axis[1], axis[0]];
+    let along = p[0] * axis[0] + p[2] * axis[1];
+    let sideways = p[0] * across[0] + p[2] * across[1];
+    if axis[0] * axis[0] + axis[1] * axis[1] < 0.25 || angle.abs() < 1e-5 {
+        return p;
+    }
+    let (s, c) = angle.sin_cos();
+    let along2 = along * c + p[1] * s;
+    let up2 = -along * s + p[1] * c;
+    [
+        axis[0] * along2 + across[0] * sideways,
+        up2,
+        axis[1] * along2 + across[1] * sideways,
+    ]
+}
+
+/// The sway's pre-fix displacement, the measure's "before" (rounds 40..45): every vertex moved
+/// along the wind by its own height's share (`(y/height)^1.6`) of the crown's travel - a shear,
+/// so two neighbouring vertices moved by different amounts and their edge stretched.
+pub fn shear_vertex(p: [f32; 3], dir: [f32; 2], travel: f32, height: f32) -> [f32; 3] {
+    let crown = (p[1] / height.max(0.5)).clamp(0.0, 1.0);
+    let bend = crown.powf(1.6);
+    [
+        p[0] + dir[0] * travel * bend,
+        p[1],
+        p[2] + dir[1] * travel * bend,
+    ]
+}
+
 /// The frame's gush rows, as the renderer uploads them: raises the probe's peak.
 pub(crate) fn note_frame_gushes(rows: &[[f32; 4]]) {
     let peak = rows
@@ -668,5 +702,157 @@ mod tests {
         let late = gushes_active(12.0 + GUSH_LINGER + 0.001);
         assert!(late.is_empty());
         reset();
+    }
+
+    #[test]
+    fn the_sway_bends_a_tree_and_does_not_stretch_it() {
+        // The owner's finding (round 30): heavy wind stretched the trees' polygons. The old rule
+        // moved every vertex along the wind by its own height's share of the crown's travel, so
+        // an edge spanning two heights changed length by the difference; the bend turns each
+        // height about the plant's base instead. Measure a tree-like mesh's longest edge change
+        // (a tapered trunk and a crown, rings joined up and around) at the strongest gust.
+        let height = 9.0f32;
+        let rings = 18;
+        let around = 6;
+        let mut mesh: Vec<[f32; 3]> = Vec::new();
+        for r in 0..=rings {
+            let y = height * r as f32 / rings as f32;
+            // A trunk a fifteenth of the height wide, opening into a crown a seventh.
+            let radius = if y < 0.35 * height {
+                0.12
+            } else {
+                0.12 + 1.1 * ((y - 0.35 * height) / (0.65 * height))
+            };
+            for k in 0..around {
+                let a = std::f32::consts::TAU * k as f32 / around as f32;
+                mesh.push([radius * a.cos(), y, radius * a.sin()]);
+            }
+        }
+        let index = |r: usize, k: usize| r * around + k % around;
+        let mut edges: Vec<(usize, usize)> = Vec::new();
+        for r in 0..rings {
+            for k in 0..around {
+                edges.push((index(r, k), index(r + 1, k)));
+                edges.push((index(r, k), index(r, k + 1)));
+            }
+        }
+        let length = |a: [f32; 3], b: [f32; 3]| {
+            let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+        };
+        let worst = |moved: &dyn Fn([f32; 3]) -> [f32; 3]| {
+            edges
+                .iter()
+                .map(|(a, b)| {
+                    let (a, b) = (mesh[*a], mesh[*b]);
+                    let was = length(a, b);
+                    let now = length(moved(a), moved(b));
+                    if was > 1e-4 {
+                        (now - was).abs() / was
+                    } else {
+                        0.0
+                    }
+                })
+                .fold(0.0f32, f32::max)
+        };
+        // The strongest storm: a full gust strength, the field's crest 1.9, the Modern slope 0.1
+        // (a tenth of the height) at the crown - and the same measure for the old shear, whose
+        // crown travel is the same distance.
+        let dir = [1.0f32, 0.0];
+        let slope = 0.1f32;
+        let field = 1.9f32;
+        // The bend's angle at a height is the Modern slope over its power curve, at the storm's
+        // strongest field - the same crown travel the table names as a distance.
+        let bend = |p: [f32; 3]| {
+            let crown = (p[1] / height).clamp(0.0, 1.0);
+            bend_vertex(p, dir, slope * crown.powf(1.6) * field, height)
+        };
+        let old = |p: [f32; 3]| shear_vertex(p, dir, slope * height * field, height);
+        let new_stretch = worst(&bend);
+        let old_stretch = worst(&old);
+        eprintln!(
+            "the sway's worst edge change at a storm: {:.1}% (the old shear: {:.1}%)",
+            new_stretch * 100.0,
+            old_stretch * 100.0
+        );
+        assert!(
+            new_stretch < 0.06,
+            "the bend keeps every edge within a few per cent: {new_stretch} (the shear: {old_stretch})"
+        );
+        assert!(
+            old_stretch > 0.08,
+            "the old shear stretched the same mesh ({old_stretch}); the measure can see it"
+        );
+        // The old rule's per-cell hashes (the leaf's phase over the mesh's 0.35-unit grid, the
+        // branch groups over a fifth of the plant) gave the corners of one leaf quad different
+        // amounts: the tear the owner saw, far larger than the shear's. One quad at the crown,
+        // 0.5 units wide, under the old flutter alone.
+        let quad = [
+            [0.0f32, 8.8, 0.0],
+            [0.5, 8.8, 0.0],
+            [0.0, 9.0, 0.0],
+            [0.5, 9.0, 0.0],
+        ];
+        let flutter_share = 0.35f32;
+        let gust = 1.0f32;
+        let hash01 = |cell: [f32; 3]| {
+            let d = cell[0] * 12.9898 + cell[1] * 78.233 + cell[2] * 37.719;
+            (d.sin() * 43_758.547).fract().abs()
+        };
+        let old_flutter = |p: [f32; 3]| {
+            let crown = (p[1] / height).clamp(0.0, 1.0);
+            let bend = crown.powf(1.6);
+            let cell = [
+                (p[0] / 0.35).floor(),
+                (p[1] / 0.35).floor(),
+                (p[2] / 0.35).floor(),
+            ];
+            let phase = hash01(cell);
+            let beat = (std::f32::consts::TAU * 3.0 / (0.45 + 0.8 * (1.0 - flutter_share))
+                + phase * std::f32::consts::TAU)
+                .sin();
+            let amount = flutter_share * bend * bend * 0.2 * gust * field * 2.0;
+            [
+                p[0] + dir[0] * beat * amount,
+                p[1],
+                p[2] + dir[1] * beat * amount,
+            ]
+        };
+        let mut tear = 0.0f32;
+        for (i, a) in quad.iter().enumerate() {
+            for b in quad.iter().skip(i + 1) {
+                let was = length(*a, *b);
+                let now = length(old_flutter(*a), old_flutter(*b));
+                tear = tear.max((now - was).abs() / was);
+            }
+        }
+        assert!(
+            tear > 0.5,
+            "the old per-cell phase tore a leaf quad by {tear}; the measure sees the defect"
+        );
+        // The sway stays visible: the crown still travels about a tenth of the tree's height,
+        // and the root does not move at all.
+        let crown = bend([0.0, height, 0.0]);
+        let root = bend([0.12, 0.0, 0.0]);
+        assert!(
+            crown[0] > 0.08 * height,
+            "a heavy wind still leans the crown: {}",
+            crown[0]
+        );
+        assert!(
+            crown[1] < height,
+            "the crown dips as it leans (the arc, not a slide)"
+        );
+        assert!(
+            (root[0] - 0.12).abs() < 1e-5 && root[1].abs() < 1e-6,
+            "the root stays planted"
+        );
+        // And two vertices at one height keep their distance exactly: the rotation is rigid.
+        let a = bend([0.5, 3.0, 0.0]);
+        let b = bend([-0.5, 3.0, 0.0]);
+        assert!(
+            (length(a, b) - 1.0).abs() < 1e-5,
+            "one height turns together"
+        );
     }
 }

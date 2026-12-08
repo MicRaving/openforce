@@ -330,6 +330,7 @@ pub fn terrain_surface(
         detail_layers: Arc::clone(&layers),
         layers,
         // One picture per slot: the second stage is the base's own array.
+        normal_layers: Vec::new().into(),
         detail_is_base: vec![true; count],
         // DDS and decoded TGA rows run top first, and the coordinate runs along +z from row 0.
         mirrored: vec![[false, false]; count],

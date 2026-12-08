@@ -1,0 +1,96 @@
+# visao31_review (lane visao31, PLAN D19 items 1-2): the ambient occlusion and the cautious bloom,
+# borderless at the monitor's size, each state held 22 s **on** and 22 s **off**, paired captures
+# one tick apart (`clock 40` pins the sky, the clouds and the water).
+#
+# Command (a uniquely named copy of this branch's exe; the bloom needs the process to start with the
+# setting on so the window draws into its linear target):
+#
+#   $env:OPENFORCE_AO="1"; $env:OPENFORCE_BLOOM="1";
+#   target\review\openforce-visao31.exe run --scenario visao31_review --realtime --no-audio
+#
+# States, and what to look for:
+#   1 ao_figure_ground  the hero alone on the meadow: a hint of darkening on the body where it meets
+#                       the ground, **no dark disc** on the grass around him.
+#   2 bloom_fire_night  23:00, the orc titan's own `Titan` fire at the bindstone (the camera's
+#                       target is the figure): a soft glow on and around the flame, the silhouette
+#                       still crisp, the rest of the night unchanged.
+#   3 ao_house_rts      the spawned house from the RTS camera at the closest zoom.
+#   4 ao_house_close    the same house's base and corner from the RPG close-up (`rpg_walk`'s
+#                       camera): the hero stands west of the house and faces east into its wall.
+set covers render
+set windowmode borderless
+set window 2560 1440
+set autostart on
+# No map scripts: the story's cutscenes would cut into the states.
+set scripts off
+set wallclock on
+set speed 12
+set timeout 1800
+
+wait 60s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+setup vip
+weather clear
+hour 11
+clock 40
+ao on
+bloom on
+# 1 a figure on open ground: the meadow north of the start valley (`rpg_walk`'s spot).
+setup hero_at 75 249
+wait 1s
+pan_to cell 75 249
+wheel 3
+wait 22s
+capture ao_figure_ground_on
+ao off
+capture ao_figure_ground_off
+ao on
+# 2 night, the orc titan's `Titan` fire at the bindstone (`lights21_night`'s spot); the camera's
+#   target is the figure's cell, so the flame is at the centre of the frame.
+hour 23
+setup spawn 1047 192 308 1 1
+setup hero_at 196 310
+wait 3s
+pan_to cell 192 308
+wheel 3
+wait 22s
+print render.effects.named
+capture bloom_fire_night_on
+bloom off
+capture bloom_fire_night_off
+bloom on
+# 3 the spawned house from the RTS camera at the closest zoom.
+hour 11
+setup building 1 66 264 complete for 2
+wait 3s
+pan_to cell 66 264
+wheel 8
+wait 22s
+capture ao_house_rts_on
+ao off
+capture ao_house_rts_off
+ao on
+# 4 the same house's base and corner from the RPG close-up: the hero west of it, facing east into
+#   its wall (`space`, then `rpg_walk`'s four wheel steps).
+setup hero_at 60 268
+wait 2s
+key space
+wait 2s
+wheel 1
+wait 400ms
+wheel 1
+wait 400ms
+wheel 1
+wait 400ms
+wheel 1
+wait 22s
+capture ao_house_close_on
+ao off
+capture ao_house_close_off
+ao on
+hour 11
+wait 2s
+handover

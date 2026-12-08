@@ -89,6 +89,18 @@ fn main() {
         .unwrap_or_else(|| corpus.join("map/campaign/000_Greyfell.map"));
     let db = sf_data::Database::load(&install.join("data").join("GameData.cff")).unwrap();
     let art = Art::open(&install, &db).unwrap();
+    // The curated game folder (`OPENFORCE_GAMEDATA`) when a run wants the HD tier, and the
+    // normal-map look (`OPENFORCE_NORMALMAPS=off|shipped|generated`, ours
+    // RENDER-01-R26-visnorm31-2) whose frame cost this rig measures with `HD=on`.
+    if let Some(gd) = std::env::var_os("OPENFORCE_GAMEDATA") {
+        art.set_curated_textures(Some(sf_assets::GamedataDir::at(PathBuf::from(gd))));
+        art.set_hd_textures(std::env::var("OPENFORCE_HD").is_ok_and(|v| v == "on" || v == "1"));
+    }
+    if let Some(mode) = std::env::var_os("OPENFORCE_NORMALMAPS") {
+        if let Some(mode) = sf_render::devtweak::NormalMaps::from_name(&mode.to_string_lossy()) {
+            sf_render::devtweak::set_normal_maps(mode);
+        }
+    }
     let doc = sf_map::MapDocument::load(&map_path).unwrap();
     let footprints = FootprintCatalog::from_database(&db);
     let grid = MapGrid::from_map_with(&doc, Some(&footprints)).unwrap();
@@ -112,6 +124,17 @@ fn main() {
     let started = Instant::now();
     let live_art = LiveArt::from_map(&art, &doc);
     let live = build_live_scene_with(&world, None, Some(&live_art)).unwrap();
+    let normal_mapped = live
+        .scene
+        .materials
+        .iter()
+        .filter(|m| m.normal_map.is_some())
+        .count();
+    println!(
+        "normal-mapped materials: {normal_mapped} of {} (mode {})",
+        live.scene.materials.len(),
+        sf_render::devtweak::normal_maps().name()
+    );
     println!(
         "scene built in {:.1} s: {} nodes, {} meshes",
         started.elapsed().as_secs_f32(),

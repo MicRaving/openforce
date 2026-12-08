@@ -2350,6 +2350,38 @@ impl Art {
         self.curated.borrow().has_hd(name)
     }
 
+    /// Whether the HD folder holds a **generated normal map** for the texture `stem`
+    /// (`<stem>_n.ktx2`, ours, RENDER-01-R26-visnorm31-2) and the HD setting is on. A cheap set
+    /// lookup, so a material build can ask it for every texture without a file probe.
+    pub fn has_normal_texture(&self, stem: &str) -> bool {
+        self.curated
+            .borrow()
+            .has_hd(&format!("{}_n", texture_stem(stem)))
+    }
+
+    /// The generated normal map of `stem` (a scene texture in the `x` red, `y` green layout the
+    /// renderer samples, BC5 in the HD tier), or `None` when the folder has no such file.
+    pub fn normal_texture(&self, stem: &str) -> Option<TextureData> {
+        if !self.has_normal_texture(stem) {
+            return None;
+        }
+        let name = format!("{}_n", texture_stem(stem));
+        self.texture(&name)
+    }
+
+    /// [`Art::normal_texture`] with the file's **whole mip chain**, for a build-time caller that
+    /// uploads the map itself (the terrain's normal bundle, `RENDER-01-83`): the streaming lookup
+    /// answers with the file's shape only until the scene streams it in, which a ground array
+    /// written here would take for an empty picture.
+    pub fn normal_texture_blocks(&self, stem: &str) -> Option<TextureData> {
+        if !self.has_normal_texture(stem) {
+            return None;
+        }
+        let name = format!("{}_n", texture_stem(stem));
+        let (blocks, _) = self.curated.borrow().load_hd(&name)?;
+        TextureData::from_blocks(name, blocks).ok()
+    }
+
     /// [`Art::terrain_texture_at`] with the tier chosen by the caller: `hd == false` reads the
     /// shipped level even when an HD copy exists. The terrain takes all its grounds from one
     /// tier (RENDER-01-T1, O5-33): a ground drawn HD beside one drawn from the shipped file - or

@@ -30,6 +30,8 @@ work lands; the changelog says what each release brought closer.
 
 ## Graphics
 
+- The Surface relief setting changes nothing yet: the setup does not make the files it draws.
+- A ready-made pack of the high-detail figures for Extreme model quality is not published; the setup builds them from your game files.
 - The original's own terrain level-of-detail scheme is not reproduced (no building or figure LOD exists in the engine).
 - Building and figure shadows and the terrain's texture repeat are incomplete.
 - The per-part LakeWave effect the lake's bump window plays is not drawn.

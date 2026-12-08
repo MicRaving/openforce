@@ -1,0 +1,46 @@
+# visao31_measure_4k (lane visao31): the cost of the ambient occlusion and the bloom at 3840 x 2160.
+# Run it with the profiler on (the run's stderr "profile 3840x2160: ... frame ... ms" lines are the
+# measurement), the bloom enabled at start so the window draws its linear target:
+#
+#   $env:OPENFORCE_PROFILE="1"; $env:OPENFORCE_GPU_PROFILE="1";
+#   $env:OPENFORCE_AO="1"; $env:OPENFORCE_BLOOM="1";
+#   target\review\openforce-visao31.exe run --scenario visao31_measure_4k --realtime --no-audio
+#
+# The periods, 20 s each, in order (the profile prints a line every 2 s):
+#   1 ao off, bloom off   - the linear path's own baseline (target + present pass)
+#   2 ao on,  bloom off   - the ambient occlusion's cost
+#   3 ao off, bloom on    - the bloom's cost
+#   4 ao on,  bloom on    - both
+set covers perf
+set window 3840 2160
+set autostart on
+set scripts off
+set wallclock on
+set speed 1
+set timeout 900
+
+wait 60s
+wait_until cutscene == false within 600s
+speed 1
+setup peace
+setup reveal all
+weather clear
+hour 11
+clock 40
+setup hero_at 386 236
+view 541.5,58,322,542.5,54,332
+ao off
+bloom off
+wait 20s
+print render.post
+ao on
+wait 20s
+print render.post
+ao off
+bloom on
+wait 20s
+print render.post
+ao on
+wait 20s
+print render.post
+handover

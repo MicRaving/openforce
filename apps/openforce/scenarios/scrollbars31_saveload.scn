@@ -1,0 +1,148 @@
+# scrollbars31_saveload (owner 2026-12-06, lane scroll31): the saved-games list scrolls like a
+# list. The bar (`sbGames`, 0x00A21870: the 40 x 267 picture at (670, 193), arrows (3, 3) and
+# (3, 234) 32 x 27, groove (15, 36, 10, 192)) gets more rows than its fourteen, and the wheel, a
+# click in the groove, the arrows and a thumb drag each move the first visible row.
+# The saves are made in the run (the lane's own config starts with none); a rerun adds more, so
+# the assertions ask for "somewhere else", not one exact row.
+set covers save,ui
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup peace
+
+# Sixteen saves under typed names (F12 is the save menu): the sixteen rows against the fourteen
+# the 266-px grid shows. The list is then opened with F10, the load menu.
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31a
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31b
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31c
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31d
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31e
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31f
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31g
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31h
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31i
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31j
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31k
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31m
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31n
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31p
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31q
+click saveload ok
+wait_until phase == InGame within 30s
+key f12
+wait_until phase == SaveLoad within 30s
+text Save31r
+click saveload ok
+wait_until phase == InGame within 30s
+
+# The list now scrolls. Open it once more (Save mode) and look at the bar.
+key f10
+wait_until phase == SaveLoad within 30s
+wait_until saveload.count >= 16 within 30s
+expect saveload.scroll == 0
+capture bar_top
+
+# The wheel over the list moves the first visible row (away from the user scrolls up: a turn
+# towards the user moves down).
+move canvas 400 300
+wheel -3
+wait 5f
+print saveload.scroll
+expect saveload.scroll > 0
+capture bar_wheel
+
+# A click in the groove above the thumb pages the list back to its start.
+click canvas 690 240
+wait 5f
+print saveload.scroll
+expect saveload.scroll == 0
+capture bar_page
+
+# The downward arrow steps one row.
+click saveload arrowdown
+wait 5f
+print saveload.scroll
+expect saveload.scroll == 1
+capture bar_arrow
+
+# The thumb drags the list: pushed to the groove's bottom the last page shows, pulled back to
+# its top the first row returns.
+drag left saveload thumb to canvas 690 430
+wait 5f
+print saveload.scroll
+expect saveload.scroll > 0
+capture bar_drag_end
+drag left saveload thumb to canvas 690 232
+wait 5f
+print saveload.scroll
+expect saveload.scroll == 0
+capture bar_drag_top
+
+# Escape closes the window.
+key escape
+wait 5f
+expect saveload.open == false

@@ -1,0 +1,162 @@
+# visshade31_review: the round-28 weather looks, live (V-04 foliage backlight, V-05 snow detail
+# on the still objects; both ours, owner-approved 2026-12-06, both behind a row of the Graphics page's third
+# column that is off by default (rows 21 and 22; owner 2026-12-07, lane gfxtab32). Review tier: borderless at the
+# monitor's resolution, each row toggled through the real Options dialog (so the row itself is
+# proved), and the owner can look around at the end.
+#
+# The world is held still for the pairs: `wind_schedule 0 0.35` stops the deck's drift (so the
+# cloud shadows do not move between the two shots) and an ordinary run pins the water, cloud and
+# precipitation clock (the flakes hang still), so a pair differs by the row alone.
+#
+# V-04 - the foliage backlight in the woods of Greyfell's north valley at 18:00, the sun low in
+# the west (renderer -x: `lighting::sun_elevation` sweeps it from +x at sunrise over the top to
+# -x at sunset; its direction has no z). The RPG close-up as `rpg_walk` opens it (hero at cell
+# 75 249, `key space`, four wheel notches), then `hold q` five times: the log's `camera.forward`
+# shows the six yaw angles, and the fifth (x ~ -0.92) looks into the setting sun. The row is
+# captured off, on, and each state held 20 s; the crowns stand between the eye and the sun.
+# Expected: the crowns' leaves glow from within (olive/warm), the trunks and the ground do not.
+# **Open:** the fifth quarter looks into the sunset across the clearing (the hero on its edge, the
+# valley beyond) - the trees stand north of him, so no crown is between the eye and the sun. The
+# **fourth** quarter (`camera.forward` ~(-0.64, 0.76), one `hold q 3s` less) keeps most of the
+# sun's bearing and is the candidate to capture next; a held pair there is the missing shot.
+#
+# V-05 - Icegate Marsh (a snowy map) under `weather snow`, the cover settled to its cap (90 s at
+# 4x) before the pairs: the village at cells (246,146)/(251,141) (renderer 344.4, 204.4; ground
+# 22.00), noon light, two cameras on one line down from the earlier aerial view - a mid one
+# (12.6 m) and a close one (6.6 m) on the stone gate's caps, ledges and rocks.
+# Expected: the snow's edge on a sloped cap/ledge is ragged and the stone shows through more than
+# the smooth pale cover of the row-off state.
+#
+# Run it live (the branch's exe copied under a unique name, so nothing else is disturbed):
+#   .\openforce-visshade31.exe run --scenario visshade31_review --realtime
+set covers render
+set windowmode borderless
+set autostart on
+set map map/campaign/000_Greyfell.map
+set timeout 2400
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 1s
+setup peace
+setup reveal all
+weather clear
+wind_schedule 0 0.35
+hour 18
+
+# ---- V-04: the RPG close-up in the woods, turned into the setting sun ------------------------
+setup hero_at 75 249
+setup vip
+key space
+wait 1s
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 200ms
+wheel 1
+wait 1s
+expect camera.third_person == true
+print camera
+hold q 3s
+wait 1s
+print camera
+hold q 3s
+wait 1s
+print camera
+hold q 3s
+wait 1s
+print camera
+hold q 3s
+wait 1s
+print camera
+hold q 3s
+wait 1s
+print camera
+wait 3s
+capture v4_backlit_off
+
+# Row 21 of the Graphics page through the real dialog: Escape, Options, Graphics, row 21, Accept.
+key escape
+wait 5f
+click options menu 0
+wait 5f
+expect options.open == true
+click options mode 1
+wait 3f
+click options row 21
+wait 3f
+expect options.value.Graphic.FoliageBacklight == 1
+click options accept
+wait 10f
+expect settings_file.Graphic.FoliageBacklight == 1
+wait 5f
+capture v4_backlit_on
+wait 20s
+capture v4_backlit_on_held
+
+key escape
+wait 5f
+click options menu 0
+wait 5f
+expect options.open == true
+click options mode 1
+wait 3f
+click options row 21
+wait 3f
+expect options.value.Graphic.FoliageBacklight == 0
+click options accept
+wait 10f
+expect settings_file.Graphic.FoliageBacklight == 0
+wait 20s
+capture v4_backlit_off_held
+
+# ---- V-05: the settled snow on the still objects, up close -----------------------------------
+set map map/campaign/006_icegate_marsh.map
+wait_until phase == InGame within 600s
+wait_until cutscene == false within 300s
+setup peace
+setup reveal all
+hour 12
+weather snow
+speed 4
+wait 90s
+speed 1
+
+view 340.9,28.0,207.1,344.4,23.0,204.4
+wait 10s
+capture v5_close_off
+view 339.9,29.0,208.3,344.4,23.0,204.4
+wait 5s
+capture v5_mid_off
+
+# Row 22 of the same page through the same dialog.
+key escape
+wait 5f
+click options menu 0
+wait 5f
+expect options.open == true
+click options mode 1
+wait 3f
+click options row 22
+wait 3f
+expect options.value.Graphic.ObjectSnowDetail == 1
+click options accept
+wait 10f
+expect settings_file.Graphic.ObjectSnowDetail == 1
+wait 5f
+
+view 339.9,29.0,208.3,344.4,23.0,204.4
+wait 5f
+capture v5_mid_on
+view 340.9,28.0,207.1,344.4,23.0,204.4
+wait 5f
+capture v5_close_on
+
+# Hand over to the player: the pin is dropped so the game camera drives again.
+view off
+handover

@@ -66,6 +66,7 @@ pub mod modelcam;
 pub mod modspage;
 pub mod netbox;
 pub mod options;
+pub mod options_ambient;
 pub mod options_cloth;
 pub mod options_collapse;
 pub mod options_dialogcam;
@@ -74,6 +75,7 @@ pub mod options_health;
 pub mod options_language;
 pub mod options_levels;
 pub mod options_mods;
+pub mod options_normalmaps;
 pub mod options_statusicons;
 pub mod own_text;
 pub mod paint;
@@ -81,6 +83,7 @@ pub mod pregame;
 pub mod questbook;
 pub mod rtspanel;
 pub mod save_load;
+pub mod scrollbar;
 pub mod skin;
 pub mod spans;
 pub mod spelltip;
@@ -107,7 +110,7 @@ pub use assets::{
     texture_candidates, trim_bands, AssetLoader, AssetSource, DirSource, HdSheets, OverlaySource,
     SheetCache, Texture,
 };
-pub use buildmenu::{BuildEntry, BuildMenuArt, BuildMenuView};
+pub use buildmenu::{BarHit, BuildEntry, BuildMenuArt, BuildMenuView};
 pub use bust::Bust;
 pub use charcreate::{AbilityNames, CharAction, CharCreate, CharEntry, CharOutcome, Side};
 pub use charwin::{
@@ -144,6 +147,7 @@ pub use save_load::{
     mod_mismatch, ListStyle, SaveLoadEvent, SaveLoadMode, SaveLoadPicture, SaveLoadWindow, SaveRow,
     SaveTuning,
 };
+pub use scrollbar::{ScrollBarArt, ScrollBarParts, ScrollHit};
 pub use skin::{Skin, SkinCache, SkinQuad, UiScale};
 pub use text::{FontSet, TagTexts, UiStrings};
 pub use tooltip::Tip;

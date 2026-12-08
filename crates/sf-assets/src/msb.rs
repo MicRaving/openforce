@@ -16,7 +16,7 @@
 //! The **40-byte vertex** is the corrected layout: the knowledge base's "UV at `+0x18`,
 //! int32 at `+0x24`, 44 bytes, first vertex at `0x14`" is **refuted** — the decisive evidence
 //! is that the paired `.bsi` local-index maps close **781/781** reading the four index bytes
-//! from `+0x24` and **0/781** from `+0x20` ([RW] §3; rust-reverified on `box.msb`, whose first
+//! from `+0x24` and **0/781** from `+0x20` (`[RW]` §3; rust-reverified on `box.msb`, whose first
 //! vertex begins at `0x10`). The first vertex therefore starts at `0x10`, not `0x14`.
 //!
 //! # Closure

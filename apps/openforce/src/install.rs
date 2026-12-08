@@ -153,7 +153,8 @@ pub fn lead_to_setup() -> bool {
 /// The call is made at boot, before the window's threads start, so the process-wide variable is
 /// written once and only read afterwards.
 pub fn point_at_gamedata(install: Option<&Path>, config: Option<&Path>) {
-    if std::env::var_os(sf_install::GAMEDATA_ENV).is_some_and(|v| !v.is_empty()) {
+    if let Some(named) = std::env::var_os(sf_install::GAMEDATA_ENV).filter(|v| !v.is_empty()) {
+        note_figure_segments(Path::new(&named), install);
         return;
     }
     // `--config` names another settings file; without it the player's own is the one that may
@@ -171,8 +172,119 @@ pub fn point_at_gamedata(install: Option<&Path>, config: Option<&Path>) {
         if let Some(note) = old_ground_plan_note(&dir) {
             eprintln!("spellforce: {note}");
         }
-        sf_ui::options_levels::set_installed_figure_segments(installed_figure_segments(&dir));
+        note_figure_segments(&dir, install);
     }
+}
+
+/// Tell the settings screen what the game folder's HD figures are (O5-42, ASSETS-03-18): for the
+/// base set what the setup's record says, and when it says nothing (a downloaded pack carries no
+/// stamp), what the files themselves are, measured against the install's meshes; and 4 when the
+/// folder also holds the second, 4-segment set.
+fn note_figure_segments(gamedata: &Path, install: Option<&Path>) {
+    let mut paks = None;
+    let mut measure = |set: &str| -> Option<u32> {
+        // Mounting the install's paks is only worth it when there is a set to measure.
+        let names = hd_figure_names(gamedata, set);
+        if names.is_empty() {
+            return None;
+        }
+        if paks.is_none() {
+            paks = Some(crate::play::mount_base_paks(install?).ok()?);
+        }
+        let paks = paks.as_ref()?;
+        let started = std::time::Instant::now();
+        let measured =
+            measured_figure_segments(gamedata, set, &names, |path| paks.read_virtual(path).ok());
+        if let Some(n) = measured {
+            eprintln!(
+                "spellforce: HD figures ({set}): {n} segments per edge (measured from the files \
+                 in {} ms)",
+                started.elapsed().as_millis()
+            );
+        }
+        measured
+    };
+    let mut installed = Vec::new();
+    installed.extend(installed_figure_segments(gamedata).or_else(|| measure(sf_meshhd::BASE_SET)));
+    // The second set says 4 by being there; with the install at hand its files are asked too.
+    if !hd_figure_names(gamedata, sf_meshhd::EXTREME_SET).is_empty() {
+        installed.push(measure(sf_meshhd::EXTREME_SET).unwrap_or(sf_meshhd::FIGURE_SEGMENTS_HIGH));
+    }
+    sf_ui::options_levels::set_installed_figure_segments(&installed);
+}
+
+/// How many figure files a measurement reads: spread over the names, so one odd model or one
+/// leftover of an older conversion does not decide.
+const FIGURE_SAMPLES: usize = 9;
+
+/// The stems of the HD figures the game folder serves of `set` (`models_hd` or
+/// `models_hd_extreme`), loose or packed.
+fn hd_figure_names(gamedata: &Path, set: &str) -> Vec<String> {
+    let stem_of = |file: &str| {
+        let lower = file.to_ascii_lowercase();
+        lower
+            .strip_suffix(".glb")
+            .filter(|stem| sf_meshhd::Category::of_name(stem) == sf_meshhd::Category::Figure)
+            .map(str::to_string)
+    };
+    let mut names = std::collections::BTreeSet::new();
+    if let Ok(entries) = std::fs::read_dir(gamedata.join(set)) {
+        names.extend(
+            entries
+                .flatten()
+                .filter_map(|e| stem_of(&e.file_name().to_string_lossy())),
+        );
+    }
+    if let Ok(pack) = sf_pack::Archive::open(gamedata.join(format!("{set}.ofpak"))) {
+        let prefix = format!("{set}/");
+        names.extend(
+            pack.entries()
+                .iter()
+                .filter_map(|e| e.name.strip_prefix(&prefix).and_then(stem_of)),
+        );
+    }
+    names.into_iter().collect()
+}
+
+/// The segments per source edge the HD figures of `gamedata` were refined at: each source triangle
+/// became `segments * segments` of them, so the count is read back from the triangle ratio of the
+/// HD file to the mesh it was made from (`source` reads the install's files). The majority of a
+/// few samples; `None` when nothing could be compared.
+fn measured_figure_segments(
+    gamedata: &Path,
+    set: &str,
+    names: &[String],
+    source: impl Fn(&str) -> Option<Vec<u8>>,
+) -> Option<u32> {
+    let pack = sf_pack::Archive::open(gamedata.join(format!("{set}.ofpak"))).ok();
+    let step = (names.len() / FIGURE_SAMPLES).max(1);
+    let mut votes = std::collections::BTreeMap::<u32, usize>::new();
+    for stem in names.iter().step_by(step).take(FIGURE_SAMPLES) {
+        let file = format!("{stem}.glb");
+        // The loose folder wins over the pack, as the renderer reads it.
+        let hd = std::fs::read(gamedata.join(set).join(&file))
+            .ok()
+            .or_else(|| pack.as_ref()?.read(&format!("{set}/{file}")).ok())
+            .and_then(|bytes| sf_assets::gltf::read_glb(&bytes).ok());
+        // The converter's own source order: a skinned part's mesh lives under `skinning/b20`.
+        let mesh = source(&format!("skinning/b20/{stem}.msb"))
+            .or_else(|| source(&format!("mesh/{stem}.msb")))
+            .and_then(|bytes| sf_assets::msb::MsbDocument::parse(&bytes).ok());
+        let (Some(hd), Some(mesh)) = (hd, mesh) else {
+            continue;
+        };
+        let refined: usize = hd.submeshes.iter().map(|sm| sm.indices.len() / 3).sum();
+        let plain = mesh.triangle_count();
+        if plain == 0 {
+            continue;
+        }
+        let segments = (refined as f64 / plain as f64).sqrt().round() as u32;
+        let known = sf_meshhd::FIGURE_SEGMENTS_DEFAULT..=sf_meshhd::FIGURE_SEGMENTS_HIGH;
+        if known.contains(&segments) {
+            *votes.entry(segments).or_default() += 1;
+        }
+    }
+    votes.into_iter().max_by_key(|(_, n)| *n).map(|(s, _)| s)
 }
 
 /// The setup programme's own record in the game folder (`apps/openforce-setup/src/manifest.rs`).
@@ -538,6 +650,62 @@ mod tests {
         );
         assert_eq!(installed_figure_segments(&root.join("absent")), None);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A downloaded pack says nothing about its figures: the segments are read back from the
+    /// refined files against the install's own meshes. Skips without `SPELLFORCE_CORPUS`.
+    #[test]
+    fn an_unstamped_set_of_figures_is_measured() {
+        let Some(corpus) = std::env::var_os("SPELLFORCE_CORPUS").filter(|v| !v.is_empty()) else {
+            return;
+        };
+        let corpus = PathBuf::from(corpus);
+        let stems = [
+            "figure_animal_bear_black",
+            "figure_animal_deer_old",
+            "figure_animal_cattle",
+        ];
+        let source = |path: &str| std::fs::read(corpus.join(path)).ok();
+        for wanted in [3u32, 4] {
+            let root = std::env::temp_dir().join(format!(
+                "of-install-measure-{wanted}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("models_hd")).unwrap();
+            let mut writer = sf_pack::PackWriter::new();
+            for stem in stems {
+                let bytes = source(&format!("skinning/b20/{stem}.msb"))
+                    .or_else(|| source(&format!("mesh/{stem}.msb")))
+                    .unwrap();
+                let msb = sf_assets::msb::MsbDocument::parse(&bytes).unwrap();
+                let opts = sf_meshhd::HdOptions {
+                    figure_segments: Some(wanted),
+                    ..sf_meshhd::HdOptions::default()
+                };
+                let (hd, _) =
+                    sf_meshhd::build(&msb, None, None, sf_meshhd::Category::Figure, &opts);
+                writer.add(sf_pack::EntryInput::new(
+                    format!("models_hd/{stem}.glb"),
+                    sf_assets::gltf::write_glb(&hd),
+                ));
+            }
+            std::fs::write(root.join("models_hd.ofpak"), writer.finish().unwrap()).unwrap();
+            let names = hd_figure_names(&root, "models_hd");
+            assert_eq!(names.len(), stems.len());
+            assert_eq!(
+                measured_figure_segments(&root, "models_hd", &names, source),
+                Some(wanted)
+            );
+            // Without the source meshes nothing is claimed.
+            assert_eq!(
+                measured_figure_segments(&root, "models_hd", &names, |_| None),
+                None
+            );
+            // ASSETS-03-18: the second set is looked for under its own name.
+            assert!(hd_figure_names(&root, sf_meshhd::EXTREME_SET).is_empty());
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[test]

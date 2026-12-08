@@ -26,13 +26,15 @@
 //!   from the monument's travel button (`0x00A4F1E0` -> 0x006A0D60, command 0x1FBA); OpenForce's
 //!   window is the one place a player travels from, so the row click is the command and OK/Cancel
 //!   close the window.
-//! * Scrolling with the wheel and the bar's thumb.
+//! * Scrolling with the wheel, the bar's arrows, its thumb and a click in the groove (the shared
+//!   rules of [`crate::scrollbar`]).
 
 use sf_render::hud::Surface;
 
 use crate::assets::AssetLoader;
 use crate::hud::Area;
 use crate::paint::{Paint, TextAlign};
+use crate::scrollbar::{self, ScrollBarArt, ScrollBarParts, ScrollHit};
 use crate::skin::Skin;
 
 /// The window frame (`CUiTravel_vt202`).
@@ -79,8 +81,9 @@ pub enum TravelClick {
 pub struct TravelArt {
     pub frame: Option<Skin>,
     pub list_frame: Option<Skin>,
-    pub scrollbar: Option<Skin>,
-    pub bar: Option<Skin>,
+    /// The bar's own picture (`ui_oth_scrollbar_border_04`), its thumb (`_bar_small`) and the
+    /// arrows' pressed faces.
+    pub scroll: ScrollBarArt,
     pub ok: [Option<Skin>; 3],
     pub cancel: [Option<Skin>; 3],
 }
@@ -92,8 +95,6 @@ impl TravelArt {
         let mut skin = |name: &str| Skin::load(loader, name).ok();
         let frame = skin("ui_bgr_playermonument_border.msb");
         let list_frame = skin("ui_bgr_playermonument_border_listbox.msb");
-        let scrollbar = skin("ui_oth_scrollbar_border_04.msb");
-        let bar = skin("ui_oth_scrollbar_bar_small.msb");
         let gold = [
             skin("ui_btn_standardgold_small_default"),
             skin("ui_btn_standardgold_small_pressed"),
@@ -102,8 +103,7 @@ impl TravelArt {
         TravelArt {
             frame,
             list_frame,
-            scrollbar,
-            bar,
+            scroll: ScrollBarArt::small(loader),
             ok: gold.clone(),
             cancel: gold,
         }
@@ -117,6 +117,8 @@ pub struct TravelWindow {
     rows: Vec<TravelRow>,
     selected: Option<usize>,
     scroll: usize,
+    /// While the thumb is dragged: the press position and the first row it started from.
+    drag: Option<(i32, usize)>,
     ok_text: String,
     cancel_text: String,
     art: TravelArt,
@@ -129,6 +131,7 @@ impl TravelWindow {
         self.rows = rows;
         self.selected = None;
         self.scroll = 0;
+        self.drag = None;
     }
 
     pub fn close(&mut self) {
@@ -136,6 +139,7 @@ impl TravelWindow {
         self.rows.clear();
         self.selected = None;
         self.scroll = 0;
+        self.drag = None;
     }
 
     pub fn is_open(&self) -> bool {
@@ -187,37 +191,22 @@ impl TravelWindow {
         (shown < VISIBLE_ROWS && row < self.rows.len()).then_some(row)
     }
 
-    /// The thumb's rectangle in canvas pixels, when the list scrolls (the draw and the track
-    /// clicks share the rule).
-    fn thumb_area(&self) -> Option<Area> {
-        if self.rows.len() <= VISIBLE_ROWS {
-            return None;
-        }
-        let track = SCROLLBAR.3.saturating_sub(20);
-        let share = u32::try_from(VISIBLE_ROWS).unwrap_or(1);
-        let total = u32::try_from(self.rows.len()).unwrap_or(1).max(1);
-        let thumb = (track * share / total).max(8);
-        let max = self.rows.len() - VISIBLE_ROWS;
-        let offset = if max == 0 {
-            0
-        } else {
-            track.saturating_sub(thumb) * u32::try_from(self.scroll).unwrap_or(0)
-                / u32::try_from(max).unwrap_or(1)
-        };
-        Some((
-            FRAME.0 + SCROLLBAR.0 + 8,
-            FRAME.1 + SCROLLBAR.1 + 10 + i32::try_from(offset).unwrap_or(0),
-            24,
-            thumb,
-        ))
+    /// The bar's parts in canvas pixels (`0x00A53ED0`'s own offsets inside `sbListbox`).
+    pub fn parts(&self) -> ScrollBarParts {
+        ScrollBarParts::small(FRAME.0 + SCROLLBAR.0, FRAME.1 + SCROLLBAR.1)
     }
 
-    /// A click at a canvas position: an entry travels, OK travels to the selection (or closes),
-    /// Cancel and a click outside the inside of the frame close it.
+    fn total(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// A press at a canvas position: an entry travels, OK travels to the selection (or closes),
+    /// Cancel closes; the bar's arrows step, its groove pages and its thumb starts a drag.
     pub fn click(&mut self, x: i32, y: i32) -> Option<TravelClick> {
         if !self.open {
             return None;
         }
+        self.drag = None;
         let inside = |a: Area| x >= a.0 && y >= a.1 && x < a.0 + a.2 as i32 && y < a.1 + a.3 as i32;
         let frame = FRAME;
         let ok = (
@@ -241,18 +230,16 @@ impl TravelWindow {
         if inside(cancel) {
             return Some(TravelClick::Close);
         }
-        // The scrollbar's track pages (the save/load list's rule: above the thumb a page up,
-        // below it a page down); the list was the one place the bar did not answer.
-        if let Some(thumb) = self.thumb_area() {
-            let in_bar = x >= FRAME.0 + SCROLLBAR.0
-                && x < FRAME.0 + SCROLLBAR.0 + SCROLLBAR.2 as i32
-                && y >= FRAME.1 + SCROLLBAR.1
-                && y < FRAME.1 + SCROLLBAR.1 + SCROLLBAR.3 as i32;
-            if in_bar {
-                let page = i32::try_from(VISIBLE_ROWS).unwrap_or(1);
-                self.wheel(x, y, if y < thumb.1 { -page } else { page });
-                return Some(TravelClick::Nothing);
+        // The bar: the arrows step one row, the groove a page, the thumb starts a drag.
+        let parts = self.parts();
+        let hit = scrollbar::hit(&parts, x, y, self.scroll, self.total(), VISIBLE_ROWS);
+        if hit.is_bar() {
+            if hit == ScrollHit::Thumb {
+                self.drag = Some((y, self.scroll));
+            } else {
+                self.scroll = scrollbar::step(hit, self.scroll, self.total(), VISIBLE_ROWS);
             }
+            return Some(TravelClick::Nothing);
         }
         if let Some(row) = self.row_at(x, y) {
             self.selected = Some(row);
@@ -262,6 +249,23 @@ impl TravelWindow {
             return Some(TravelClick::Nothing);
         }
         None
+    }
+
+    /// The pointer moved while the button is down: a grabbed thumb follows it.
+    pub fn pointer_move(&mut self, x: i32, y: i32) {
+        let _ = x;
+        if !self.open {
+            return;
+        }
+        if let Some((grab, top0)) = self.drag {
+            let parts = self.parts();
+            self.scroll = scrollbar::drag(&parts, top0, self.total(), VISIBLE_ROWS, grab, y);
+        }
+    }
+
+    /// The button came up: the drag and the pressed arrow end.
+    pub fn pointer_up(&mut self, _x: i32, _y: i32) {
+        self.drag = None;
     }
 
     /// The window takes a click at this canvas position (it is over the UI).
@@ -362,20 +366,16 @@ impl TravelWindow {
                 TextAlign::Left,
             );
         }
-        // The scrollbar's frame and thumb.
-        let bar = (fx + SCROLLBAR.0, fy + SCROLLBAR.1, SCROLLBAR.2, SCROLLBAR.3);
-        if let Some(skin) = self.art.scrollbar.as_ref() {
-            paint.skin_in(skin, bar);
-        } else {
-            paint.fill(bar, [10, 8, 5, 220]);
-        }
-        if let Some(area) = self.thumb_area() {
-            if let Some(skin) = self.art.bar.as_ref() {
-                paint.skin_in(skin, area);
-            } else {
-                paint.fill(area, [170, 140, 80, 255]);
-            }
-        }
+        // The scrollbar: its own picture (the two arrow heads included), the pressed arrow and
+        // the thumb.
+        scrollbar::draw(
+            paint,
+            &self.art.scroll,
+            &self.parts(),
+            self.scroll,
+            self.total(),
+            VISIBLE_ROWS,
+        );
         let ok = (fx + OK_BUTTON.0, fy + OK_BUTTON.1, OK_BUTTON.2, OK_BUTTON.3);
         let cancel = (
             fx + CANCEL_BUTTON.0,
@@ -458,26 +458,45 @@ mod tests {
     }
 
     #[test]
-    fn the_scrollbar_track_pages_the_list() {
+    fn the_scrollbar_pages_steps_and_drags() {
         let mut w = TravelWindow::default();
         w.open((0..40).map(|_| TravelRow::default()).collect());
-        // The track below the thumb pages down, above it pages up (the save/load list's rule).
-        assert!(w.thumb_area().is_some());
-        let below = (
-            FRAME.0 + SCROLLBAR.0 + 8,
-            FRAME.1 + SCROLLBAR.1 + SCROLLBAR.3 as i32 - 4,
-        );
+        let parts = w.parts();
+        // The groove below the thumb pages down, above it pages up.
+        let below = (parts.track.0 + 3, parts.track.1 + parts.track.3 as i32 - 4);
         assert_eq!(w.click(below.0, below.1), Some(TravelClick::Nothing));
         assert_eq!(w.scroll(), VISIBLE_ROWS);
-        let above = (FRAME.0 + SCROLLBAR.0 + 8, FRAME.1 + SCROLLBAR.1 + 12);
+        let above = (parts.track.0 + 3, parts.track.1 + 2);
         assert_eq!(w.click(above.0, above.1), Some(TravelClick::Nothing));
         assert_eq!(w.scroll(), 0);
-        // With every row shown the bar takes no click.
+        // The arrows step one row each.
+        assert_eq!(
+            w.click(parts.down.0 + 2, parts.down.1 + 2),
+            Some(TravelClick::Nothing)
+        );
+        assert_eq!(w.scroll(), 1);
+        assert_eq!(
+            w.click(parts.up.0 + 2, parts.up.1 + 2),
+            Some(TravelClick::Nothing)
+        );
+        assert_eq!(w.scroll(), 0);
+        // A press on the thumb grabs it and the drag moves the list.
+        let (ty, th) = scrollbar::thumb(&parts, w.scroll(), 40, VISIBLE_ROWS);
+        assert_eq!(
+            w.click(parts.track.0 + 3, ty + th / 2),
+            Some(TravelClick::Nothing)
+        );
+        assert!(w.drag.is_some());
+        w.pointer_move(parts.track.0 + 3, ty + th / 2 + 60);
+        assert!(w.scroll() > VISIBLE_ROWS);
+        w.pointer_up(0, 0);
+        assert!(w.drag.is_none());
+        // With every row shown the whole groove is the thumb: a click there moves nothing.
         let mut short = TravelWindow::default();
         short.open((0..3).map(|_| TravelRow::default()).collect());
-        assert!(short.thumb_area().is_none());
+        let parts = short.parts();
         assert_eq!(
-            short.click(FRAME.0 + SCROLLBAR.0 + 8, FRAME.1 + SCROLLBAR.1 + 100),
+            short.click(parts.track.0 + 3, parts.track.1 + 100),
             Some(TravelClick::Nothing)
         );
         assert_eq!(short.scroll(), 0);

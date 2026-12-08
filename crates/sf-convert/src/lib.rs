@@ -40,6 +40,7 @@ pub mod fbx;
 pub mod gltf;
 pub mod msb;
 pub mod msh;
+pub mod normal;
 pub mod oracle;
 
 pub use census::{convert_msb_dir, ConversionCensus};

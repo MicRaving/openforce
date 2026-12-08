@@ -1038,6 +1038,26 @@ impl<'a> Driver<'a> {
                 self.notes
                     .push(format!("line {}: ground tone {tone:?}", step.line));
             }
+            Op::Ao(on) => {
+                sf_render::quality::set_ao(*on);
+                self.notes.push(format!(
+                    "line {}: ambient occlusion {} (visao31)",
+                    step.line, *on
+                ));
+            }
+            Op::NormalMaps(mode) => {
+                sf_render::devtweak::set_normal_maps(*mode);
+                self.notes.push(format!(
+                    "line {}: surface relief {} (RENDER-01-83)",
+                    step.line,
+                    mode.name()
+                ));
+            }
+            Op::Bloom(on) => {
+                sf_render::quality::set_bloom(*on);
+                self.notes
+                    .push(format!("line {}: bloom {} (visao31)", step.line, *on));
+            }
             Op::CutoutEdge(on, sheets) => {
                 sf_render::cutout::set_smooth(*on);
                 sf_render::cutout::set_smooth_sheets(*sheets);
@@ -1058,11 +1078,34 @@ impl<'a> Driver<'a> {
                     step.line, on
                 ));
             }
+            Op::Ambient(level) => {
+                sf_render::quality::set_ambient(*level);
+                self.notes.push(format!(
+                    "line {}: ambient particles {level:?} (RENDER-04 V-07)",
+                    step.line
+                ));
+            }
             Op::DialogCam(on) => {
                 crate::play::dialog_cam::set_countershot(*on);
                 self.notes.push(format!(
                     "line {}: dialog countershot camera {} (DIALOG-01-20)",
                     step.line, on
+                ));
+            }
+            Op::PostAa(preset) => {
+                sf_render::quality::set_post_aa(*preset);
+                self.notes.push(format!(
+                    "line {}: post-process anti-aliasing {} (V-10)",
+                    step.line,
+                    preset.name()
+                ));
+            }
+            Op::Sharpness(level) => {
+                sf_render::quality::set_sharpness(*level);
+                self.notes.push(format!(
+                    "line {}: contrast-adaptive sharpening {} (V-10)",
+                    step.line,
+                    level.name()
                 ));
             }
             Op::HourRun(hour) => {

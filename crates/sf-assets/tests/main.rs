@@ -23,6 +23,8 @@ mod bob_order;
 mod bor_forest;
 #[path = "figure_clip.rs"]
 mod figure_clip;
+#[path = "gltf_public.rs"]
+mod gltf_public;
 #[path = "hrt_pack.rs"]
 mod hrt_pack;
 #[path = "model_import.rs"]

@@ -20,7 +20,7 @@
 //! * **`version`** is a `u32`, ascending within an id.
 //!
 //! A pack without `patch.json` (a hand-made or first-step patch) is identified by its file stem
-//! and counts as version 0; it still installs and is removed by [`remove`] through that name.
+//! and counts as version 0; it still installs and is removed by `remove` through that name.
 //!
 //! The id is restricted to `[a-z0-9._-]`, 1..=64 bytes, so it can be a file name and the setup's
 //! log line needs no escaping.

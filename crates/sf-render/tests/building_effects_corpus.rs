@@ -580,3 +580,337 @@ fn the_temples_crystal_stands_in_the_open() {
         "the crystal's own half-height (0.83) fits the clearance: nearest triangle {nearest} at {nearest_at:?}"
     );
 }
+
+/// lights31 (FX-01-4, owner 2026-12-06): "the lamp is drawn, but the light it casts on the ground
+/// and surroundings is missing". The building effect pass plays `BuildingLight<Race>` (power 1)
+/// at every `light ..` bone of a lit, occupied building; the effect's `LightMovie` is the light,
+/// and its colour and reach are the data's (`object_effect_lantern.lua`): human 0.7/0.4/0 at 3.1,
+/// dwarf 0.7/0.4/0.7 at 1.4, elf 0.5/0.5/0.6 at 1.4, orc and troll 0.8/0.5/0.2 at 1.7 x the
+/// frame, dark elf 0.5/0.2/0.2 at 1.4. Every one of the six races' lit headquarter lanterns emits
+/// that light, so a lantern that lights nothing is the effect's, not the data's.
+#[test]
+fn every_races_lit_lantern_produces_its_environment_light() {
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    let lib = sf_render::effects::EffectLibrary::load(&|p: &str| art.read(p)).unwrap();
+    let library = ObjectLibrary::load(&art);
+    // (kind, engine race, the lantern's data colour): one large headquarters per race.
+    let rows: [(u8, u8, [f32; 3]); 6] = [
+        (3, 1, [0.7, 0.4, 0.0]),
+        (43, 2, [0.7, 0.4, 0.7]),
+        (22, 3, [0.5, 0.5, 0.6]),
+        (76, 4, [0.8, 0.5, 0.2]),
+        (60, 5, [0.8, 0.5, 0.2]),
+        (87, 6, [0.5, 0.2, 0.2]),
+    ];
+    let mut world = sf_game::World::new(
+        sf_game::MapGrid::flat(64),
+        sf_game::JobTable::from_millis(&[]),
+    );
+    let mut bones_of = std::collections::BTreeMap::new();
+    for (n, (kind, race, _)) in rows.iter().enumerate() {
+        let stems = library.building(*kind).unwrap().meshes.clone();
+        let bones = building_effects::bones(&art, &stems);
+        assert!(
+            !bones.light.is_empty(),
+            "kind {kind} (race {race}) ships lantern bones"
+        );
+        bones_of.insert(*kind, bones);
+        world.rts.records.insert(
+            u16::try_from(n).unwrap() + 1,
+            sf_game::rts::construction::BuildingRecord {
+                cell: sf_game::Cell::new(10 + 8 * u16::try_from(n).unwrap(), 10),
+                owner: 1,
+                kind: *kind,
+                race: *race,
+                flags: sf_game::rts::construction::building_flags::COMPLETE
+                    | sf_game::rts::construction::building_flags::STANDING,
+                health: 100,
+                angle: 0,
+                workers: 1,
+                ..Default::default()
+            },
+        );
+    }
+    // Night: every lantern burns at power 1.
+    let effects = building_effects::scene_effects(&world, &bones_of, 0.0, &Default::default());
+    let floor = |_: f32, _: f32| 0.0;
+    for (kind, race, colour) in rows {
+        let name = building_effects::light_effect(race).expect("a registered lantern");
+        let object = lib.named(name).expect("the lantern effect resolves");
+        let lit: Vec<_> = effects
+            .iter()
+            .filter(|e| e.effect == name && e.power == 1.0)
+            .collect();
+        assert_eq!(
+            lit.len(),
+            bones_of.get(&kind).map_or(0, |b| b.light.len()),
+            "{name}: one lit instance per `light` bone"
+        );
+        for e in lit {
+            let inst = sf_render::effects::EffectInstance {
+                object,
+                key: e.key,
+                begin: 0.0,
+                end: 0.0,
+                power: e.power,
+                alpha: 1.0,
+                kind: 0,
+                line: 0,
+                target: sf_render::effects::Placement::Point(e.frame),
+                source: None,
+            };
+            let mut out = sf_render::effects::Emitted {
+                world_light: true,
+                ..Default::default()
+            };
+            sf_render::effects::evaluate(&lib, &inst, 1.0, &floor, &mut out);
+            assert!(
+                !out.lights.is_empty(),
+                "{name} at a lit bone cast no light: {} draws",
+                out.draws.len()
+            );
+            let light = out.lights[0];
+            assert!(
+                light.colour[3] >= 1.0,
+                "{name}: the light keeps its ground-stamp band (alpha {}), not a fade",
+                light.colour[3]
+            );
+            for (c, want) in light.colour.iter().zip(colour) {
+                assert!(
+                    (c - want).abs() < 1e-3,
+                    "{name}: the data's colour, want {colour:?}, got {:?}",
+                    light.colour
+                );
+            }
+            // The data's reach: `LightMovie` size; a flickering lamp nests a second scale of
+            // size +- deviation under it (RENDER-02-16), the orc and troll lamp's 1.7 x 1.6..1.8.
+            let (size, deviation) = match race {
+                1 => (3.1, 0.0),
+                4 | 5 => (1.7, 0.1),
+                _ => (1.4, 0.0),
+            };
+            let (want, spread) = if deviation > 0.0 {
+                (size * size, size * deviation)
+            } else {
+                (size, 0.0)
+            };
+            assert!(
+                (light.range - want).abs() <= spread + 1e-3,
+                "{name}: reach {} for the data's {want} +- {spread}",
+                light.range
+            );
+            // `NewMovie(2)`: the lit lamp submits its light twice and the frame's light list
+            // keeps both (EFFECT-01-05), in one slot where the two are the same.
+            let [x, y, z] = light.pos;
+            let camera = sf_render::Camera::look_at(
+                sf_render::math::Vec3::new(x, z + 20.0, y - 10.0),
+                sf_render::math::Vec3::new(x, z, y),
+                sf_render::math::Vec3::Y,
+            );
+            let batch = sf_render::effects::EffectBatch::build(
+                &sf_render::effects::EffectArt::default(),
+                std::slice::from_ref(&out),
+                &camera,
+                1.0,
+            );
+            let draws: u32 = batch.lights.iter().map(|l| l.draws).sum();
+            assert_eq!(draws, 2, "{name}: {:?}", batch.lights);
+            if deviation == 0.0 {
+                assert_eq!(batch.lights.len(), 1, "{name}: {:?}", batch.lights);
+            }
+        }
+    }
+}
+
+/// FX-01-R33-elflight33-1: the lantern table behind the elf rule, measured from the install -
+/// per race the data's colour and reach, the lanterns per building and the Modern ground light
+/// on level ground (`natural_falloff` x the up normal, both draws, saturating at 1 a channel,
+/// integrated as luminance over the ground), before and after the rule's boost (the night
+/// emission, which scales every race alike, left out).
+#[test]
+fn the_lantern_table_behind_the_elf_rule() {
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    let lib = sf_render::effects::EffectLibrary::load(&|p: &str| art.read(p)).unwrap();
+    let library = ObjectLibrary::load(&art);
+    let floor = |_: f32, _: f32| 0.0;
+    // One building's lights: (x, y, height, reach, colour x draws), as the world places them.
+    type Lamp = ([f32; 3], f32, [f32; 3]);
+    let lamps = |kind: u8, race: u8, bones: &building_effects::Bones| -> Vec<Lamp> {
+        let mut world = sf_game::World::new(
+            sf_game::MapGrid::flat(64),
+            sf_game::JobTable::from_millis(&[]),
+        );
+        world.rts.records.insert(
+            1,
+            sf_game::rts::construction::BuildingRecord {
+                cell: sf_game::Cell::new(30, 30),
+                owner: 1,
+                kind,
+                race,
+                flags: sf_game::rts::construction::building_flags::COMPLETE
+                    | sf_game::rts::construction::building_flags::STANDING,
+                health: 100,
+                angle: 0,
+                workers: 1,
+                ..Default::default()
+            },
+        );
+        let bones_of = std::iter::once((kind, bones.clone())).collect();
+        let name = building_effects::light_effect(race).unwrap();
+        let object = lib.named(name).unwrap();
+        let mut out = Vec::new();
+        for e in building_effects::scene_effects(&world, &bones_of, 0.0, &Default::default())
+            .iter()
+            .filter(|e| e.effect == name && e.power == 1.0)
+        {
+            let inst = sf_render::effects::EffectInstance {
+                object,
+                key: e.key,
+                begin: 0.0,
+                end: 0.0,
+                power: e.power,
+                alpha: 1.0,
+                kind: 0,
+                line: 0,
+                target: sf_render::effects::Placement::Point(e.frame),
+                source: None,
+            };
+            let mut emitted = sf_render::effects::Emitted {
+                world_light: true,
+                ..Default::default()
+            };
+            sf_render::effects::evaluate(&lib, &inst, 1.0, &floor, &mut emitted);
+            for l in &emitted.lights {
+                out.push((l.pos, l.range, [l.colour[0], l.colour[1], l.colour[2]]));
+            }
+        }
+        out
+    };
+    // The lit ground of one building: (light = luminance x area, area over luminance 0.05).
+    let ground = |lamps: &[Lamp], bright: f32| -> (f32, f32) {
+        if lamps.is_empty() {
+            return (0.0, 0.0);
+        }
+        let scale = 2.2;
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for (p, range, _) in lamps {
+            for i in 0..2 {
+                lo[i] = lo[i].min(p[i] - range * scale);
+                hi[i] = hi[i].max(p[i] + range * scale);
+            }
+        }
+        let step = 0.2;
+        let (mut light, mut area) = (0.0f32, 0.0f32);
+        let mut y = lo[1];
+        while y < hi[1] {
+            let mut x = lo[0];
+            while x < hi[0] {
+                let mut sum = [0.0f32; 3];
+                for (p, range, colour) in lamps {
+                    let reach = range * scale;
+                    let d = ((p[0] - x).powi(2) + (p[1] - y).powi(2) + p[2].powi(2)).sqrt();
+                    if d >= reach || p[2] <= 0.0 {
+                        continue;
+                    }
+                    let t = (d / reach).powi(4);
+                    let core = 0.2 * reach;
+                    let fall = 2.6 / (1.0 + d * d / (core * core)) * (1.0 - t) * (1.0 - t);
+                    for i in 0..3 {
+                        sum[i] += colour[i] * bright * fall * (p[2] / d.max(1e-3));
+                    }
+                }
+                let lum = sf_render::math::luminance(sum.map(|c| c.min(1.0)));
+                light += lum * step * step;
+                if lum > 0.05 {
+                    area += step * step;
+                }
+                x += step;
+            }
+            y += step;
+        }
+        (light, area)
+    };
+    let races = [
+        (1u8, 3u8, "human"),
+        (2, 43, "dwarf"),
+        (3, 22, "elf"),
+        (4, 76, "troll"),
+        (5, 60, "orc"),
+        (6, 87, "darkelf"),
+    ];
+    eprintln!(
+        "race | colour | lum | reach data | Modern | HQ lamps (height) | lamps/building | \
+         HQ light/area before -> after | mean light/area before -> after"
+    );
+    for (race, hq, stem) in races {
+        let bones = |kind: u8| {
+            library
+                .building(kind)
+                .map(|b| building_effects::bones(&art, &b.meshes))
+        };
+        let hq_lamps = lamps(hq, race, &bones(hq).unwrap());
+        let n = hq_lamps.len() as f32;
+        let (_, _, one) = hq_lamps[0];
+        let reach = hq_lamps.iter().map(|l| l.1).sum::<f32>() / n;
+        let height = hq_lamps.iter().map(|l| l.0[2]).sum::<f32>() / n;
+        let boost =
+            building_effects::modern_lantern_boost(building_effects::light_effect(race).unwrap())
+                .unwrap_or(1.0);
+        // Every building mesh set of the race that has lantern bones.
+        let marker = format!("building_{stem}_");
+        let (mut count, mut lanterns) = (0u32, 0usize);
+        let (mut before, mut after) = ((0.0, 0.0), (0.0, 0.0));
+        for kind in 1..=u8::MAX {
+            let Some(b) = library.building(kind) else {
+                continue;
+            };
+            if !b
+                .meshes
+                .iter()
+                .any(|m| m.to_ascii_lowercase().contains(&marker))
+            {
+                continue;
+            }
+            let found = bones(kind).unwrap();
+            if found.light.is_empty() {
+                continue;
+            }
+            let l = lamps(kind, race, &found);
+            if l.is_empty() {
+                continue;
+            }
+            count += 1;
+            lanterns += found.light.len();
+            let b = ground(&l, 1.0);
+            let a = ground(&l, boost);
+            before = (before.0 + b.0, before.1 + b.1);
+            after = (after.0 + a.0, after.1 + a.1);
+        }
+        let k = count.max(1) as f32;
+        let hq_before = ground(&hq_lamps, 1.0);
+        let hq_after = ground(&hq_lamps, boost);
+        eprintln!(
+            "{stem} | {one:?} | {:.3} | {reach:.2} | {:.2} | {} ({height:.2}) | {:.1} over {count} | \
+             {:.1}/{:.0} -> {:.1}/{:.0} | {:.1}/{:.0} -> {:.1}/{:.0}",
+            sf_render::math::luminance(one),
+            reach * 2.2,
+            hq_lamps.len() / 2,
+            lanterns as f32 / k,
+            hq_before.0,
+            hq_before.1,
+            hq_after.0,
+            hq_after.1,
+            before.0 / k,
+            before.1 / k,
+            after.0 / k,
+            after.1 / k,
+        );
+        assert!(count > 0, "{stem}: no building with lanterns");
+    }
+}

@@ -51,6 +51,9 @@ impl Game {
         self.hd_models = sf_ui::options_levels::Graphics::of(s).hd_models;
         // Cloth physics (ours, figure-r41): capes and robe skirts swing; off unless asked for.
         sf_render::cloth::set_enabled(sf_ui::options_levels::Graphics::of(s).cloth);
+        // The wind's ambient particles (ours, RENDER-04 V-07): leaves, dust and embers riding the
+        // map's wind; off unless asked for (the owner picks the default after the look).
+        sf_render::quality::set_ambient(sf_ui::options_levels::Graphics::of(s).ambient);
         // Building collapse (ours, DESTRUCT-01): classic sink or pieces (the default).
         sf_render::collapse::set_pieces(sf_ui::options_collapse::is_pieces(s.int(
             "Graphic",
@@ -142,6 +145,9 @@ impl Game {
 
     /// What the camera and input settings are now, for the scenario probes.
     pub fn settings_probe(&self) -> serde_json::Value {
+        let hd_figures = sf_render::hd_models::loaded_matching(|stem| {
+            sf_meshhd::Category::of_name(stem) == sf_meshhd::Category::Figure
+        });
         serde_json::json!({
             "border_scroll": self.border_scroll,
             "border_speed": self.border_speed,
@@ -201,6 +207,15 @@ impl Game {
                 .figure_art()
                 .is_some_and(|art| art.has_hd_texture_setting()),
             "hd_models_setting": sf_render::hd_models::hd_models_enabled(),
+            // O5-42: the refined figure files in use, their triangles, and the segments per edge
+            // the game folder's figures have (0: unknown).
+            "hd_figures_loaded": hd_figures.0,
+            "hd_figure_triangles": hd_figures.1,
+            // The fewest segments installed (the set High draws; 0: unknown) and whether the
+            // 4-segment figures of Extreme are there too.
+            "figure_segments_installed":
+                sf_ui::options_levels::installed_figure_segments().first().copied().unwrap_or(0),
+            "figure_segments_extreme": sf_ui::options_levels::extreme_available(),
             "texture_low": sf_render::quality::texture_min_lod() > 0.0,
             "shadows": match sf_render::quality::shadows() {
                 sf_render::quality::Shadows::Simple => "simple",
@@ -322,6 +337,10 @@ impl Game {
                 }
             }
             LiveEvent::Focus(focused) => self.focused = focused,
+            // The Mods tab's list scrolls under the wheel in a game as it does in the main menu.
+            LiveEvent::Wheel(notches) => {
+                ui.wheel(notches);
+            }
             _ => {}
         }
     }

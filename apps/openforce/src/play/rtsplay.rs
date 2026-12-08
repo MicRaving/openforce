@@ -305,6 +305,11 @@ pub enum SelectedObject {
 /// mouse-over ring's rule, `max(1, select_size) * 0.5` world units - `select_size(0x30A)` is 8.0.
 const PORTAL_PICK_RADIUS: f32 = 4.0;
 
+/// The first map-object kind: a monument or bindstone (0x301, 0x303..=0x309, and a mod race's
+/// kind) is at or above it and takes its own model's picture in the detail view
+/// (UI-01-R28-monsel-1); every building kind is below.
+const MONUMENT_KIND_MIN: u16 = 0x300;
+
 /// What the RTS part of the game holds besides the world.
 #[derive(Clone, Debug, Default)]
 pub struct RtsUi {
@@ -2246,12 +2251,18 @@ impl Game {
             self.keep_build_menu_open(menu_open);
             return true;
         }
-        // A resource deposit or a portal: the original selects it too (the mouse-over effect's
-        // ring, 0x00887F30, around its select size; neither has a HUD window).
-        let object = self
-            .resource_at(cell)
-            .map(SelectedObject::Resource)
-            .or_else(|| self.portal_under(cell).map(SelectedObject::Portal));
+        // A resource deposit is **no selectable entity**: its hover ring and cursor are the
+        // gathering behaviours' (`0x00A3B3A0`: CutTree, CrushStone and CollectIron accept only
+        // their own resource ranges, and only while the selection holds a worker - the cursor
+        // that rings it, UI-01-R26-rings29-1), and no selection list of the select tool holds a
+        // map object. A left click on a tree, a stone or any other deposit reads as the ground
+        // under it; the right click keeps harvest and loot as before (INPUT-01-07). Owner
+        // 2026-12-06: "Several resources (trees, stones) are still selectable entities (via left
+        // click), but shouldn't be." The branch that selected it was M-A L1 (ecadb0ed8), before
+        // the object rings were re-read; it is removed here (UI-01-R28-monsel-1).
+        // A portal is selected: the portal walk's click and its ring are the original's
+        // (0x00887F30 around its select size; CAMPAIGN-01-14).
+        let object = self.portal_under(cell).map(SelectedObject::Portal);
         if let Some(object) = object {
             self.rts.building = None;
             self.rts.monument = None;
@@ -2627,11 +2638,17 @@ impl Game {
     /// The board item of a building (its picture, RTS-01-17).
     /// The tag of the portrait job on the building worker.
     const TAG_BUILDING: u64 = 9_001;
+    /// The tag of the portrait job on the portrait worker for a monument's or bindstone's own
+    /// model (UI-01-R28-monsel-1). A distinct range: a building kind is 0..=255, an object kind
+    /// up to 0x10FF, so the two ranges never meet.
+    const TAG_MONUMENT: u64 = 10_000;
 
     /// Lay the selected building's rendered portrait into the panel's view (r48, ours): the
     /// picture is made for the window's square on the portrait worker, once per kind. The kinds
     /// the player owns are asked for ahead (one at a time), so selecting a building finds its
-    /// picture ready on the first frame (item 49b).
+    /// picture ready on the first frame (item 49b). A selected monument or bindstone carries its
+    /// engine object kind (0x301, 0x303..=0x309) here and takes its own model's picture
+    /// (UI-01-R28-monsel-1).
     fn with_building_portrait(
         &mut self,
         mut view: sf_ui::rtspanel::RtsView,
@@ -2639,12 +2656,23 @@ impl Game {
         self.poll_building_portrait();
         let selected = view.building_kind;
         if let Some(kind) = selected {
-            if let Some(pic) = self.building_portraits.get(&kind) {
+            if kind >= MONUMENT_KIND_MIN {
+                if let Some(pic) = self.monument_portraits.get(&kind) {
+                    // A handle, not a copy of the surface: this runs every tick.
+                    view.building = Some(std::sync::Arc::clone(pic));
+                    view.building_rev = self.building_portrait_rev;
+                } else {
+                    self.ask_monument_portrait(kind);
+                }
+            } else if let Some(pic) = self
+                .building_portraits
+                .get(&u8::try_from(kind).unwrap_or(0))
+            {
                 // A handle, not a copy of the surface: this runs every tick.
                 view.building = Some(std::sync::Arc::clone(pic));
                 view.building_rev = self.building_portrait_rev;
             } else {
-                self.ask_building_portrait(kind);
+                self.ask_building_portrait(u8::try_from(kind).unwrap_or(0));
             }
         }
         self.prefetch_building_portraits();
@@ -2742,9 +2770,62 @@ impl Game {
 
     /// Whether the selected building's rendered portrait is in (the scenario probe, r48).
     pub fn building_portrait_probe(&self) -> bool {
-        self.rts_view()
-            .building_kind
-            .is_some_and(|kind| self.building_portraits.contains_key(&kind))
+        self.rts_view().building_kind.is_some_and(|kind| {
+            kind < MONUMENT_KIND_MIN
+                && self
+                    .building_portraits
+                    .contains_key(&u8::try_from(kind).unwrap_or(0))
+        })
+    }
+
+    /// Whether the selected monument's or bindstone's rendered picture is in (the scenario
+    /// probe, UI-01-R28-monsel-1).
+    pub fn monument_portrait_probe(&self) -> bool {
+        self.rts_view().building_kind.is_some_and(|kind| {
+            kind >= MONUMENT_KIND_MIN
+                && self
+                    .monument_portraits
+                    .contains_key(&self.world.engine_monument(kind))
+        })
+    }
+
+    /// Hand the picture of a selected monument or bindstone to the portrait worker (the same
+    /// square and worker as a building's, UI-01-R28-monsel-1). The picture is the stone's own
+    /// model as the object library registers it (`sql_object.lua`: 0x301
+    /// `worlditem_player_monument_main`, 0x303.. `building_<race>_monument_main`; the row's
+    /// `_decal` is its ground plate and stays out). Its turning is ours, like the building
+    /// portrait's.
+    pub(super) fn ask_monument_portrait(&mut self, kind: u16) {
+        let kind = self.world.engine_monument(kind);
+        if self.monument_portrait_asked.contains_key(&kind) {
+            return;
+        }
+        const MONUMENT_YAW: f32 = std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4;
+        let Some((art, _)) = self.figure_art.as_ref() else {
+            return;
+        };
+        let library = self
+            .rts
+            .construction
+            .library
+            .get_or_insert_with(|| sf_render::objects::ObjectLibrary::load(art));
+        let stems = library.monument_portrait_stems(kind);
+        // A kind none of whose meshes the install ships has no picture: it is not marked as
+        // asked, or the picture would be waited for forever.
+        if !stems.iter().any(|s| art.exists(&format!("mesh/{s}.msb"))) {
+            return;
+        }
+        // A copy for the portrait thread.
+        let art = art.detached();
+        self.monument_portrait_asked
+            .insert(kind, std::time::Instant::now());
+        self.building_portrait_worker.submit_built(
+            Self::TAG_MONUMENT + u64::from(kind),
+            (u32::from(kind), 0, 0),
+            Box::new(move || sf_ui::Bust::from_object_parts(&art, &stems, MONUMENT_YAW)),
+            (332, 332),
+            1.0,
+        );
     }
 
     /// Take the finished pictures of the portrait worker; true when a picture arrived.
@@ -2766,6 +2847,12 @@ impl Game {
                     .insert(kind, std::sync::Arc::new(done.pic));
                 self.building_portrait_rev += 1;
                 got = true;
+            } else if done.tag >= Self::TAG_MONUMENT {
+                let kind = u16::try_from(done.meta.0).unwrap_or(0);
+                self.monument_portraits
+                    .insert(kind, std::sync::Arc::new(done.pic));
+                self.building_portrait_rev += 1;
+                got = true;
             }
         }
         got
@@ -2780,6 +2867,9 @@ impl Game {
             s.building_portrait_asked
                 .keys()
                 .any(|k| !s.building_portraits.contains_key(k))
+                || s.monument_portrait_asked
+                    .keys()
+                    .any(|k| !s.monument_portraits.contains_key(k))
         };
         if !outstanding(self) {
             return;
@@ -2984,7 +3074,7 @@ impl Game {
                 title: self.rts.texts.building(r.kind),
                 lines,
                 picture: self.building_icon(r.kind),
-                building_kind: Some(r.kind),
+                building_kind: Some(u16::from(r.kind)),
                 progress: running
                     .map(|(_, pct)| pct)
                     .or_else(|| (!r.is_complete()).then(|| r.progress())),
@@ -2999,25 +3089,6 @@ impl Game {
                 }),
                 ..RtsView::default()
             };
-        }
-        // A selected resource deposit: the detail window names it and shows the amount left.
-        // The original shows the amount only in a debug overlay (0x0088053F); showing it here is
-        // the owner-requested deviation.
-        if let Some(SelectedObject::Resource(id)) = self.rts.object {
-            if let Some(res) = w.rts.objects.resources.get(&id) {
-                let title = self
-                    .rts
-                    .texts
-                    .objects
-                    .get(&res.kind)
-                    .cloned()
-                    .unwrap_or_else(|| "Resource".into());
-                return RtsView {
-                    title,
-                    lines: vec![format!("Left: {}", res.amount)],
-                    ..RtsView::default()
-                };
-            }
         }
         let Some(race) = self.plan_row_race() else {
             return RtsView::default();
@@ -3194,7 +3265,9 @@ impl Game {
                     confirm: None,
                     worker_row: None,
                     building: None,
-                    building_kind: None,
+                    // The stone's own model fills the detail view (0x00A31E20's monument draw;
+                    // UI-01-R28-monsel-1), as the original shows it for an unclaimed stone.
+                    building_kind: Some(self.world.engine_monument(m.kind)),
                     building_rev: 0,
                     picture: None,
                     level_word: String::new(),
@@ -3211,7 +3284,7 @@ impl Game {
                 confirm: None,
                 worker_row: None,
                 building: None,
-                building_kind: None,
+                building_kind: Some(self.world.engine_monument(m.kind)),
                 building_rev: 0,
                 picture: None,
                 level_word: String::new(),
@@ -3244,7 +3317,7 @@ impl Game {
                 confirm: None,
                 worker_row: None,
                 building: None,
-                building_kind: None,
+                building_kind: Some(self.world.engine_monument(m.kind)),
                 building_rev: 0,
                 picture: None,
                 level_word: String::new(),
@@ -3551,12 +3624,15 @@ impl Game {
     /// command button is the bind-point button (`<Ctrl>btnBindpoint`, art
     /// `ui_btn_bottom_bindmonument`; CAMPAIGN-01-14). The engine's second button (`btnTravel`)
     /// only repeats the selected row's command; our row click sends it (CAMPAIGN-01-14, ours).
-    fn bindstone_view(&self, title: String, _m: &sf_game::rts::Monument) -> RtsView {
+    fn bindstone_view(&self, title: String, m: &sf_game::rts::Monument) -> RtsView {
         RtsView {
             confirm: None,
             worker_row: None,
             building: None,
-            building_kind: None,
+            // The bindstone's own model fills the detail view (0x00A31E20's monument draw;
+            // UI-01-R28-monsel-1): the install ships no `ui_cnt_monument_*` for it, so the
+            // stone's picture is the rendered model (Screenshots/original_bindstone.png).
+            building_kind: Some(self.world.engine_monument(m.kind)),
             building_rev: 0,
             picture: None,
             level_word: String::new(),

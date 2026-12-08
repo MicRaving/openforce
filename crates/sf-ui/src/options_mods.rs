@@ -18,7 +18,9 @@ use crate::options::{Honour, Kind, List, Spec};
 
 /// The mode page the rows go on (the Mods tab).
 pub const MODE: u8 = 4;
-/// The row the tab's own rows come after, in the spec's `row` field.
+/// The `row` a registered option's spec starts at. The Mods tab's list lays its rows out by their
+/// order in the section, not by this field (which only keeps a mod row out of the fixed grid's
+/// row 0, the ragdoll row).
 const FIRST_ROW: u8 = 1;
 /// The most rows the tab lays out. A mod may offer at most 32 options and the tab scrolls, so this
 /// only bounds a hostile registration (`AGENTS.md`, rule "No panics on input").
@@ -48,15 +50,16 @@ pub struct SectionSpec {
     pub options: Vec<OptionSpec>,
 }
 
-/// Where a mod's section lies in the registered rows and what its header says.
+/// Where a section lies in the tab's rows and what its header says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SectionMeta {
     pub id: String,
     pub name: String,
     pub version: String,
-    /// The index of its first option in [`rows`].
+    /// The index of its first row among the tab's rows after its fixed first one (the ragdoll
+    /// row): the first mod's start at 0, a mod's after every section before it.
     pub first: usize,
-    /// How many options it holds.
+    /// How many rows it holds.
     pub count: usize,
 }
 
@@ -167,7 +170,7 @@ pub fn set_sections(sections: &[SectionSpec]) {
     });
 }
 
-/// The registered sections, in load order.
+/// The sections the tab lists: the active mods', in load order.
 pub fn sections() -> Vec<SectionMeta> {
     with(|reg| reg.sections.clone()).unwrap_or_default()
 }
@@ -186,7 +189,7 @@ pub fn label_text(id: u16) -> Option<&'static str> {
     .flatten()
 }
 
-/// The description of a registered label id (`None` when the option gave none).
+/// The description of a mod option's label id (`None` when the mod gives none).
 pub fn description(id: u16) -> Option<&'static str> {
     with(|reg| {
         let n = usize::from(id.checked_sub(LABEL_BASE)?);

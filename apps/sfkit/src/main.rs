@@ -116,6 +116,10 @@ enum Cmd {
         /// Figure detail (O5-42): segments per source edge, 3 (default) or 4 (High).
         #[arg(long)]
         figure_segments: Option<u32>,
+        /// Make the second figure set of Model quality Extreme (ASSETS-03-18): every figure at 4
+        /// segments into `models_hd_extreme/`, sealed as `models_hd_extreme.ofpak`.
+        #[arg(long)]
+        extreme: bool,
     },
     /// Port an SFSF example mod's C++ to an OpenForce Lua skeleton (SFSF-COMPAT B stage 4):
     /// registrations become `SFSF.*.Register` handlers, `api->` calls are rewritten by the
@@ -685,8 +689,9 @@ fn run(cli: Cli) -> R<()> {
             limit,
             force,
             figure_segments,
+            extreme,
         } => {
-            let mut params = serde_json::json!({ "force": force });
+            let mut params = serde_json::json!({ "force": force, "extreme": extreme });
             let params_map = match params.as_object_mut() {
                 Some(m) => m,
                 None => {

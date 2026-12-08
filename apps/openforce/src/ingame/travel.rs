@@ -55,6 +55,7 @@ impl GameUi {
             None
         } else {
             // A release inside the window is the window's (a press outside already passed on).
+            self.travel.pointer_up(x, y);
             self.travel
                 .contains(x, y)
                 .then_some(sf_ui::TravelClick::Nothing)
@@ -76,9 +77,26 @@ impl GameUi {
         true
     }
 
+    /// The pointer moved over the travel window: a grabbed thumb scrolls the list.
+    /// `true` when the list moved, so the window repaints.
+    pub(super) fn travel_pointer_move(&mut self, x: i32, y: i32) -> bool {
+        if !self.travel.is_open() {
+            return false;
+        }
+        let before = self.travel.scroll();
+        self.travel.pointer_move(x, y);
+        let moved = self.travel.scroll() != before;
+        if moved {
+            self.touch_windows();
+        }
+        moved
+    }
+
     /// The wheel over the window scrolls its list; `true` when it took the wheel.
     pub(super) fn travel_wheel(&mut self, x: i32, y: i32, notches: f32) -> bool {
-        let took = self.travel.wheel(x, y, notches.round() as i32);
+        // The event's notches count away from the user: turning the wheel away scrolls the list
+        // up (the save/load list's rule; ours).
+        let took = self.travel.wheel(x, y, -notches.round() as i32);
         if took {
             self.touch_windows();
         }

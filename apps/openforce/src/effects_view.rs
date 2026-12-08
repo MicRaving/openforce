@@ -87,6 +87,8 @@ struct EvalJob<'a> {
     floor: &'a (dyn Fn(f32, f32) -> f32 + Sync),
     /// A world light: its `Radiosity` halo adds as a screen value (RENDER-02-18).
     world_light: bool,
+    /// An elf or dark elf building lantern's Modern brightness (FX-01-R33-elflight33-1).
+    lantern_boost: Option<f32>,
     /// The owner's colour a `kDrwDimPlayer` colour track reads (the `Aura2` ring, lights21).
     player: Option<[f32; 3]>,
 }
@@ -102,6 +104,7 @@ fn eval_job_with<'a>(
 ) -> Emitted<'a> {
     let mut out = Emitted {
         world_light: job.world_light,
+        lantern_boost: job.lantern_boost,
         ..Emitted::default()
     };
     sf_render::effects::evaluate_with(
@@ -119,8 +122,9 @@ static LAST_FX_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 static LAST_FX_VERTICES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The last frame's effect lights as the shaders receive them (render-r64: the probe's
-/// `render.effects.lights`): `(position, reach, colour)`, the colour's alpha the ground-stamp code.
-type LightRow = ([f32; 3], f32, [f32; 4]);
+/// `render.effects.lights`): `(position, reach, colour, draws)`, the colour one draw's (its alpha
+/// the ground-stamp code) and `draws` how many identical draws the slot stands for.
+type LightRow = ([f32; 3], f32, [f32; 4], u32);
 static LAST_FX_LIGHTS: std::sync::Mutex<Vec<LightRow>> = std::sync::Mutex::new(Vec::new());
 
 /// The objects of the last frame's instances that put anything in the world (a draw or a
@@ -457,6 +461,7 @@ pub fn light_summary_json() -> serde_json::Value {
         "min_range": min_range,
         "max_range": max_range,
         "max_channel": max_channel,
+        "max_draws": last_frame_lights().iter().map(|l| l.3).max().unwrap_or(0),
     })
 }
 
@@ -1284,6 +1289,8 @@ impl EffectsView {
         // draw their `Radiosity` halo as the original adds it, a screen value (RENDER-02-18,
         // liannonfx-r69; r68 had left the halo out and the light read as a bare ground pool).
         let mut world_lights: std::collections::BTreeSet<usize> = Default::default();
+        // The building lanterns the Modern light brightens (FX-01-R33-elflight33-1).
+        let mut lantern_boosts: std::collections::BTreeMap<usize, _> = Default::default();
         // Each figure's bones once per frame, however many effects it carries.
         let anchors: std::cell::RefCell<BTreeMap<u16, Option<Anchor>>> = Default::default();
         let anchor = |slot: u16| {
@@ -1814,6 +1821,9 @@ impl EffectsView {
             };
             let mut frame = cell_frame(input.heights, monument.cell, monument.angle);
             frame.pos = frame.point(*offset);
+            // A map object's own effect (`RegisterObjectEffect`), so its light is a world light
+            // like the other map objects' (FX-01-4: the Modern reach).
+            world_lights.insert(instances.len());
             instances.push((
                 None,
                 EffectInstance {
@@ -2050,6 +2060,9 @@ impl EffectsView {
                 None => (0.0, 0.0),
             };
             world_lights.insert(instances.len());
+            if let Some(boost) = sf_render::building_effects::modern_lantern_boost(e.effect) {
+                lantern_boosts.insert(instances.len(), boost);
+            }
             instances.push((
                 None,
                 EffectInstance {
@@ -2082,6 +2095,7 @@ impl EffectsView {
                 now,
                 floor: &floor,
                 world_light: world_lights.contains(&k),
+                lantern_boost: lantern_boosts.get(&k).copied(),
                 // The figure an effect hangs on names the player whose colour a `kDrwDimPlayer`
                 // track draws (lights21).
                 player: on
@@ -2296,7 +2310,12 @@ impl EffectsView {
         LAST_FX_VERTICES.store(batch.vertices.len(), std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut lights) = LAST_FX_LIGHTS.lock() {
             lights.clear();
-            lights.extend(batch.lights.iter().map(|l| (l.pos, l.range, l.colour)));
+            lights.extend(
+                batch
+                    .lights
+                    .iter()
+                    .map(|l| (l.pos, l.range, l.colour, l.draws)),
+            );
         }
         if let Ok(mut rows) = LAST_FX_LOOT.lock() {
             *rows = loot_rows;

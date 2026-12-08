@@ -1,0 +1,111 @@
+# lights31_night (lane lights31, owner 2026-12-06): the building lights' environment light across
+# the races and the monuments. O5-40's Modern point light makes each lit lantern a real source; the
+# lane found the lamp sprite still draws while its light does not reach the list. This scenario
+# stands a human, an elf and a dark elf headquarters (each several `light ..` bone slots) and a
+# human house on Greyfell's night meadow, then photographs each one and the hero monument, and
+# prints the frame's own light list: a lantern that draws without a light row is the defect.
+#
+# The point lights are the Modern light's (the player's default, Moderate: FX-01-4's reach), so
+# the scenario asks for it (`set lighting modern`); every other golden keeps the calibrated light
+# the harness pins.
+#
+# The Aria fountain is not photographed: `AriaFountain` (object_effect_tests.lua) is self-lit
+# particles and carries no light atom (EFFECT-02-11), so there is no pool of its own to show.
+set covers render
+set lighting modern
+set window 1280 720
+set autostart on
+set hour 23
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+setup hero_at 199 292
+key space
+wait 2s
+
+# One complete headquarters per race (kind -> race: 3 human, 22 elf, 87 dark elf) and a human
+# house (2); the fixture picks the nearest free site, so the actual cells are in the log.
+setup building 3 198 300 complete for 1
+wait 10f
+setup building 22 205 300 complete for 1
+wait 10f
+setup building 87 212 300 complete for 2
+wait 10f
+setup building 2 219 300 complete for 1
+wait 2s
+
+# Each race's lanterns, close enough to judge the pool on wall and ground. `max_range > 6` is
+# FX-01-4's Modern world-light reach (the human lantern's data 3.1 x 2.2), so a run drawn in the
+# calibrated light fails here instead of showing a plausible picture with the point lights off.
+pan_to cell 180 282
+wheel 5
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "BuildingLightHuman"
+expect render.effects.light_summary.max_range > 6
+capture 01_human
+wait 20s
+
+# The elf headquarters' west lantern (light row at 299.1, 24.0, 396.4; reach 1.4 data), seen from
+# the west and above: the lamp and the ground round its foot.
+view 292,31,391,299.5,23,396.5
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "BuildingLightElf"
+# The lit lamp's `NewMovie(2)` submits its light twice and both draws count (EFFECT-01-05).
+expect render.effects.light_summary.max_draws >= 2
+capture 02_elf
+wait 20s
+
+view off
+pan_to cell 190 278
+wheel 5
+wait 3s
+clock 40
+wait 2f
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "BuildingLightDarkelf"
+capture 03_darkelf
+wait 20s
+
+# The bindstone's own light (187, 293; light row at 262.3, 27.0, 410.2, reach 4 data, 8.8 as a
+# world light in the Modern light), seen from
+# high above its south side: a spruce stands north of it, and lower from the south the dark-elf
+# headquarters' roofs fill the frame.
+view 262,50,402,262,23,410
+wait 3s
+clock 40
+wait 2f
+print render.effects.named
+print render.effects.lights
+print render.effects.light_summary
+expect render.effects.named contains "Bindstone"
+expect render.effects.light_summary.max_range > 8.5
+capture 04_monument
+wait 20s
+
+# The town view (owner 2026-12-06, the light budget): the whole meadow with the placed buildings'
+# lanterns and the map's own houses in one frame. `light_summary.count` is the frame's light list,
+# the nearest 64 by the strength sort; a 16-slot build shows 16 here.
+view 235,60,445,288,23,400
+wait 3s
+clock 40
+wait 2f
+print render.effects.light_summary
+capture 05_town
+wait 20s
+expect render.effects.light_summary.count > 16

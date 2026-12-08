@@ -647,15 +647,18 @@ pub fn run_live(
     })
 }
 
-/// The HDR path's linear target (RENDER-02, hdr-r51): the scene and the HUD draw into this
-/// `Rgba16Float` image, and the present pass writes the swap chain from it at the paper white.
-/// The SDR path has none of this - it draws straight into the sRGB swap-chain image.
+/// The window's linear path: the scene and the HUD draw into this `Rgba16Float` image, and the
+/// present pass writes the swap chain from it (RENDER-02, hdr-r51; lane visao31 for the bloom).
+/// `hdr` says whether the surface itself is an HDR one: then the HUD draws into the linear image
+/// (as it always has on this path) and the paper white maps it; otherwise the image is the SDR
+/// scene at white 1.0, the HUD draws onto the surface after it, and a capture reads the surface.
 struct HdrTarget {
     pass: HdrPresent,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     bind: wgpu::BindGroup,
     levels: HdrLevels,
+    hdr: bool,
 }
 
 impl HdrTarget {
@@ -666,6 +669,7 @@ impl HdrTarget {
         levels: HdrLevels,
         width: u32,
         height: u32,
+        hdr: bool,
     ) -> HdrTarget {
         let pass = HdrPresent::new(context, target_format, encoding);
         let (texture, view) = linear_scene_target(&context.device, width, height);
@@ -676,6 +680,7 @@ impl HdrTarget {
             view,
             bind,
             levels,
+            hdr,
         }
     }
 
@@ -743,6 +748,9 @@ struct RenderHost {
     /// The format the scene and the HUD draw into: the swap chain's own on the SDR path, the
     /// linear float target on the HDR one (RENDER-02, hdr-r51).
     render_format: wgpu::TextureFormat,
+    /// The format the HUD draws into: [`RenderHost::render_format`] on an HDR surface, the swap
+    /// chain's own sRGB format when the linear target only carries the bloom (lane visao31).
+    ui_format: wgpu::TextureFormat,
     /// The HDR path, when the surface carries an HDR colour space.
     hdr: Option<HdrTarget>,
     presenter: Option<UiPresenter>,
@@ -1425,10 +1433,13 @@ impl RenderHost {
         }
     }
 
-    /// The HDR path's linear target and its paper white, when the frame came from that path.
+    /// The HDR surface's linear target and its paper white, when the frame came from that path.
+    /// A linear target that only carries the bloom (an SDR surface) is not read back: the picture
+    /// is already on the surface, and that surface's readback is the exact one.
     fn hdr_readback(&self) -> Option<(wgpu::Texture, f32)> {
         self.hdr
             .as_ref()
+            .filter(|hdr| hdr.hdr)
             .map(|hdr| (hdr.texture.clone(), hdr.levels.white_scale()))
     }
 
@@ -1553,7 +1564,7 @@ impl RenderHost {
         capture: Option<std::path::PathBuf>,
     ) -> CaptureReport {
         if self.presenter.is_none() {
-            self.presenter = UiPresenter::new(&self.context, self.render_format).ok();
+            self.presenter = UiPresenter::new(&self.context, self.ui_format).ok();
         }
         let Some(presenter) = self.presenter.as_mut() else {
             return (None, None);
@@ -1567,8 +1578,14 @@ impl RenderHost {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         // The HDR path writes the 2-D picture into its linear target first; the present pass
-        // then puts it at the paper white (RENDER-02, hdr-r51).
-        let target = self.hdr.as_ref().map_or(&view, |hdr| &hdr.view);
+        // then puts it at the paper white (RENDER-02, hdr-r51). The linear target of a bloomed
+        // SDR frame carries no picture here: a menu draws straight onto the surface.
+        let hdr_surface = self.hdr.as_ref().is_some_and(|hdr| hdr.hdr);
+        let target = self
+            .hdr
+            .as_ref()
+            .filter(|_| hdr_surface)
+            .map_or(&view, |hdr| &hdr.view);
         if presenter.present_shared(image, patch, target).is_ok() {
             // The between-maps screen puts its destination name and bar in the marks layer:
             // an overlay image would otherwise return before any layer is drawn.
@@ -1581,7 +1598,7 @@ impl RenderHost {
                     (self.config.width, self.config.height),
                 );
             }
-            if let Some(hdr) = &self.hdr {
+            if let Some(hdr) = self.hdr.as_ref().filter(|_| hdr_surface) {
                 hdr.present(&self.context, &view);
             }
             self.thumb_wanted = thumbnail;
@@ -1735,9 +1752,21 @@ impl RenderHost {
         let view = texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        // On the HDR path the scene draws into the linear float target and the present pass
-        // writes the swap-chain image afterwards (RENDER-02, hdr-r51); SDR draws straight in.
+        // On the linear path (an HDR surface, or the bloom's float image on SDR) the scene draws
+        // into the float target and the present pass writes the swap-chain image afterwards
+        // (RENDER-02, hdr-r51; lane visao31); otherwise it draws straight in.
         let target = self.hdr.as_ref().map_or(&view, |hdr| &hdr.view);
+        // Post-AA (ours, V-10, RENDER-01-R28-visaa31-1): with the setting on, the scene draws
+        // into the pass's own image and the pass resolves it into this frame's target before the
+        // HUD is composited, so the interface and its text stay pixel-for-pixel as they were.
+        let post_aa = self.renderer.post_aa(
+            &self.context,
+            self.render_format,
+            self.config.width,
+            self.config.height,
+        );
+        let scene_target = post_aa.as_ref().map_or(target, |pass| pass.source());
+        let linear = self.hdr.as_ref();
         let encoding = std::time::Instant::now();
         // The draw reads this frame's clock on this thread; between draws the cell is the
         // caller's again (inline, the same thread and the same value).
@@ -1747,23 +1776,38 @@ impl RenderHost {
             &self.context.device,
             &self.context.queue,
             &self.scene,
-            target,
+            scene_target,
             &self.depth,
             self.config.width,
             self.config.height,
         );
         set_frame_tick_budget(held_budget);
+        if let Some(pass) = &post_aa {
+            pass.run(&self.context, target);
+        }
         let scene_ms = uploaded + ms_since(encoding);
+        // On an SDR surface the linear image is put on the swap chain *before* the HUD, so the HUD
+        // draws onto an sRGB image exactly as it does without the linear path (and a capture reads
+        // the surface). On an HDR surface the HUD draws into the linear image and the present pass
+        // maps it afterwards, as it always has.
+        if let Some(hdr) = linear.filter(|h| !h.hdr) {
+            hdr.present(&self.context, &view);
+        }
         // The save screenshot is read now, from the bare scene (before the HUD layers).
         let wanted = std::mem::take(&mut self.thumb_wanted);
         let scene_thumbnail = self.take_thumbnail(wanted, &texture.texture);
         if scene_thumbnail.is_some() {
             THUMB_BEFORE_UI.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+        let ui_target = if linear.is_some_and(|h| h.hdr) {
+            target
+        } else {
+            &view
+        };
         let hud_started = std::time::Instant::now();
         if job.hud.is_some() || job.marks.is_some() || job.top.is_some() || job.menu.is_some() {
             if self.presenter.is_none() {
-                self.presenter = UiPresenter::new(&self.context, self.render_format).ok();
+                self.presenter = UiPresenter::new(&self.context, self.ui_format).ok();
             }
             let size = (self.config.width, self.config.height);
             if let Some(presenter) = self.presenter.as_mut() {
@@ -1772,17 +1816,17 @@ impl RenderHost {
                     job.hud.as_ref(),
                     job.marks.as_ref(),
                     job.menu.as_ref(),
-                    target,
+                    ui_target,
                     size,
                 );
                 if let Some(top) = job.top.as_ref() {
-                    let _ = presenter.present_top_over(top, target, size);
+                    let _ = presenter.present_top_over(top, ui_target, size);
                 }
             }
         }
         let hud_ms = ms_since(hud_started);
         let presenting = std::time::Instant::now();
-        if let Some(hdr) = &self.hdr {
+        if let Some(hdr) = linear.filter(|h| h.hdr) {
             hdr.present(&self.context, &view);
         }
         let (capture, thumbnail) = self.show(texture);
@@ -3970,26 +4014,40 @@ fn build_state(
         desired_maximum_frame_latency: 2,
     };
     surface.configure(&context.device, &config);
-    let hdr = if setup.hdr {
-        let display = surface.display_hdr_info(&context.adapter);
-        let levels = HdrLevels::of_display(
-            &display,
-            sf_config::f32(sf_config::render::HDR_PAPER_WHITE_NITS),
-        );
-        eprintln!(
-            "sf-render: window surface {format:?} {:?} (HDR, {}), paper white {} nits, peak {} nits",
-            setup.color_space,
-            HdrEncoding::of(setup.color_space).label(),
-            levels.paper_white_nits,
-            levels.peak_nits
-        );
+    let bloom = crate::quality::bloom();
+    let hdr = if setup.hdr || bloom {
+        // An HDR surface maps the linear scene to the paper white; the bloom on an SDR surface uses
+        // the same linear path at white 1.0, which is then exactly the picture the direct draw
+        // would have made.
+        let (encoding, levels, hdr) = if setup.hdr {
+            let display = surface.display_hdr_info(&context.adapter);
+            let levels = HdrLevels::of_display(
+                &display,
+                sf_config::f32(sf_config::render::HDR_PAPER_WHITE_NITS),
+            );
+            eprintln!(
+                "sf-render: window surface {format:?} {:?} (HDR, {}), paper white {} nits, peak {} nits",
+                setup.color_space,
+                HdrEncoding::of(setup.color_space).label(),
+                levels.paper_white_nits,
+                levels.peak_nits
+            );
+            (HdrEncoding::of(setup.color_space), levels, true)
+        } else {
+            eprintln!(
+                "sf-render: window surface {format:?} sRGB (SDR; HDR setting {}), bloom, paper white {} nits",
+                setting.name(),
+                sf_config::f32(sf_config::render::HDR_PAPER_WHITE_NITS)
+            );
+            // 80 nits is 1.0 in the pass's scRGB units: the scene goes to the surface unchanged.
+            (
+                HdrEncoding::Scrgb,
+                HdrLevels::at_paper_white(crate::gpu::SCRGB_WHITE_NITS),
+                false,
+            )
+        };
         Some(HdrTarget::new(
-            &context,
-            format,
-            HdrEncoding::of(setup.color_space),
-            levels,
-            width,
-            height,
+            &context, format, encoding, levels, width, height, hdr,
         ))
     } else {
         eprintln!(
@@ -4002,6 +4060,19 @@ fn build_state(
     let render_format = hdr
         .as_ref()
         .map_or(format, |_| wgpu::TextureFormat::Rgba16Float);
+    // Where the UI draws: the linear image on an HDR surface (the present pass maps it), the
+    // swap-chain image itself on an SDR one.
+    let ui_format = if hdr.as_ref().is_some_and(|t| t.hdr) {
+        wgpu::TextureFormat::Rgba16Float
+    } else {
+        format
+    };
+    eprintln!(
+        "sf-render: post ao {} bloom {} (scene {render_format:?}, ui {ui_format:?}, linear {})",
+        crate::quality::ao(),
+        crate::quality::bloom(),
+        hdr.is_some()
+    );
     if boot_trace {
         eprintln!(
             "profile: boot, surface configured at {:.1} ms",
@@ -4032,6 +4103,7 @@ fn build_state(
         config,
         depth,
         render_format,
+        ui_format,
         hdr,
         presenter: None,
         profile: std::env::var_os("OPENFORCE_PROFILE").is_some(),

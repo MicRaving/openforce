@@ -25,7 +25,9 @@ fn option(key: &str, label: &str, description: &str, kind: RowKind, default: i32
 
 #[test]
 fn a_mods_options_become_rows_of_the_mods_tab() {
+    // Without a mod the tab holds its own ragdoll row and no section; a mod's options follow it.
     assert_eq!(specs_of(ENHANCEMENTS_MODE).count(), 1);
+    assert!(sections().is_empty());
     set_sections(&[SectionSpec {
         id: "m".into(),
         name: "M".into(),
@@ -50,11 +52,10 @@ fn a_mods_options_become_rows_of_the_mods_tab() {
     }]);
     let specs: Vec<_> = specs_of(ENHANCEMENTS_MODE).collect();
     assert_eq!(specs.len(), 4);
-    let rows: Vec<u8> = specs.iter().map(|s| s.row).collect();
-    assert_eq!(rows, vec![0, 1, 2, 3]);
-    let [_, hard, gold, theme] = specs.as_slice() else {
+    let [ragdolls, hard, gold, theme] = specs.as_slice() else {
         panic!("four rows");
     };
+    assert_eq!(ragdolls.key, "Ragdolls");
     assert_eq!(hard.kind, Kind::Check);
     assert_eq!(gold.kind, Kind::Slider { min: 1, max: 9 });
     assert!(matches!(theme.kind, Kind::Choice(_)));

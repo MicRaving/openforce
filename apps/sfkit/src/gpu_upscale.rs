@@ -5,20 +5,23 @@
 //!
 //! The rules are those of `tools/upscale` (its README): the executable always runs at its native
 //! `-s 4` (the x4 models misplace tiles at other scales) and the wanted factor is reached by a
-//! Lanczos resample of the result; `figure_`/`effect_` textures take the anime model, everything
-//! else `realesrgan-x4plus`; font and UI atlases, cube maps, tiny sources (< 32 px) and sources
-//! that would pass the 2048 px cap are not upscaled; terrain and water are wrap-padded so they
-//! stay seamless; the colour under transparent texels is bled outward before the pass; RGB and
-//! alpha go through the model separately; normal maps (decided from the texels) are renormalised,
-//! every other result has its colour brought back to the source
+//! Lanczos resample of the result. The class table is [`recipe_of`] (owner 2026-12-06, from the
+//! `upscale31` measurement): `4xLSDIRCompact C3` for every class, a 50:50 blend of that model and
+//! Lanczos for `equipment` (its dithered art keeps its grain without the pattern the model draws
+//! in it), and no model for the UI-like classes. Font and UI atlases, cube maps, tiny sources
+//! (< 32 px) and sources that would pass the 2048 px cap are not upscaled; terrain and water are
+//! wrap-padded so they stay seamless; the colour under transparent texels is bled outward before
+//! the pass; RGB and alpha go through the model separately; normal maps (decided from the texels)
+//! are renormalised, every other result has its colour brought back to the source
 //! (`assets_convert::restore_source_colour`). A result that is not
-//! registered to its source is refused. Without the tool, without a Vulkan device, or with the
-//! CPU forced, the caller keeps its Lanczos path.
+//! registered to its source is refused. Without the tool, without the model, without a Vulkan
+//! device, or with the CPU forced, the caller keeps its Lanczos path.
 
 // The pixel loops index within sizes they validated first (`prepare` checks the buffer length;
 // `combine` checks the tool's output size); an input never reaches a bare index unchecked.
 #![allow(clippy::indexing_slicing, clippy::chunks_exact_to_as_chunks)]
 
+use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -38,6 +41,18 @@ const TILE_PAD: u32 = 16;
 const ALPHA_BLEED: u32 = 4;
 /// Largest accepted mean difference of source and result at 64 x 64, over the visible texels.
 const REGISTRATION_LIMIT: f32 = 16.0;
+/// The model the setup upscales with (owner 2026-12-06, from the `upscale31` measurement): 4x LSDIR
+/// Compact C3 (CC-BY-4.0, by Helaman). The setup downloads it (`openforce-setup`'s `tools.rs`);
+/// this module finds it beside the executable and names it in the ids an HD entry records.
+pub const MODEL: &str = "4xLSDIRCompactC3";
+/// The upscaler id of an HD source the model made. It names the model: a folder upscaled with
+/// another model is rebuilt once (the per-output staleness of `assets_convert::upscale_is_stale`).
+pub const RECIPE_ID: &str = "realesrgan-4xlsdircompactc3";
+/// The upscaler id of an HD source the 50:50 model/Lanczos blend made (the `equipment` class).
+pub const RECIPE_ID_BLEND: &str = "realesrgan-4xlsdircompactc3-blend";
+/// The id every Real-ESRGAN source before the model was named recorded (`realesrgan`, the old
+/// x4plus/anime models): stale once when the model can run (owner 2026-12-06).
+pub const LEGACY_ID: &str = "realesrgan";
 /// The release of the upscaler the tool folder ships (xtask/src/package.rs pins the archive).
 const TOOL_RELEASE: &str = "realesrgan-0.2.5.0";
 /// The id an HD source records when the GPU pass was refused for it (the Lanczos result is what
@@ -113,22 +128,21 @@ impl Backend {
     }
 }
 
-/// Where the tool lives for a gamedata folder, when it is complete.
+/// Where the tool lives for a gamedata folder, when it is complete: the executable and the model
+/// the class table asks for. A folder that holds another model (an older download) is no tool for
+/// this build, so the caller falls back to Lanczos and says why instead of failing every texture.
 pub fn find_tool(gamedata: &Path) -> Option<Tool> {
     let dir = gamedata.join("tools").join("realesrgan");
     let exe = dir.join(EXE_NAME);
     let models = dir.join("models");
-    let has_models = std::fs::read_dir(&models)
-        .map(|rd| {
-            rd.flatten()
-                .any(|e| e.path().extension().is_some_and(|x| x == "param"))
-        })
-        .unwrap_or(false);
-    (exe.is_file() && has_models).then_some(Tool { exe, models })
+    let has_model = models.join(format!("{MODEL}.param")).is_file()
+        && models.join(format!("{MODEL}.bin")).is_file();
+    (exe.is_file() && has_model).then_some(Tool { exe, models })
 }
 
-/// The backend decision: the tool must exist, the CPU must not be forced, and `probe` (a Vulkan
-/// device answered) must say yes. `probe` runs only when the first two allow the GPU.
+/// The backend decision: the tool must exist with the model, the CPU must not be forced, and
+/// `probe` (a Vulkan device answered) must say yes. `probe` runs only when the first two allow
+/// the GPU.
 pub fn choose_backend(
     tool: Option<Tool>,
     force_cpu: bool,
@@ -138,7 +152,9 @@ pub fn choose_backend(
         return Backend::Lanczos("CPU forced".into());
     }
     let Some(tool) = tool else {
-        return Backend::Lanczos("no Real-ESRGAN tool under tools/realesrgan".into());
+        return Backend::Lanczos(format!(
+            "no Real-ESRGAN tool with the {MODEL} model under tools/realesrgan"
+        ));
     };
     if probe(&tool) {
         Backend::Gpu(tool)
@@ -163,7 +179,7 @@ pub fn vulkan_probe(tool: &Tool, work: &Path) -> bool {
         .arg(&input)
         .arg("-o")
         .arg(&output)
-        .args(["-s", "2", "-n", "realesrgan-x4plus", "-m"])
+        .args(["-s", "2", "-n", MODEL, "-m"])
         .arg(&tool.models)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -192,6 +208,8 @@ fn class_of(key: &str) -> &'static str {
         "terrain"
     } else if format!("/{rel}").contains("/water/") || name.starts_with("wm_") {
         "water"
+    } else if name.starts_with("equipment_") {
+        "equipment"
     } else if name.starts_with("figure_") {
         "figure"
     } else if name.starts_with("effect_") {
@@ -201,16 +219,61 @@ fn class_of(key: &str) -> &'static str {
     }
 }
 
-/// The model of a class: the anime model for the hand-painted figure and effect art.
-fn model_of(class: &str) -> &'static str {
+/// How a texture class is upscaled (owner 2026-12-06, from the `upscale31` measurement).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recipe {
+    /// The model at its native x4.
+    Model(&'static str),
+    /// The CPU Lanczos resampler, no model: the UI-like classes keep the rule they have (no ML;
+    /// `skip_reason` keeps their atlases out of the pass as before).
+    Lanczos,
+    /// Half the model and half the Lanczos resize: the equipment's dithered art keeps its grain
+    /// without the maze the model draws in the dither.
+    Blend(&'static str),
+}
+
+/// The recipe of a class. The model everywhere (grounds, buildings, figures, effects, nature and
+/// props), a 50:50 blend for equipment, no model for the UI atlases.
+pub fn recipe_of(class: &str) -> Recipe {
     match class {
-        "figure" | "effect" => "realesrgan-x4plus-anime",
-        _ => "realesrgan-x4plus",
+        "font" | "ui" => Recipe::Lanczos,
+        // Figures too (owner 2026-12-06): the pure model speckles their cloth and edges.
+        "equipment" | "figure" => Recipe::Blend(MODEL),
+        _ => Recipe::Model(MODEL),
     }
 }
 
+/// The model a class runs through, when it runs one.
+fn model_of(class: &str) -> Option<&'static str> {
+    match recipe_of(class) {
+        Recipe::Model(model) | Recipe::Blend(model) => Some(model),
+        Recipe::Lanczos => None,
+    }
+}
+
+/// The upscaler id an HD entry records for a source this pass made from `key`: the model alone or
+/// the blend. `assets_convert` writes it into the entry's recipe.
+pub fn upscale_id(key: &str) -> &'static str {
+    match recipe_of(class_of(key)) {
+        Recipe::Blend(_) => RECIPE_ID_BLEND,
+        _ => RECIPE_ID,
+    }
+}
+
+/// The factor of the HD source a run writes: the upscale over its halving (`4/2` writes x2).
+/// This is what the output cap is judged by (`ASSETS-02-R33-hdpack33-1`).
+pub fn output_factor(upscale: u32, downscale: u32) -> u32 {
+    upscale / downscale.max(1)
+}
+
+/// Whether the key is a ground's picture: its alpha is the blend strip, so the colour under a zero
+/// alpha is drawn and is neither bled over nor left out of the restoration (ASSETS-02-R33-hdpack33-2).
+fn is_ground_key(key: &str) -> bool {
+    sf_assets::curated_textures::is_ground_stem(&sf_assets::curated_textures::texture_stem(key))
+}
+
 /// Why a texture is not upscaled by the GPU pass (tools/upscale's skip rules), if it is not.
-/// `factor` is the run's upscale factor: the cap applies to the **result** (`longest * factor`),
+/// `factor` is the run's [`output_factor`]: the cap applies to the **result** (`longest * factor`),
 /// not to a fixed x2 - a 1,024 px source is at the cap for x2 and over it for x4/x8 (owner 11-27).
 pub fn skip_reason(key: &str, w: u32, h: u32, factor: u32) -> Option<&'static str> {
     let class = class_of(key);
@@ -248,10 +311,11 @@ pub type Upscaled = (Vec<u8>, u32, u32);
 
 struct Prepared {
     id: String,
-    model: &'static str,
     pad: u32,
     has_alpha: bool,
     normal: bool,
+    /// Half the model, half the Lanczos resize (`Recipe::Blend`).
+    blend: bool,
 }
 
 /// Upscale `items` by `factor` with the tool. One result per item, in order; an `Err` is that
@@ -262,54 +326,130 @@ pub fn upscale_batch(
     factor: u32,
     work: &Path,
 ) -> Vec<Result<Upscaled, String>> {
-    let mut results: Vec<Option<Result<Upscaled, String>>> = items.iter().map(|_| None).collect();
+    upscale_batch_with(tool, items, factor, work, |_, result| result)
+}
+
+/// [`upscale_batch`] with the caller's own last step: `finish(index, result)` runs once per item,
+/// on every core and while the tool already works on the next chunk, so the GPU does not wait for
+/// the CPU (colour restoration, blend, resample, write). Its values come back in item order, and a
+/// native-size picture lives only until `finish` has taken it.
+pub fn upscale_batch_with<T: Send>(
+    tool: &Tool,
+    items: &[GpuItem],
+    factor: u32,
+    work: &Path,
+    finish: impl Fn(usize, Result<Upscaled, String>) -> T + Sync,
+) -> Vec<T> {
     // Group by model: one launch handles one model.
-    for model in ["realesrgan-x4plus", "realesrgan-x4plus-anime"] {
-        let idx: Vec<usize> = items
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| model_of(class_of(&it.key)) == model)
-            .map(|(i, _)| i)
-            .collect();
-        for chunk in idx.chunks(CHUNK) {
-            run_chunk(tool, items, chunk, model, factor, work, &mut results);
+    let chunks: Vec<(&'static str, Vec<usize>)> = [MODEL]
+        .into_iter()
+        .flat_map(|model| {
+            let idx: Vec<usize> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| model_of(class_of(&it.key)) == Some(model))
+                .map(|(i, _)| i)
+                .collect();
+            idx.chunks(CHUNK)
+                .map(|c| (model, c.to_vec()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let done: Vec<(usize, T)> = overlapped(
+        chunks,
+        |n, (model, chunk)| run_tool(tool, items, &chunk, model, &work.join(format!("c{n}"))),
+        |ran: Ran| {
+            let out: Vec<(usize, T)> = ran
+                .items
+                .into_par_iter()
+                .map(|(i, prepared)| {
+                    let result = prepared.and_then(|p| match (&ran.tool_error, items.get(i)) {
+                        (_, None) => Err("item vanished".to_string()),
+                        (Some(e), _)
+                            if !ran.dir_out.join(format!("{}_rgb.png", p.id)).is_file() =>
+                        {
+                            Err(format!("tool failed: {e}"))
+                        }
+                        (_, Some(item)) => combine(item, &p, &ran.dir_out, factor),
+                    });
+                    (i, finish(i, result))
+                })
+                .collect();
+            let _ = std::fs::remove_dir_all(&ran.dir);
+            out
+        },
+    );
+    let mut results: Vec<Option<T>> = items.iter().map(|_| None).collect();
+    for (i, value) in done {
+        if let Some(slot) = results.get_mut(i) {
+            *slot = Some(value);
         }
     }
     results
         .into_iter()
-        .map(|r| r.unwrap_or_else(|| Err("not processed".into())))
+        .enumerate()
+        .map(|(i, r)| r.unwrap_or_else(|| finish(i, Err("not processed".into()))))
         .collect()
 }
 
-fn run_chunk(
+/// Run `first` over the jobs on its own thread and `second` over what it made on this one, so
+/// job `n + 1` is in `first` while job `n` is in `second`. At most one finished job waits between
+/// them. The results keep the job order.
+fn overlapped<J: Send, M: Send, T>(
+    jobs: Vec<J>,
+    first: impl Fn(usize, J) -> M + Send,
+    mut second: impl FnMut(M) -> Vec<T>,
+) -> Vec<T> {
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<M>(1);
+        scope.spawn(move || {
+            for (n, job) in jobs.into_iter().enumerate() {
+                if tx.send(first(n, job)).is_err() {
+                    break;
+                }
+            }
+        });
+        rx.into_iter().flat_map(&mut second).collect()
+    })
+}
+
+/// One chunk after the tool: what was prepared (or why not), where it wrote, and its failure.
+struct Ran {
+    items: Vec<(usize, Result<Prepared, String>)>,
+    dir: PathBuf,
+    dir_out: PathBuf,
+    tool_error: Option<String>,
+}
+
+fn run_tool(
     tool: &Tool,
     items: &[GpuItem],
     chunk: &[usize],
     model: &'static str,
-    factor: u32,
-    work: &Path,
-    results: &mut [Option<Result<Upscaled, String>>],
-) {
-    let dir_in = work.join("in");
-    let dir_out = work.join("out");
-    let _ = std::fs::remove_dir_all(&dir_in);
-    let _ = std::fs::remove_dir_all(&dir_out);
+    dir: &Path,
+) -> Ran {
+    let dir_in = dir.join("in");
+    let dir_out = dir.join("out");
+    let _ = std::fs::remove_dir_all(dir);
+    let mut ran = Ran {
+        items: Vec::new(),
+        dir: dir.to_path_buf(),
+        dir_out: dir_out.clone(),
+        tool_error: None,
+    };
     if std::fs::create_dir_all(&dir_in).is_err() || std::fs::create_dir_all(&dir_out).is_err() {
-        for &i in chunk {
-            set(results, i, Err("scratch folder not writable".into()));
-        }
-        return;
+        ran.items = chunk
+            .iter()
+            .map(|&i| (i, Err("scratch folder not writable".into())))
+            .collect();
+        return ran;
     }
-    let mut prepared: Vec<(usize, Prepared)> = Vec::new();
-    for &i in chunk {
-        let Some(item) = items.get(i) else { continue };
-        match prepare(item, i, model, &dir_in) {
-            Ok(p) => prepared.push((i, p)),
-            Err(e) => set(results, i, Err(e)),
-        }
-    }
-    if prepared.is_empty() {
-        return;
+    ran.items = chunk
+        .par_iter()
+        .filter_map(|&i| items.get(i).map(|item| (i, prepare(item, i, &dir_in))))
+        .collect();
+    if ran.items.iter().all(|(_, p)| p.is_err()) {
+        return ran;
     }
     let output = Command::new(&tool.exe)
         .arg("-i")
@@ -318,39 +458,20 @@ fn run_chunk(
         .arg(&dir_out)
         .args(["-s", &EXE_SCALE.to_string(), "-n", model, "-m"])
         .arg(&tool.models)
-        .args(["-j", "1:2:2"])
+        // load : GPU : save threads; the save threads encode the x4 PNGs.
+        .args(["-j", "2:2:4"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .output();
-    let tool_error = match output {
+    ran.tool_error = match output {
         Ok(o) if o.status.success() => None,
         Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
         Err(e) => Some(e.to_string()),
     };
-    for (i, p) in prepared {
-        let result = match (&tool_error, items.get(i)) {
-            (_, None) => Err("item vanished".to_string()),
-            (Some(e), _) if !dir_out.join(format!("{}_rgb.png", p.id)).is_file() => {
-                Err(format!("tool failed: {e}"))
-            }
-            (_, Some(item)) => combine(item, &p, &dir_in, &dir_out, factor),
-        };
-        set(results, i, result);
-    }
+    ran
 }
 
-fn set(results: &mut [Option<Result<Upscaled, String>>], i: usize, r: Result<Upscaled, String>) {
-    if let Some(slot) = results.get_mut(i) {
-        *slot = Some(r);
-    }
-}
-
-fn prepare(
-    item: &GpuItem,
-    index: usize,
-    model: &'static str,
-    dir_in: &Path,
-) -> Result<Prepared, String> {
+fn prepare(item: &GpuItem, index: usize, dir_in: &Path) -> Result<Prepared, String> {
     let class = class_of(&item.key);
     let (w, h) = (item.width as usize, item.height as usize);
     if item.rgba.len() < w * h * 4 || w == 0 || h == 0 {
@@ -363,7 +484,7 @@ fn prepare(
         .chunks_exact(4)
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
-    if has_alpha {
+    if has_alpha && !is_ground_key(&item.key) {
         bleed(&mut rgb, &alpha, w, h, ALPHA_BLEED);
     }
     let pad = if matches!(class, "terrain" | "water") {
@@ -392,23 +513,16 @@ fn prepare(
     }
     Ok(Prepared {
         id,
-        model,
         pad,
         has_alpha,
+        blend: matches!(recipe_of(class), Recipe::Blend(_)),
         // From the texels, never the name: `figure_animal_buffalo_normal` is a colour map
         // (ASSETS-02-CR2).
         normal: crate::assets_convert::is_normal_map(&item.rgba),
     })
 }
 
-fn combine(
-    item: &GpuItem,
-    p: &Prepared,
-    dir_in: &Path,
-    dir_out: &Path,
-    factor: u32,
-) -> Result<Upscaled, String> {
-    let _ = p.model;
+fn combine(item: &GpuItem, p: &Prepared, dir_out: &Path, factor: u32) -> Result<Upscaled, String> {
     let (w, h) = (item.width, item.height);
     let native = (w * EXE_SCALE, h * EXE_SCALE);
     let read = |name: String| -> Result<Vec<u8>, String> {
@@ -457,9 +571,7 @@ fn combine(
             w,
             h,
             p.pad > 0,
-            sf_assets::curated_textures::is_terrain_level_stem(
-                &sf_assets::curated_textures::texture_stem(&item.key),
-            ),
+            is_ground_key(&item.key),
         );
     }
     // The registration check against the source (64 x 64 box means, visible texels only).
@@ -476,10 +588,14 @@ fn combine(
             "result not registered to its source (mean diff {diff:.1})"
         ));
     }
+    // The equipment's blend: half the model, half the Lanczos resize of the source, at the model's
+    // native size. The model's detail stays, its invented dither pattern is diluted (upscale31).
+    if p.blend {
+        blend_with_lanczos(&mut rgba, &item.rgba, w, h)?;
+    }
     if p.normal {
         renormalize(&mut rgba);
     }
-    let _ = dir_in;
     let (nw, nh) = (w * factor, h * factor);
     if (nw, nh) == native {
         Ok((rgba, nw, nh))
@@ -665,6 +781,25 @@ fn wrap_pad(rgb: &[u8], w: usize, h: usize, pad: usize) -> Vec<u8> {
     out
 }
 
+/// Mix a model result with the Lanczos resize of its source at the model's native size (the
+/// `equipment` class's 50:50, owner 2026-12-06): the model's crisp edges stay, its invented dither
+/// pattern is half diluted by the faithful resize. RGB only; the alpha stays the model's (its
+/// cut-out edge is the cleaner of the two, `upscale31` section 3.3).
+fn blend_with_lanczos(rgba: &mut [u8], source: &[u8], w: u32, h: u32) -> Result<(), String> {
+    let (lanczos, lw, lh) =
+        crate::assets_convert::upscale_rgba_channel_separated(source, w, h, EXE_SCALE)
+            .ok_or_else(|| "the Lanczos blend refused the image".to_string())?;
+    if (lw, lh) != (w * EXE_SCALE, h * EXE_SCALE) || lanczos.len() != rgba.len() {
+        return Err("the Lanczos blend wrote another size".to_string());
+    }
+    for (px, lp) in rgba.chunks_exact_mut(4).zip(lanczos.chunks_exact(4)) {
+        for c in 0..3 {
+            px[c] = (u16::from(px[c]) + u16::from(lp[c])).div_ceil(2) as u8;
+        }
+    }
+    Ok(())
+}
+
 /// Renormalise tangent-space normals to unit length.
 fn renormalize(rgba: &mut [u8]) {
     for px in rgba.chunks_exact_mut(4) {
@@ -704,6 +839,74 @@ mod tests {
             exe: "x.exe".into(),
             models: "m".into(),
         }
+    }
+
+    /// The second step of job 0 is still running when the first step of job 1 runs (the GPU does
+    /// not wait for the CPU), and the results keep the job order.
+    #[test]
+    fn the_next_chunk_runs_while_the_last_one_is_finished() {
+        let (started, seen) = std::sync::mpsc::channel::<usize>();
+        let mut overlapped_with_next = false;
+        let out = overlapped(
+            vec![10usize, 20, 30],
+            move |n, job| {
+                let _ = started.send(n);
+                job
+            },
+            |job| {
+                if job == 10 {
+                    overlapped_with_next = std::iter::from_fn(|| {
+                        seen.recv_timeout(std::time::Duration::from_secs(30)).ok()
+                    })
+                    .any(|n| n == 1);
+                }
+                vec![job, job + 1]
+            },
+        );
+        assert!(overlapped_with_next);
+        assert_eq!(out, vec![10, 11, 20, 21, 30, 31]);
+    }
+
+    /// The model sees a ground's own colour under its blend strip; a cut-out's holes are bled.
+    #[test]
+    fn a_ground_keeps_the_colour_under_its_blend_strip() {
+        let dir = std::env::temp_dir().join(format!("of-ground-bleed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 32 x 32 (the smallest upscaled source): opaque red on the left, zero-alpha blue right.
+        let rgba: Vec<u8> = (0..32 * 32)
+            .flat_map(|i| {
+                if i % 32 < 16 {
+                    [255u8, 0, 0, 255]
+                } else {
+                    [0, 0, 255, 0]
+                }
+            })
+            .collect();
+        // The model's input at the first texel right of the edge.
+        let under = |key: &str, index: usize| -> Vec<u8> {
+            let item = GpuItem {
+                key: key.into(),
+                rgba: rgba.clone(),
+                width: 32,
+                height: 32,
+            };
+            let p = prepare(&item, index, &dir).unwrap();
+            let png = std::fs::read(dir.join(format!("{}_rgb.png", p.id))).unwrap();
+            let img = decode_png(&png).unwrap();
+            let at = (p.pad as usize * img.width as usize + p.pad as usize + 16) * 4;
+            img.pixels[at..at + 3].to_vec()
+        };
+        // The ground's own file and a level of it.
+        assert_eq!(
+            under("texture/landscape_island_002_grassd.dds", 0),
+            [0, 0, 255]
+        );
+        assert_eq!(
+            under("texture/terrain/landscape_island_002_grassd_l8.tga", 1),
+            [0, 0, 255]
+        );
+        assert_eq!(under("texture/nature_bush.dds", 2), [255, 0, 0]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -767,23 +970,86 @@ mod tests {
             Some("already at the cap")
         );
         assert_eq!(skip_reason("texture/figure_a.dds", 256, 256, 4), None);
+        // x4 then halved writes x2: a 1,024 px source ends at the cap, not over it.
+        assert_eq!(
+            skip_reason("texture/figure_a.dds", 1024, 1024, output_factor(4, 2)),
+            None
+        );
+        assert_eq!(
+            skip_reason("texture/figure_a.dds", 1024, 1024, output_factor(8, 2)),
+            Some("already at the cap")
+        );
     }
 
     #[test]
-    fn model_and_class_follow_the_name() {
+    fn the_class_table_picks_the_model_the_blend_and_the_lanczos_classes() {
+        // Owner 2026-12-06 (upscale31): the model everywhere, a 50:50 blend for equipment and (owner,
+        // the same day, after the before/after sheet) figures, no ML
+        // for the UI atlases.
+        for class in ["terrain", "water", "effect", "other"] {
+            assert_eq!(recipe_of(class), Recipe::Model(MODEL), "{class}");
+        }
+        assert_eq!(recipe_of("equipment"), Recipe::Blend(MODEL));
+        assert_eq!(recipe_of("figure"), Recipe::Blend(MODEL));
+        assert_eq!(recipe_of("ui"), Recipe::Lanczos);
+        assert_eq!(recipe_of("font"), Recipe::Lanczos);
         assert_eq!(
-            model_of(class_of("texture/figure_x.dds")),
-            "realesrgan-x4plus-anime"
+            upscale_id("texture/equipment_weapon_dwarf_workingaxe.dds"),
+            RECIPE_ID_BLEND
         );
         assert_eq!(
-            model_of(class_of("texture/effect_x.dds")),
-            "realesrgan-x4plus-anime"
+            upscale_id("texture/building_elf_forester_decal.dds"),
+            RECIPE_ID
         );
         assert_eq!(
-            model_of(class_of("texture/building_x.dds")),
-            "realesrgan-x4plus"
+            upscale_id("texture/figure_dwarf_militia_warm2_id1.dds"),
+            RECIPE_ID_BLEND
         );
+        // The old model names are gone; nothing asks for them any more.
+        assert!(model_of(class_of("texture/figure_x.dds")).is_some_and(|m| m == MODEL));
+        assert_eq!(model_of("ui"), None);
         assert_eq!(class_of("texture/terrain/grass_l8.dds"), "terrain");
+    }
+
+    /// A folder that holds the executable and the old models is no tool for this build: the run
+    /// falls back to Lanczos with the reason instead of asking the tool for a model it lacks.
+    #[test]
+    fn a_tool_folder_without_the_model_is_no_tool() {
+        let root = std::env::temp_dir().join(format!("gpu-upscale-find-{}", std::process::id()));
+        let dir = root.join("tools").join("realesrgan");
+        let models = dir.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(dir.join(EXE_NAME), b"exe").unwrap();
+        std::fs::write(models.join("realesrgan-x4plus.param"), b"old").unwrap();
+        std::fs::write(models.join("realesrgan-x4plus.bin"), b"old").unwrap();
+        assert!(find_tool(&root).is_none());
+        std::fs::write(models.join(format!("{MODEL}.param")), b"graph").unwrap();
+        std::fs::write(models.join(format!("{MODEL}.bin")), b"weights").unwrap();
+        assert!(find_tool(&root).is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The blend is half the model and half the faithful resize, and it keeps the model's alpha.
+    #[test]
+    fn the_equipment_blend_halves_the_model_against_lanczos() {
+        let (w, h) = (4u32, 4u32);
+        let source: Vec<u8> = vec![[0u8, 0, 0, 255]; (w * h) as usize]
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut model: Vec<u8> = vec![[200u8, 100, 0, 128]; (w * EXE_SCALE).pow(2) as usize]
+            .into_iter()
+            .flatten()
+            .collect();
+        blend_with_lanczos(&mut model, &source, w, h).unwrap();
+        for px in model.chunks_exact(4) {
+            assert_eq!(
+                &px[..3],
+                &[100, 50, 0],
+                "half of the model over a black resize"
+            );
+            assert_eq!(px[3], 128, "the model's alpha stays");
+        }
     }
 
     #[test]

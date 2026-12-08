@@ -1,0 +1,159 @@
+# gfxtab32_page: the Graphics page with its three columns (owner 2026-12-07), at 1920x1080, the
+# smallest size of the resolution list. English first: the page, the resolution list (Full HD up),
+# the longest list at the foot of the third column, a look row's tooltip, and the ambient occlusion
+# and the anti-aliasing switched on and off (options.value probes). Then the page in the six other
+# languages, picked on the General page's text language row. Looked at for: every label on one line
+# and whole, nothing overlapping, checkbox frames with all four edges.
+# Run: cargo xtask scenarios --only gfxtab32_page --profile dev
+set covers ui
+set window 1920 1080
+set timeout 400
+
+wait_until phase == MainMenu within 90s
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+expect options.mode == 1
+capture page_english
+click options row 0
+wait 3f
+expect options.open_row == 0
+capture resolution_list
+click options row 0
+wait 3f
+click options row 23
+wait 3f
+expect options.open_row == 23
+capture relief_list
+click options row 23
+wait 3f
+move options row 19
+wait 25f
+expect options.tip == true
+capture ao_tip
+click options row 19
+wait 3f
+expect options.value.Graphic.Ao == 1
+click options row 17
+wait 3f
+click options entry 1
+wait 3f
+expect options.value.Graphic.PostAA == 1
+move options mode 1
+wait 3f
+capture effects_on
+click options row 19
+wait 3f
+expect options.value.Graphic.Ao == 0
+click options row 17
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Graphic.PostAA == 0
+move options mode 1
+wait 3f
+capture effects_off
+
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Language.Text == 0
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+capture page_german
+
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 2
+wait 3f
+expect options.value.Language.Text == 2
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+capture page_french
+
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 3
+wait 3f
+expect options.value.Language.Text == 3
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+capture page_spanish
+
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 4
+wait 3f
+expect options.value.Language.Text == 4
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+capture page_italian
+
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 5
+wait 3f
+expect options.value.Language.Text == 5
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+capture page_russian
+
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 6
+wait 3f
+expect options.value.Language.Text == 6
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+capture page_polish

@@ -1,0 +1,38 @@
+# postaa31_cost: the cost of the post-process chain on one dense view, held in each state so the
+# profile's two-second lines separate them (ours, V-10). Run it twice: at 1920x1080, and with the
+# window at 3840x2160 for 4K:
+#
+#   $env:OPENFORCE_PROFILE="1"
+#   cargo xtask scenarios --only postaa31_cost --profile dev
+#
+# and for the 4K numbers the same file with `set window 3840 2160` (postaa31_cost4k repeats it).
+# Each state is held 8 s: the profile prints a line every 2 s with the whole frame's p50 and the
+# app/scene/hud/acquire/present split, so 3-4 lines per state compare off, anti-aliasing,
+# anti-aliasing plus sharpening, and off again on the same camera and the same sun.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 6
+set timeout 420
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+setup hero_at 190 297
+key space
+wait 1s
+pan_to cell 194 293
+wheel 3
+wait 2s
+clock 40
+sharpness off
+postaa off
+wait 8s
+postaa fxaa
+wait 8s
+sharpness high
+wait 8s
+postaa off
+sharpness off
+wait 8s

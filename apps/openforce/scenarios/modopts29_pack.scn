@@ -1,7 +1,9 @@
 # modopts29_pack: the settings' Mods tab as a scrollable list of collapsible sections (owner
 # 2026-12-03: the mod tab has to be cleaned up). Two active mods (the shipped restored-content and a
-# small test mod) give two sections; a header folds its options, the list scrolls with the wheel and
-# the scroll bar, an option row shows its full text as a tooltip, and a switch is stored.
+# small test mod) give their sections under the tab's own ragdoll row; a header folds its options,
+# the list scrolls with the wheel and the scroll bar, an option row shows its full text as a
+# tooltip, and a switch is stored. The tab has no section of its own (the look rows are the
+# Graphics page's, owner 2026-12-07).
 # env OPENFORCE_MODS_ROOT=fixtures/mods_modopts29
 set covers ui
 set window 1280 720
@@ -19,7 +21,7 @@ expect options.mods_sections == 2
 expect options.mods_folded.0 == false
 expect options.mods_folded.1 == false
 capture mods_sections
-# Fold the first section (restored-content), then unfold it.
+# Fold the first mod's section (restored-content), then unfold it.
 click options modheader 0
 wait 3f
 expect options.mods_folded.0 == true
@@ -27,21 +29,25 @@ capture mods_folded
 click options modheader 0
 wait 3f
 expect options.mods_folded.0 == false
-# Hover an option row: its full description is the tooltip.
+# Hover an option row: its full description is the tooltip. Row 1 is restored-content's first
+# option (row 0 is the tab's ragdoll row).
 move options row 1
 wait 3f
 expect options.tip == true
 capture mods_tooltip
-# Scroll down with the scroll bar's arrow, then back up with the wheel.
+# Scroll down with the scroll bar's arrow, then back up with the wheel (three rows a notch).
 click options moddownscroll
 wait 3f
 expect options.mods_scroll > 0
 capture mods_scrolled
-move options row 6
+move options row 3
 wheel 3
 wait 3f
 expect options.mods_scroll == 0
-# Toggle dwarf-traders (the sixth restored-content option, row 6).
+move options row 3
+wheel -1
+wait 3f
+# Toggle dwarf-traders (the sixth restored-content option, row 6; rows 1..10 are the mod's).
 click options row 6
 wait 3f
 expect options.value.mods_stored contains "restored-content.dwarf-traders=1"

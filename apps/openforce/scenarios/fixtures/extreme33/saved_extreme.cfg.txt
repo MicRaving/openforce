@@ -1,0 +1,2 @@
+# A player's file that holds Model quality Extreme (figure_segments_extreme32/33).
+Graphic.ModelLevel = 3

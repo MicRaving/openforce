@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# figure_segments_extreme32: Model quality Extreme on a downloaded HD model pack, which holds only
+# the 3-segment figures (owner 2026-12-07, ASSETS-03-18). The saved settings say Extreme: the game
+# draws High, the row shows High, the Extreme entry is greyed with a tooltip saying how to get the
+# figures, a click on it does nothing, and the file keeps Extreme until the player picks another.
+# No golden references.
+# requires gamedata:models_hd :: the published 3-segment pack, without a models_hd_extreme set beside it
+set covers ui,render
+set window 1280 720
+set autostart on
+set hour 10
+set wallclock off
+set speed 3
+set timeout 900
+set config apps/openforce/scenarios/fixtures/extreme33/saved_extreme.cfg.txt
+
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 3
+wait 1s
+setup vip
+setup peace
+setup reveal all
+weather clear
+setup hero_at 178 302
+setup spawn 390 184 298 0
+speed 1
+wait 3s
+setup face_view unit 390 4
+wait 2s
+print settings_game.hd_figures_loaded
+print settings_game.hd_figure_triangles
+expect settings_game.hd_models_setting == true
+expect settings_game.figure_segments_installed == 3
+expect settings_game.figure_segments_extreme == false
+expect settings_game.hd_figure_triangles > 0
+capture 01_saved_extreme_draws_high
+
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 1
+wait 3f
+expect options.value.Graphic.ModelLevel == 3
+expect options.figure_note == false
+click options row 6
+wait 3f
+expect options.open_row == 6
+move options entry 3
+wait 5f
+capture 02_extreme_greyed_with_tip
+click options entry 3
+wait 3f
+expect options.open_row == 6
+expect options.value.Graphic.ModelLevel == 3
+click options row 6
+wait 3f
+capture 03_row_shows_high
+click options accept
+wait 5f
+expect options.open == false
+expect settings_file.Graphic.ModelLevel == 3
+
+# The player changes it: now the file does.
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 1
+wait 3f
+click options row 6
+wait 3f
+click options entry 2
+wait 3f
+click options accept
+wait 5f
+expect settings_file.Graphic.ModelLevel == 2

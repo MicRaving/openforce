@@ -1,0 +1,24 @@
+# viswind31_cost: the ambient particle pass's cost (RENDER-04 V-07, ours): the grove from the
+# round-40 review camera, cloth on, the wind moderate; the particles Off for 12 s and High for
+# 12 s. Run it with OPENFORCE_PROFILE=1 and read the `longrun` lines' per-frame draw ms.
+set covers render
+set window 1920 1080
+set autostart on
+set speed 4
+set timeout 900s
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 360s
+speed 4
+setup reveal all
+setup peace
+setup vip
+cloth on
+view 303.8,26.5,382.0,306.6,32.0,359.8
+wind 45 12 0.5
+ambient off
+wait 14s
+print render.ambient
+ambient high
+wait 14s
+print render.ambient

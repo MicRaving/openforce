@@ -1452,6 +1452,22 @@ impl GroundRows {
         self.rows.get(&n).map(|(name, _)| name.as_str())
     }
 
+    /// The stem a ground's generated normal map is written under (ours, `RENDER-01-83`): the picture's
+    /// file stem with a trailing chart level (`_l8`) dropped and no path or extension - the HD ground
+    /// copy is the chart level, while the map was named for the ground the renderer asks for
+    /// (`sf_convert::normal::output_stem`, `RENDER-01-R26-visnorm31-2`).
+    fn normal_stem(name: &str) -> String {
+        let stem = sf_assets::curated_textures::texture_stem(name);
+        match stem.rsplit_once("_l") {
+            Some((base, level))
+                if !level.is_empty() && level.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                base.to_string()
+            }
+            _ => stem,
+        }
+    }
+
     /// The picture of a ground texture by its material name.
     fn picture(&self, art: &Art, name: &str) -> Option<GroundPicture> {
         art.ground_file(name, self.hd).map(GroundPicture::of)
@@ -2057,6 +2073,14 @@ fn surface_terrain(
     let mut layer_of: BTreeMap<Ground, usize> = BTreeMap::new();
     let mut layers: Vec<TextureData> = Vec::with_capacity(grounds.len());
     let mut detail_layers: Vec<TextureData> = Vec::with_capacity(grounds.len());
+    // The generated normal maps of the second stages (`RENDER-01-83`, ours): one per layer,
+    // parallel to `detail_layers` and keyed on the same `...D` picture; a ground whose map does
+    // not exist (a painted or flat picture, or no HD tier) takes a neutral slice, so the shader's
+    // ratio is exactly 1 there.
+    let mut normal_layers: Vec<TextureData> = Vec::with_capacity(grounds.len());
+    let mut normal_maps_found = 0usize;
+    // Which normal slice each second-stage picture took: a file two layers draw is one slice.
+    let mut normal_name_of: BTreeMap<String, String> = BTreeMap::new();
     // Which layers have no second stage of their own (their second layer repeats the base's
     // texels): the renderer binds one array to both (PERF-01-RAM).
     let mut shared: Vec<bool> = Vec::with_capacity(grounds.len());
@@ -2094,11 +2118,43 @@ fn surface_terrain(
             base.data
         };
         layers.push(base_layer);
-        detail_layers.push(if held.insert(second.data.name.clone()) {
-            second.data
-        } else {
-            second.alias()
-        });
+        let second_name = second.data.name.clone();
+        let first = held.insert(second_name.clone());
+        detail_layers.push(if first { second.data } else { second.alias() });
+        // The map is generated from the `...D` picture's luminance and sits beside it as
+        // `<stem>_n.ktx2` (RENDER-01-R26-visnorm31-2); the HD tier holds it, so the term needs the
+        // HD setting on by construction (a shipped-only install has no generated map at all). A
+        // file two layers draw (`first` false) is one slice here too, as in the colour arrays.
+        let normal_layer = match normal_name_of.get(&second_name) {
+            Some(name) => crate::scene::TextureData {
+                name: name.clone(),
+                width: 4,
+                height: 4,
+                pixels: crate::scene::TexturePixels::rgba(Vec::new()),
+                verdicts: None,
+            },
+            None => {
+                let loaded = if crate::devtweak::normal_maps_on() {
+                    art.art
+                        .normal_texture_blocks(&GroundRows::normal_stem(&second_name))
+                } else {
+                    None
+                };
+                let layer = match loaded {
+                    Some(map) => {
+                        normal_maps_found += 1;
+                        map
+                    }
+                    None => crate::ground_array::neutral_normal(format!(
+                        "{}_n_neutral",
+                        GroundRows::normal_stem(&second_name)
+                    )),
+                };
+                normal_name_of.insert(second_name.clone(), layer.name.clone());
+                layer
+            }
+        };
+        normal_layers.push(normal_layer);
     }
     if let Ok(mut files) = GROUND_FILES.lock() {
         *files = notes;
@@ -2179,10 +2235,19 @@ fn surface_terrain(
             })
         },
     );
+    let normal_note = if crate::devtweak::normal_maps_on() {
+        format!(
+            "; normal maps: {normal_maps_found} of {} grounds",
+            normal_layers.len()
+        )
+    } else {
+        String::new()
+    };
     let surface = TerrainSurface {
         side,
         layers: layers.into(),
         detail_layers: detail_layers.into(),
+        normal_layers: normal_layers.into(),
         detail_is_base: shared,
         mirrored,
         d_variant_from,
@@ -2201,7 +2266,7 @@ fn surface_terrain(
         surface,
         climate,
         tile_climate,
-        format!("{note}; {tile_note}; {}", rows.tier_note()),
+        format!("{note}; {tile_note}{normal_note}; {}", rows.tier_note()),
     )
 }
 /// The side of a flat picture: the shipped grounds' own.
@@ -3673,6 +3738,34 @@ pub fn render_live_offscreen_lit(
 mod tests {
     use super::*;
     use sf_game::{Figure, JobTable, MapGrid};
+
+    /// `RENDER-01-83`: a ground's generated normal map is named for the ground, not its chart
+    /// level - the HD ground copy is `<stem>_l8.ktx2` while the map is `<stem>_n.ktx2`
+    /// (`sf_convert::normal::output_stem`), and its name is lowercased (a `...D` row reads `D`).
+    #[test]
+    fn a_ground_normal_map_is_named_for_the_ground_not_its_chart_level() {
+        assert_eq!(
+            GroundRows::normal_stem("textures_hd/landscape_island_002_grassd_l8.ktx2"),
+            "landscape_island_002_grassd"
+        );
+        assert_eq!(
+            GroundRows::normal_stem("landscape_island_002_grassD.dds"),
+            "landscape_island_002_grassd"
+        );
+        assert_eq!(
+            GroundRows::normal_stem("landscape_island_002_grassd"),
+            "landscape_island_002_grassd"
+        );
+        // Only a trailing `_l` and digits are a chart level; any other `_l` stays.
+        assert_eq!(
+            GroundRows::normal_stem("landscape_island_00l_grass_l12"),
+            "landscape_island_00l_grass"
+        );
+        assert_eq!(
+            GroundRows::normal_stem("landscape_island_lake_water_bm"),
+            "landscape_island_lake_water_bm"
+        );
+    }
 
     /// O5-33 (RENDER-01-T1): the owner's HD folder had the dry-mud base upscaled and its `...D`
     /// strip map not, and the ground drew as HD patches over blurred strips. One missing ground

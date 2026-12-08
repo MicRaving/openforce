@@ -107,6 +107,7 @@ fn scene(keep: impl Fn(usize, usize) -> bool) -> Scene {
         side,
         layers: vec![red.clone(), blue.clone()].into(),
         detail_layers: vec![red, blue].into(),
+        normal_layers: Vec::new().into(),
         detail_is_base: vec![true, true],
         mirrored: Vec::new(),
         d_variant_from: 2,

@@ -1,0 +1,62 @@
+# postaa31_review: the post-process anti-aliasing and sharpening, judged live (ours, V-10, owner
+# 2026-12-06; `docs/spec/RENDER-01.md` RENDER-01-R28-visaa31-1). Borderless at the monitor's
+# resolution, each state held 20 s of wall time, the water and the foliage moving so shimmer can be
+# watched as well as a still edge:
+#
+#   1. off                - the original's stair-stepped edges (the baseline);
+#   2. fxaa               - the anti-aliasing alone, the state most likely to be the default;
+#   3. fxaa + sharpen high- the anti-aliasing with the strongest sharpening;
+#   4. sharpen only       - what the sharpening adds to the untouched picture.
+#
+# Known limit to judge: FXAA trades a little crispness of the magnified textures for smooth edges,
+# and the sharpening gives it back at the cost of a slight edge emphasis. The states are held long
+# enough to step between them by eye. Run:
+#
+#   $env:OPENFORCE_GAMEDATA="<your converted game folder>"
+#   target\review\openforce-visaa31.exe run --scenario postaa31_review --realtime
+#
+# The window is the player's afterwards (`handover`).
+set covers render
+set windowmode borderless
+set autostart on
+set speed 1
+set timeout 1200
+
+wait_until cutscene == true within 180s
+speed 12
+wait_until cutscene == false within 400s
+setup select_hero
+setup hero_at 190 297
+key space
+wait 2s
+pan_to cell 194 293
+wheel 3
+wait 2s
+speed 1
+
+# 1. The baseline: the original's picture.
+sharpness off
+postaa off
+wait 20s
+capture 01_off
+
+# 2. The anti-aliasing alone.
+postaa fxaa
+wait 20s
+capture 02_fxaa
+
+# 3. The anti-aliasing with the strongest sharpening.
+sharpness high
+wait 20s
+capture 03_fxaa_sharp
+
+# 4. The sharpening alone, over the untouched picture.
+postaa off
+wait 20s
+capture 04_sharp_only
+
+# The window is the player's: the last state stands (the anti-aliasing only).
+sharpness off
+postaa fxaa
+wait 2s
+handover

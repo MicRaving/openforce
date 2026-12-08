@@ -200,6 +200,18 @@ pub fn light_effect(race: u8) -> Option<&'static str> {
     })
 }
 
+/// The owner's rule for the elf and dark elf building lanterns (FX-01-R33-elflight33-1, owner
+/// 2026-12-07; ours, not the original's): in the Modern light with its point lights they burn
+/// this much brighter. The lit ground of the lantern table asks for 4.8 (elf) and 7.3 (dark
+/// elf) times to reach the other four races' median; the rule is held at 2.
+pub const ELF_LANTERN_BOOST: f32 = 2.0;
+
+/// The brightness multiplier of a lantern effect's light: [`ELF_LANTERN_BOOST`] for the elf and
+/// dark elf lanterns, `None` for every other effect.
+pub fn modern_lantern_boost(effect: &str) -> Option<f32> {
+    matches!(effect, "BuildingLightElf" | "BuildingLightDarkelf").then_some(ELF_LANTERN_BOOST)
+}
+
 /// The per-building jitter of the light's day test [disassembly 0x0089DA54..0x0089DB05], in
 /// day fractions (about a minute of the 24-minute day: +-0.01).
 pub fn light_jitter(index: u16) -> f32 {

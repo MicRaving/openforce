@@ -451,8 +451,17 @@ pub struct EffectBatch {
 pub struct EffectLight {
     pub pos: [f32; 3],
     pub range: f32,
-    /// Encoded rgb, alpha unused (the fade is already in the rgb).
+    /// Encoded rgb of one light draw (the fade is already in the rgb); the alpha is the ground
+    /// stamp's code ([`super::eval::POOL_LIGHT`]).
     pub colour: [f32; 4],
+    /// How many identical light draws this slot stands for. The engine appends one light entry
+    /// per draw and merges none (EFFECT-01-05, 0x008A8430), so the shaders take
+    /// `colour x draws`: a lit lantern's `NewMovie(2)` submits its light twice.
+    pub draws: u32,
+    /// The brightness the frame uniform multiplies this slot's colour by: 1, or an elf or dark
+    /// elf lantern's in the Modern light (FX-01-R33-elflight33-1). The view test, the strength
+    /// sort and the slot budget read the data's colour.
+    pub boost: f32,
 }
 
 /// How much farther a world light (a building's lantern, a torch, the monument's fire: the
@@ -474,10 +483,18 @@ fn world_light_reach() -> f32 {
     }
 }
 
-/// How many effect lights the scene's shaders take (the frame uniform's 8 slots; the Modern
-/// light's review ran 4 filled, but a night view's own torches already overflowed 4 and pushed
-/// visible lights out — round 33 fills the slots the uniform carries).
-pub const MAX_EFFECT_LIGHTS: usize = 16;
+/// An instance's [`EffectLight::boost`] from the frame's world-light factor
+/// ([`world_light_reach`]: 1 at Low): the lantern's own where that factor applies
+/// (FX-01-R33-elflight33-1), else 1.
+fn light_boost(e: &Emitted<'_>, world_reach: f32) -> f32 {
+    e.lantern_boost.filter(|_| world_reach > 1.0).unwrap_or(1.0)
+}
+
+/// How many effect lights the scene's shaders take (the frame uniform's slots). The engine
+/// stamped every light into its 512-texel map; our per-pixel sum used to take 16 (round 33), which
+/// dropped most lanterns of a night town. Owner 2026-12-06: the **64 nearest** lights, nearest
+/// first by the strength sort below, so a ~70-lantern view lights most of them.
+pub const MAX_EFFECT_LIGHTS: usize = 64;
 
 impl EffectBatch {
     pub fn is_empty(&self) -> bool {
@@ -650,6 +667,7 @@ impl EffectBatch {
             // A world light (a building's lantern, a torch: the scene's own effects) reaches
             // farther in the Modern light (O5-40, [`MODERN_WORLD_LIGHT_REACH`]).
             let reach = if e.world_light { world_reach } else { 1.0 };
+            let boost = light_boost(e, world_reach);
             for light in &e.lights {
                 if light.range <= 0.0 || light.colour[3] <= 0.0 {
                     continue;
@@ -659,6 +677,8 @@ impl EffectBatch {
                     pos: p.to_array(),
                     range: light.range * reach,
                     colour: light.colour,
+                    draws: 1,
+                    boost,
                 });
             }
         }
@@ -696,10 +716,19 @@ impl EffectBatch {
                 .then(a.pos[0].total_cmp(&b.pos[0]))
                 .then(a.pos[2].total_cmp(&b.pos[2]))
         });
-        // A light object inside a movie reaches the same point once per particle: keep one.
-        out.lights.dedup_by(|a, b| {
-            let d = Vec3::from_array(a.pos) - Vec3::from_array(b.pos);
-            d.length() < 0.1 && a.range.to_bits() == b.range.to_bits()
+        // A light object inside a movie reaches the same point once per particle. The engine
+        // keeps every one of those draws (EFFECT-01-05: nothing merges them), so one slot takes
+        // them all and counts them; dropping the repeats left a lantern at half its light.
+        out.lights.dedup_by(|next, kept| {
+            let d = Vec3::from_array(next.pos) - Vec3::from_array(kept.pos);
+            let same = d.length() < 0.1
+                && next.range.to_bits() == kept.range.to_bits()
+                && next.colour.map(f32::to_bits) == kept.colour.map(f32::to_bits)
+                && next.boost.to_bits() == kept.boost.to_bits();
+            if same {
+                kept.draws += next.draws;
+            }
+            same
         });
         out.lights.truncate(MAX_EFFECT_LIGHTS);
         out
@@ -2526,6 +2555,28 @@ mod tests {
         assert_eq!(&batch.vertices[..6], &alone.vertices[..]);
     }
 
+    /// FX-01-R33-elflight33-1 (owner 2026-12-07): the elf and dark elf lanterns burn twice as
+    /// bright in the Modern light; Low (a world-light factor of 1) and every other race keep 1.
+    #[test]
+    fn elf_and_dark_elf_lanterns_are_boosted_only_in_the_modern_light() {
+        use crate::building_effects::{light_effect, modern_lantern_boost};
+        for race in 1..=6 {
+            let e = Emitted {
+                world_light: true,
+                lantern_boost: modern_lantern_boost(light_effect(race).unwrap()),
+                ..Emitted::default()
+            };
+            let want = if race == 3 || race == 6 { 2.0 } else { 1.0 };
+            assert_eq!(
+                light_boost(&e, MODERN_WORLD_LIGHT_REACH),
+                want,
+                "race {race}"
+            );
+            assert_eq!(light_boost(&e, 1.0), 1.0, "race {race} at Low");
+        }
+        assert_eq!(modern_lantern_boost("Bindstone"), None);
+    }
+
     /// RENDER-02-18 (liannonfx-r69) under blend-r70's general rule: a world light's halo (a draw
     /// noted in `world_halos`) and the instance's other additive draws carry the same screen
     /// value colour (the lantern's 0.7 x 0.1 adds 0.07 over black, EFFECT-02-06); before
@@ -2562,6 +2613,7 @@ mod tests {
         let mut art = EffectArt::default();
         art.meshes.insert("q".into(), quad_mesh());
         let emitted = vec![Emitted {
+            lantern_boost: None,
             draws: vec![Draw::Billboard {
                 centre: [0.0, 0.0, 0.0],
                 width: 2.0,
@@ -2600,6 +2652,7 @@ mod tests {
         // (0, 0, -10) looking along +z — nearer than the light in view, so the eye-distance
         // rule alone kept it; to_render swaps y and z.
         let emitted = vec![Emitted {
+            lantern_boost: None,
             draws: Vec::new(),
             tint: None,
             under_water: false,
@@ -2634,12 +2687,48 @@ mod tests {
         );
     }
 
-    /// The 8 slots the uniform carries: a night view with more lights than the old four keeps
-    /// the strongest eight instead of dropping the rest.
+    /// A lantern's `NewMovie(2)` submits the same light twice and the engine keeps both draws
+    /// (EFFECT-01-05, 0x008A8430): one slot, counted twice. Two different lights at one spot keep
+    /// their own slots.
     #[test]
-    fn the_light_list_fills_the_uniforms_sixteen_slots() {
+    fn a_repeated_light_draw_is_counted_not_dropped() {
         let art = EffectArt::default();
-        let lights = (0..24)
+        let draw = |colour: [f32; 4]| LightDraw {
+            pos: [0.0, 10.0, 2.0],
+            range: 3.0,
+            colour,
+        };
+        let emitted = vec![Emitted {
+            lantern_boost: None,
+            draws: Vec::new(),
+            tint: None,
+            under_water: false,
+            world_light: false,
+            world_halos: Vec::new(),
+            shadow_draws: Vec::new(),
+            lights: vec![
+                draw([0.5, 0.5, 0.6, 3.3]),
+                draw([0.5, 0.5, 0.6, 3.3]),
+                draw([1.0, 0.0, 0.0, 3.3]),
+            ],
+        }];
+        let camera = Camera::look_at(Vec3::new(0.0, 0.0, -10.0), Vec3::ZERO, Vec3::Y);
+        let batch = EffectBatch::build(&art, &emitted, &camera, 1.0);
+        let mut rows: Vec<(f32, u32)> = batch
+            .lights
+            .iter()
+            .map(|l| (l.colour[0], l.draws))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(rows, vec![(0.5, 2), (1.0, 1)]);
+    }
+
+    /// The slots the uniform carries: a night view with more lights than the budget keeps the
+    /// strongest `MAX_EFFECT_LIGHTS` instead of dropping the rest (owner 2026-12-06: 64).
+    #[test]
+    fn the_light_list_fills_the_uniforms_slots() {
+        let art = EffectArt::default();
+        let lights = (0..(MAX_EFFECT_LIGHTS as i32 + 24))
             .map(|i| LightDraw {
                 pos: [i as f32 * 0.5, 0.0, 2.0],
                 range: 3.0,
@@ -2647,6 +2736,7 @@ mod tests {
             })
             .collect();
         let emitted = vec![Emitted {
+            lantern_boost: None,
             draws: Vec::new(),
             tint: None,
             under_water: false,
@@ -2657,12 +2747,12 @@ mod tests {
         }];
         // The camera centred over the row's middle: every light is in view.
         let camera = Camera::look_at(
-            Vec3::new(5.75, 0.0, -12.0),
-            Vec3::new(5.75, 0.0, 0.0),
+            Vec3::new(22.0, 0.0, -90.0),
+            Vec3::new(22.0, 0.0, 0.0),
             Vec3::Y,
         );
         let batch = EffectBatch::build(&art, &emitted, &camera, 1.0);
         assert_eq!(batch.lights.len(), MAX_EFFECT_LIGHTS);
-        assert_eq!(MAX_EFFECT_LIGHTS, 16, "the uniform's slot count");
+        assert_eq!(MAX_EFFECT_LIGHTS, 64, "the uniform's slot count");
     }
 }

@@ -882,9 +882,7 @@ impl Extras {
                 .map(|i| i.dir.clone())
         };
         sources::Found {
-            packs: BTreeMap::new(),
-            refused: BTreeMap::new(),
-            kept: BTreeMap::new(),
+            // The packs are read from the rows' files, not from the Workshop.
             textures_part1: by_id(sources::TEXTURES_PART1),
             textures_part2: by_id(sources::TEXTURES_PART2),
             models: self
@@ -896,6 +894,7 @@ impl Extras {
                 .map(|i| i.dir.clone()),
             soundtrack: by_id(hdassets::WORKSHOP_ITEM)
                 .or_else(|| hdassets::find_soundtrack(Some(self.app_id))),
+            ..sources::Found::default()
         }
     }
 

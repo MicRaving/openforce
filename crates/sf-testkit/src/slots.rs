@@ -14,6 +14,13 @@
 //! `docs/TESTING.md`, "How many slots"), or `OPENFORCE_GPU_SLOTS`.
 //! A window at 3840 pixels wide or more takes [`slots_for_width`] slots, a fullscreen demo all of
 //! them.
+//!
+//! The **gate ticket** ([`take_gate`], measure A of `target/speedplan30/REPORT.md` s.2): while
+//! the lead's full suite, golden pass or gate holds `scenario-gate.lock` beside the slot files,
+//! every other window run waits in [`take`] before it takes a slot, so the pass plays on a quiet
+//! machine (the same scenarios cost 2.65x more under load). Builds and headless tests never look
+//! at it; a ticket whose holder pid is gone is taken over, and [`set_quiet_disabled`] (the
+//! `--no-quiet` flag) or `OPENFORCE_NO_QUIET=1` opts a one-off look out of the wait.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -176,25 +183,32 @@ pub fn pid_alive(pid: u64) -> bool {
     #[cfg(windows)]
     {
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        /// `STILL_ACTIVE`: the only exit code a running process reports.
+        const STILL_ACTIVE: u32 = 259;
         extern "system" {
             fn OpenProcess(
                 desired_access: u32,
                 inherit_handle: i32,
                 process_id: u32,
             ) -> *mut core::ffi::c_void;
+            fn GetExitCodeProcess(handle: *mut core::ffi::c_void, code: *mut u32) -> i32;
             fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
             fn GetLastError() -> u32;
         }
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid as u32) };
-        if !handle.is_null() {
-            unsafe {
-                CloseHandle(handle);
-            }
-            return true;
+        if handle.is_null() {
+            // A dead pid fails with ERROR_INVALID_PARAMETER (87); a live but protected process
+            // fails with access denied, which still means alive.
+            return unsafe { GetLastError() != 87 };
         }
-        // A dead pid fails with ERROR_INVALID_PARAMETER (87); a live but protected process fails
-        // with access denied, which still means alive.
-        unsafe { GetLastError() != 87 }
+        // A process that ended can still be opened while whoever started it holds its handle (a
+        // parent's `Process` object, as a test rig has): its exit code is no longer STILL_ACTIVE.
+        let mut code: u32 = 0;
+        let running = unsafe { GetExitCodeProcess(handle, &mut code) } != 0 && code == STILL_ACTIVE;
+        unsafe {
+            CloseHandle(handle);
+        }
+        running
     }
     #[cfg(not(windows))]
     {
@@ -322,7 +336,11 @@ fn waiters_before(mine: &Ticket, total: usize) -> Vec<usize> {
 /// so two takers that each want several cannot deadlock. While the first in line wants several, a
 /// later one-slot taker may play on a slot above the ones it needs. `force` plays without waiting
 /// past the first announcement.
+///
+/// The lead's gate ticket comes first ([`take_gate`]): while a live holder has it, this waits
+/// before the ticket queue, so the lead's pass is not crowded by a lane's windows.
 pub fn take(home: &Path, count: usize, force: bool) -> Vec<SlotGuard> {
+    wait_behind_gate(home, force);
     take_of(home, count, slot_count(), force)
 }
 
@@ -378,6 +396,133 @@ fn take_of(home: &Path, count: usize, total: usize, force: bool) -> Vec<SlotGuar
         ticket.refresh();
     }
 }
+
+// ---- the gate ticket: a quiet machine for the lead's pass (speedplan30 s.2 A) --------------
+
+/// The gate ticket's file, beside the slot files in `home`.
+const GATE_FILE: &str = "scenario-gate.lock";
+/// A window run that does not want to wait for the lead's pass (`--no-quiet`, or the variable).
+pub const QUIET_ENV: &str = "OPENFORCE_NO_QUIET";
+
+/// Set by `--no-quiet`: this process's window runs take their slots at once, gate pass or not.
+static QUIET_DISABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How many [`GateTicket`]s this process holds (the gate takes one around its whole pass, the
+/// runner one around the suite it starts); the file appears at 0 -> 1 and goes at 1 -> 0.
+static GATE_HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The gate ticket's file in `home`.
+pub fn gate_ticket_file(home: &Path) -> PathBuf {
+    home.join(GATE_FILE)
+}
+
+/// Whether this process holds the gate ticket: its own window runs never wait for it.
+pub fn holds_gate_ticket() -> bool {
+    GATE_HELD.load(Ordering::SeqCst) > 0
+}
+
+/// `--no-quiet`: this process's window runs do not wait for the lead's pass.
+pub fn set_quiet_disabled(disabled: bool) {
+    QUIET_DISABLED.store(disabled, Ordering::SeqCst);
+}
+
+fn quiet_disabled() -> bool {
+    QUIET_DISABLED.load(Ordering::SeqCst)
+        || std::env::var(QUIET_ENV).is_ok_and(|v| !v.is_empty() && v != "0")
+}
+
+/// The lead's pass holds the machine: released when the last guard of this process drops.
+#[derive(Debug)]
+pub struct GateTicket {
+    guard: Option<SlotGuard>,
+}
+
+impl Drop for GateTicket {
+    fn drop(&mut self) {
+        // A nested ticket (the gate around its pass, the runner around the suite) only releases
+        // the file when the outermost one ends, so no lane's window slips in between them.
+        if GATE_HELD.fetch_sub(1, Ordering::SeqCst) == 1 {
+            drop(self.guard.take());
+        }
+    }
+}
+
+/// Take the gate ticket for `home`: a full suite or a golden pass from the lead's checkout holds
+/// it while it plays, so every other window run waits (measure A of
+/// `target/speedplan30/REPORT.md`: the same scenarios cost 2.65x more on a loaded machine).
+///
+/// A ticket of a dead process is taken over, as the slot files are; a live holder is waited for.
+/// Nested calls of one process share one file. Builds and headless tests never look at it.
+pub fn take_gate(home: &Path) -> GateTicket {
+    let guard = if GATE_HELD.fetch_add(1, Ordering::SeqCst) == 0 {
+        Some(wait_for_gate_file(&gate_ticket_file(home)))
+    } else {
+        None
+    };
+    GateTicket { guard }
+}
+
+/// The one file: free, or its holder gone (taken over), gives the guard; a live holder is waited
+/// for, named once, so the log says why a lane's window is not playing.
+fn wait_for_gate_file(path: &Path) -> SlotGuard {
+    let mut announced = false;
+    loop {
+        // A record naming this process is a leftover: this process never leaves its own behind
+        // (the guard removes it), so it can only be a crashed run whose pid was reused.
+        if owner(path).0 == Some(u64::from(std::process::id())) {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(guard) = try_take(path) {
+            if announced {
+                println!("[quiet] the lead's pass has ended: this run continues");
+            }
+            return guard;
+        }
+        if !announced {
+            let (pid, started) = owner(path);
+            let who = pid.map_or_else(|| "an unknown process".to_string(), |p| format!("pid {p}"));
+            let held = started.map_or(0, |s| unix_now().saturating_sub(s));
+            println!(
+                "[quiet] the lead's pass holds {} ({who}, {held} s): window runs wait, builds and \
+                 unit tests run (--no-quiet plays now)",
+                path.display()
+            );
+            announced = true;
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Wait while a live gate ticket is held; `force` (`--force`), this process's own ticket and
+/// `--no-quiet` go straight on. One line names the holder when the wait begins and one when it
+/// ends, so a paused window is not mistaken for a hang.
+fn wait_behind_gate(home: &Path, force: bool) {
+    if force || holds_gate_ticket() || quiet_disabled() {
+        return;
+    }
+    let path = gate_ticket_file(home);
+    let mut announced = false;
+    // No ticket, a record without a usable pid (the old one cannot name its holder), or a stale
+    // one ends the wait: whoever takes the ticket next takes a stale one over, so playing now
+    // costs nobody.
+    while let Some(pid) = owner(&path).0 {
+        if !pid_alive(pid) {
+            break;
+        }
+        if !announced {
+            let held = owner(&path).1.map_or(0, |s| unix_now().saturating_sub(s));
+            println!(
+                "[quiet] waiting for the lead's pass (pid {pid}, held {held} s): window runs \
+                 wait, builds and unit tests run (--no-quiet plays now)"
+            );
+            announced = true;
+        }
+        std::thread::sleep(POLL);
+    }
+    if announced {
+        println!("[quiet] the lead's pass has ended: this window continues");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,6 +706,121 @@ mod tests {
         let _ = std::fs::write(&dead, "2");
         assert_eq!(take_of(&home, 1, 2, false).len(), 1);
         assert!(!dead.exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    // ---- the gate ticket (measure A) ------------------------------------------------------
+
+    /// One test at a time: the ticket's depth and the quiet switch are one process's state.
+    static GATE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn gate_lock() -> std::sync::MutexGuard<'static, ()> {
+        GATE_TEST.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A ticket record shaped like a foreign run's: a live holder (this pid, but without the
+    /// process's own ticket) that a waiting window must not play through.
+    fn write_holder(home: &Path) {
+        std::fs::write(
+            gate_ticket_file(home),
+            format!("{{\"pid\":{},\"started\":1}}", std::process::id()),
+        )
+        .unwrap_or_default();
+    }
+
+    #[test]
+    fn a_window_waits_while_the_gate_ticket_is_held() {
+        let _one = gate_lock();
+        let home = temp("gatewait");
+        write_holder(&home);
+        let (done, finished) = std::sync::mpsc::channel();
+        let h = home.clone();
+        let waiter = std::thread::spawn(move || {
+            wait_behind_gate(&h, false);
+            let _ = done.send(());
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(
+            finished.try_recv().is_err(),
+            "a window run played while the lead's pass held the ticket"
+        );
+        let _ = std::fs::remove_file(gate_ticket_file(&home));
+        assert!(
+            finished.recv_timeout(Duration::from_secs(30)).is_ok(),
+            "the window did not continue after the pass ended"
+        );
+        let _ = waiter.join();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_gate_ticket_opts_out_and_takes_over_a_stale_one() {
+        let _one = gate_lock();
+        let home = temp("gateopt");
+        // --no-quiet: a one-off look plays at once.
+        write_holder(&home);
+        set_quiet_disabled(true);
+        wait_behind_gate(&home, false);
+        set_quiet_disabled(false);
+        // --force does the same.
+        wait_behind_gate(&home, true);
+        let _ = std::fs::remove_file(gate_ticket_file(&home));
+
+        // A ticket whose holder pid is gone is taken over, not waited for.
+        std::fs::write(gate_ticket_file(&home), r#"{"pid":0,"started":1}"#).unwrap_or_default();
+        let started = Instant::now();
+        let ticket = take_gate(&home);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "a stale ticket blocked the pass"
+        );
+        assert!(holds_gate_ticket());
+        assert_eq!(
+            owner(&gate_ticket_file(&home)).0,
+            Some(u64::from(std::process::id())),
+            "the pass did not take the ticket over"
+        );
+        // A window run of this process goes straight on (the gate's own suite does).
+        let (done, finished) = std::sync::mpsc::channel();
+        let h = home.clone();
+        let waiter = std::thread::spawn(move || {
+            wait_behind_gate(&h, false);
+            let _ = done.send(());
+        });
+        assert!(
+            finished.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "the pass's own window waited for its own ticket"
+        );
+        let _ = waiter.join();
+        drop(ticket);
+        assert!(!holds_gate_ticket());
+        assert!(
+            !gate_ticket_file(&home).exists(),
+            "the ticket is released when the pass ends"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_gate_ticket_nests_and_holds_one_file() {
+        let _one = gate_lock();
+        let home = temp("gatenest");
+        let outer = take_gate(&home);
+        let inner = take_gate(&home);
+        assert_eq!(
+            owner(&gate_ticket_file(&home)).0,
+            Some(u64::from(std::process::id()))
+        );
+        drop(inner);
+        assert!(
+            gate_ticket_file(&home).exists(),
+            "the inner ticket released the outer one"
+        );
+        let slots = take_of(&home, 1, 2, false);
+        assert_eq!(slots.len(), 1);
+        drop(slots);
+        drop(outer);
+        assert!(!gate_ticket_file(&home).exists());
         let _ = std::fs::remove_dir_all(&home);
     }
 }

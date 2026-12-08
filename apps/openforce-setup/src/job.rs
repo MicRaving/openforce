@@ -1929,17 +1929,16 @@ fn upscaler_source() -> Option<PathBuf> {
         .find(|dir| is_upscaler_dir(dir))
 }
 
-/// The player upscales the textures himself and no Real-ESRGAN is beside the setup or in the
-/// install: download it from its own repository (pinned, checked, `crate::tools`). Only in a real
-/// run (the network switch is the one the program fetch uses); a failure is a log line and the
-/// converter decides on the work as before.
+/// The player upscales the textures himself and Real-ESRGAN or its model is not beside the setup
+/// or in the install: download them from their own repositories (pinned, checked, `crate::tools`).
+/// Only in a real run (the network switch is the one the program fetch uses); a failure is a log
+/// line and the converter decides on the work as before. The model is its own download on every
+/// path (owner 2026-12-06): the tool's archive carries the old x4plus weights, which the setup no
+/// longer extracts, and a carried tool folder may predate the model.
 fn fetch_upscaler(shared: &Shared, rep: &Reporter, gamedata: &Path) {
-    if crate::missing::job_feed().is_none() || upscaler_source().is_some() {
+    if crate::missing::job_feed().is_none() {
         return;
     }
-    let Some(tool) = crate::tools::esrgan_for_platform() else {
-        return;
-    };
     let work = gamedata.join(WORK_DIR).join("downloads");
     let progress = |done: u64, total: u64| {
         rep.progress(
@@ -1949,27 +1948,51 @@ fn fetch_upscaler(shared: &Shared, rep: &Reporter, gamedata: &Path) {
                 done as f64 / total as f64
             },
             format!(
-                "downloading Real-ESRGAN: {:.0} of {:.0} MB",
+                "downloading the upscaler: {:.0} of {:.0} MB",
                 done as f64 / 1e6,
                 total as f64 / 1e6
             ),
         );
     };
-    let result = crate::tools::ensure_upscaler(
+    if upscaler_source().is_none() {
+        if let Some(tool) = crate::tools::esrgan_for_platform() {
+            let result = crate::tools::ensure_upscaler(
+                &crate::update::UreqHttp,
+                gamedata,
+                &work,
+                &tool,
+                &progress,
+                &|line| shared.say(line.to_string()),
+            );
+            match result {
+                Ok(true) => shared.say("textures: Real-ESRGAN is in place".to_string()),
+                Ok(false) => {}
+                Err(e) => shared.say(format!(
+                    "warning: textures: Real-ESRGAN could not be downloaded: {e}"
+                )),
+            }
+        }
+    }
+    let model = crate::tools::upscale_model();
+    let result = crate::tools::ensure_models(
         &crate::update::UreqHttp,
         gamedata,
         &work,
-        &tool,
+        &model,
         &progress,
         &|line| shared.say(line.to_string()),
     );
-    // The archive is gone after a success; its empty folder goes too (scratch rule).
+    // The archive and the model file are gone after a success; the empty folder goes too
+    // (scratch rule).
     let _ = std::fs::remove_dir(&work);
     match result {
-        Ok(true) => shared.say("textures: Real-ESRGAN is in place".to_string()),
+        Ok(true) => shared.say(format!(
+            "textures: the upscale model {} by {} ({}) is in place",
+            model.name, model.author, model.license
+        )),
         Ok(false) => {}
         Err(e) => shared.say(format!(
-            "warning: textures: Real-ESRGAN could not be downloaded: {e}"
+            "warning: textures: the upscale model could not be downloaded: {e}"
         )),
     }
 }
@@ -2153,6 +2176,20 @@ fn textures(shared: &Shared, rep: &Reporter) -> R<Ended> {
             .pointer("/textures_hd/refused")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
+        // A folder the old x4plus/anime models made is upscaled once with the new model (owner
+        // 2026-12-06): say how big that work is before its stage's bar moves, in a dry run too.
+        let old_model = report
+            .pointer("/textures_hd/upscale_old_model")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        if old_model > 0 {
+            let model = crate::tools::upscale_model();
+            shared.say(format!(
+                "textures: {old_model} HD output(s) were made by the old Real-ESRGAN models; they \
+                 are upscaled again once with {} ({}); the upscale's estimate counts them",
+                model.name, model.license
+            ));
+        }
         if refused > 0 {
             shared.say(format!(
                 "textures: WARNING: {refused} texture(s) the GPU pass refused kept the CPU resize; \
