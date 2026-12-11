@@ -1,0 +1,71 @@
+# reliefeq59_review (lane reliefeq59): the owner's live review of surface relief on worn
+# equipment (RENDER-01-R36-reliefeq59-1). Borderless at the monitor's size, wall clock, each
+# state held 20 s. Ends with handover.
+#
+# The row is read when a figure's materials are built, and the ground reads it every frame: a
+# `normalmaps` step changes the ground at once, but a figure only when it is dressed again -
+# the helmet states re-wear the same mesh and texture through a sibling item id to show Off
+# against High on the same picture.
+#
+# What to look for: helmet plates, rivets and weapon edges catching the sun as relief (leaning
+# with the face, not an outline), seams where an atlas border joins a piece, and the ground
+# under the figures as it follows the row.
+set covers render
+set windowmode borderless
+set wallclock on
+set map map/campaign/000_Greyfell.map
+set autostart on
+set speed 12
+set timeout 1800s
+set hdtextures on
+set normalmaps high
+set hour 8
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+setup vip
+setup reveal all
+weather clear
+hour 8
+setup hero_at 222 262
+setup wear 0 625
+setup equip 3 708
+setup spawn 1077 222 260 1
+setup spawn 1537 221 260 0 2
+setup spawn 1540 224 260 0
+wait 4s
+
+# 1. The hero's helmet and shield, close, at High.
+setup face_view 0 2.5
+wait 20s
+capture 01_helmet_high
+# 2. The same at Off (the helmet's sibling item 617 is the same mesh and texture).
+normalmaps off
+setup wear 0 617
+wait 20s
+capture 02_helmet_off
+# 3. Back at High.
+normalmaps high
+setup wear 0 625
+wait 20s
+capture 03_helmet_high_again
+# 4. The skerg's club, close.
+setup face_view unit 1537 1.5
+wait 20s
+capture 04_club_high
+# 5. The group from the south.
+setup face_view off
+view 310.8,24.9,372.0,310.8,24.2,366.0
+wait 20s
+capture 05_group_high
+# 6. Off again: the ground follows at once, the figures keep the level they were built with.
+normalmaps off
+wait 20s
+capture 06_group_off
+
+handover

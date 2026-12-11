@@ -300,9 +300,83 @@ pub enum Draw<'a> {
     },
 }
 
+/// How Lighting Extreme treats an effect instance's lights (ours, owner 2026-12-08,
+/// `crate::xlight`, RENDER-01-R34-xlight34-2/-3).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LightClass {
+    /// Standing where it is for as long as it burns (a map object's, a building's or a
+    /// monument's effect): its lights go into the world light grid. Else they join the moving
+    /// list.
+    pub fixed: bool,
+    /// A fire or a torch (a campfire, a torch, a burning building, a burning weapon): its light
+    /// may cast shadows. A lantern casts none.
+    pub fire: bool,
+    /// The height (game space, z) of the top of the instance's flame: a standing or carried
+    /// fire's light hangs at least there at Extreme (RENDER-01-R35-xlight35-1).
+    pub flame_top: Option<f32>,
+    /// The effect's data carries no light: one is derived from what it adds
+    /// (RENDER-01-R36-xlight36-1, `super::glow`).
+    pub derive: bool,
+    /// A bank of haze ([`super::glow::HAZE`]): no light, nothing in the air.
+    pub haze: bool,
+    /// A flame we draw our own look on: it shows in the air (RENDER-01-R36-xlight36-3).
+    pub flame: bool,
+    /// The flicker the instance's lights take this frame (`super::glow::flicker`).
+    pub flicker: Option<f32>,
+    /// Where a derived light hangs (game space) when it must not move with the particles: a
+    /// standing glow's or a fire's. `None`: the middle of what it draws.
+    pub anchor: Option<[f32; 3]>,
+    /// How high `anchor` hangs above the instance's place (0 without one): the derived light
+    /// reaches the ground under it (RENDER-01-R37-xlight37-3).
+    pub hang: f32,
+    /// A spell's own effect (a cast's, a hit's, a tick's, a resolve's, a projectile's): at
+    /// Lighting Extreme its data light gets the minimum reach and gain (ours, RENDER-02-19a).
+    pub spell: bool,
+}
+
+/// How far above its root a fire effect's flame stands: the highest top of its visible
+/// billboards over a few seconds of its own movie (RENDER-01-R35-xlight35-1). 0 for an effect
+/// that draws none.
+pub fn flame_top(lib: &EffectLibrary, object: ObjectId) -> f32 {
+    let inst = EffectInstance {
+        object,
+        key: 1,
+        begin: 0.0,
+        end: 0.0,
+        power: 1.0,
+        alpha: 1.0,
+        kind: 0,
+        line: 0,
+        target: Placement::Point(Frame::at([0.0; 3])),
+        source: None,
+    };
+    let floor = |_: f32, _: f32| 0.0;
+    let mut top = 0.0f32;
+    for step in 0..24 {
+        let mut out = Emitted::default();
+        evaluate(lib, &inst, 2.0 + step as f32 * 0.17, &floor, &mut out);
+        for draw in &out.draws {
+            if let Draw::Billboard {
+                centre,
+                height,
+                colour,
+                ..
+            } = draw
+            {
+                if colour[3] > 0.15 {
+                    top = top.max(centre[2] + height * 0.5);
+                }
+            }
+        }
+    }
+    top
+}
+
 /// Everything an instance emits at a moment.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Emitted<'a> {
+    /// How Lighting Extreme treats the instance's lights; no other level reads it.
+    pub light_class: LightClass,
     pub draws: Vec<Draw<'a>>,
     /// The target figure's tint (`TargetColor`), the product of every one that played.
     pub tint: Option<[f32; 4]>,

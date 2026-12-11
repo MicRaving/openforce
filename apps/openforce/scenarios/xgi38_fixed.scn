@@ -1,0 +1,82 @@
+# xgi38_fixed (lane xgi38; RENDER-01-R38-xgi38-*, RENDER-01-R37-det41-1): Lighting Extreme's
+# global illumination and HDR chain on the fixed clock, so two runs give the same pictures
+# (`cargo xtask scenarios --twice --only xgi38_fixed`). Night in the town of lanterns and lit
+# windows (the lanterns cast), the street close, the claimed bindstone, noon. Every wait counts
+# ticks; no light is placed by script.
+set covers render
+set lighting extreme
+set window 1280 720
+set autostart on
+set hour 23
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup claim 1721 for 1
+# The other races' buildings (their windows and coals, RENDER-01-R38-xgi38-5): elf foodstore (26)
+# and hunting lodge (31), dwarf smelter (52), orc blood shrine (72), dark-elf onyx shrine (99)
+# and black tower (102). The harness finds each a free site round the town (the log names it):
+# the elf and orc ones stand round (220, 262), the dwarf and onyx ones by the bindstone.
+setup building 26 244 288 complete for 2
+setup building 31 244 298 complete for 2
+setup building 52 214 320 complete for 2
+setup building 72 254 288 complete for 2
+setup building 99 224 320 complete for 2
+setup building 102 234 320 complete for 2
+wait 3s
+
+pan_to cell 222 292
+wheel -4
+move canvas 300 640
+wait 3s
+capture 01_town_night
+print render.xlight
+
+pan_to cell 219 294
+wheel 10
+wait 2s
+capture 02_street_night
+
+setup hero_at 190 297
+pan_to cell 186 294
+wheel -6
+wait 2s
+capture 03_bindstone_night
+
+setup hero_at 215 268
+pan_to cell 220 262
+wheel -2
+wait 2s
+capture 05_races_night
+
+hour 12
+setup hero_at 199 292
+pan_to cell 222 292
+wheel -4
+wait 3s
+capture 04_town_noon
+print render.xlight

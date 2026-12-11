@@ -91,7 +91,46 @@ struct EvalJob<'a> {
     lantern_boost: Option<f32>,
     /// The owner's colour a `kDrwDimPlayer` colour track reads (the `Aura2` ring, lights21).
     player: Option<[f32; 3]>,
+    /// How Lighting Extreme treats the instance's lights (ours, RENDER-01-R34-xlight34-2/-3).
+    light_class: sf_render::effects::LightClass,
 }
+
+/// The effects whose light is a fire's or a torch's and may cast shadows at Lighting Extreme
+/// (ours, owner 2026-12-08): the shipped campfire and torches, the burning building and the
+/// weapons that burn.
+const FIRE_EFFECTS: [&str; 14] = [
+    "GateTorch",
+    "SmallGateTorch",
+    "Campfire",
+    "Torch",
+    "Torch2",
+    "Torch3",
+    BURNING_EFFECT,
+    "WeaponFire",
+    "WeaponFireSword",
+    "WeaponFireSword2",
+    "WeaponFireBlade",
+    "WeaponFireBladeLong",
+    "WeaponFireStaff",
+    "WeaponFireHammer",
+];
+
+/// The fires whose light hangs at the top of their flame at Lighting Extreme.
+const FLAME_EFFECTS: [&str; 5] = ["Campfire", "Torch", "Torch2", "Torch3", BURNING_EFFECT];
+
+/// The fires that take our own flame at Lighting Extreme (RENDER-01-R36-xlight36-3). A burning
+/// building keeps its own: its many dense flames wash out to white under ours.
+const OUR_FLAMES: [&str; 6] = [
+    "Campfire",
+    "Torch",
+    "Torch2",
+    "Torch3",
+    "GateTorch",
+    "SmallGateTorch",
+];
+
+/// The burning building's effect: a passing light, not a standing one.
+const BURNING_EFFECT: &str = "BuildingFire";
 
 fn eval_job<'a>(job: &EvalJob<'a>) -> Emitted<'a> {
     eval_job_with(job, None)
@@ -105,6 +144,7 @@ fn eval_job_with<'a>(
     let mut out = Emitted {
         world_light: job.world_light,
         lantern_boost: job.lantern_boost,
+        light_class: job.light_class,
         ..Emitted::default()
     };
     sf_render::effects::evaluate_with(
@@ -153,6 +193,70 @@ static LAST_FX_LOOT: std::sync::Mutex<Vec<LootAnchor>> = std::sync::Mutex::new(V
 /// `render.effects.kinds`): a register row may be an object no `EffectSave` name points at (the
 /// produced figure's appearance, kind 8), so the type is what a scenario can prove.
 static LAST_FX_KINDS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+/// One effect instance of the last frame as the classification census lists it (the probe's
+/// `render.effects.classes`; the plight57 audit): which effect, where, how Lighting Extreme
+/// classes it (standing -> the world light grid, else the moving list), the light its data
+/// carries, the light derived from what it adds, and the facts the class is decided from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClassRow {
+    pub name: String,
+    pub cell: [i32; 2],
+    pub fixed: bool,
+    /// Light draws of the instance's own (data and our flame).
+    pub data: usize,
+    /// The range of the light derived from what it adds, when the rule makes one.
+    pub derived: Option<f32>,
+    /// The emission's power, the derived light's source.
+    pub power: f32,
+    pub target: &'static str,
+    pub source: bool,
+    pub window: bool,
+    pub spell: bool,
+    pub world: bool,
+    pub figure: bool,
+    pub fire: bool,
+    pub flame: bool,
+    pub haze: bool,
+}
+static LAST_FX_CLASSES: std::sync::Mutex<Vec<ClassRow>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether the classification census is collected (`OPENFORCE_FX_CENSUS`, read once): a tool
+/// of the audit, off in every ordinary run (listing the emission costs a pass over every draw).
+fn census_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OPENFORCE_FX_CENSUS").is_some())
+}
+
+/// The last frame's effect classes (see [`ClassRow`]), in instance order.
+pub fn classes_json() -> serde_json::Value {
+    let rows = LAST_FX_CLASSES
+        .lock()
+        .map(|r| r.clone())
+        .unwrap_or_default();
+    let round = |v: f32| (f64::from(v) * 1000.0).round() / 1000.0;
+    serde_json::json!(rows
+        .into_iter()
+        .map(|r| serde_json::json!({
+            "name": r.name,
+            "cell": r.cell,
+            "fixed": r.fixed,
+            "data": r.data,
+            "derived": r.derived.map(round),
+            "power": round(r.power),
+            "target": r.target,
+            "source": r.source,
+            "window": r.window,
+            "spell": r.spell,
+            "world": r.world,
+            "figure": r.figure,
+            "fire": r.fire,
+            "flame": r.flame,
+            "haze": r.haze,
+        }))
+        .collect::<Vec<_>>())
+}
+
 static FX_SAVED_NAMES: std::sync::Mutex<BTreeMap<usize, String>> =
     std::sync::Mutex::new(BTreeMap::new());
 
@@ -868,6 +972,16 @@ pub struct FrameSound {
 /// The effect library and its art.
 pub struct EffectsView {
     lib: EffectLibrary,
+    /// Each flame effect's height ([`FLAME_EFFECTS`]), measured once ([`sf_render::effects::flame_top`]).
+    flame_tops: std::collections::BTreeMap<sf_render::effects::ObjectId, f32>,
+    /// Each effect object's glow and flame profile at Lighting Extreme, measured on first use
+    /// ([`sf_render::effects::glow::profile`]).
+    glow_profiles: std::cell::RefCell<
+        std::collections::BTreeMap<
+            sf_render::effects::ObjectId,
+            std::sync::Arc<sf_render::effects::glow::Profile>,
+        >,
+    >,
     art: Arc<EffectArt>,
     /// Map objects by script id: cell and angle (degrees).
     objects: BTreeMap<u32, (Cell, u16)>,
@@ -1244,6 +1358,12 @@ impl EffectsView {
             *names = lib.saved_names();
         }
         Ok(EffectsView {
+            glow_profiles: Default::default(),
+            flame_tops: FLAME_EFFECTS
+                .iter()
+                .filter_map(|name| lib.named(name))
+                .map(|object| (object, sf_render::effects::flame_top(&lib, object)))
+                .collect(),
             lib,
             art: Arc::new(fx),
             objects,
@@ -2086,6 +2206,34 @@ impl EffectsView {
         // the pose pool shares them out and returns the results in the instances' order
         // (appcpu-r61); the batch is assembled from that order exactly as before.
         // `OPENFORCE_FX_PAR=0` evaluates them one after another.
+        let fires: Vec<_> = FIRE_EFFECTS
+            .iter()
+            .filter_map(|name| self.lib.named(name))
+            .collect();
+        let burning = self.lib.named(BURNING_EFFECT);
+        // Lighting Extreme's effect lights and flames (ours, RENDER-01-R36-xlight36-1/-3):
+        // per instance whether a light is derived, where it hangs and how the flame flickers.
+        let extreme = sf_render::effects::glow::active();
+        let haze: Vec<_> = sf_render::effects::glow::HAZE
+            .iter()
+            .filter_map(|name| self.lib.named(name))
+            .collect();
+        let our_flames: Vec<_> = OUR_FLAMES
+            .iter()
+            .filter_map(|name| self.lib.named(name))
+            .collect();
+        let profile = |object| {
+            std::sync::Arc::clone(
+                self.glow_profiles
+                    .borrow_mut()
+                    .entry(object)
+                    .or_insert_with(|| {
+                        std::sync::Arc::new(sf_render::effects::glow::profile(
+                            &self.lib, &self.art, object,
+                        ))
+                    }),
+            )
+        };
         let jobs: Vec<EvalJob<'_>> = instances
             .iter()
             .enumerate()
@@ -2096,6 +2244,70 @@ impl EffectsView {
                 floor: &floor,
                 world_light: world_lights.contains(&k),
                 lantern_boost: lantern_boosts.get(&k).copied(),
+                light_class: {
+                    // A spell's own effect record (a cast's, a hit's, a tick's, a resolve's,
+                    // a projectile's): at Lighting Extreme its small data light is raised
+                    // (RENDER-02-19a, ours). It is never a standing light: a spell's light
+                    // passes with its stage, however short the record lives.
+                    let spell = matches!(
+                        inst.kind,
+                        sf_game::effects::kind::SPELL_CAST
+                            | sf_game::effects::kind::SPELL_HIT_WORLD
+                            | sf_game::effects::kind::SPELL_HIT_TARGET
+                            | sf_game::effects::kind::SPELL_DOT_HIT_TARGET
+                            | sf_game::effects::kind::SPELL_MISS_TARGET
+                            | sf_game::effects::kind::SPELL_RESOLVE
+                            | sf_game::effects::kind::SPELL_TARGET_RESISTED
+                            | sf_game::effects::kind::SPELL_RESOLVE_SELF
+                            | sf_game::effects::kind::AURA_RESOLVE
+                            | sf_game::effects::kind::PROJECTILE
+                            | sf_game::effects::kind::METEOR_FALL
+                            | sf_game::effects::kind::METEOR_HIT
+                            | sf_game::effects::kind::BLIZZARD_FALL
+                            | sf_game::effects::kind::BLIZZARD_HIT
+                            | sf_game::effects::kind::STONE_FALL
+                            | sf_game::effects::kind::STONE_HIT
+                    );
+                    // A standing effect: at a place (a map object's, a building's, a script's
+                    // campfire), not a figure's, from no source and without a window.
+                    let fixed = matches!(inst.target, Placement::Point(_))
+                        && inst.source.is_none()
+                        && !figure_own.contains(&k)
+                        && inst.end <= inst.begin
+                        && Some(inst.object) != burning
+                        && !spell;
+                    let fire = fires.contains(&inst.object);
+                    let flame = extreme && our_flames.contains(&inst.object);
+                    let derive = extreme && !self.lib.tree_has_light(inst.object, 0);
+
+                    let anchor = match inst.target {
+                        Placement::Point(at) if derive && (fixed || fire) => {
+                            Some(at.point(profile(inst.object).centre))
+                        }
+                        _ => None,
+                    };
+                    sf_render::effects::LightClass {
+                        derive,
+                        haze: haze.contains(&inst.object),
+                        flame,
+                        flicker: (extreme && fire)
+                            .then(|| sf_render::effects::glow::flicker(inst.key, now)),
+                        anchor,
+                        hang: match (&inst.target, anchor) {
+                            (Placement::Point(at), Some(anchor)) => anchor[2] - at.pos[2],
+                            _ => 0.0,
+                        },
+                        fixed,
+                        fire,
+                        spell,
+                        flame_top: self.flame_tops.get(&inst.object).and_then(|top| {
+                            match inst.target {
+                                Placement::Point(at) => Some(at.pos[2] + top),
+                                _ => None,
+                            }
+                        }),
+                    }
+                },
                 // The figure an effect hangs on names the player whose colour a `kDrwDimPlayer`
                 // track draws (lights21).
                 player: on
@@ -2257,7 +2469,35 @@ impl EffectsView {
                     .filter(|k| *k != 0),
             );
         }
+        // The classification census (a tool of the audit): off unless OPENFORCE_FX_CENSUS.
+        let census = census_on();
+        let mut rows: Vec<ClassRow> = Vec::new();
+        let saved = if census {
+            FX_SAVED_NAMES.lock().map(|n| n.clone()).unwrap_or_default()
+        } else {
+            BTreeMap::new()
+        };
         for (k, ((on, inst), mut out)) in instances.iter().zip(results).enumerate() {
+            // Our flame over a fire's own quads (RENDER-01-R36-xlight36-3).
+            if out.light_class.flame && !out.draws.is_empty() {
+                let root = match &inst.target {
+                    Placement::Point(f) => *f,
+                    Placement::Figure(a) => a.root,
+                };
+                let body = profile(inst.object);
+                // A fire with no light in the data: one a flame (a gate's torches), not one in
+                // their middle.
+                if out.light_class.derive {
+                    let emission = self.art.emission(&out.draws);
+                    out.lights.extend(sf_render::effects::glow::flame_lights(
+                        &emission, &body, &root,
+                    ));
+                    out.light_class.derive = false;
+                }
+                out.draws.extend(sf_render::effects::glow::flame_draws(
+                    &body, &root, inst.key, now, inst.power, inst.alpha,
+                ));
+            }
             // The fish deposits draw under the water surface (render-r66).
             out.under_water = under_water.contains(&k);
             // No standing-flame pool: round 33 lit the ground under every map fire that ships no
@@ -2283,7 +2523,54 @@ impl EffectsView {
                         .collect::<Vec<_>>()
                 );
             }
+            // The classification census (OPENFORCE_FX_CENSUS, a tool of the audit): what this
+            // instance is, how Extreme classes it and what light it gives.
+            if census {
+                let emission = self.art.emission(&out.draws);
+                let at = out.light_class.anchor.unwrap_or(emission.centre);
+                let derived = extreme
+                    .then(|| {
+                        sf_render::effects::glow::derived_light(&emission, &out.light_class, at)
+                    })
+                    .flatten()
+                    .map(|l| l.range);
+                let anchor = match &inst.target {
+                    Placement::Point(f) => f.pos,
+                    Placement::Figure(a) => a.root.pos,
+                };
+                rows.push(ClassRow {
+                    name: saved
+                        .get(&inst.object)
+                        .cloned()
+                        .unwrap_or_else(|| format!("#{}", inst.object)),
+                    cell: [
+                        (anchor[0] / CELL_SIZE).floor() as i32,
+                        (anchor[1] / CELL_SIZE).floor() as i32,
+                    ],
+                    fixed: out.light_class.fixed,
+                    data: out.lights.len(),
+                    derived,
+                    power: emission.power(),
+                    target: match inst.target {
+                        Placement::Point(_) => "point",
+                        Placement::Figure(_) => "figure",
+                    },
+                    source: inst.source.is_some(),
+                    window: inst.end > inst.begin,
+                    spell: out.light_class.spell,
+                    world: out.world_light,
+                    figure: figure_own.contains(&k),
+                    fire: out.light_class.fire,
+                    flame: out.light_class.flame,
+                    haze: out.light_class.haze,
+                });
+            }
             emitted.push(out);
+        }
+        if census {
+            if let Ok(mut last) = LAST_FX_CLASSES.lock() {
+                *last = rows;
+            }
         }
         let batch = EffectBatch::build(&self.art, &emitted, input.camera, input.aspect);
         let lift = instances

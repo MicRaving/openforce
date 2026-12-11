@@ -153,7 +153,17 @@ pub fn lead_to_setup() -> bool {
 /// The call is made at boot, before the window's threads start, so the process-wide variable is
 /// written once and only read afterwards.
 pub fn point_at_gamedata(install: Option<&Path>, config: Option<&Path>) {
-    if let Some(named) = std::env::var_os(sf_install::GAMEDATA_ENV).filter(|v| !v.is_empty()) {
+    // A unit test names the variable's value for its own thread (`tests::THREAD_GAMEDATA`): the
+    // environment is the whole test process's, and a fixture path set there reached every
+    // parallel test's game-folder lookup (flake48).
+    #[cfg(test)]
+    let named_by_test = tests::THREAD_GAMEDATA.with(|d| d.borrow().clone());
+    #[cfg(not(test))]
+    let named_by_test: Option<std::ffi::OsString> = None;
+    if let Some(named) = named_by_test
+        .or_else(|| std::env::var_os(sf_install::GAMEDATA_ENV))
+        .filter(|v| !v.is_empty())
+    {
         note_figure_segments(Path::new(&named), install);
         return;
     }
@@ -492,6 +502,13 @@ fn ground_dds_of(gamedata: &Path) -> Vec<String> {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// The `OPENFORCE_GAMEDATA` value this thread's `point_at_gamedata` sees ahead of the
+        /// environment (`None`: the environment's).
+        pub(super) static THREAD_GAMEDATA: std::cell::RefCell<Option<std::ffi::OsString>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     #[test]
     fn a_named_flag_wins_over_every_search() {
         let found = install(Some("C:/nowhere"), None);
@@ -617,14 +634,18 @@ mod tests {
 
     #[test]
     fn the_gamedata_pointer_is_never_written_twice() {
-        // A value the caller set stands: the boot hook skips it (the fixtures' switch).
-        std::env::set_var(sf_install::GAMEDATA_ENV, "C:/fixture/gamedata");
+        // A value the caller set stands: the boot hook skips it (the fixtures' switch). The value
+        // is named for this thread alone (`THREAD_GAMEDATA`): set in the environment, the fixture
+        // path reached every parallel test's game-folder lookup.
+        let before = std::env::var_os(sf_install::GAMEDATA_ENV);
+        THREAD_GAMEDATA.with(|d| *d.borrow_mut() = Some("C:/fixture/gamedata".into()));
         point_at_gamedata(None, None);
+        THREAD_GAMEDATA.with(|d| *d.borrow_mut() = None);
         assert_eq!(
             std::env::var_os(sf_install::GAMEDATA_ENV),
-            Some("C:/fixture/gamedata".into())
+            before,
+            "the hook wrote the variable over a value the caller set"
         );
-        std::env::remove_var(sf_install::GAMEDATA_ENV);
     }
 
     #[test]

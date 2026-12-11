@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# eyes36_snow (EFFECT-02-10, owner 2026-12-09 "the Mindbreaker is missing its special eyes on a snow
+# map"): a finished mindbreaker tower (kind 103) on Icegate Marsh, a snowbound map, keeps its
+# standing orb (`TowerMentalIdle`, kind 32) on the tower's `Shoot` bone by day, by night and while
+# it snows, with the High-detail figure set and Extreme lighting on. A guard, no captures: the
+# eye's look is held by `eye14_mindbreaker`; this pins the record and its height on a snow map.
+set gamedata needed
+set hdtextures on
+set hdmodels on
+set figuresegments 4
+set lighting extreme
+set covers rts,render
+set window 1280 720
+set autostart on
+set map map/campaign/006_icegate_marsh.map
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+setup vip
+setup reveal all
+setup peace
+setup hero_at 53 42
+key space
+wait 1s
+setup building 103 53 47 complete
+wait 2s
+expect render.effects.kinds contains 32
+expect render.effects.orb_lift > 7
+hour 12
+wait 2s
+expect render.effects.kinds contains 32
+hour 23
+wait 2s
+expect render.effects.kinds contains 32
+weather snow
+wait 12s
+expect render.effects.kinds contains 32
+expect render.effects.orb_lift > 7
+setup stop

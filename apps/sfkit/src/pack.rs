@@ -683,6 +683,59 @@ pub fn cmd_pack_patch(_ctx: &Context, params: &Value) -> R<Value> {
             plan.replace(name, file);
         }
     }
+    // `replace_dir`: every file of a folder written as `<prefix><file name>`, so a whole family of
+    // entries (a tier's `_n` maps, say) is replaced without listing each on the command line.
+    // `prune` removes the archive's entries under the prefix that the folder no longer holds.
+    if let Some(spec) = params.get("replace_dir") {
+        let prefix = spec
+            .get("prefix")
+            .and_then(Value::as_str)
+            .ok_or_else(|| schema("pack.patch: \"replace_dir\" needs \"prefix\""))?;
+        let folder = spec
+            .get("folder")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .ok_or_else(|| schema("pack.patch: \"replace_dir\" needs \"folder\""))?;
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .map_err(|e| {
+                Error::new(ErrorKind::Io)
+                    .context(format!("pack.patch: read {}: {e}", folder.display()))
+            })?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        let mut held: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for path in &files {
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            held.insert(format!("{prefix}{name}"));
+            plan.replace(format!("{prefix}{name}"), path);
+        }
+        if spec.get("prune").and_then(Value::as_bool) == Some(true) {
+            // `prune_suffix` narrows the sweep to one family (a tier's `_n.ktx2` maps): an entry
+            // under the prefix with that suffix that the folder does not hold is removed.
+            let suffix = spec
+                .get("prune_suffix")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let archive = sf_pack::Archive::open(&pack).map_err(|e| {
+                Error::new(ErrorKind::Io)
+                    .context(format!("pack.patch: {}", pack.display()))
+                    .context(e.to_string())
+            })?;
+            for entry in archive.entries() {
+                if entry.name.starts_with(prefix)
+                    && entry.name.ends_with(suffix)
+                    && !held.contains(&entry.name)
+                {
+                    plan.remove(entry.name.clone());
+                }
+            }
+        }
+    }
     if plan.is_empty() {
         return Err(schema(
             "pack.patch: name at least one entry to remove or one file to replace",
@@ -942,6 +995,58 @@ mod tests {
         // A plan with no work is a mistake, not a rewrite.
         assert!(cmd_pack_patch(&ctx, &json!({"pack": pack.to_string_lossy()})).is_err());
         assert!(cmd_pack_patch(&ctx, &json!({"remove": ["a"]})).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_pack_patch_replaces_a_folder_and_prunes_what_it_lost() {
+        let root = std::env::temp_dir().join(format!("of-pack-patch-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("maps")).unwrap();
+        let mut writer = sf_pack::PackWriter::new();
+        writer.add(sf_pack::EntryInput::stored(
+            "textures_hd/a.ktx2",
+            vec![1u8; 256],
+        ));
+        writer.add(sf_pack::EntryInput::stored(
+            "textures_hd/b.ktx2",
+            vec![2u8; 256],
+        ));
+        writer.add(sf_pack::EntryInput::stored(
+            "textures_hd/notes.txt",
+            b"a note".to_vec(),
+        ));
+        writer.add(sf_pack::EntryInput::stored("other/keep.bin", vec![9u8; 16]));
+        let pack = root.join("textures_hd.ofpak");
+        std::fs::write(&pack, writer.finish().unwrap()).unwrap();
+        std::fs::write(root.join("maps/b.ktx2"), vec![3u8; 128]).unwrap();
+        std::fs::write(root.join("maps/c.ktx2"), vec![4u8; 128]).unwrap();
+        let ctx = Context::new_cli(&root);
+        let report = cmd_pack_patch(
+            &ctx,
+            &json!({
+                "pack": pack.to_string_lossy(),
+                "replace_dir": {
+                    "prefix": "textures_hd/",
+                    "folder": root.join("maps").to_string_lossy(),
+                    "prune": true,
+                    "prune_suffix": ".ktx2",
+                },
+            }),
+        )
+        .unwrap();
+        assert_eq!(report["removed"], 1);
+        assert_eq!(report["replaced"], 1);
+        assert_eq!(report["added"], 1);
+        let archive = sf_pack::Archive::open(&pack).unwrap();
+        assert!(!archive.contains("textures_hd/a.ktx2"), "pruned");
+        assert!(
+            archive.contains("textures_hd/notes.txt"),
+            "not the pruned suffix"
+        );
+        assert_eq!(archive.read("textures_hd/b.ktx2").unwrap(), vec![3u8; 128]);
+        assert_eq!(archive.read("textures_hd/c.ktx2").unwrap(), vec![4u8; 128]);
+        assert!(archive.contains("other/keep.bin"), "outside the prefix");
         let _ = std::fs::remove_dir_all(&root);
     }
 

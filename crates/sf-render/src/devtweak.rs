@@ -6,6 +6,12 @@
 use crate::lighting::SceneLight;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+mod lab;
+pub use lab::{
+    lab, params, reset_lab, reset_lab_all, set_lab, Lab, LabRow, Param, LAB_COUNT, LAB_ROWS,
+    MAX_PARAMS, REGISTRIES,
+};
+
 static SUN: AtomicU32 = AtomicU32::new(0x3F80_0000);
 /// The default moon scale (owner 2026-11-27; was 1.50 from O5-31): the night's key light - the
 /// moon's directed light and map sun, the moon in the sky and on the clouds, the stars - at 1.30
@@ -46,17 +52,18 @@ pub fn set_bc7_alpha_floor(on: bool) {
 }
 
 /// The normal-map look (ours, `RENDER-01-R26-visnorm31-2`; owner decision 2026-12-06): Off / Low /
-/// Medium / High with relief strengths 0.6 / 1.0 / 1.5. The maps are generated once at **1.0**
-/// (full relief) and the level scales `Material::normal_strength` as the material's uniform is
-/// made - no map is regenerated for a level. Medium is the level a player gets when they turn the
-/// look on (`from_name("on")`). SF1's shipped second texture stage is not a normal map
+/// Medium / High with relief strengths 0.4 / 1.0 / 1.5. The maps are generated once at their own
+/// strength (4.0 on the slope, `RENDER-01-R36-relief56-1`) and the level scales
+/// `Material::normal_strength` as the material's uniform is made - no map is regenerated for a
+/// level. Medium is the level a player gets when they turn the look on (`from_name("on")`).
+/// SF1's shipped second texture stage is not a normal map
 /// (`RENDER-01-R26-visnorm31-1`), so there is no "shipped" level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NormalMaps {
     /// The SF1 look (the default).
     #[default]
     Off,
-    /// 0.6 of the map's relief (the first pilot's look).
+    /// 0.4 of the map's relief: subtle (the 2026-12-11 review read 0.6 as not subtle).
     Low,
     /// 1.0: the map as generated (the level "on" picks).
     Medium,
@@ -109,28 +116,30 @@ impl NormalMaps {
     }
 
     /// The relief strength the level hands `Material::normal_strength` (`0` off). The scale is the
-    /// owner's mapping onto a map generated at 1.0.
+    /// owner's mapping onto a map generated at 1.0; Low is 0.4 since the 2026-12-11 review read the
+    /// old 0.6 as already showing most of the detail (`RENDER-01-R36-relief56-1`).
     pub fn strength(self) -> f32 {
         match self {
             NormalMaps::Off => 0.0,
-            NormalMaps::Low => 0.6,
+            NormalMaps::Low => 0.4,
             NormalMaps::Medium => 1.0,
             NormalMaps::High => 1.5,
         }
     }
 
     /// The **ground's** detail-normal cap (`RENDER-01-83`, ours): how far the generated map may
-    /// move the light map's sun term, as `1 ± cap`. Low 0.20 keeps the relief inside the ground
-    /// picture's own contrast (the report's ±15-19 % at a 45° sun); Medium 0.35 is the report's
-    /// number (the raw ratio reaches ±93 % at a 10° sun, so a cap is not optional); High 0.50 is
-    /// 1.43× that, the strongest before the term dominates the bake (the report's §6 rejects 0.6
-    /// as painted rock). Off: no term.
+    /// move the light map's sun term, as `1 ± cap`. Low 0.12 keeps the relief inside the ground
+    /// picture's own contrast; Medium 0.22 is moderate; High 0.35 is the strongest that still
+    /// reads as stone rather than water. The 2026-12-11 review of High at the old 0.50 (the
+    /// stronger maps of `RENDER-01-R36-relief56-1`) read it as rippled, water-like streaks with
+    /// blown-out highlights, so every step is now about 70 % of the old cap
+    /// (0.20 / 0.35 / 0.50). Off: no term.
     pub fn ground_cap(self) -> f32 {
         match self {
             NormalMaps::Off => 0.0,
-            NormalMaps::Low => 0.20,
-            NormalMaps::Medium => 0.35,
-            NormalMaps::High => 0.50,
+            NormalMaps::Low => 0.12,
+            NormalMaps::Medium => 0.22,
+            NormalMaps::High => 0.35,
         }
     }
 
@@ -294,18 +303,21 @@ pub fn tweak_light(light: &mut SceneLight) {
     let key = mix(sun, moon);
     LAST_KEY.store(key.to_bits(), Ordering::Relaxed);
     LAST_AMBIENT.store(ambient.to_bits(), Ordering::Relaxed);
-    if sun == 1.0 && moon == 1.0 && ambient == 1.0 {
+    // The lab's sky row scales the sky's own light on top of the sun and moon rows.
+    let sky = lab(Lab::Sky);
+    if sun == 1.0 && moon == 1.0 && ambient == 1.0 && sky == 1.0 {
         return;
     }
+    let (sun_sky, moon_sky) = (sun * sky, moon * sky);
     let scale = |c: &mut [f32; 3], k: f32| c.iter_mut().for_each(|v| *v *= k);
     scale(&mut light.directed, key);
     scale(&mut light.map_sun, key);
     scale(&mut light.ambient, ambient);
     scale(&mut light.map_sky, ambient);
-    scale(&mut light.sky_sun, sun);
-    scale(&mut light.sky_moon, moon);
-    scale(&mut light.cloud_sun, sun);
-    scale(&mut light.cloud_moon, moon);
+    scale(&mut light.sky_sun, sun_sky);
+    scale(&mut light.sky_moon, moon_sky);
+    scale(&mut light.cloud_sun, sun_sky);
+    scale(&mut light.cloud_moon, moon_sky);
     light.sun_colour[3] = (light.sun_colour[3] * sun).min(1.0);
     light.star = (light.star * moon).min(1.0);
 }

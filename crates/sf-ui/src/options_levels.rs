@@ -40,7 +40,7 @@ pub const LABEL_FIGURE_NOTE: u16 = 0xF0EF;
 pub const REFLECTION_ENTRIES: [u16; 3] = [0xF0F0, 0xF0F1, 0xF0F2];
 pub const TEXTURE_ENTRIES: [u16; 3] = [0xF0F8, 0xF0F9, 0xF0FA];
 pub const MODEL_ENTRIES: [u16; 4] = [0xF100, 0xF101, 0xF102, 0xF103];
-pub const LIGHTING_ENTRIES: [u16; 3] = [0xF108, 0xF109, 0xF10A];
+pub const LIGHTING_ENTRIES: [u16; 4] = [0xF108, 0xF109, 0xF10A, 0xF10B];
 pub const SHADOW_ENTRIES: [u16; 3] = [0xF110, 0xF111, 0xF112];
 pub const FACIAL_ENTRIES: [u16; 3] = [0xF118, 0xF119, 0xF11A];
 /// The post-AA entries (Off is the shared "Off" label) and the sharpening entries.
@@ -48,7 +48,7 @@ pub const POST_AA_ENTRIES: [u16; 2] = [crate::options::LABEL_HDR_OFF, LABEL_FXAA
 pub const SHARPNESS_ENTRIES: [u16; 3] = [crate::options::LABEL_HDR_OFF, 0xF0F8, LABEL_SHARP_HIGH];
 
 /// The captions of every label above.
-pub const LABELS: [(u16, &str); 38] = [
+pub const LABELS: [(u16, &str); 39] = [
     (
         LABEL_FIGURE_NOTE,
         "Figure detail needs the setup: run openforce-setup again",
@@ -84,6 +84,7 @@ pub const LABELS: [(u16, &str); 38] = [
     (0xF108, "Simple (classic)"),
     (0xF109, "Moderate"),
     (0xF10A, "High (modern light)"),
+    (0xF10B, "Extreme"),
     (0xF110, "Simple (blobs)"),
     (0xF111, "Normal"),
     (0xF112, "High"),
@@ -100,12 +101,29 @@ pub fn label_text(id: u16) -> Option<&'static str> {
 /// Reflections: Simple (no planar mirror), Half (half-size mirror), Full.
 pub const REFLECTION: Spec = level(1, 0, "Reflections", LABEL_REFLECTIONS, List::Reflection, 2);
 /// Texture quality: Low (the top mip dropped), Medium (the shipped textures), High (HD textures).
-pub const TEXTURE: Spec = level(1, 3, "TextureLevel", LABEL_TEXTURES, List::TextureLevel, 2);
+pub const TEXTURE: Spec = Spec {
+    // Acts in play (texswap36): Low <-> Medium moves the sampler's lowest mip, Medium <-> High
+    // re-streams the scene's textures at the other tier, the old ones drawn until the new are in.
+    honour: Honour::Now,
+    ..level(1, 3, "TextureLevel", LABEL_TEXTURES, List::TextureLevel, 2)
+};
+
+/// The HUD line while a Texture quality switch in play streams its textures (ours, texswap36; a
+/// key of `own_text`).
+pub const LOADING_TEXTURES: &str = "Loading textures...";
+
+/// The Texture quality row's tooltip: it acts at once (texswap36).
+pub const TIP_TEXTURES: &str = "Low drops the top detail level of every texture, Medium draws \
+     the shipped textures, High the HD textures. Takes effect at once; the new textures load \
+     while the game goes on.";
 /// Model quality: Low and Middle (the shipped models), High (subdivided: figures at 3 segments
 /// per edge) and Extreme (the same models, figures at 4 segments per edge, O5-42).
 pub const MODEL: Spec = level(1, 4, "ModelLevel", LABEL_MODELS, List::ModelLevel, 2);
 /// Lighting: Simple (the original's light), Moderate (the Modern sun, moon and bounce with the
-/// classic spell and fire lights), High (Moderate plus the Modern spell and fire lights).
+/// classic spell and fire lights), High (Moderate plus the Modern spell and fire lights) and
+/// Extreme (ours, owner 2026-12-08, `sf_render::xlight`: every standing light through a world
+/// light grid, shadows of fires and torches, near sun and moon shadows; the shadows only with
+/// Shadows High).
 pub const LIGHTING: Spec = level(
     1,
     6,
@@ -127,8 +145,6 @@ pub const SHARPNESS_ROW: Spec = level(1, 18, "Sharpness", LABEL_SHARPNESS, List:
 /// The long text of each of the look rows, the row's hover tooltip (the keys of
 /// `crate::own_text`). A new look row is one line here beside its `Spec` in
 /// `crate::options::SPECS`.
-pub const TIP_AMBIENT: &str = "Leaves drifting from the trees that sway, dust in the open air and \
-     embers over a fire, all carried by the map's wind. Off keeps the original's calm air.";
 pub const TIP_POST_AA: &str = "Smooths the stair-stepped edges of the picture with a cheap \
      post-process pass after the scene. Off draws the original's edges.";
 pub const TIP_SHARPNESS: &str = "A contrast-adaptive mask that gives back the crispness the \
@@ -141,13 +157,24 @@ pub const TIP_FOLIAGE_BACKLIGHT: &str = "The light shines through the leaves' ed
      stands behind them: the crowns glow from within, the trunks and the ground do not.";
 pub const TIP_OBJECT_SNOW: &str = "A detailed snow cover on the still objects: a ragged edge on a \
      sloped cap or ledge, the stone showing through more than under the smooth cover.";
-pub const TIP_NORMAL_MAPS: &str =
-    "Relief on building walls and roofs from normal maps generated from \
-     their own pictures: joints, planks and stones catch the light. Takes effect on the next map.";
+pub const TIP_NORMAL_MAPS: &str = "Relief from normal maps generated from the pictures \
+     themselves: ground and building walls catch the light along joints, planks and stones. \
+     Needs the HD textures; the ground follows at once, buildings at the next map.";
+
+/// The Lighting row's text: what Extreme adds and what it asks of the Shadows row (ours,
+/// RENDER-01-R34-xlight34-1).
+pub const TIP_LIGHTING: &str = "Extreme: every lantern and fire lights the ground and walls, \
+     campfires and torches cast shadows, the sun and moon cast crisp near shadows, lit ground \
+     warms what stands beside it, glowing magic and burning houses give light of their own \
+     colour, strong lights show in the air, flames flicker and the exposure adapts like an eye. \
+     The shadows need Shadows \
+     at High; the bounced light and the exposure start with the next game start. Costs more \
+     graphics power.";
 
 /// The tooltips above, by the label id of their row.
-pub const EFFECTS_TIPS: [(u16, &str); 8] = [
-    (crate::options_ambient::LABEL_AMBIENT, TIP_AMBIENT),
+pub const EFFECTS_TIPS: [(u16, &str); 9] = [
+    (LABEL_TEXTURES, TIP_TEXTURES),
+    (LABEL_LIGHTING, TIP_LIGHTING),
     (LABEL_POST_AA, TIP_POST_AA),
     (LABEL_SHARPNESS, TIP_SHARPNESS),
     (crate::options::LABEL_AO, TIP_AO),
@@ -280,6 +307,8 @@ pub struct Graphics {
     /// The Modern falloff and reach of the spell and fire lights (owner 2026-12-06: every level
     /// from Moderate up; Low keeps the classic light map).
     pub modern_point_lights: bool,
+    /// Lighting Extreme (ours, owner 2026-12-08), on top of the Modern light.
+    pub extreme_light: bool,
     /// The shadow level as the renderer takes it.
     pub shadows: ShadowLevel,
     pub classic_water: bool,
@@ -289,8 +318,6 @@ pub struct Graphics {
     /// The ground foliage's density (`AdornMode`, 0..=3; the install ships 3), RND-10.
     pub adorn: u32,
     pub cloth: bool,
-    /// The wind-blown ambient particles (ours, RENDER-04 V-07): off, low or high.
-    pub ambient: sf_render::quality::Ambient,
     pub destruction_pieces: bool,
     /// The leaves' backlight term (V-04, ours; off by default).
     pub foliage_backlight: bool,
@@ -436,6 +463,7 @@ impl Graphics {
             // level from Moderate up gives the spell and fire lights their own falloff and reach.
             // Low (Simple) keeps the original's classic light map byte-identically.
             modern_point_lights: lighting >= 1,
+            extreme_light: lighting >= 3,
             shadows: match shadows {
                 i32::MIN..=0 => ShadowLevel::Simple,
                 1 => ShadowLevel::Normal,
@@ -450,7 +478,6 @@ impl Graphics {
             adorn: u32::try_from(s.int("Graphic", ADORN_KEY, ADORN_DEFAULT).clamp(0, 3))
                 .unwrap_or(0),
             cloth: s.int("Graphic", "ClothPhysics", 0) != 0,
-            ambient: crate::options_ambient::level_of(s.int("Graphic", "AmbientParticles", 0)),
             destruction_pieces: s.int("Graphic", "BuildingCollapse", 1) != 0,
             foliage_backlight: s.int("Graphic", FOLIAGE_BACKLIGHT_KEY, 0) != 0,
             object_snow: s.int("Graphic", OBJECT_SNOW_KEY, 0) != 0,
@@ -506,7 +533,7 @@ pub const FOLIAGE_BACKLIGHT_KEY: &str = "FoliageBacklight";
 pub const OBJECT_SNOW_KEY: &str = "ObjectSnowDetail";
 
 /// The keys of the old menu that no longer have a row, and what replaced them.
-const LEGACY: [(&str, &str); 20] = [
+const LEGACY: [(&str, &str); 21] = [
     ("Graphic", "HdTextures"),
     ("Graphic", "TextureQuality"),
     ("Graphic", "HDModels"),
@@ -524,6 +551,10 @@ const LEGACY: [(&str, &str); 20] = [
     // them like the keys above.
     ("Graphic", "GroundSharpness"),
     ("Graphic", "DetailFade"),
+    // The wind-blown ambient particles (RENDER-04 V-07) were taken out of the menu (owner
+    // 2026-12-09: "remove the blow grass setting, it doesn't look good"): a file that still holds
+    // the key reads and drops it, and the effect stays off.
+    ("Graphic", "AmbientParticles"),
     ("Sound", "Music"),
     ("Sound", "SFX"),
     ("Sound", "Speech"),
@@ -627,6 +658,7 @@ mod tests {
         assert!(g.hd_textures && !g.texture_low);
         assert!(g.hd_models);
         assert!(!g.classic_light && g.modern_light && g.modern_point_lights);
+        assert!(!g.extreme_light, "Extreme is opt-in");
         assert_eq!(g.shadows, ShadowLevel::High);
         assert!(g.weather && !g.cloth && g.destruction_pieces);
         // RND-10: the install's own value (config.lua), not the engine's fallback.
@@ -688,10 +720,11 @@ mod tests {
             s.set("Graphic", MODEL.key, value);
             assert_eq!(Graphics::of(&s).hd_models, hd);
         }
-        for (value, classic, modern, points) in [
-            (0, true, false, false),
-            (1, false, true, true),
-            (2, false, true, true),
+        for (value, classic, modern, points, extreme) in [
+            (0, true, false, false, false),
+            (1, false, true, true, false),
+            (2, false, true, true, false),
+            (3, false, true, true, true),
         ] {
             s.set("Graphic", LIGHTING.key, value);
             let g = Graphics::of(&s);
@@ -699,6 +732,7 @@ mod tests {
                 (g.classic_light, g.modern_light, g.modern_point_lights),
                 (classic, modern, points)
             );
+            assert_eq!(g.extreme_light, extreme, "{value}");
         }
         for (value, level) in [
             (0, ShadowLevel::Simple),

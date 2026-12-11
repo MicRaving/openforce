@@ -97,6 +97,8 @@ mod liannon_gates;
 mod liannon_owner_save;
 #[path = "lua_faults.rs"]
 mod lua_faults;
+#[path = "map_effects_scripts.rs"]
+mod map_effects_scripts;
 #[path = "messenger_loot.rs"]
 mod messenger_loot;
 #[path = "mod_events.rs"]

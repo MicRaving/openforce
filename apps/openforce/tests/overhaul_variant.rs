@@ -823,25 +823,44 @@ fn the_one_resolver_serves_a_mods_textures_models_and_audio_and_disabling_restor
         assert_eq!(s, format!("{want} opus").as_bytes(), "audio, want {want}");
     };
     sf_assets::gamedata::set_layers(Vec::new());
-    // No mod: the base. One mod on: its files. Both on: the later one. Off again: the base.
-    check((None, None), &[], "base");
-    check((None, None), &[("early", true)], "early");
+    // MOD-02-31a (modload50, owner 2026-12-10): a package in `mods\` that the list does not name
+    // loads switched on, so an empty list now serves the later package; the base needs both off.
+    check((None, None), &[], "late");
+    // Both off: the base. One mod on: its files. Both on: the later one. Off again: the base.
+    check((None, None), &[("early", false), ("late", false)], "base");
+    check((None, None), &[("early", true), ("late", false)], "early");
     check((None, None), &[("early", true), ("late", true)], "late");
     check((None, None), &[("early", false), ("late", true)], "late");
     check((None, None), &[("early", true), ("late", false)], "early");
     check((None, None), &[("early", false), ("late", false)], "base");
     // The session's layers sit under the mods and exist only inside the session.
-    check((Some("v"), None), &[], "variant");
-    check((None, Some(campaign.as_path())), &[], "campaign");
-    check((Some("v"), Some(campaign.as_path())), &[], "campaign");
+    check(
+        (Some("v"), None),
+        &[("early", false), ("late", false)],
+        "variant",
+    );
+    check(
+        (None, Some(campaign.as_path())),
+        &[("early", false), ("late", false)],
+        "campaign",
+    );
     check(
         (Some("v"), Some(campaign.as_path())),
-        &[("early", true)],
+        &[("early", false), ("late", false)],
+        "campaign",
+    );
+    check(
+        (Some("v"), Some(campaign.as_path())),
+        &[("early", true), ("late", false)],
         "early",
     );
-    check((None, None), &[], "base");
-    check((Some("v"), None), &[("late", false)], "variant");
-    check((None, None), &[("late", false)], "base");
+    check((None, None), &[("early", false), ("late", false)], "base");
+    check(
+        (Some("v"), None),
+        &[("early", false), ("late", false)],
+        "variant",
+    );
+    check((None, None), &[("early", false), ("late", false)], "base");
     sf_assets::gamedata::set_layers(Vec::new());
 }
 

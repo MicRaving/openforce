@@ -155,6 +155,39 @@ pub(crate) fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
     }
 }
 
+/// A test's hold on the process-wide render switches: the GPU lock plus a reset of every switch
+/// the lib's tests set (the lighting override, Extreme, bloom, the texture tier, the post-process
+/// presets and the lab rows) when it is taken and when it drops, a panicking test included, so a
+/// failed test cannot leak a setting into the next one.
+#[cfg(test)]
+pub(crate) struct SwitchesGuard(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+fn reset_switches() {
+    crate::quality::set_light_override(None);
+    crate::quality::set_extreme_lights(false);
+    crate::quality::set_bloom(false);
+    crate::quality::set_texture_low(false);
+    crate::quality::set_post_aa(crate::post_aa::Preset::Off);
+    crate::quality::set_sharpness(crate::post_aa::Sharpness::Off);
+    crate::devtweak::reset_lab_all();
+}
+
+#[cfg(test)]
+impl Drop for SwitchesGuard {
+    fn drop(&mut self) {
+        reset_switches();
+    }
+}
+
+/// Take [`gpu_lock`] as a [`SwitchesGuard`].
+#[cfg(test)]
+pub(crate) fn switches_lock() -> SwitchesGuard {
+    let guard = gpu_lock();
+    reset_switches();
+    SwitchesGuard(guard)
+}
+
 /// Render the scene offscreen and write the image and the metadata sidecar.
 pub fn capture_scene(request: &CaptureRequest) -> R<CaptureOutcome> {
     if request.width == 0 || request.height == 0 {

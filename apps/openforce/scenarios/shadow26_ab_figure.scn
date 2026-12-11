@@ -12,7 +12,7 @@ set autostart on
 set speed 12
 set timeout 900
 
-wait 60s
+wait_until cutscene == true within 120s
 wait_until cutscene == false within 600s
 speed 1
 setup peace

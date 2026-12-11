@@ -1,0 +1,36 @@
+# xlight36_cost4k (lane xlight36): the GPU cost of Lighting Extreme with its effect lights and light
+# in the air, at the window's size. Run the game exe itself with OPENFORCE_PROFILE=1 and
+# OPENFORCE_GPU_PROFILE=1: the stderr "profile WxH: ..." lines are the measurement. 20 s High,
+# 20 s Extreme, on the camp with a campfire, a monument's beams, an obelisk and a glowing cloud.
+set covers perf
+set retired a measuring rig, run by name
+set lighting extreme
+set window 3840 2160
+set autostart on
+set wallclock on
+set hour 23
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
+setup script_action SetEffect{Effect = "HeroMonumentActive", X = 62, Y = 251}
+setup script_action SetEffect{Effect = "Obelisk", X = 67, Y = 251}
+setup script_action SetEffect{Effect = "AcidCloud", X = 58, Y = 256}
+setup hero_at 72 261
+pan_to cell 65 254
+wait 3s
+xlight off
+wait 20sw
+print render.xlight
+xlight on
+wait 20sw
+print render.xlight

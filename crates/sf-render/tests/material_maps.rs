@@ -260,10 +260,182 @@ fn the_packed_normal_map_moves_x_and_y_to_red_and_green() {
         pixels: texels.to_vec(),
         raw: Vec::new(),
     };
-    // SF2's `<stem>_n.dds`: x alpha, y green.
+    // SF2's `<stem>_n.dds`: x alpha, y green. A 1x1 picture is below a 4x4 block, so it keeps the
+    // RGBA8 layout of the channels (x red, y green).
     let sf2 = TextureData::packed_normal_map("n", &image, 3, 1).unwrap();
     assert_eq!(sf2.rgba8().unwrap(), &[130, 60, 0, 255]);
     // A conventional RGB map: x red, y green.
     let rgb = TextureData::packed_normal_map("n", &image, 0, 1).unwrap();
     assert_eq!(rgb.rgba8().unwrap(), &[200, 60, 0, 255]);
+}
+
+/// A `side`x`side` packed picture whose x axis (alpha) and y axis (green) follow different
+/// gradients, so the BC5 round trip can be measured on both channels.
+fn packed_normal_picture(side: u32) -> sf_image::DecodedImage {
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    for i in 0..side * side {
+        let x = 40 + (i % side) as u8 * (200 / side as u8).max(1);
+        let y = 40 + (i / side) as u8 * (200 / side as u8).max(1);
+        // r, g, b, a: SF2's map carries x in alpha and y in green.
+        pixels.extend_from_slice(&[128, y, 128, x]);
+    }
+    sf_image::DecodedImage {
+        format: sf_image::PixelFormat::Masked { bits: 32 },
+        width: side,
+        height: side,
+        mip_levels: 1,
+        faces: 1,
+        pixels,
+        raw: Vec::new(),
+    }
+}
+
+/// `packed_normal_map` of a whole-block picture is **BC5** (RENDER-01-R28-normbc5-1): two channels,
+/// a quarter of the RGBA8 bytes, x in red and y in green, alpha opaque. The texels decode back to
+/// the axis values within a stated error, and the mip chain stops at the last whole 4x4 block.
+#[test]
+fn a_whole_block_packed_normal_map_is_bc5_with_x_red_y_green() {
+    let side = 64u32;
+    let image = packed_normal_picture(side);
+    let map = TextureData::packed_normal_map("n", &image, 3, 1).unwrap();
+    // The form: BC5 blocks, its chain cut at the last level with a whole block.
+    assert_eq!(map.pixel_format(), Some(sf_image::PixelFormat::Bc5));
+    // BC5 is 16 bytes a 4x4 block (two BC4 channel blocks); the whole chain is a third of the
+    // RGBA8 chain's 21,845 bytes.
+    assert_eq!(
+        map.bytes(),
+        5456,
+        "two channels of the whole chain, 16 bytes a block"
+    );
+    assert!(
+        map.bytes() < (side * side * 4) as usize / 3,
+        "BC5 must be well under the RGBA8 mip-0 size"
+    );
+    assert_eq!(
+        map.bytes() / 16,
+        16 * 16 + 8 * 8 + 4 * 4 + 2 * 2 + 1,
+        "one block for every 4x4 of every level"
+    );
+    let TexturePixels::Blocks(blocks) = &map.pixels else {
+        panic!("a whole-block map must be blocks, not RGBA8");
+    };
+    assert_eq!(blocks.format, sf_image::PixelFormat::Bc5);
+    assert!(
+        blocks.alpha.is_fully_opaque(),
+        "a vector map is not a cut-out"
+    );
+    // 64, 32, 16, 8, 4: the chain stops at 4x4 (a block below it cannot be written).
+    let sides: Vec<u32> = blocks.levels.iter().map(|l| l.width).collect();
+    assert_eq!(sides, [64, 32, 16, 8, 4]);
+
+    // The round trip: x on red, y on green, blue 0, alpha opaque; each axis within 8/255 of the
+    // packed byte (the BC4 endpoints quantise to 4 bits of range).
+    let decoded = blocks.decode_mip0().unwrap();
+    let mut worst = 0i32;
+    for (texel, source) in decoded
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(image.pixels.as_chunks::<4>().0)
+    {
+        assert_eq!(texel[2], 0, "blue is not read");
+        assert_eq!(texel[3], 255, "alpha is opaque");
+        worst = worst
+            .max((i32::from(texel[0]) - i32::from(source[3])).abs())
+            .max((i32::from(texel[1]) - i32::from(source[1])).abs());
+    }
+    assert!(worst <= 8, "BC5 axis error {worst}/255");
+}
+
+/// The normal map at whole-block size draws **as the RGBA8 layout did**: the BC5 map and the RGBA8
+/// map of the same packed picture give the same frame (within BC5's own quantisation), so the
+/// compression is a size change, not a look. The z is rebuilt from the two channels either way.
+#[test]
+fn a_bc5_normal_map_draws_as_the_rgba8_one() {
+    let Some(context) = GpuContext::create().unwrap() else {
+        println!("skipped: no wgpu adapter on this machine");
+        return;
+    };
+    // A 64x64 picture of a real tilt: x follows a gradient (alpha), y is neutral (green).
+    let side = 64u32;
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    for i in 0..side * side {
+        let x = 128 + i32::from((i % side) as u8) * 2 - 32;
+        pixels.extend_from_slice(&[128, 128, 0, x.clamp(0, 255) as u8]);
+    }
+    let image = sf_image::DecodedImage {
+        format: sf_image::PixelFormat::Masked { bits: 32 },
+        width: side,
+        height: side,
+        mip_levels: 1,
+        faces: 1,
+        pixels: pixels.clone(),
+        raw: Vec::new(),
+    };
+    let bc5 = TextureData::packed_normal_map("normal", &image, 3, 1).unwrap();
+    assert_eq!(bc5.pixel_format(), Some(sf_image::PixelFormat::Bc5));
+    // The same layout as RGBA8, the form the map was uploaded in before: x red, y green, alpha
+    // opaque (the shader reads `.rg`, so B is not read either way).
+    let rgba8 = TextureData {
+        name: "normal".to_string(),
+        width: side,
+        height: side,
+        pixels: TexturePixels::rgba(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|t| {
+                    let [_, g, _, a] = *t;
+                    [a, g, 0, 255]
+                })
+                .collect(),
+        ),
+        verdicts: None,
+    };
+
+    let render = |map: TextureData| {
+        let mut material = plain();
+        material.normal_map = Some(1);
+        material.normal_strength = 1.0;
+        let mut scene = scene(material);
+        scene.textures.push(map);
+        frame(&context, &scene)
+    };
+    let from_bc5 = render(bc5);
+    let from_rgba8 = render(rgba8);
+
+    // The difference is BC5's own quantisation, not a new look: no pixel moves by more than a
+    // few steps (the encoder's endpoints are the block's extremes, so the tilt is kept).
+    let worst = from_bc5
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(from_rgba8.rgba8.as_chunks::<4>().0)
+        .flat_map(|(a, b)| {
+            [
+                a[0].abs_diff(b[0]),
+                a[1].abs_diff(b[1]),
+                a[2].abs_diff(b[2]),
+            ]
+        })
+        .max()
+        .unwrap_or(0);
+    let changed = from_bc5
+        .rgba8
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(from_rgba8.rgba8.as_chunks::<4>().0)
+        .filter(|(a, b)| a != b)
+        .count();
+    let total = from_bc5.rgba8.len() / 4;
+    println!("bc5 vs rgba8: {changed} of {total} pixels differ, worst channel {worst}/255");
+    assert!(
+        changed * 4 < total,
+        "BC5 changed too many pixels: {changed} of {total}"
+    );
+    assert!(worst <= 8, "BC5 pixels move by more than 8/255: {worst}");
 }

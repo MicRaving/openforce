@@ -55,6 +55,9 @@ setup hero_at 60 130
 wait 1s
 key space
 pan_to cell 53 130
+# The map's dump keeps the random stream, and the return lets cut trees grow back by draw
+# (RTS-01-16): pin it here so the trees of the platform on the way back are the same every run.
+setup rng 43821 44821 45821
 rclick cell 53 130
 wait_until phase == Loading within 200s
 wait_until phase == InGame within 600s

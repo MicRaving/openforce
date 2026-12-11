@@ -1201,9 +1201,22 @@ impl World {
                 if !self.rts.stocks.get(player).affords(side, &cost) {
                     return Err(QueueError::CannotAfford);
                 }
-                let figure = self.army_figure(player, race, unit, creo);
+                // The advancements swap the unit after the checks (0x006BB290 -> 0x006FA4A3):
+                // the figure is the upgraded unit's and the payment is its row's (0x00702B3F).
+                let trained = self.upgraded_unit(player, race, unit);
+                let pay: Vec<(u8, u16)> = if trained == unit {
+                    cost
+                } else {
+                    self.rts
+                        .catalog
+                        .as_ref()
+                        .and_then(|c| c.army.get(&trained))
+                        .map(|d| d.cost.iter().copied().take(4).collect())
+                        .unwrap_or_default()
+                };
+                let figure = self.army_figure(player, race, trained, creo);
                 self.free_slot().ok_or(QueueError::NoFreeSlot)?;
-                self.rts.stocks.get_mut(player).spend(side, &cost);
+                self.rts.stocks.get_mut(player).spend(side, &pay);
                 (figure, creo)
             }
             ProductionItem::Hero(_) => return Err(QueueError::UnknownUnit),

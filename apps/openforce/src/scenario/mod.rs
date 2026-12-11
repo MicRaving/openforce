@@ -229,6 +229,30 @@ pub fn is_pinned() -> bool {
     PINNED.load(Ordering::Relaxed)
 }
 
+/// The start of a pinned run's save clock, Unix seconds: 2026-01-01 12:00:00 UTC.
+pub const SAVE_CLOCK_START: u32 = 1_767_268_800;
+
+/// The Unix time a save records and the save/load lists show (SAVE-01-R26-det52-1). A pinned
+/// scenario run draws every clock from the sim, so the stamp is [`SAVE_CLOCK_START`] plus the
+/// sim's elapsed time at `tick` (the fixed 10 Hz clock) - two runs of one script stamp and show
+/// the same date, where the system clock made `--twice` fail on every save list. A played game
+/// (and a run that asked for the wall clock) keeps the system clock.
+pub fn save_time(tick: u64) -> u32 {
+    save_time_at(is_pinned(), tick)
+}
+
+/// [`save_time`] for a stated pin: the fixed stamp when `pinned`, else the system clock.
+fn save_time_at(pinned: bool, tick: u64) -> u32 {
+    if pinned {
+        let elapsed = u32::try_from(tick / 10).unwrap_or(u32::MAX);
+        SAVE_CLOCK_START.saturating_add(elapsed)
+    } else {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as u32)
+    }
+}
+
 /// The seconds an animation has run for: in a scenario run the sim clock (`tick` at the fixed
 /// 10 Hz), so the same steps give the same pose; otherwise the wall time since `started`.
 pub fn animation_seconds(started: std::time::Instant, tick: u64) -> f32 {
@@ -317,6 +341,12 @@ pub(crate) fn release_to_player() {
     }
     PINNED.store(false, Ordering::Relaxed);
     RUNNING_DAYLIGHT.store(false, Ordering::Relaxed);
+    // The lighting lab: the hour a script pinned (`set hour`) is the script's, not the player's.
+    // The light follows the game's clock again, and the lab's Time-of-day row moves it from there
+    // (owner 2026-12-09: "it is always night in the scenario"). Any other run keeps its pin.
+    if crate::play::devtweak_enabled() {
+        sf_render::live_window::follow_game_day(true);
+    }
     sf_render::live::set_pose_rate(sf_render::live::POSE_RATE);
     crate::ingame::bustanim::DIALOG_WALL_CLOCK.store(true, Ordering::Relaxed);
     sf_render::hand_over_to_player();
@@ -338,6 +368,13 @@ pub(crate) fn handover_ends_the_run() -> bool {
 /// built into another checkout (the lead's gate in `target/lead-gate`) played that tree's old
 /// `.scn` text against this code, and every scenario added since was "not found".
 fn scenarios_dir() -> PathBuf {
+    // A unit test names the folder for its own thread (`tests::THREAD_SCENARIOS`): the
+    // environment is the whole test process's, and a test that set it made the parallel
+    // `the_shipped_scenarios_parse` read its one-file folder (flake48).
+    #[cfg(test)]
+    if let Some(dir) = tests::THREAD_SCENARIOS.with(|d| d.borrow().clone()) {
+        return dir;
+    }
     if let Some(dir) = std::env::var_os("OPENFORCE_SCENARIOS").filter(|v| !v.is_empty()) {
         return PathBuf::from(dir);
     }
@@ -873,7 +910,11 @@ pub fn apply(scenario: &Scenario, options: &mut ShellOptions) {
             .unwrap_or(false)
     };
     sf_render::quality::set_ao(env_flag("OPENFORCE_AO"));
-    sf_render::quality::set_bloom(env_flag("OPENFORCE_BLOOM"));
+    sf_render::quality::set_bloom(s.bloom || env_flag("OPENFORCE_BLOOM"));
+    if s.devtweak {
+        crate::play::set_devtweak(true);
+    }
+    sf_render::quality::set_extreme_lights(s.extreme_light || env_flag("OPENFORCE_XLIGHT"));
     if let Some(segments) = s.figure_segments {
         sf_ui::options_levels::set_installed_figure_segments(&[segments]);
     }
@@ -1255,12 +1296,54 @@ pub fn run_with(
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// The scenario folder this thread's `scenarios_dir` answers, ahead of
+        /// `OPENFORCE_SCENARIOS` (`None`: the variable and the fallbacks decide).
+        pub(super) static THREAD_SCENARIOS: std::cell::RefCell<Option<PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Names the scenario folder for this test's thread alone; dropped (also on a failure), the
+    /// thread reads `OPENFORCE_SCENARIOS` again.
+    struct ScenariosForThisThread;
+
+    impl ScenariosForThisThread {
+        fn set(dir: &Path) -> Self {
+            THREAD_SCENARIOS.with(|d| *d.borrow_mut() = Some(dir.to_path_buf()));
+            ScenariosForThisThread
+        }
+    }
+
+    impl Drop for ScenariosForThisThread {
+        fn drop(&mut self) {
+            THREAD_SCENARIOS.with(|d| *d.borrow_mut() = None);
+        }
+    }
+
     /// weather25r: the rain's fall and its rings are functions of the water clock alone, so a run
     /// asked for with `--realtime` must not pin it; every other run keeps the golden second.
     #[test]
     fn a_realtime_run_lets_the_rain_fall() {
         assert!(!pins_water_clock(true));
         assert!(pins_water_clock(false));
+    }
+
+    /// SAVE-01-R26-det52-1: a pinned run stamps a save from the scenario clock (a fixed start
+    /// plus the sim's seconds at 10 Hz), so two runs of one script write the same date; a played
+    /// game keeps the system clock.
+    #[test]
+    fn a_pinned_run_stamps_saves_from_the_scenario_clock() {
+        assert_eq!(save_time_at(true, 0), SAVE_CLOCK_START);
+        assert_eq!(save_time_at(true, 12), SAVE_CLOCK_START + 1);
+        assert_eq!(save_time_at(true, 1234), SAVE_CLOCK_START + 123);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as u32);
+        let stamp = save_time_at(false, 0);
+        assert!(
+            stamp.abs_diff(now) <= 1,
+            "a played game keeps the system clock: {stamp} vs {now}"
+        );
     }
 
     /// Every shipped scenario parses and has something to do: a typo in a script is caught here,
@@ -1293,9 +1376,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("warmfolderprobe.scn");
         std::fs::write(&file, "set window 320 200\nwait 1f\n").unwrap();
-        // Environment is process-wide: set, read, and put back before any assert can fail.
-        let before = std::env::var_os("OPENFORCE_SCENARIOS");
-        std::env::set_var("OPENFORCE_SCENARIOS", &dir);
+        // The folder is named for this test's thread alone: the environment is the whole test
+        // process's, and `the_shipped_scenarios_parse` read this one-file folder when it ran
+        // while the variable was set (flake48).
+        let _named = ScenariosForThisThread::set(&dir);
         let resolved = scenarios_dir();
         let loaded = load(
             &Args::parse(&[
@@ -1307,10 +1391,6 @@ mod tests {
         )
         .expect("the scenario reads")
         .expect("it was named");
-        match before {
-            Some(v) => std::env::set_var("OPENFORCE_SCENARIOS", v),
-            None => std::env::remove_var("OPENFORCE_SCENARIOS"),
-        }
         assert_eq!(resolved, dir);
         let scenario = loaded;
         assert_eq!(scenario.name, "warmfolderprobe");

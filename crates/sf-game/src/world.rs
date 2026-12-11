@@ -425,6 +425,10 @@ pub struct World {
     /// when the fight is over (as a fighter of the engine goes back to its base point, 0x006FA35B).
     /// `None` while it is not chasing. Neither saved nor hashed: a transient of the setting.
     pub avatar_chase_base: Option<Cell>,
+    /// The figure whose chase set [`World::avatar_chase_base`] (ours): an order to that figure
+    /// empties the base, an order to another avatar (a computer seat's, kind 10) does not.
+    /// Neither saved nor hashed, as the base.
+    pub avatar_chase_owner: Option<u16>,
     /// The cell a standing player figure other than the avatar (a rune hero) was on when its own
     /// battle check first sent it after an enemy (ours, O5-27, the avatar's rule for every such
     /// figure): it walks back here when the fight is over, unless the player ordered it
@@ -553,6 +557,7 @@ impl World {
             auto_attack: crate::battle::AutoAttack::default(),
             avatar_chase: false,
             avatar_chase_base: None,
+            avatar_chase_owner: None,
             hunt_origin: std::collections::BTreeMap::new(),
             bind_points: Vec::new(),
             foreign_bind_points: BTreeMap::new(),
@@ -612,6 +617,16 @@ impl World {
     pub fn set_avatar_chase(&mut self, on: bool) {
         self.avatar_chase = on;
         self.avatar_chase_base = None;
+        self.avatar_chase_owner = None;
+    }
+
+    /// Remember where `index`'s chase began, unless a chase base is already held
+    /// ([`World::avatar_chase_base`]); the first chaser owns it.
+    pub(crate) fn mark_avatar_chase_base(&mut self, index: u16, cell: Cell) {
+        if self.avatar_chase_base.is_none() {
+            self.avatar_chase_base = Some(cell);
+            self.avatar_chase_owner = Some(index);
+        }
     }
 
     pub fn set_difficulty(&mut self, difficulty: u8) {

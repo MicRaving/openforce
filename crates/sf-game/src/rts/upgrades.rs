@@ -72,6 +72,49 @@ pub fn is_titan_upgrade(upgrade: u16) -> bool {
     matches!(upgrade, 43..=48)
 }
 
+/// The units an advancement replaces when they are ordered (RTS-01-37 r46, 0x006fa4a3 called
+/// from the order 0x006bb290): `(unit, upgrade that must be learned, the unit trained instead)`.
+/// The replacement is a unit row of its own, so its equipment (chunk 2025: the shield, a better
+/// weapon, armour) and its attributes are the upgraded unit's.
+pub const UNIT_UPGRADES: [(u16, u16, u16); 36] = [
+    (0x21a, 6, 0x4cb),
+    (0x21b, 4, 0x4c9),
+    (0x21c, 2, 0x4c7),
+    (0x21d, 3, 0x4c8),
+    (0x21e, 5, 0x4ca),
+    (0x221, 8, 0x4cd),
+    (0x222, 10, 0x4d8),
+    (0x223, 10, 0x4d7),
+    (0x224, 10, 0x59b),
+    (0x225, 0xc, 0x4cf),
+    (0x227, 0xb, 0x4ce),
+    (0x228, 9, 0x4d0),
+    (0x229, 0x14, 0x4e1),
+    (0x22b, 0x16, 0x4de),
+    (0x22c, 0x15, 0x4df),
+    (0x22e, 0x17, 0x4dd),
+    (0x22f, 0x18, 0x4e0),
+    (0x230, 0x14, 0x4e2),
+    (0x231, 0x20, 0x50e),
+    (0x232, 0x21, 0x511),
+    (0x234, 0x23, 0x510),
+    (0x235, 0x23, 0x513),
+    (0x236, 0x22, 0x50f),
+    (0x238, 0x24, 0x512),
+    (0x239, 0xe, 0x4d2),
+    (0x23a, 0xf, 0x4d6),
+    (0x23c, 0x10, 0x4d3),
+    (0x23d, 0x10, 0x4d4),
+    (0x23f, 0x11, 0x4d5),
+    (0x241, 0x1e, 0x507),
+    (0x242, 0x1d, 0x50a),
+    (0x243, 0x1d, 0x509),
+    (0x244, 0x1c, 0x506),
+    (0x245, 0x1e, 0x508),
+    (0x247, 0x1a, 0x504),
+    (0x248, 0x1b, 0x505),
+];
+
 /// The upgrade that repairs a dwarf building for a third of its damage (0x006d6d80 with 0x12).
 pub const DWARF_THIRD_UPGRADE: u16 = 18;
 
@@ -117,6 +160,22 @@ fn summon_scaled(base: u16, level: u8, factor: u16, titan: bool) -> u16 {
 }
 
 impl crate::world::World {
+    /// The unit a player's order trains once the advancements are counted (0x006fa4a3): the
+    /// replacement of [`UNIT_UPGRADES`] when its upgrade is learned, else the unit itself.
+    /// Shipped ids are mapped through the faction tables, so a mod race follows the same rule.
+    pub fn upgraded_unit(&self, player: u16, race: u8, unit: u16) -> u16 {
+        let engine = self.engine_unit(unit);
+        for &(from, upgrade, to) in &UNIT_UPGRADES {
+            if from == engine {
+                if self.has_upgrade(player, self.faction_upgrade(race, upgrade)) {
+                    return self.faction_unit(race, to);
+                }
+                break;
+            }
+        }
+        unit
+    }
+
     /// Whether the player's list holds the id with flag 1 (0x006a51a0).
     pub fn has_upgrade(&self, player: u16, upgrade: u16) -> bool {
         self.rts

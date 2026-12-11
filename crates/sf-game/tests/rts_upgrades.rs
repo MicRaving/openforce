@@ -638,3 +638,119 @@ fn the_titan_advancement_revokes_an_unheld_titan() {
     );
     assert!(world.has_upgrade(1, 43));
 }
+
+/// RTS-01-37 r46: an advancement swaps the unit a player's order trains (0x006FA4A3 from
+/// 0x006BB290), so the new figure wears the upgraded unit's own equipment (chunk 2025).
+#[test]
+fn a_learned_advancement_trains_the_upgraded_unit_with_its_own_equipment() {
+    let Some(mut world) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let units = world.units.clone().unwrap();
+    let mut differing = 0;
+    for &(from, upgrade, to) in &sf_game::rts::upgrades::UNIT_UPGRADES {
+        let cat = world.rts.catalog.as_ref().unwrap();
+        assert!(
+            cat.army.contains_key(&from),
+            "unit {from} is in the army table"
+        );
+        assert_eq!(
+            world.upgraded_unit(1, 1, from),
+            from,
+            "not learned: unchanged"
+        );
+        world
+            .rts
+            .upgrades
+            .entry(1)
+            .or_default()
+            .insert(upgrade, sf_game::rts::upgrades::LEARNED);
+        assert_eq!(
+            world.upgraded_unit(1, 1, from),
+            to,
+            "learned {upgrade}: {from} -> {to}"
+        );
+        assert_eq!(
+            world.upgraded_unit(2, 1, from),
+            from,
+            "another player is unchanged"
+        );
+        let wear = |unit: u16| {
+            let mut f = sf_game::Figure::default();
+            assert!(
+                units.dress_army_unit(&mut f, unit),
+                "unit {unit} dresses a body"
+            );
+            f.equipment
+        };
+        let (a, b) = (wear(from), wear(to));
+        if a != b {
+            differing += 1;
+        }
+        println!("{from} -> {to}: {a:?} -> {b:?}");
+        world.rts.upgrades.get_mut(&1).unwrap().remove(&upgrade);
+    }
+    assert!(
+        differing >= 20,
+        "the upgraded units look different: {differing}"
+    );
+}
+
+/// The order itself: the figure is the upgraded unit's, and the cost paid is its row's.
+#[test]
+fn an_ordered_unit_is_the_upgraded_one_once_the_advancement_is_learned() {
+    let Some(mut world) = greyfell() else {
+        println!("skip: install or corpus absent");
+        return;
+    };
+    let monument = world.rts.monument_at(MONUMENT).unwrap();
+    world.claim_monument(1, monument).unwrap();
+    large_hq(&mut world, Cell::new(210, 270));
+    building(&mut world, 136, Cell::new(215, 275));
+    // Unit 543 (human recruit) has no advancement row; 0x21c (540) has: upgrade 2 -> 0x4c7.
+    let (from, upgrade, to) = (0x21c_u16, 2_u16, 0x4c7_u16);
+    let cat = world.rts.catalog.clone().unwrap();
+    println!("from {:?}\nto   {:?}", cat.army[&from], cat.army.get(&to));
+    for side in 0..2u8 {
+        for g in 0..8u8 {
+            world.rts.production_workers.insert((1, side, g), 4);
+        }
+    }
+    for side in 0..2usize {
+        for g in 0..16u8 {
+            world.rts.stocks.get_mut(1).add(side, g, 5000);
+        }
+    }
+    world
+        .rts
+        .upgrades
+        .entry(1)
+        .or_default()
+        .insert(upgrade, sf_game::rts::upgrades::LEARNED);
+    let before: Vec<_> = (0..16u8)
+        .map(|g| world.rts.stocks.get(1).amount(0, g))
+        .collect();
+    let slot = world
+        .queue_production(1, monument, ProductionItem::Unit(from))
+        .expect("the order is accepted");
+    let f = world.figure(slot).unwrap();
+    assert_eq!(f.unit_id, to, "the figure is the upgraded unit");
+    let after: Vec<_> = (0..16u8)
+        .map(|g| world.rts.stocks.get(1).amount(0, g))
+        .collect();
+    let paid: Vec<u32> = before.iter().zip(&after).map(|(b, a)| b - a).collect();
+    println!("paid per good {paid:?}");
+    let want = cat
+        .army
+        .get(&to)
+        .map(|d| d.cost.clone())
+        .unwrap_or_default();
+    for (g, n) in want.iter().take(4) {
+        assert_eq!(
+            paid[*g as usize],
+            u32::from(*n),
+            "good {g} paid at the upgraded row"
+        );
+    }
+}

@@ -60,23 +60,33 @@ struct BloomParams {
 // The second source of the composite (the quarter image); a 1x1 stand-in elsewhere.
 @group(0) @binding(3) var t_extra: texture_2d<f32>;
 
+// The UV spans the *target* (0..1 over it), whatever the source's size: every pass here but the
+// blurs reads a source of another size than it writes (RENDER-01-R34-reg34-1).
+struct FullOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
 @vertex
-fn vs_full(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+fn vs_full(@builtin(vertex_index) index: u32) -> FullOut {
     var corners = array<vec2<f32>, 3>(
         vec2<f32>(-1.0, -1.0),
         vec2<f32>(3.0, -1.0),
         vec2<f32>(-1.0, 3.0),
     );
-    return vec4<f32>(corners[index], 0.0, 1.0);
+    let corner = corners[index];
+    var out: FullOut;
+    out.clip = vec4<f32>(corner, 0.0, 1.0);
+    out.uv = vec2<f32>(corner.x * 0.5 + 0.5, 0.5 - corner.y * 0.5);
+    return out;
 }
 
 // The bright pass: the pixel's colour, scaled by how far its luminance sits above the threshold.
 // The reference soft-knee curve: the weight is 0 at the threshold, ramps quadratically across the
 // knee and takes the excess above it, so the bloom starts from nothing instead of switching on.
 @fragment
-fn fs_bright(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(t_src));
-    let uv = clip.xy / size;
+fn fs_bright(in: FullOut) -> @location(0) vec4<f32> {
+    let uv = in.uv;
     let c = textureSampleLevel(t_src, s_src, uv, 0.0).rgb;
     let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     let threshold = bloom.level.x;
@@ -90,9 +100,8 @@ fn fs_bright(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
 // A 9-tap Gaussian along one axis (the weights sum to 1: 0.227 + 2 * (0.1946 + 0.1216 + 0.0541 +
 // 0.0162)).
 @fragment
-fn fs_blur(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(t_src));
-    let uv = clip.xy / size;
+fn fs_blur(in: FullOut) -> @location(0) vec4<f32> {
+    let uv = in.uv;
     let step = bloom.texel.xy;
     var sum = textureSampleLevel(t_src, s_src, uv, 0.0).rgb * 0.227027;
     sum = sum + textureSampleLevel(t_src, s_src, uv + step, 0.0).rgb * 0.1945946;
@@ -109,9 +118,8 @@ fn fs_blur(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
 // The quarter image: a 4-tap box average of the half image (one more stop of radius). `texel` here
 // holds one half-size texel.
 @fragment
-fn fs_down(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(t_src));
-    let uv = clip.xy / size;
+fn fs_down(in: FullOut) -> @location(0) vec4<f32> {
+    let uv = in.uv;
     let step = bloom.texel.xy * 0.5;
     var sum = textureSampleLevel(t_src, s_src, uv + vec2<f32>(-step.x, -step.y), 0.0).rgb;
     sum = sum + textureSampleLevel(t_src, s_src, uv + vec2<f32>(step.x, -step.y), 0.0).rgb;
@@ -123,9 +131,8 @@ fn fs_down(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
 // The composite: both blurs at the setting's intensity. It is added over the scene with an additive
 // blend, so the scene is never read here.
 @fragment
-fn fs_combine(@builtin(position) clip: vec4<f32>) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(t_src));
-    let uv = clip.xy / size;
+fn fs_combine(in: FullOut) -> @location(0) vec4<f32> {
+    let uv = in.uv;
     let half = textureSampleLevel(t_src, s_src, uv, 0.0).rgb;
     let quarter = textureSampleLevel(t_extra, s_src, uv, 0.0).rgb;
     return vec4<f32>((half + quarter * 0.9) * bloom.level.z, 1.0);
@@ -404,6 +411,16 @@ impl BloomChain {
         let Some(targets) = guard.as_ref() else {
             return;
         };
+        // The lighting lab's threshold and intensity (the defaults are the constants above).
+        let level = [
+            crate::devtweak::lab(crate::devtweak::Lab::BloomThreshold),
+            KNEE,
+            crate::devtweak::lab(crate::devtweak::Lab::BloomStrength),
+            0.0f32,
+        ];
+        for buffer in &targets.params {
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&level));
+        }
         let mut pass = |pipeline: &wgpu::RenderPipeline,
                         bind: &wgpu::BindGroup,
                         view: &wgpu::TextureView,
@@ -492,5 +509,135 @@ impl BloomChain {
             "sf-render bloom combine",
             wgpu::LoadOp::Load,
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::gpu::GpuContext;
+
+    const SIDE: u32 = 128;
+
+    /// Run the chain over a black linear scene with one bright 8 x 8 block at `at`, and give the
+    /// scene's red channel back (`None` without a device).
+    fn bloomed(at: (u32, u32)) -> Option<Vec<f32>> {
+        let context = {
+            let _gpu = crate::capture::switches_lock();
+            GpuContext::create().ok().flatten()?
+        };
+        let scene = context.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bloom test scene"),
+            size: wgpu::Extent3d {
+                width: SIDE,
+                height: SIDE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        // 8.0 as binary16 is 0x4800.
+        let mut bytes = vec![0u8; (SIDE * SIDE * 8) as usize];
+        for y in at.1..at.1 + 8 {
+            for x in at.0..at.0 + 8 {
+                let i = ((y * SIDE + x) * 8) as usize;
+                for c in 0..3 {
+                    bytes[i + 2 * c..i + 2 * c + 2].copy_from_slice(&0x4800u16.to_le_bytes());
+                }
+            }
+        }
+        context.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &scene,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIDE * 8),
+                rows_per_image: Some(SIDE),
+            },
+            wgpu::Extent3d {
+                width: SIDE,
+                height: SIDE,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = scene.create_view(&wgpu::TextureViewDescriptor::default());
+        let chain = BloomChain::new(&context.device);
+        let mut encoder = context
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        chain.encode(
+            &context.device,
+            &context.queue,
+            &mut encoder,
+            &view,
+            SIDE,
+            SIDE,
+        );
+        context.queue.submit([encoder.finish()]);
+        let raw =
+            crate::gpu::read_texture_packed(&context.device, &context.queue, &scene, SIDE, SIDE, 8)
+                .unwrap();
+        // Positive binary16 only (the scene holds no negative light).
+        let half = |h: u16| -> f32 {
+            let (e, m) = (i32::from(h >> 10), f32::from(h & 0x3ff));
+            if e == 0 {
+                m * 2f32.powi(-24)
+            } else {
+                (1.0 + m / 1024.0) * 2f32.powi(e - 15)
+            }
+        };
+        Some(
+            raw.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|px| half(u16::from_le_bytes([px[0], px[1]])))
+                .collect(),
+        )
+    }
+
+    /// RENDER-01-R34-reg34-1: a light blooms where it is and nowhere else. The passes read a
+    /// source of another size than they write; taking the UV from the source's size drew a lamp
+    /// again at twice its screen position (the owner's floating "ghost lights") and bloomed
+    /// nothing outside the frame's top-left quarter.
+    #[test]
+    fn a_light_blooms_around_itself_at_every_place_of_the_frame() {
+        for at in [(24u32, 24u32), (96, 96), (96, 24)] {
+            let Some(red) = bloomed(at) else {
+                return;
+            };
+            let here = |x: u32, y: u32| red[(y * SIDE + x) as usize];
+            assert!(
+                here(at.0 - 3, at.1 + 4) > 0.02,
+                "{at:?}: no glow beside the light: {}",
+                here(at.0 - 3, at.1 + 4)
+            );
+            // Far from the block (past the blurs' reach of about 20 pixels) nothing is added.
+            for y in 0..SIDE {
+                for x in 0..SIDE {
+                    let dx = (x as i32 - at.0 as i32 - 4).abs();
+                    let dy = (y as i32 - at.1 as i32 - 4).abs();
+                    if dx.max(dy) > 30 {
+                        assert!(
+                            here(x, y) < 0.002,
+                            "{at:?}: a ghost at ({x}, {y}): {}",
+                            here(x, y)
+                        );
+                    }
+                }
+            }
+        }
     }
 }

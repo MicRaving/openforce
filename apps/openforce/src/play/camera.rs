@@ -997,6 +997,11 @@ impl Game {
         self.walk_ending = false;
     }
 
+    /// A scenario's `setup centre_camera`: the camera jumps onto the hero.
+    pub fn scenario_centre_camera(&mut self) {
+        self.centre_on_hero();
+    }
+
     pub(super) fn centre_on_hero(&mut self) {
         if let Some(f) = self.figure(self.hero) {
             self.camera.target = [

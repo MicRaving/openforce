@@ -22,6 +22,9 @@
         clippy::indexing_slicing
     )
 )]
+// A release editor on Windows is a GUI program: a double-click opens no console window. What it
+// prints goes to its log file (`editorlog.rs`); debug and test builds keep the console.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 // The Assets hub (UX-20): browse the project's and the game's pictures, sounds, models and
@@ -40,6 +43,9 @@ mod dbedit;
 mod faction;
 mod hub;
 mod import;
+// The maps a mod folder holds, for the map picker: its own (`maps/`) and the game maps it
+// overrides (`map/`).
+mod modmaps;
 // The sound and video window (editav12): every sound the editor lists and the movies of
 // `videos.ofpak`, played through the game's audio stack and decoders.
 mod media;
@@ -96,19 +102,27 @@ mod uiskin;
 // bars, the undo journal and the temporary slots the Map and Data tabs fill until
 // e-mapview/e-place/e-data merge.
 mod ui;
+// The editor's log file: everything it prints (and every panic) in `editor.log`, in the folder
+// the game writes its logs to. A release editor is a GUI program with no console.
+mod editorlog;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // The log and its tee first: every line after this one (the start-up errors too) reaches it.
+    editorlog::start();
     // gpumem-r60: out of memory / device lost end the run with a clear line and exit 87 / 88.
     sf_render::gpu::exit_on_device_errors();
-    match shell::run() {
+    let code = match shell::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("editor: {e}");
             ExitCode::FAILURE
         }
-    }
+    };
+    // Give the output back and let the log's readers write what is left.
+    editorlog::finish();
+    code
 }
 
 /// The unit tests create GPU devices on many threads at once, and the Vulkan validation layer of

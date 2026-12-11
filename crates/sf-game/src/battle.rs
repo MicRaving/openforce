@@ -1464,7 +1464,7 @@ impl World {
                 f.job.flags |= job_flags::RUN_MODE;
                 f.flags &= !figure_flags::REDO;
             }
-            self.avatar_chase_base.get_or_insert(base);
+            self.mark_avatar_chase_base(index, base);
             return BattleOutcome::Hunt(target);
         }
         if !self.may_move(index, may_hunt) || !self.within_leash(index, cell, leash_max) {
@@ -1741,13 +1741,8 @@ impl World {
             if !stand_ground {
                 if let Some(building) = self.battle_pick_building(index) {
                     if self.order_attack_building(index, building) {
-                        // The engine walks to the entry it claims (0x006E4240); with a footprint
-                        // list the claim replaces the order's access cell.
-                        let claimed = self.claim_entry(building, index);
+                        // The entry claim (0x006DEA40) is made by the order itself.
                         if let Some(f) = self.figure_mut(index) {
-                            if let Some(cell) = claimed {
-                                f.next_job.walk_to = (cell.x, cell.y);
-                            }
                             f.flags |= figure_flags::GOT_AGGRO;
                             f.job.flags |= job_flags::RUN_MODE;
                             f.flags &= !figure_flags::REDO;
@@ -1891,7 +1886,7 @@ impl World {
             return BattleOutcome::StandDown;
         };
         if avatar_chase && matches!(outcome, BattleOutcome::Hunt(_)) {
-            self.avatar_chase_base.get_or_insert(mine);
+            self.mark_avatar_chase_base(index, mine);
         }
         // A standing rune hero drawn out by its own check remembers its post (O5-27, ours).
         if matches!(outcome, BattleOutcome::Hunt(_))
@@ -2410,6 +2405,189 @@ mod tests {
             10,
             &crate::rules::Rules::default(),
         );
+    }
+
+    /// march46 (owner 2026-12-09): a plain move order (job 38, walking mode 1) is not interrupted
+    /// by the battle check: the avatar and a hero walk past a hostile at short range, also when
+    /// the hostile hit them on the way, and arrive at the goal without a fight job in between.
+    #[test]
+    fn a_direct_move_order_walks_past_a_hostile_without_a_fight_job() {
+        for (kind, mode) in [
+            (crate::figure::KIND_AVATAR, 0u8),
+            (crate::figure::KIND_AVATAR, 1),
+            (crate::figure::KIND_AVATAR, 2),
+            (crate::heroes::KIND_HERO, 0),
+            (crate::heroes::KIND_HERO, 2),
+        ] {
+            for hit in [false, true] {
+                let jobs = JobTable::from_millis(&[
+                    (JobId::WARRIOR_NOTHING, 500),
+                    (JobId::HIT_TARGET, 1300),
+                    (JobId::GOTO, 100),
+                    (JobId::HUNT_TARGET, 100),
+                ]);
+                let mut w = World::new(MapGrid::flat(64), jobs);
+                w.set_battle_rules(rules());
+                w.set_auto_attack(mode, 2);
+                w.set_avatar_chase(true);
+                let mut me = figure(1, PLAYER, 10, 20);
+                me.job.task = kind;
+                if hit {
+                    engage(&mut me, 9, 5);
+                }
+                w.insert(9, me);
+                let mut beast = figure(0, BEAST, 13, 22);
+                beast.job.task = crate::figure::KIND_UNIT;
+                engage(&mut beast, 5, 9);
+                w.insert(5, beast);
+                w.start_idle(9);
+                assert!(w.issue(
+                    9,
+                    crate::orders::Order::Walk {
+                        to: Cell::new(34, 20),
+                        run: true
+                    },
+                    crate::orders::OrderMode::Now,
+                ));
+                let mut planner = crate::world::GridPlanner;
+                let mut fought = None;
+                let mut enemy_fought = false;
+                for tick in 0..4000 {
+                    w.step(&mut planner);
+                    enemy_fought |= w.figure(5).unwrap().job.id == JobId::HIT_TARGET;
+                    let f = w.figure(9).unwrap();
+                    if matches!(
+                        f.job.id,
+                        JobId::HIT_TARGET | JobId::HUNT_TARGET | JobId::HIT_TARGET_RANGE2
+                    ) && fought.is_none()
+                    {
+                        fought = Some((tick, f.cell, f.job.id));
+                    }
+                    if f.cell == Cell::new(34, 20) {
+                        break;
+                    }
+                }
+                assert!(
+                    enemy_fought,
+                    "kind {kind} mode {mode} hit {hit}: the hostile did go at the walker"
+                );
+                assert_eq!(
+                    fought, None,
+                    "kind {kind} mode {mode} hit {hit}: a fight job began on the walk"
+                );
+                assert_eq!(
+                    w.figure(9).unwrap().cell,
+                    Cell::new(34, 20),
+                    "kind {kind} mode {mode} hit {hit}: arrived"
+                );
+            }
+        }
+    }
+
+    /// march46: a player's walk order cancels the post the figure's own fight would walk it back
+    /// to (the order's cancel empties the base point, 0x006FA3CE, INPUT-01-02/SCRIPT-01-B3).
+    /// Ours kept two of them past it - the avatar's chase base and a hero's `hunt_origin` - and
+    /// the idle check at the walk's end sent the figure **back** to the cell the fight began on,
+    /// so the march ended where the player had not sent it.
+    #[test]
+    fn a_move_order_cancels_the_walk_back_to_the_fights_post() {
+        for kind in [crate::figure::KIND_AVATAR, crate::heroes::KIND_HERO] {
+            let jobs = JobTable::from_millis(&[
+                (JobId::WARRIOR_NOTHING, 500),
+                (JobId::HIT_TARGET, 1300),
+                (JobId::GOTO, 100),
+                (JobId::HUNT_TARGET, 100),
+            ]);
+            let mut w = World::new(MapGrid::flat(64), jobs);
+            w.set_battle_rules(rules());
+            w.set_auto_attack(2, 2);
+            w.set_avatar_chase(true);
+            let mut me = figure(1, PLAYER, 20, 20);
+            me.job.task = kind;
+            engage(&mut me, 9, 5);
+            w.insert(9, me);
+            w.insert(5, figure(0, BEAST, 28, 20));
+            // The check draws the figure out of its place after the enemy ...
+            assert!(matches!(w.battle_check(9), BattleOutcome::Hunt(5)));
+            assert!(
+                w.avatar_chase_base.is_some() || w.hunt_origin.contains_key(&9),
+                "kind {kind}: the fight remembered its post"
+            );
+            // ... the enemy is gone and the player orders a walk elsewhere.
+            w.figure_mut(5).unwrap().flags |= figure_flags::DEAD;
+            w.forget_enemy(5);
+            assert!(w.issue(
+                9,
+                crate::orders::Order::Walk {
+                    to: Cell::new(20, 30),
+                    run: true
+                },
+                crate::orders::OrderMode::Now,
+            ));
+            assert!(
+                w.avatar_chase_base.is_none() && !w.hunt_origin.contains_key(&9),
+                "kind {kind}: the order cancelled the post"
+            );
+            let mut planner = crate::world::GridPlanner;
+            for _ in 0..4000 {
+                w.step(&mut planner);
+            }
+            assert_eq!(
+                w.figure(9).unwrap().cell,
+                Cell::new(20, 30),
+                "kind {kind}: it stayed where it was sent"
+            );
+        }
+    }
+
+    /// fix47: the cancel empties the ordered figure's own post (0x006FA3CE). A free game's
+    /// computer seat has an avatar of its own (kind 10) that its seat walks about; an order to it
+    /// must leave the player's avatar's chase base alone, or that avatar measures its chase limit
+    /// from wherever it has got to (the free game's wave test: no wave left after march46).
+    #[test]
+    fn an_order_to_another_avatar_keeps_the_chasers_base() {
+        let jobs = JobTable::from_millis(&[
+            (JobId::WARRIOR_NOTHING, 500),
+            (JobId::HIT_TARGET, 1300),
+            (JobId::GOTO, 100),
+            (JobId::HUNT_TARGET, 100),
+        ]);
+        let mut w = World::new(MapGrid::flat(64), jobs);
+        w.set_battle_rules(rules());
+        w.set_auto_attack(2, 2);
+        w.set_avatar_chase(true);
+        let mut me = figure(1, PLAYER, 20, 20);
+        me.job.task = crate::figure::KIND_AVATAR;
+        engage(&mut me, 9, 5);
+        w.insert(9, me);
+        w.insert(5, figure(0, BEAST, 28, 20));
+        let mut seat = figure(2, PLAYER, 40, 40);
+        seat.job.task = crate::figure::KIND_AVATAR;
+        w.insert(7, seat);
+        assert!(matches!(w.battle_check(9), BattleOutcome::Hunt(5)));
+        assert_eq!(w.avatar_chase_base, Some(Cell::new(20, 20)));
+        assert!(w.issue(
+            7,
+            crate::orders::Order::Walk {
+                to: Cell::new(50, 40),
+                run: true
+            },
+            crate::orders::OrderMode::Now,
+        ));
+        assert_eq!(
+            w.avatar_chase_base,
+            Some(Cell::new(20, 20)),
+            "the other avatar's walk kept the chaser's base"
+        );
+        assert!(w.issue(
+            9,
+            crate::orders::Order::Walk {
+                to: Cell::new(20, 30),
+                run: true
+            },
+            crate::orders::OrderMode::Now,
+        ));
+        assert_eq!(w.avatar_chase_base, None, "the chaser's own walk ends it");
     }
 
     /// FIG-JOB-T12: the pass in which the battle hook decides a retreat gives the figure exactly

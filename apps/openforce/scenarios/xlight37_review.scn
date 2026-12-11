@@ -1,0 +1,225 @@
+# xlight37_review (lane xlight37; RENDER-01-R37-xlight37-1..3; ours, owner 2026-12-08): Lighting
+# High against Extreme, Shadows High, borderless at the monitor's resolution, each state 20 s,
+# ending with `handover`. Run it with `--realtime`.
+#   1/2   night, the camp: a lit campfire and a torch (real objects, lane xgi38 12-09);
+#   3/4   night, the camp's crystal (no scripted effects since xgi38, owner 12-09);
+#   5/6   night, a town of lanterns;
+#   7/8   night, Greyfell's claimed bindstone;
+#   9/10  night, a burning house;
+#   11/12 night, Greyfell's portal (its derived light reaches the ground at Extreme);
+#   13/14 night, the crystal close;
+#   15/16 night, Fire Balls;
+#   17/18 noon in fog (the shafts are faint from the game camera);
+#   19/20 noon, clear: the town.
+# The High states run on the window opened for Extreme (a linear picture), so they may differ
+# very slightly from a game started at High. After the states the window is yours, at Extreme.
+set covers render
+set retired a live review for the eye
+set lighting extreme
+set windowmode borderless
+set autostart on
+set hour 23
+set hero_spells 6
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+setup hero_level 8
+
+# The town (placed first, so nothing is built while the states run).
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 87 214 298 complete for 2
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup building 3 214 308 complete for 1
+setup building 2 224 308 complete for 2
+setup building 32 234 308 complete for 2
+setup building 2 204 278 complete for 2
+setup claim 1721 for 1
+# fxpos36: the claimed bindstone's cell is 187,293 (probe `bind`; the camp's is 62,249 with its
+# monument effect two cells south, on the stone). The effect stood at 182,291, which is the
+# Large Headquarters' roof: its beams rose out of a house, not beside the stone.
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
+setup script_action SetEffect{Effect = "HeroMonumentActive", X = 187, Y = 295}
+setup script_action SetEffect{Effect = "HeroMonumentActive", X = 62, Y = 251}
+setup script_action SetEffect{Effect = "Obelisk", X = 67, Y = 251}
+setup script_action SetEffect{Effect = "Loot", X = 70, Y = 252}
+setup spawn 783 67 258 1 1
+setup spawn 783 69 260 1 1
+setup hero_at 72 261
+wait 5s
+
+# 1/2: the camp, close.
+pan_to cell 69 258
+wheel 18
+wait 3s
+xlight off
+wait 20sw
+capture 01_camp_high
+xlight on
+wait 20sw
+capture 02_camp_extreme
+print render.xlight
+
+# 3/4: the crystal.
+pan_to cell 64 252
+wheel -8
+wait 3s
+xlight off
+wait 20sw
+capture 03_magic_high
+xlight on
+wait 20sw
+capture 04_magic_extreme
+
+# 5/6: the town.
+setup hero_at 199 292
+pan_to cell 222 292
+wheel -4
+wait 4s
+xlight off
+wait 20sw
+capture 05_town_high
+xlight on
+wait 20sw
+capture 06_town_extreme
+print render.xlight
+
+# 7/8: the claimed bindstone.
+setup hero_at 190 297
+pan_to cell 185 293
+wheel 6
+wait 3s
+xlight off
+wait 20sw
+capture 07_bindstone_high
+xlight on
+wait 20sw
+capture 08_bindstone_extreme
+
+# 9/10: the burning house.
+setup building_damage 2 70
+setup hero_at 206 292
+pan_to cell 214 286
+wait 4s
+xlight off
+wait 20sw
+capture 09_burning_high
+xlight on
+wait 20sw
+capture 10_burning_extreme
+print render.xlight
+
+# 11/12: the portal.
+setup hero_at 470 336
+pan_to cell 470 340
+wait 4s
+xlight off
+wait 20sw
+capture 11_portal_high
+xlight on
+wait 20sw
+capture 12_portal_extreme
+print render.xlight
+
+# 13/14: the crystal.
+setup hero_at 72 261
+pan_to cell 68 252
+wheel 4
+wait 3s
+xlight off
+wait 20sw
+capture 13_crystal_high
+xlight on
+wait 20sw
+capture 14_crystal_extreme
+
+# 15/16: Fire Balls on the open path south of the camp.
+setup hero_at 70 243
+setup spawn 783 68 235 0
+wait 1s
+let m = nearest hostile
+pan_to cell 69 239
+wheel 4
+wait 2s
+xlight off
+setup mana 4000
+click hud Command(0)
+click figure $m
+move canvas 300 640
+wait 2.5s
+capture 15_spell_high
+wait 800ms
+capture 15b_spell_high_later
+wait 15sw
+xlight on
+setup spawn 783 70 235 0
+wait 1s
+let n = nearest hostile
+setup mana 4000
+click hud Command(0)
+click figure $n
+move canvas 300 640
+wait 2.5s
+capture 16_spell_extreme
+wait 800ms
+capture 16b_spell_extreme_later
+print render.xlight
+wait 15sw
+
+# 17/18: noon in fog, the shafts.
+hour 12
+weather fog
+setup hero_at 72 261
+pan_to cell 66 260
+wheel 2
+wait 8s
+xlight off
+wait 20sw
+capture 17_fog_noon_high
+xlight on
+wait 20sw
+capture 18_fog_noon_extreme
+print render.xlight
+
+# 19/20: noon, clear, the town.
+weather clear
+setup hero_at 199 292
+pan_to cell 222 292
+wheel -4
+move canvas 300 640
+wait 8s
+xlight off
+wait 20sw
+capture 19_noon_town_high
+xlight on
+wait 20sw
+capture 20_noon_town_extreme
+
+# Back to the camp at night, Extreme, and the window is yours.
+hour 23
+setup hero_at 186 160
+pan_to cell 190 159
+wheel 12
+wait 3s
+handover

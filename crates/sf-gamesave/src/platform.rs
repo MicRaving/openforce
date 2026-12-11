@@ -754,6 +754,9 @@ pub fn apply(world: &mut World, dump: &PlatformDump) -> Result<Vec<String>, Save
     // A figure whose unit knows spells but whose book the dump did not carry still reads its
     // unit's spells (r63, item 6). Books the dump restored are kept.
     world.learn_unit_spells();
+    // After the dump's effect records: a finished building without its standing effect gets it
+    // (EFFECT-02-10).
+    world.start_standing_effects();
     Ok(problems)
 }
 

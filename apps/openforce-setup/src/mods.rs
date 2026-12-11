@@ -7,8 +7,10 @@
 //! The mount root is the install location. `mods.json` there is the load list (`sf_mod::loadorder`:
 //! the order in the file is the load order, `enabled` switches an entry off); mods sit in
 //! `<location>/mods/<name>/` (a folder with `sfmod.json`) or as `<location>/mods/<name>.ofpak`.
-//! A mod that sits in `mods/` but is not in the list is **installed, not loading**: the browser
-//! shows it switched off, and switching it on adds it to the list.
+//! The folder and the list are read as one set (`sf_mod::Inventory`): a mod in `mods/` that the
+//! list does not name **loads switched on** (the owner's rule: unpacked mods load automatically),
+//! and one id has exactly one source - a folder wins over a package of the same id, which is then
+//! not used. Switching a mod off records it in the list, so the switch survives the next read.
 //!
 //! # Importing
 //!
@@ -21,7 +23,6 @@
 use std::path::{Path, PathBuf};
 
 use sf_core::error::{Error, ErrorKind, R};
-use sf_mod::discover::scan_mod_folder;
 use sf_mod::loadorder::{LoadEntry, LoadError, LoadList, LoadPlan};
 use sf_mod::manifest::{is_plain_id, MAX_ID_LEN};
 
@@ -39,9 +40,15 @@ pub struct ModRow {
     pub enabled: bool,
     /// In `mods.json` (else only found in `mods/`).
     pub listed: bool,
+    /// Found in `mods/` and not in `mods.json`: it loads switched on by itself (the setup only
+    /// writes it to record a switch-off or an order the player set).
+    pub auto: bool,
     pub package: bool,
     /// What is wrong with the files themselves (an unreadable manifest, a missing folder).
     pub problem: Option<String>,
+    /// Other copies of this mod's id that the game does not mount (the folder won): the
+    /// browser says they exist and are not used.
+    pub shadowed: Vec<String>,
 }
 
 /// The install's mods.
@@ -53,71 +60,28 @@ pub struct Library {
 }
 
 impl Library {
-    /// Read `mods.json` and the `mods/` folder under `root`.
+    /// Read `mods.json` and the `mods/` folder under `root`, merged the one way the game merges
+    /// them (`sf_mod::Inventory`): one row per mod id, the folder winning over a package of the
+    /// same id. A mod found in `mods/` and not on the list is shown switched on, because the game
+    /// loads it that way.
     pub fn load(root: &Path) -> Library {
-        let mut rows: Vec<ModRow> = Vec::new();
-        let found = scan_mod_folder(&root.join(MODS_DIR));
-        let describe = |path: &Path| {
-            found.iter().find(|f| f.path == path).map(|f| {
-                (
-                    f.manifest
-                        .as_ref()
-                        .map(|m| (m.name.clone(), m.version.to_string())),
-                    f.package,
-                    f.problem.clone(),
-                )
+        let inventory = sf_mod::Inventory::read(root).unwrap_or_default();
+        let rows = inventory
+            .entries
+            .iter()
+            .map(|e| ModRow {
+                id: e.id.clone(),
+                name: e.name().to_string(),
+                version: e.version().to_string(),
+                path: relative(root, &e.path),
+                enabled: e.enabled,
+                listed: e.listed,
+                auto: !e.listed,
+                package: e.package,
+                problem: e.problem.clone(),
+                shadowed: e.shadowed.iter().map(|p| relative(root, p)).collect(),
             })
-        };
-        let list = LoadList::load(root).ok().flatten().unwrap_or_default();
-        for entry in &list.entries {
-            let dir = resolve(root, &entry.path);
-            let info = describe(&dir);
-            let (name, version) = info
-                .as_ref()
-                .and_then(|(n, _, _)| n.clone())
-                .unwrap_or_else(|| (entry.id.clone(), String::new()));
-            let problem = match &info {
-                Some((_, _, problem)) => problem.clone(),
-                None if dir.exists() => None,
-                None => Some(format!("{} is missing", dir.display())),
-            };
-            rows.push(ModRow {
-                id: entry.id.clone(),
-                name,
-                version,
-                path: entry.path.clone(),
-                enabled: entry.enabled,
-                listed: true,
-                package: info.as_ref().is_some_and(|(_, p, _)| *p)
-                    || sf_mod::ModFiles::is_package_path(&dir),
-                problem,
-            });
-        }
-        for f in &found {
-            let rel = relative(root, &f.path);
-            if rows.iter().any(|r| resolve(root, &r.path) == f.path) {
-                continue;
-            }
-            let stem = f
-                .path
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let (id, name, version) = match &f.manifest {
-                Some(m) => (m.id.clone(), m.name.clone(), m.version.to_string()),
-                None => (sanitize_id(&stem), stem, String::new()),
-            };
-            rows.push(ModRow {
-                id,
-                name,
-                version,
-                path: rel,
-                enabled: false,
-                listed: false,
-                package: f.package,
-                problem: f.problem.clone(),
-            });
-        }
+            .collect();
         Library {
             root: root.to_path_buf(),
             rows,
@@ -127,9 +91,11 @@ impl Library {
     pub fn set_enabled(&mut self, index: usize, enabled: bool) {
         if let Some(row) = self.rows.get_mut(index) {
             row.enabled = enabled;
-            // Switching a mod on puts it on the list; the list is what loads.
+            // Switching a mod on puts it on the list; the list is what loads. A mod that was
+            // found in mods/ loads by itself, so switching it off is what must be written.
             if enabled {
                 row.listed = true;
+                row.auto = false;
             }
         }
     }
@@ -140,6 +106,7 @@ impl Library {
             return false;
         }
         self.rows.swap(index - 1, index);
+        self.pin(index - 1);
         true
     }
 
@@ -149,17 +116,26 @@ impl Library {
             return false;
         }
         self.rows.swap(index, index + 1);
+        self.pin(index + 1);
         true
     }
 
-    /// The list `mods.json` should hold: listed rows in order. A row that was never listed and is
-    /// still off stays out of the file.
+    /// A row the player placed keeps its place: it is written to the list from now on.
+    fn pin(&mut self, index: usize) {
+        if let Some(row) = self.rows.get_mut(index) {
+            row.listed = true;
+            row.auto = false;
+        }
+    }
+
+    /// The list `mods.json` should hold, in row order: every listed row, and an automatically
+    /// loaded row only when the player switched it off (that switch must survive the next read).
     pub fn to_list(&self) -> LoadList {
         LoadList {
             entries: self
                 .rows
                 .iter()
-                .filter(|r| r.listed && is_plain_id(&r.id))
+                .filter(|r| is_plain_id(&r.id) && (r.listed || (r.auto && !r.enabled)))
                 .map(|r| LoadEntry {
                     id: r.id.clone(),
                     path: r.path.clone(),
@@ -293,34 +269,174 @@ pub fn set_all(lib: &mut Library, enabled: bool, allowed: &dyn Fn(&ModRow) -> bo
     changed
 }
 
-/// Delete a mod: its package or folder, and its entry on the list. Only paths inside
-/// `<install>/mods/` are ever deleted. Returns what was done, in words.
+/// Whether `path` is a plain child of `mods`. `starts_with` alone is lexical: `mods\..\..\x`
+/// starts with `mods`, so every component after the prefix must be a normal name.
+fn inside_mods(mods: &Path, path: &Path) -> bool {
+    if path == mods {
+        return false;
+    }
+    match path.strip_prefix(mods) {
+        Ok(rest) => {
+            !rest.as_os_str().is_empty()
+                && rest
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+        }
+        Err(_) => false,
+    }
+}
+
+/// The editor project file at the top of `dir` (`*.sfedit`), when it holds one: the editor keeps
+/// a mod's editable project there (the project file and the mod's sources), and the setup must
+/// never delete it.
+pub fn editor_project(dir: &Path) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("sfedit"))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
+/// What the Delete confirmation says a removal of `row` will do: the files and folders it
+/// removes (inside the mods folder), the editor project it keeps, and what it leaves where it is.
+pub fn remove_description(root: &Path, row: &ModRow) -> String {
+    let mods = root.join(MODS_DIR);
+    let sources: Vec<PathBuf> = std::iter::once(resolve(root, &row.path))
+        .chain(row.shadowed.iter().map(|p| resolve(root, p)))
+        .collect();
+    let (mut gone, mut projects, mut outside) = (Vec::new(), Vec::new(), Vec::new());
+    for path in sources {
+        if !inside_mods(&mods, &path) {
+            if path.exists() {
+                outside.push(path);
+            }
+            continue;
+        }
+        match editor_project(&path).filter(|_| path.is_dir()) {
+            Some(project) => projects.push(format!("{} ({})", path.display(), project.display())),
+            None if path.exists() => gone.push(path),
+            None => {}
+        }
+    }
+    let names = |paths: &[PathBuf]| {
+        paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut text = format!("Delete \"{}\"?", row.id);
+    if !gone.is_empty() {
+        text.push_str(&format!(" Removed from the mods folder: {}.", names(&gone)));
+    }
+    if !projects.is_empty() {
+        text.push_str(&format!(
+            " Kept (an editor project, switched off): {}.",
+            projects.join(", ")
+        ));
+    }
+    if !outside.is_empty() {
+        text.push_str(&format!(
+            " Left where it is (outside the mods folder): {}.",
+            names(&outside)
+        ));
+    }
+    text.push_str(" The game's own files and your saves are not touched.");
+    text
+}
+
+/// Delete a mod: the sources of its id inside `<install>/mods/` and its entry on the list. Only
+/// paths inside the mods folder are ever deleted, and a folder holding an editor project is
+/// never deleted: the mod is unregistered (its entry switched off, so it stays off) and only its
+/// `.ofpak` copies go. Returns what was done, in words.
 pub fn remove(root: &Path, row: &ModRow) -> R<String> {
     let mods = root.join(MODS_DIR);
-    let path = resolve(root, &row.path);
-    let inside = path.starts_with(&mods) && path != mods;
-    if inside {
+    let mut removed: Vec<PathBuf> = Vec::new();
+    let mut kept: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut left: Vec<PathBuf> = Vec::new();
+    let sources: Vec<PathBuf> = std::iter::once(resolve(root, &row.path))
+        .chain(row.shadowed.iter().map(|p| resolve(root, p)))
+        .collect();
+    for path in sources {
+        if !inside_mods(&mods, &path) {
+            if path.exists() {
+                left.push(path);
+            }
+            continue;
+        }
         if path.is_dir() {
+            if let Some(project) = editor_project(&path) {
+                kept.push((path, project));
+                continue;
+            }
             std::fs::remove_dir_all(&path).map_err(|e| io_err("remove the mod folder", e))?;
+            removed.push(path);
         } else if path.is_file() {
             std::fs::remove_file(&path).map_err(|e| io_err("remove the mod file", e))?;
+            removed.push(path);
         }
     }
     let mut list = LoadList::load(root)
         .map_err(|e| Error::new(ErrorKind::Schema).context(e))?
         .unwrap_or_default();
-    list.entries.retain(|e| e.id != row.id);
+    match kept.first() {
+        // The project folder stays, switched off: an unlisted folder loads by itself, so the
+        // entry is what keeps it off.
+        Some((folder, _)) => {
+            let path = relative(root, folder);
+            match list.entries.iter_mut().find(|e| e.id == row.id) {
+                Some(entry) => {
+                    entry.path = path;
+                    entry.enabled = false;
+                }
+                None => list.entries.push(LoadEntry {
+                    id: row.id.clone(),
+                    path,
+                    enabled: false,
+                }),
+            }
+        }
+        None => list.entries.retain(|e| e.id != row.id),
+    }
     list.save(root)
         .map_err(|e| Error::new(ErrorKind::Io).context(e))?;
-    Ok(if inside {
-        format!("removed \"{}\" ({})", row.id, path.display())
-    } else {
-        format!(
-            "removed \"{}\" from the list; its files at {} are outside the mods folder and were left",
-            row.id,
-            path.display()
-        )
-    })
+    let names = |paths: &[PathBuf]| {
+        paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut said: Vec<String> = Vec::new();
+    if !removed.is_empty() {
+        said.push(format!("removed \"{}\" ({})", row.id, names(&removed)));
+    }
+    for (folder, project) in &kept {
+        said.push(format!(
+            "kept the editor project folder {} (it holds {}); \"{}\" is switched off",
+            folder.display(),
+            project
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| project.display().to_string()),
+            row.id
+        ));
+    }
+    if !left.is_empty() {
+        said.push(format!("left {} (outside the mods folder)", names(&left)));
+    }
+    if said.is_empty() {
+        said.push(format!("nothing to remove for \"{}\"", row.id));
+    }
+    Ok(said.join("; "))
 }
 
 fn io_err(what: &str, e: std::io::Error) -> Error {
@@ -384,11 +500,13 @@ mod tests {
             manifest(&root.join(MODS_DIR).join(id), id);
         }
         let mut lib = Library::load(&root);
-        let n = set_all(&mut lib, true, &|r| r.id != "b");
-        assert_eq!(n, 2);
-        assert!(lib.rows.iter().any(|r| r.id == "b" && !r.enabled));
-        assert_eq!(set_all(&mut lib, false, &|_| true), 2);
+        // A mod found in mods/ loads by itself, so all three are already on.
+        assert!(lib.rows.iter().all(|r| r.auto && r.enabled));
+        assert_eq!(set_all(&mut lib, true, &|r| r.id != "b"), 0);
+        assert_eq!(set_all(&mut lib, false, &|_| true), 3);
         assert!(lib.rows.iter().all(|r| !r.enabled));
+        // A switched-off auto mod is written to the list, so the switch survives a read.
+        assert_eq!(lib.to_list().entries.len(), 3);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -426,9 +544,9 @@ mod tests {
             manifest(&root.join(MODS_DIR).join(id), id);
         }
         let mut lib = Library::load(&root);
-        // Nothing listed yet: all three are installed, off.
+        // Found in mods/, not on the list: they load by themselves.
         assert_eq!(lib.rows.len(), 3);
-        assert!(lib.rows.iter().all(|r| !r.listed && !r.enabled));
+        assert!(lib.rows.iter().all(|r| r.auto && r.enabled));
         for i in 0..3 {
             lib.set_enabled(i, true);
         }
@@ -458,14 +576,18 @@ mod tests {
         )
         .unwrap();
         let mut lib = Library::load(&root);
+        // Both are found in mods/ and load by themselves: the dependency is satisfied.
+        assert!(lib.problems().is_empty(), "{:?}", lib.problems());
+        // Put the child on the list and switch the base off: the dependency is then missing.
         let child_at = lib.rows.iter().position(|r| r.id == "child").unwrap();
         lib.set_enabled(child_at, true);
+        let base_at = lib.rows.iter().position(|r| r.id == "base").unwrap();
+        lib.set_enabled(base_at, false);
         let problems = lib.problems();
         assert!(
             problems.iter().any(|p| p.contains("depends on \"base\"")),
             "{problems:?}"
         );
-        let base_at = lib.rows.iter().position(|r| r.id == "base").unwrap();
         lib.set_enabled(base_at, true);
         // Base sorts first, so enabling it as well makes the order sound ...
         assert!(lib.problems().is_empty(), "{:?}", lib.problems());
@@ -477,6 +599,139 @@ mod tests {
             again.iter().any(|p| p.contains("loads after it")),
             "{again:?}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_beside_its_package_is_one_row_that_names_the_unused_copy() {
+        let root = scratch("one-row");
+        manifest(&root.join(MODS_DIR).join("editor-mod"), "x");
+        let pak = root.join(MODS_DIR).join("x.ofpak");
+        let bytes = sf_mod::package::build(
+            "x",
+            "1",
+            None,
+            vec![(
+                "sfmod.json".to_string(),
+                br#"{ "id": "x", "version": "1" }"#.to_vec(),
+            )],
+        )
+        .unwrap();
+        std::fs::write(&pak, bytes).unwrap();
+        // One row for the id, the folder as its source, the package named as not used.
+        let mut lib = Library::load(&root);
+        assert_eq!(lib.rows.len(), 1, "{:?}", lib.rows);
+        assert_eq!(lib.rows[0].id, "x");
+        assert!(!lib.rows[0].package, "the folder is the source");
+        assert!(
+            lib.rows[0].auto && lib.rows[0].enabled,
+            "it loads by itself"
+        );
+        assert_eq!(lib.rows[0].shadowed, vec!["mods/x.ofpak".to_string()]);
+        // Switching it off is written, so the switch survives the next read.
+        lib.set_enabled(0, false);
+        lib.save().unwrap();
+        assert!(!Library::load(&root).rows[0].enabled);
+        assert!(!sf_mod::LoadPlan::build(&root)
+            .unwrap()
+            .unwrap()
+            .ids()
+            .contains(&"x"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn removing_a_mod_keeps_an_editor_project_folder_and_switches_it_off() {
+        let root = scratch("project");
+        let project = root.join(MODS_DIR).join("my-mod");
+        manifest(&project, "mine");
+        std::fs::write(project.join("my-mod.sfedit"), b"project").unwrap();
+        std::fs::create_dir_all(project.join("script")).unwrap();
+        std::fs::write(project.join("script/a.lua"), b"x = 1").unwrap();
+        // The editor also published the package: that copy is the one that goes.
+        let pak = root.join(MODS_DIR).join("mine.ofpak");
+        let bytes = sf_mod::package::build(
+            "mine",
+            "1",
+            None,
+            vec![("sfmod.json".to_string(), br#"{ "id": "mine" }"#.to_vec())],
+        )
+        .unwrap();
+        std::fs::write(&pak, bytes).unwrap();
+        register(&root, "mine", &pak).unwrap();
+        let row = Library::load(&root).rows[0].clone();
+        assert_eq!(
+            row.path.replace('\\', "/"),
+            "mods/my-mod",
+            "the folder wins"
+        );
+        let text = remove_description(&root, &row);
+        assert!(text.contains("Kept"), "{text}");
+        let shown = project.display().to_string().replace('\\', "/");
+        assert!(text.replace('\\', "/").contains(&shown), "{text}");
+        let said = remove(&root, &row).unwrap();
+        assert!(said.contains("kept"), "{said}");
+        assert!(said.replace('\\', "/").contains(&shown), "{said}");
+        assert!(
+            project.join("my-mod.sfedit").is_file(),
+            "the project is untouched"
+        );
+        assert!(project.join("script/a.lua").is_file());
+        assert!(!pak.exists(), "the package copy is removed");
+        // The folder is unregistered, switched off, so it stays off through the game's merge.
+        let list = LoadList::load(&root).unwrap().unwrap();
+        assert_eq!(list.entries.len(), 1);
+        assert_eq!(list.entries[0].id, "mine");
+        assert!(!list.entries[0].enabled);
+        assert_eq!(list.entries[0].path.replace('\\', "/"), "mods/my-mod");
+        assert!(sf_mod::LoadPlan::build(&root)
+            .unwrap()
+            .unwrap()
+            .ids()
+            .is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn removing_a_plain_folder_is_confirmed_by_naming_it() {
+        let root = scratch("plain-folder");
+        let folder = root.join(MODS_DIR).join("plain");
+        manifest(&folder, "plain");
+        let row = Library::load(&root).rows[0].clone();
+        let text = remove_description(&root, &row);
+        assert!(
+            text.replace('\\', "/")
+                .contains(&folder.display().to_string().replace('\\', "/")),
+            "the confirmation names the folder: {text}"
+        );
+        let said = remove(&root, &row).unwrap();
+        assert!(!folder.exists(), "a folder without a project goes");
+        assert!(said.contains("removed"), "{said}");
+        assert!(LoadList::load(&root).unwrap().unwrap().entries.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `starts_with` is lexical: a listed path with `..` must still never reach outside `mods/`.
+    #[test]
+    fn a_listed_path_with_dotdot_cannot_leave_the_mods_folder() {
+        let root = scratch("escape");
+        let outside = root.join("outside.txt");
+        std::fs::write(&outside, b"keep me").unwrap();
+        let row = ModRow {
+            id: "evil".to_string(),
+            name: "evil".to_string(),
+            version: String::new(),
+            path: "mods/../outside.txt".to_string(),
+            enabled: true,
+            listed: true,
+            auto: false,
+            package: false,
+            problem: None,
+            shadowed: vec!["mods/../../outside.txt".to_string()],
+        };
+        let said = remove(&root, &row).unwrap();
+        assert!(outside.is_file(), "the file outside mods is kept: {said}");
+        assert!(said.contains("outside the mods folder"), "{said}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -1,0 +1,64 @@
+# xlight37_cost4k (lane xlight37): the GPU cost of Lighting High and Extreme at 3840 x 2160 (xlight37_cost: 1920 x 1080),
+# on the camp (campfire, monument beams, obelisk, cloud) and on a town of lanterns.
+# Run the game exe itself with OPENFORCE_PROFILE=1 and OPENFORCE_GPU_PROFILE=1: the stderr
+# "profile WxH: ..." lines are the measurement. 12 s a state.
+set covers perf
+set retired a measuring rig, run by name
+set lighting extreme
+set window 3840 2160
+set autostart on
+set wallclock on
+set hour 23
+set speed 1
+set timeout 900
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 87 214 298 complete for 2
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup building 3 214 308 complete for 1
+setup building 2 224 308 complete for 2
+setup building 32 234 308 complete for 2
+setup building 2 204 278 complete for 2
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
+setup script_action SetEffect{Effect = "HeroMonumentActive", X = 62, Y = 251}
+setup script_action SetEffect{Effect = "Obelisk", X = 67, Y = 251}
+setup script_action SetEffect{Effect = "AcidCloud", X = 58, Y = 256}
+setup hero_at 72 261
+pan_to cell 65 254
+wait 5s
+xlight off
+wait 12sw
+print render.xlight
+xlight on
+wait 12sw
+print render.xlight
+setup hero_at 199 292
+pan_to cell 222 292
+wheel -4
+wait 5s
+xlight off
+wait 12sw
+print render.xlight
+xlight on
+wait 12sw
+print render.xlight

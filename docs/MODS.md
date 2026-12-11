@@ -97,7 +97,7 @@ unchanged and still what the original game reads.
 
 | file | where | what |
 |---|---|---|
-| `mods.json` | mount root (the folder with `pak\` and `mod\`) | the enabled mods **in load order**, `{ "mods": [{ "id", "path", "enabled"? }] }`. Later mods override earlier ones. **Absent = no mods = the plain game.** |
+| `mods.json` | mount root (the folder with `pak\` and `mod\`) | the player's mods **in load order**, `{ "mods": [{ "id", "path", "enabled"? }] }`. Later mods override earlier ones. It is merged with the `mods/` folder (next row): a mod there that the list does not name loads switched on, and one id has exactly one source. |
 | `sfmod.json` | each mod folder | `id` (required, plain name), `name`, `version` (`1.2.3`), `depends` (`["id"]` or `[{ "id", "min_version" }]`), `load_after`, `author`, `description`, `licence`. A folder without one still loads (version 0, no dependencies). |
 | `data/<chunk id>.json` | each mod folder | text overlay: `{ "rows": [{ "key", "fields": { "<field name>": value } }] }`, merged over the baseline (install → corpus/curated) **per row, per field**, in load order. A field a later mod names replaces the earlier value; a field it does not name keeps it; a row the baseline lacks is appended. A chunk where one key owns several rows (a unit's spells, equipment and loot; an item's effects; a building's costs; a spell line's effects) also accepts `{ "row_sets": [{ "key", "rows": [{ "fields": {…} }] }] }`: the key's rows are **replaced as a set** in the listed order, an empty `rows` removes them, a field a set row does not name is **zero** (the set replaces the rows, it does not patch them - the editor writes every field), and a row may leave out the identity field (or repeat the set's key). `rows` applies first, then `row_sets`; one file may not address the same key both ways. A third form, `{ "append_rows": [{ "key", "fields" }] }`, adds one record after the key's last (a merchant's stock) and restates none of the others; it applies last (the editor refuses to edit a file that has it). Fixed-row forms are refused for the variable-length outline chunks 2030/2057; those use `outline_sets` below. A row set conflicts with any other writer of its key. |
 | `data/2030.json`, `data/2057.json` | each mod folder | complete outline replacement: `{ "outline_sets": [{ "key", "rows": [{ "fields": { "OutlineID", "bCastShadow"? }, "points": [[x,y],…] }] }] }`. `Count` is derived from `points`; outline ids are 1..=5, each polygon has 3..=255 signed 16-bit points, and duplicate ids are refused. An empty `rows` removes every outline of the key. The set replaces all variable records of that key in load order, at the first one's position. |
@@ -112,6 +112,15 @@ unknown id (the folder's manifest declares another id, or is unreadable), missin
 dependency order (a dependency or `load_after` entry listed after its dependent), dependency
 version (`min_version`), and a dependency cycle. A list with any error does not load.
 
+**The mods folder is part of the set** (`sf_mod::Inventory`, `crates/sf-mod/src/inventory.rs`): every `mods/<name>/` with an `sfmod.json` and every `mods/<id>.ofpak` that opens
+is a mod, listed or not - a freshly published package or an unpacked folder loads at the next
+start without an entry. One mod id has **exactly one source** (a mod never loads twice): a folder
+beats a package, a present source beats a missing one, a listed one beats an unlisted one, then
+the first path wins; the others are named in the notes and not mounted. The winner keeps the
+player's switch (`enabled` of the id's entry). An overhaul or campaign folder is the menu's, not a
+mod of the list. A folder without a manifest is ignored
+(the note is written once per process).
+
 The conflict report (`ConflictReport` / `RowConflict`) lists every row more than one enabled mod
 writes: the mods in load order, the winner (the last), and the fields the winner's value replaced.
 It is a plain structure; no UI is built on it yet.
@@ -125,8 +134,8 @@ same rule the tuning layer reads).
 
 | call | what it does |
 |---|---|
-| `ModSet::resolve(mount_root) -> ModSet` | plan `mods.json` (load order, validation). **Never fails**: an absent list is the empty set; a list that does not load is the empty set with every problem in `notes()`. |
-| `is_empty()`, `ids()`, `notes()` | the set's state; `notes()` is what an author or the run log should show (a disabled entry, a folder with no manifest, an invalid list). An absent list says nothing. |
+| `ModSet::resolve(mount_root) -> ModSet` | plan `mods.json` merged with the `mods/` folder (`sf_mod::Inventory`; load order, validation). **Never fails**: a list that does not load is the empty set with every problem in `notes()`; with no list the folder's mods still load. |
+| `is_empty()`, `ids()`, `notes()` | the set's state; `notes()` is what an author or the run log should show (a disabled entry, a shadowed copy, a folder with no manifest, an invalid list). An absent list says nothing when the folder is empty too. |
 | `hash()` | the stable **mod-set hash**: FNV-1a 64 over id, load-order position, version and the folder's file hash (relative path, size, bytes) of every mod, in load order. The folder's location is not part of it. The empty string is the empty set's hash. **Computed on demand** (a save, the options page, `sfkit`): for a package it comes from the index's `stream` line, so it costs no entry read; a package made before that line is read once per process. The boot does not compute it. |
 | `load_database(cff)` | `GameData.cff` with every mod's `data/<chunk>.json` and SFSF building JSON folded in (the merge rule above). The empty set returns exactly `sf_data::Database::load(cff)`. |
 | `sfsf_screens()`, `sfsf_warnings()`, `sfsf_campaign_roots()` | the read-only SFSF folder hand-off: validated loading-screen entries in load order, unknown-format/native-plugin warnings, and the folder mods whose `sfsf/campaigns/` the campaign screen scans. |
@@ -667,13 +676,18 @@ shows the files match the index, not who made them (there are no signatures).
 
 ## 9. The mod browser (`openforce-setup --mods`)
 
-The setup's Mods page is a front end over `sf_mod`: `LoadList` (`mods.json`), `discover::scan_mod_folder`
-(the sub-folders and `.ofpak` files of `<install>/mods`), `LoadPlan::from_list` (dependency and
-`load_after` problems), `conflict_report` (rows two mods write) and `compat` (section 9a). **Our rule
-(2026-11-24): every normal mod is imported as one `.ofpak` in `<install>/mods/`, made by the install's
-own conversion pipeline, and mounted by load order instead of the game's files for the paths it
-contains; no pack is merged into the Install page and no converted output of the main game is
-rewritten.** Enabling, disabling and reordering edit `mods.json` only (instant, no reconversion).
+The setup's Mods page is a front end over `sf_mod`: `LoadList` (`mods.json`), `sf_mod::Inventory`
+(the sub-folders and `.ofpak` files of `<install>/mods` merged with the list: one row per mod id,
+a folder winning over a package of the same id, an unlisted mod shown switched on because the game
+loads it), `LoadPlan::from_list` (dependency and `load_after` problems), `conflict_report` (rows
+two mods write) and `compat` (section 9a). **Our rule (2026-11-24): every normal mod is imported as
+one `.ofpak` in `<install>/mods/`, made by the install's own conversion pipeline, and mounted by
+load order instead of the game's files for the paths it contains; no pack is merged into the
+Install page and no converted output of the main game is rewritten.** Enabling, disabling and
+reordering edit `mods.json` only (instant, no reconversion). A mod folder the editor keeps beside
+its published package is listed once and the folder is the source; the browser says the other copy
+is not used. Remove deletes the files inside `mods\`, never a folder that holds an editor project
+(an `*.sfedit` at its top level): such a folder is kept, switched off in `mods.json`.
 
 `apps/openforce-setup/src/modconv.rs` does the import (`Source::of`: folder, `.pak`, `.zip`, `.7z`,
 `.ofpak`). A `.7z` is unpacked in a stream (`unpack_7z`: bytes done, stop between buffers, entries

@@ -244,14 +244,16 @@ fn a_soft_load_after_that_points_forward_is_an_order_error_too() {
             hard: false,
         }]
     );
-    // A soft constraint on an absent mod is not an error.
+    // A soft constraint on an absent mod is not an error. (The mods folder is merged in, so the
+    // absent id must really be absent: a fresh root with only c.)
+    let other = scratch("load-after-absent");
     mod_dir(
-        &root,
+        &other,
         "mods/c",
         r#"{ "id": "c", "load_after": ["absent"] }"#,
     );
-    list(&root, &[("c", "mods/c")]);
-    assert!(LoadPlan::build(&root).unwrap().is_ok());
+    list(&other, &[("c", "mods/c")]);
+    assert!(LoadPlan::build(&other).unwrap().is_ok());
 }
 
 #[test]
@@ -307,19 +309,23 @@ fn a_cycle_is_rejected_and_names_its_mods() {
 }
 
 #[test]
-fn a_duplicate_id_is_refused() {
+fn a_duplicate_id_is_one_source_not_two() {
+    // The owner's hard rule (2026-12-10): a mod must never load twice. Two entries of one id
+    // (here two folders) are one mod in the plan: the first wins, the other is named and not
+    // mounted. (The list validation still refuses a duplicate in a list given to
+    // `LoadPlan::from_list` directly; the installation merge is what the game reads.)
     let root = scratch("duplicate");
     mod_dir(&root, "mods/a", r#"{ "id": "a" }"#);
     mod_dir(&root, "mods/a2", r#"{ "id": "a" }"#);
     list(&root, &[("a", "mods/a"), ("a", "mods/a2")]);
-    let errors = LoadPlan::build(&root).unwrap().unwrap_err();
+    let plan = LoadPlan::build(&root).unwrap().unwrap();
+    assert_eq!(plan.ids(), vec!["a"], "exactly one source of the id");
     assert_eq!(
-        errors,
-        vec![LoadError::DuplicateId {
-            id: "a".to_string(),
-            positions: [0, 1],
-        }]
+        plan.mods[0].directory,
+        root.join("mods").join("a"),
+        "the first listed source wins"
     );
+    assert!(plan.notes.iter().any(|n| n.contains("not mounted")));
 }
 
 #[test]
@@ -400,6 +406,94 @@ fn a_malformed_list_is_an_error_not_a_guess() {
         LoadList::parse(br#"{ "mods": [{ "id": "a", "path": "x", "enabled": "yes" }] }"#).is_err()
     );
     assert!(LoadList::parse(br#"{ "mods": [{ "id": "a", "path": "x" }] }"#).is_ok());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The mods folder: merged with the list, one source per id
+// ---------------------------------------------------------------------------------------------
+
+/// A package of `id` at `mods/<name>.ofpak`.
+fn mod_package(root: &Path, name: &str, id: &str, version: &str) -> PathBuf {
+    let path = root.join("mods").join(format!("{name}.ofpak"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = sf_mod::package::build(
+        id,
+        version,
+        None,
+        vec![(
+            "sfmod.json".to_string(),
+            format!(r#"{{"id":"{id}","name":"{id}","version":"{version}"}}"#).into_bytes(),
+        )],
+    )
+    .unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    path
+}
+
+/// A folder in `mods/` without a list entry is a mod: it loads switched on (the owner's rule:
+/// unpacked mods load automatically). The folder's own name needs not be the id.
+#[test]
+fn a_folder_in_mods_loads_without_a_list_entry() {
+    let root = scratch("auto-folder");
+    mod_dir(
+        &root,
+        "mods/Some Mod",
+        r#"{ "id": "real_id", "version": "3" }"#,
+    );
+    let plan = LoadPlan::build(&root).unwrap().unwrap();
+    assert_eq!(plan.ids(), vec!["real_id"]);
+    assert_eq!(plan.list_path, None);
+    assert_eq!(plan.mods[0].version, ModVersion::parse("3").unwrap());
+    assert!(plan.notes.iter().any(|n| n.contains("switched on")));
+}
+
+/// A freshly published `.ofpak` that is not in the list yet loads at the next start.
+#[test]
+fn an_unlisted_package_loads() {
+    let root = scratch("auto-pack");
+    mod_package(&root, "fresh", "fresh", "1.0");
+    let plan = LoadPlan::build(&root).unwrap().unwrap();
+    assert_eq!(plan.ids(), vec!["fresh"]);
+}
+
+/// A disabled entry is not mounted, even when its folder is there.
+#[test]
+fn a_disabled_folder_is_not_mounted() {
+    let root = scratch("folder-off");
+    mod_dir(&root, "mods/x", r#"{ "id": "x" }"#);
+    write(
+        &root,
+        "mods.json",
+        br#"{ "mods": [ { "id": "x", "path": "mods/x", "enabled": false } ] }"#,
+    );
+    let plan = LoadPlan::build(&root).unwrap().unwrap();
+    assert!(plan.ids().is_empty());
+    assert!(plan.notes.iter().any(|n| n.contains("disabled")));
+}
+
+/// The hard rule: one mounted source per id. A folder and a package of one id give one mod, the
+/// folder, and the package is not in the plan at all.
+#[test]
+fn a_folder_and_a_package_of_one_id_are_mounted_once_the_folder() {
+    let root = scratch("once");
+    mod_dir(&root, "mods/edit-copy", r#"{ "id": "same" }"#);
+    mod_package(&root, "same", "same", "1.0");
+    let plan = LoadPlan::build(&root).unwrap().unwrap();
+    let sources: Vec<&std::path::Path> = plan.mods.iter().map(|m| m.directory.as_path()).collect();
+    assert_eq!(sources.len(), 1, "exactly one source: {sources:?}");
+    assert_eq!(sources[0], root.join("mods").join("edit-copy"));
+    assert_ne!(sources[0], root.join("mods").join("same.ofpak"));
+}
+
+/// Two folders of one id: still one.
+#[test]
+fn two_folders_of_one_id_are_mounted_once() {
+    let root = scratch("once-two");
+    mod_dir(&root, "mods/a-copy", r#"{ "id": "dup" }"#);
+    mod_dir(&root, "mods/b-copy", r#"{ "id": "dup" }"#);
+    let plan = LoadPlan::build(&root).unwrap().unwrap();
+    assert_eq!(plan.mods.len(), 1);
+    assert_eq!(plan.mods[0].id, "dup");
 }
 
 // ---------------------------------------------------------------------------------------------

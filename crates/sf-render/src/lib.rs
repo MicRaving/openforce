@@ -62,6 +62,7 @@ pub mod face_head;
 pub mod face_morph;
 pub mod figure_anim;
 pub mod figure_colour;
+pub mod figure_fx;
 pub mod figure_model;
 pub mod figure_motion;
 pub mod fluid;
@@ -90,6 +91,7 @@ pub mod perf;
 pub mod post_aa;
 pub mod precip;
 pub mod quality;
+pub mod refract;
 pub mod review;
 pub mod scene;
 pub mod shaders;
@@ -116,6 +118,12 @@ pub mod wind;
 pub mod wind_schedule;
 pub mod window;
 pub mod work_pose;
+pub mod xbloom;
+pub mod xlight;
+pub mod xscreen;
+pub mod xtune;
+pub mod xvolume;
+pub mod xwindows;
 
 pub use anim::{
     AnimTrack, Animation, AnimationBinding, Frame, LocalPose, Pose, ANIMATION_BINDING_NOTE,
@@ -162,7 +170,8 @@ pub use live::{
     build_live_scene, build_live_scene_with, drawn_position, figure_transform, ground_transform,
     height_grid, hidden_transform, interpolated_position, render_live_offscreen,
     render_live_offscreen_lit, render_live_offscreen_with, tile_colour, tile_texture_slot, LiveArt,
-    LiveBanner, LiveFigure, LiveScene, MeshUpdate,
+    LiveBanner, LiveFigure, LiveScene, MeshUpdate, RetierJob, RetierReport, RetierResult,
+    TextureChange,
 };
 pub use live_window::{
     forget_temporal_state_before_next_frame, frame_log_app, frame_tick_budget, hand_over_to_player,

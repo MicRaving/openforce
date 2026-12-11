@@ -57,27 +57,35 @@ const CULL_SLACK: f32 = 1.0;
 
 /// One drawable part of an effect mesh: its triangles (game space) and its look.
 #[derive(Clone, Debug)]
-struct Part {
-    positions: Vec<[f32; 3]>,
+pub(super) struct Part {
+    pub(super) positions: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
-    indices: Vec<u32>,
+    pub(super) indices: Vec<u32>,
     layer: u32,
-    blend: Blend,
-    opacity: f32,
+    pub(super) blend: Blend,
+    pub(super) opacity: f32,
+    /// The mean screen colour an adding part's texture gives ([`super::glow`]).
+    pub(super) mean: [f32; 3],
+    /// The part's area in mesh units squared: on the billboard plane, as a body, on the floor.
+    pub(super) areas: [f32; 3],
     /// A colour the look multiplies the script's by (ours: the portal's caustic plane is a
     /// water caustic texture, grey as shipped; a cool tint reads as a gateway, EFFECT-01's look
     /// being free under D19).
-    tint: [f32; 3],
+    pub(super) tint: [f32; 3],
 }
 
 /// An effect mesh: its parts and, for billboards, the plane it lies in.
 #[derive(Clone, Debug)]
-struct FxMesh {
-    parts: Vec<Part>,
+pub(super) struct FxMesh {
+    pub(super) parts: Vec<Part>,
     /// The two axes the mesh spreads widest along (the billboard plane: right, up).
-    plane: (usize, usize),
+    pub(super) plane: (usize, usize),
+    /// The middle of the mesh's box, mesh units.
+    pub(super) middle: [f32; 3],
+    /// The lowest and highest z of the mesh's box, mesh units.
+    pub(super) floor: [f32; 2],
     /// The farthest vertex from the frame's origin, in mesh units: bounds the mesh's sphere.
-    radius: f32,
+    pub(super) radius: f32,
     /// The farthest billboard point from its centre per unit of width or height (the plane's
     /// two axes as a length): bounds a billboard's sphere.
     plane_radius: f32,
@@ -89,7 +97,7 @@ pub type MeshInfo = (Vec<(Blend, f32, u32)>, [f32; 2]);
 /// The effect meshes and their texture layers.
 #[derive(Clone, Debug, Default)]
 pub struct EffectArt {
-    meshes: BTreeMap<String, FxMesh>,
+    pub(super) meshes: BTreeMap<String, FxMesh>,
     /// RGBA8 layers by size tier, each tier's layers `TIER_SIDES[tier]` square. Tier 0 layer 0 is
     /// the white fallback for a part with no texture.
     pub tiers: [Vec<Vec<u8>>; TIER_SIDES.len()],
@@ -130,6 +138,11 @@ impl EffectArt {
                 None => out.missing.push(name),
             }
         }
+        // Always in the atlas, so a switch to Lighting Extreme mid-game draws our flames. The
+        // sixteen layers never changed a Classic picture: det41's two differing runs came from the
+        // light map's sweep (RENDER-01-R37-atlas43-1); the extra upload only moved the load's
+        // timing.
+        out.add_flames();
         // The effect atlas's layers as they will be uploaded (lane hdload30): one line a load, so
         // a log says whether the HD sprites reached the tiers at their own size.
         let tiers: Vec<String> = out
@@ -147,6 +160,49 @@ impl EffectArt {
             out.missing.len()
         );
         out
+    }
+
+    /// Our flame flipbook (`super::glow`, Lighting Extreme only draws it): one upright
+    /// additive quad a frame, beside the install's meshes.
+    fn add_flames(&mut self) {
+        let side = TIER_SIDES[0];
+        for (frame, name) in super::glow::FLAME_MESHES.iter().enumerate() {
+            if self.tiers[0].len() >= MAX_LAYERS {
+                return;
+            }
+            let layer = self.tiers[0].len() as u32;
+            let texels = super::glow::flame_texels(frame, side);
+            let uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+            let mean = super::glow::mean_texel(&texels, side, &uvs, Blend::Additive);
+            self.tiers[0].push(texels);
+            let part = Part {
+                positions: vec![
+                    [-1.0, 0.0, -1.0],
+                    [1.0, 0.0, -1.0],
+                    [1.0, 0.0, 1.0],
+                    [-1.0, 0.0, 1.0],
+                ],
+                uvs,
+                indices: vec![0, 1, 2, 0, 2, 3],
+                layer,
+                blend: Blend::Additive,
+                opacity: 1.0,
+                mean,
+                areas: [4.0, 2.0, 4.0],
+                tint: [1.0; 3],
+            };
+            self.meshes.insert(
+                (*name).to_string(),
+                FxMesh {
+                    parts: vec![part],
+                    plane: (0, 2),
+                    middle: [0.0; 3],
+                    floor: [-1.0, 1.0],
+                    radius: std::f32::consts::SQRT_2,
+                    plane_radius: std::f32::consts::SQRT_2,
+                },
+            );
+        }
     }
 
     fn load_mesh(
@@ -213,15 +269,35 @@ impl EffectArt {
                 _ if msb.is_some() => material.blend,
                 _ => Blend::Alpha,
             };
+            let blend = override_blend.unwrap_or(blend);
+            let uvs: Vec<[f32; 2]> = verts.iter().map(|v| v.uv).collect();
+            let (tier, index) = (
+                (layer / LAYER_STRIDE) as usize,
+                (layer % LAYER_STRIDE) as usize,
+            );
+            let mean = self
+                .tiers
+                .get(tier)
+                .and_then(|t| t.get(index))
+                .map_or([0.0; 3], |t| {
+                    super::glow::mean_texel(
+                        t,
+                        TIER_SIDES.get(tier).copied().unwrap_or(0),
+                        &uvs,
+                        blend,
+                    )
+                });
             parts.push(Part {
+                mean,
+                areas: [0.0; 3],
                 positions: verts.iter().map(|v| v.position).collect(),
-                uvs: verts.iter().map(|v| v.uv).collect(),
+                uvs,
                 indices: indices
                     .iter()
                     .filter_map(|i| remap.get(&(*i as usize)).copied())
                     .collect(),
                 layer,
-                blend: override_blend.unwrap_or(blend),
+                blend,
                 opacity: material.base_color[3],
                 tint: match name {
                     "effect_caustic" => [0.55, 0.75, 1.0],
@@ -265,8 +341,16 @@ impl EffectArt {
                 );
                 m.max((pa * pa + pb * pb).sqrt())
             });
+        for part in &mut parts {
+            part.areas = super::glow::areas(part, (a, b));
+        }
+        let mid = |k: usize| {
+            (hi.get(k).copied().unwrap_or(0.0) + lo.get(k).copied().unwrap_or(0.0)) * 0.5
+        };
         Some(FxMesh {
             parts,
+            middle: [mid(0), mid(1), mid(2)],
+            floor: [lo[2], hi[2]],
             plane: (a, b),
             // The sphere bounds the view test reads ([`EffectBatch::build`]): the farthest vertex
             // from the frame's origin, and the farthest billboard point per unit of width or
@@ -440,10 +524,39 @@ pub struct EffectBatch {
     pub under_water_runs: usize,
     /// The effect lights this frame, in renderer space (the nearest few; EFFECT-01-01).
     pub lights: Vec<EffectLight>,
+    /// Lighting Extreme's own lists (ours, RENDER-01-R34-xlight34-2); `None` at every other
+    /// level. [`Self::lights`] stays as every level builds it.
+    pub extreme: Option<ExtremeLights>,
     /// The triangles of the solid effect meshes whose effect casts a shadow
     /// ([`Emitted::shadow_draws`]): drawn into the sun's shadow map only. The camera's view
     /// does not cull them (a gate behind the eye still shades the ground in view).
     pub casters: Vec<FxVertex>,
+    /// The solid faces among [`Self::vertices`], left unlit: the renderer lights them with the
+    /// light of the frame it draws ([`Self::lit_vertices`]), so the batch, built on the app's
+    /// thread, never reads a light the render thread is changing (RENDER-01-R45-det45-1).
+    pub solid_faces: Vec<SolidFace>,
+}
+
+/// A light of Lighting Extreme's lists, with whether it is a fire's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClassedLight {
+    pub light: EffectLight,
+    /// A fire or a torch ([`super::eval::LightClass::fire`]): it may cast shadows.
+    pub fire: bool,
+    /// How strongly the light shows in the air (`crate::xvolume`; 0 = not at all), and how
+    /// much taller than wide its column stands.
+    pub volume: f32,
+    pub stretch: f32,
+}
+
+/// What Lighting Extreme lights the world with (ours, owner 2026-12-08).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExtremeLights {
+    /// Every standing light of the map (never culled to the view): the world light grid's.
+    pub fixed: Vec<ClassedLight>,
+    /// The lights that move or pass (spells, projectiles, burning, carried torches): the
+    /// nearest [`MAX_EFFECT_LIGHTS`] in view.
+    pub moving: Vec<ClassedLight>,
 }
 
 /// A light an effect puts in the scene: its centre (renderer space), its reach and its colour.
@@ -473,7 +586,7 @@ pub const MODERN_WORLD_LIGHT_REACH: f32 = 2.2;
 
 /// The world lights' reach factor this frame: [`MODERN_WORLD_LIGHT_REACH`] in the Modern light
 /// with its point lights on, else 1.
-fn world_light_reach() -> f32 {
+pub(super) fn world_light_reach() -> f32 {
     let modern = crate::lighting::lighting_mode() == crate::lighting::LightingMode::Modern
         && crate::quality::modern_point_lights();
     if modern {
@@ -490,15 +603,53 @@ fn light_boost(e: &Emitted<'_>, world_reach: f32) -> f32 {
     e.lantern_boost.filter(|_| world_reach > 1.0).unwrap_or(1.0)
 }
 
+/// Raise a spell's moving light to Lighting Extreme's minimum reach and gain (ours, owner
+/// 2026-12-11, RENDER-02-19a): the data's spell reaches are 0.3..2 units (RENDER-02-16), too
+/// small to light the ground round the caster, while the peak of our falloff does not fall
+/// with the reach - the wider pool keeps its brightness. The gain lifts the dimmest colours,
+/// held at full strength (1 a channel) so a spell never outshines a fire; the colour itself
+/// (its hue) stays the data's. Both numbers are `xgi.*` rows (Lighting Extreme only).
+fn raise_spell_light(light: &mut EffectLight) {
+    use crate::xtune::{get, K};
+    light.range = light.range.max(get(K::SpellLightReach));
+    let gain = get(K::SpellLightGain);
+    for channel in light.colour.iter_mut().take(3) {
+        // Never below the data's own value: a channel already above 1 is not dimmed.
+        *channel = (*channel * gain).min(channel.max(1.0));
+    }
+}
+
 /// How many effect lights the scene's shaders take (the frame uniform's slots). The engine
 /// stamped every light into its 512-texel map; our per-pixel sum used to take 16 (round 33), which
 /// dropped most lanterns of a night town. Owner 2026-12-06: the **64 nearest** lights, nearest
-/// first by the strength sort below, so a ~70-lantern view lights most of them.
+/// first by the strength sort below, so a ~70-lantern view lights most of them. The standing
+/// lights (a lantern's, a torch's, a monument's) take their share first: the original's map holds
+/// every one of them, and a town's are not pushed out by a battle's spell flashes (lightsrc54).
 pub const MAX_EFFECT_LIGHTS: usize = 64;
 
 impl EffectBatch {
     pub fn is_empty(&self) -> bool {
         self.vertices.is_empty() && self.casters.is_empty()
+    }
+
+    /// The vertices as the frame lit by `light` draws them: every solid face's rgb times the
+    /// light its normal takes (RENDER-02-11). Without a light (or without a solid face) they are
+    /// the batch's own.
+    pub fn lit_vertices(&self, light: Option<&SolidLight>) -> std::borrow::Cow<'_, [FxVertex]> {
+        let Some(light) = light.filter(|_| !self.solid_faces.is_empty()) else {
+            return std::borrow::Cow::Borrowed(&self.vertices);
+        };
+        let mut out = self.vertices.clone();
+        for face in &self.solid_faces {
+            let lit = lit_face(light, face.normal);
+            let range = face.first as usize..face.first as usize + face.count as usize;
+            for v in out.get_mut(range).unwrap_or_default() {
+                for (ch, l) in v.colour.iter_mut().zip(lit) {
+                    *ch *= l;
+                }
+            }
+        }
+        std::borrow::Cow::Owned(out)
     }
 
     /// Build the batch of everything `emitted` holds, seen by `camera` with the viewport's
@@ -529,6 +680,8 @@ impl EffectBatch {
         arena.clear();
         let mut pieces: Vec<(Blend, f32, u32, u32, bool)> = Vec::new();
         let mut casters: Vec<FxVertex> = Vec::new();
+        // The solid faces, by their place in the arena (pushed in arena order).
+        let mut faces: Vec<SolidFace> = Vec::new();
         for e in emitted {
             let under = e.under_water;
             for (index, d) in e.draws.iter().enumerate() {
@@ -561,6 +714,16 @@ impl EffectBatch {
                         let Some(m) = art.meshes.get(*mesh) else {
                             continue;
                         };
+                        // Under our flame the effect's own adding quads step back
+                        // (RENDER-01-R36-xlight36-3).
+                        let mut colour = *colour;
+                        if e.light_class.flame
+                            && !super::glow::FLAME_MESHES.contains(mesh)
+                            && art.adds(mesh)
+                        {
+                            colour[3] *= super::glow::ORIGINAL_SHARE;
+                        }
+                        let colour = &colour;
                         if *width <= 0.0 && *height <= 0.0 || colour[3] <= 0.0 {
                             continue;
                         }
@@ -609,8 +772,18 @@ impl EffectBatch {
                         if !crate::gpu::sphere_inside(&planes, c, m.radius * scale + CULL_SLACK) {
                             continue;
                         }
+                        // At Lighting Extreme a beam stretched far into the sky rises from its
+                        // foot and fades (RENDER-01-R37-xlight37-1).
+                        let beam = (!decal && super::glow::active())
+                            .then(|| super::beam::Beam::of(frame, m.floor, camera))
+                            .flatten();
                         for part in &m.parts {
-                            let (start, count) = mesh_part(part, frame, decal, *colour, &mut arena);
+                            let (start, count) = match &beam {
+                                Some(beam) if part.blend != Blend::Opaque => {
+                                    beam_part(part, frame, beam, *colour, &mut arena, &mut faces)
+                                }
+                                _ => mesh_part(part, frame, decal, *colour, &mut arena, &mut faces),
+                            };
                             pieces.push((part.blend, depth, start, count, under));
                         }
                     }
@@ -645,6 +818,19 @@ impl EffectBatch {
             let range = start as usize..start as usize + count as usize;
             let tri = arena.get(range).unwrap_or_default();
             out.vertices.extend_from_slice(tri);
+            // The piece's solid faces move with it.
+            let from = faces.partition_point(|f| f.first < start);
+            for face in faces
+                .get(from..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|f| f.first < start + count)
+            {
+                out.solid_faces.push(SolidFace {
+                    first: first + (face.first - start),
+                    ..*face
+                });
+            }
             // A run never spans the under-water / over-water boundary.
             let joins = under || out.runs.len() > out.under_water_runs;
             match out.runs.last_mut() {
@@ -663,23 +849,128 @@ impl EffectBatch {
         });
         // The spells' lights, nearest the eye first (`MAX_EFFECT_LIGHTS`).
         let world_reach = world_light_reach();
+        // Lighting Extreme's lists come from the same light draws, split by whether they stand.
+        let mut wide =
+            (crate::quality::extreme_lights() && world_reach > 1.0).then(ExtremeLights::default);
+        // The strongest effects' own light in the air, and the lights the data does not carry
+        // (ours, RENDER-01-R36-xlight36-1/-2).
+        // Which of the frame's lights stand where they are (a lantern's, a torch's, a monument's)
+        // beside their slot in `out.lights`: the slot budget keeps those before the moving ones
+        // (RENDER-02-LIGHTING, lightsrc54).
+        let mut stands: Vec<bool> = Vec::new();
         for e in emitted {
             // A world light (a building's lantern, a torch: the scene's own effects) reaches
             // farther in the Modern light (O5-40, [`MODERN_WORLD_LIGHT_REACH`]).
             let reach = if e.world_light { world_reach } else { 1.0 };
             let boost = light_boost(e, world_reach);
+            let class = e.light_class;
+            let emission = (wide.is_some() && !class.haze).then(|| art.emission(&e.draws));
+            let volume = emission.map_or(0.0, |m| {
+                if class.flame {
+                    super::glow::FLAME_VOLUME
+                } else if class.fire {
+                    m.volume().min(super::glow::FIRE_VOLUME)
+                } else {
+                    m.volume()
+                        * if class.derive {
+                            super::glow::GLOW_AIR
+                        } else {
+                            1.0
+                        }
+                }
+            });
+            let stretch = emission.map_or(1.0, |m| m.stretch);
+            let flicker = class.flicker.unwrap_or(1.0);
+            let mut shown = false;
             for light in &e.lights {
                 if light.range <= 0.0 || light.colour[3] <= 0.0 {
                     continue;
                 }
                 let p = to_render(Vec3::from_array(light.pos));
-                out.lights.push(EffectLight {
+                let one = EffectLight {
                     pos: p.to_array(),
                     range: light.range * reach,
                     colour: light.colour,
                     draws: 1,
                     boost,
-                });
+                };
+                out.lights.push(one);
+                stands.push(class.fixed);
+                if let Some(wide) = &mut wide {
+                    // A script's standing fire (`SetEffect`'s campfire) is no world light, so
+                    // it keeps the data's reach below Extreme; at Extreme it lights the camp
+                    // as far as a map's torch does (RENDER-01-R34-xlight34-2).
+                    let mut light = one;
+                    if e.light_class.fixed && e.light_class.fire && !e.world_light {
+                        light.range *= world_reach;
+                    }
+                    // A spell's moving light is small in the data (ice 0.3, poison 0.6, a
+                    // cast mark 1: RENDER-02-16): at Extreme it gets a minimum reach and a
+                    // gain, so a cast lights the ground round the caster and its target
+                    // (RENDER-02-19a, ours, owner 2026-12-11).
+                    if class.spell && !class.fixed {
+                        raise_spell_light(&mut light);
+                    }
+                    for channel in light.colour.iter_mut().take(3) {
+                        *channel *= flicker;
+                    }
+                    // A fire's light hangs at the top of its flame, not among its embers
+                    // (RENDER-01-R35-xlight35-1; renderer space is y up).
+                    if let Some(top) = e.light_class.flame_top {
+                        light.pos[1] = light.pos[1].max(top);
+                    }
+                    // The first light of a strong effect carries its column.
+                    let classed = ClassedLight {
+                        light,
+                        fire: e.light_class.fire,
+                        volume: if shown { 0.0 } else { volume },
+                        stretch,
+                    };
+                    shown = true;
+                    if e.light_class.fixed {
+                        wide.fixed.push(classed);
+                    } else {
+                        wide.moving.push(classed);
+                    }
+                }
+            }
+            // An effect with no light of its own in the data gives one from what it adds to
+            // the picture (RENDER-01-R36-xlight36-1).
+            let (Some(wide), Some(emission)) = (&mut wide, emission) else {
+                continue;
+            };
+            let at = class.anchor.unwrap_or(emission.centre);
+            let Some(light) = super::glow::derived_light(&emission, &class, at) else {
+                continue;
+            };
+            let mut colour = light.colour;
+            for channel in colour.iter_mut().take(3) {
+                *channel *= flicker;
+            }
+            let classed = ClassedLight {
+                light: EffectLight {
+                    pos: to_render(Vec3::from_array(light.pos)).to_array(),
+                    // A standing glow lights its place as far as a map's torch does, and
+                    // always down to the ground under it.
+                    range: if class.fixed {
+                        let down = super::glow::HANG_REACH * class.hang.max(0.0);
+                        (light.range * world_reach)
+                            .max(down.min(super::glow::REACH_MAX * world_reach))
+                    } else {
+                        light.range
+                    },
+                    colour,
+                    draws: 1,
+                    boost: 1.0,
+                },
+                fire: class.fire,
+                volume,
+                stretch,
+            };
+            if class.fixed {
+                wide.fixed.push(classed);
+            } else {
+                wide.moving.push(classed);
             }
         }
         // The view test (ours, round 33): a light off the camera's view used to take a slot
@@ -689,7 +980,7 @@ impl EffectBatch {
         // reach, and the half-widths at the light's depth widened the same way.
         let tan_v = (camera.fov_y_radians() * 0.5).tan();
         let tan_h = tan_v * aspect;
-        out.lights.retain(|light| {
+        let in_view = |light: &EffectLight| {
             let v = Vec3::from_array(light.pos) - camera.eye;
             let depth = v.dot(forward);
             if depth + light.range < camera.near || depth - light.range > camera.far {
@@ -698,7 +989,7 @@ impl EffectBatch {
             let half_w = tan_h * depth.max(0.0) + light.range;
             let half_h = tan_v * depth.max(0.0) + light.range;
             v.dot(right).abs() <= half_w && v.dot(up).abs() <= half_h
-        });
+        };
         // The slots the scene's shaders take: the strongest lights for the eye's neighbourhood
         // (ours, RENDER-02: the light an effect carries grows with its colour and its own
         // reach, so a spell's pool beats a faint sparkle's, not the reverse; ties break on the
@@ -707,7 +998,7 @@ impl EffectBatch {
             let [r, g, b, _] = light.colour;
             crate::math::luminance([r, g, b])
         };
-        out.lights.sort_by(|a, b| {
+        let nearest_first = |a: &EffectLight, b: &EffectLight| {
             let da = (Vec3::from_array(a.pos) - camera.eye).length();
             let db = (Vec3::from_array(b.pos) - camera.eye).length();
             let sa = da * da / (strength(a) * a.range).max(1e-3);
@@ -715,22 +1006,65 @@ impl EffectBatch {
             sa.total_cmp(&sb)
                 .then(a.pos[0].total_cmp(&b.pos[0]))
                 .then(a.pos[2].total_cmp(&b.pos[2]))
-        });
+        };
         // A light object inside a movie reaches the same point once per particle. The engine
         // keeps every one of those draws (EFFECT-01-05: nothing merges them), so one slot takes
         // them all and counts them; dropping the repeats left a lantern at half its light.
-        out.lights.dedup_by(|next, kept| {
+        let same_light = |next: &EffectLight, kept: &EffectLight| {
             let d = Vec3::from_array(next.pos) - Vec3::from_array(kept.pos);
-            let same = d.length() < 0.1
+            d.length() < 0.1
                 && next.range.to_bits() == kept.range.to_bits()
                 && next.colour.map(f32::to_bits) == kept.colour.map(f32::to_bits)
-                && next.boost.to_bits() == kept.boost.to_bits();
+                && next.boost.to_bits() == kept.boost.to_bits()
+        };
+        let merge = |next: &mut EffectLight, kept: &mut EffectLight| {
+            let same = same_light(next, kept);
             if same {
                 kept.draws += next.draws;
             }
             same
+        };
+        // The slots: the standing lights first (the original's light map holds every one of
+        // them, RENDER-02-14), then the nearest moving ones - the engine's own order is the
+        // map's, not the eye's. Within each share the strength sort decides, so a town's
+        // lanterns are not pushed out by a battle's spell flashes.
+        let lights = std::mem::take(&mut out.lights);
+        let mut rows: Vec<(EffectLight, bool)> = lights
+            .into_iter()
+            .enumerate()
+            .map(|(i, light)| (light, stands.get(i).copied().unwrap_or(false)))
+            .collect();
+        rows.retain(|(light, _)| in_view(light));
+        rows.sort_by(|a, b| nearest_first(&a.0, &b.0));
+        rows.dedup_by(|next, kept| {
+            let same = merge(&mut next.0, &mut kept.0);
+            if same {
+                kept.1 |= next.1;
+            }
+            same
         });
-        out.lights.truncate(MAX_EFFECT_LIGHTS);
+        // Stable: each share keeps the strength order above.
+        rows.sort_by_key(|(_, standing)| !*standing);
+        rows.truncate(MAX_EFFECT_LIGHTS);
+        out.lights = rows.into_iter().map(|(light, _)| light).collect();
+        if let Some(wide) = &mut wide {
+            let classed = |next: &mut ClassedLight, kept: &mut ClassedLight| {
+                let same = merge(&mut next.light, &mut kept.light);
+                if same {
+                    kept.fire |= next.fire;
+                    kept.volume = kept.volume.max(next.volume);
+                }
+                same
+            };
+            // The standing lights keep their own order (the map's), whatever the camera does.
+            wide.fixed.dedup_by(classed);
+            wide.moving.retain(|l| in_view(&l.light));
+            wide.moving
+                .sort_by(|a, b| nearest_first(&a.light, &b.light));
+            wide.moving.dedup_by(classed);
+            wide.moving.truncate(MAX_EFFECT_LIGHTS);
+        }
+        out.extreme = wide;
         out
     }
 }
@@ -867,8 +1201,10 @@ fn billboard_part(
 /// effect pass draws them with their script colour only, flat grey beside the lit pylon. A
 /// part drawn opaque or alpha-blended (not a particle's additive/multiplicative modes) takes the
 /// objects' own vertex light - `min(ambient + directed * max(n.L, 0), cap) * gain`, toned by the
-/// frame's exponent - per triangle. The renderer sets it each frame ([`set_solid_light`]);
-/// without it (headless, before the first frame) the mesh keeps its script colour.
+/// frame's exponent - per triangle. The batch keeps such a face unlit and names it
+/// ([`EffectBatch::solid_faces`]); the renderer lights it with the light of the frame that draws
+/// the batch ([`EffectBatch::lit_vertices`], RENDER-01-R45-det45-1). Without a light (headless)
+/// the mesh keeps its script colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolidLight {
     pub ambient: [f32; 3],
@@ -883,17 +1219,20 @@ pub struct SolidLight {
     pub exponent: f32,
 }
 
-static SOLID_LIGHT: std::sync::RwLock<Option<SolidLight>> = std::sync::RwLock::new(None);
-
-/// The light the effect pass gives solid effect meshes (the renderer's frame light).
-pub fn set_solid_light(light: Option<SolidLight>) {
-    if let Ok(mut slot) = SOLID_LIGHT.write() {
-        *slot = light;
-    }
+/// A run of a batch's vertices that a solid face owns: the scene's light multiplies their rgb
+/// by the face's own light ([`SolidLight`]) when the frame that draws the batch is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SolidFace {
+    /// The first vertex and how many follow (a mesh triangle's 3, a beam triangle's slices).
+    pub first: u32,
+    pub count: u32,
+    /// The face's normal, render axes (y up), unit length.
+    pub normal: [f32; 3],
 }
 
-fn solid_light() -> Option<SolidLight> {
-    SOLID_LIGHT.read().ok().and_then(|l| *l)
+/// The unit normal of the face with corners `a`, `b`, `c` (up for a degenerate one).
+fn face_normal(a: Vec3, b: Vec3, c: Vec3) -> [f32; 3] {
+    (b - a).cross(c - a).normalize_or(Vec3::Y).to_array()
 }
 
 /// Whether a part is a solid surface the scene lights (not a particle's glow).
@@ -923,6 +1262,7 @@ fn mesh_part(
     decal: bool,
     colour: [f32; 4],
     out: &mut Vec<FxVertex>,
+    faces: &mut Vec<SolidFace>,
 ) -> (u32, u32) {
     let start = out.len();
     let colour = part_colour(part, colour);
@@ -935,43 +1275,91 @@ fn mesh_part(
     for v in out.iter_mut().skip(start) {
         v.fog = 1.0;
     }
-    let Some(light) = solid_light() else {
+    // Each triangle takes the scene's light by its own face when its frame is drawn.
+    let Some(slice) = out.get(start..) else {
         return part_range(start, out.len());
     };
-    let Some(slice) = out.get_mut(start..) else {
-        return part_range(start, out.len());
-    };
-    for tri in slice.chunks_mut(3) {
+    for (k, tri) in slice.chunks(3).enumerate() {
         let [a, b, c] = tri else {
             continue;
         };
-        let (pa, pb, pc) = (
-            Vec3::from_array(a.position),
-            Vec3::from_array(b.position),
-            Vec3::from_array(c.position),
-        );
-        let n = (pb - pa).cross(pc - pa).normalize_or(Vec3::Y);
-        // A door leaf is seen from both sides: the face towards the sun takes the light.
-        let n = if n.dot(Vec3::from_array(light.sun_dir)) < 0.0 && n.y.abs() < 0.2 {
-            n.scale(-1.0)
-        } else {
-            n
-        };
-        let lit = face_light(&light, n);
-        for v in [a, b, c] {
-            for (k, l) in lit.iter().enumerate() {
-                if let Some(ch) = v.colour.get_mut(k) {
-                    *ch *= l;
-                }
-            }
-        }
+        faces.push(SolidFace {
+            first: (start + k * 3) as u32,
+            count: 3,
+            normal: face_normal(
+                Vec3::from_array(a.position),
+                Vec3::from_array(b.position),
+                Vec3::from_array(c.position),
+            ),
+        });
     }
     part_range(start, out.len())
+}
+
+/// The light a solid face with unit normal `n` takes. A door leaf is seen from both sides: the
+/// face towards the sun takes the light.
+fn lit_face(light: &SolidLight, n: [f32; 3]) -> [f32; 3] {
+    let n = Vec3::from_array(n);
+    let n = if n.dot(Vec3::from_array(light.sun_dir)) < 0.0 && n.y.abs() < 0.2 {
+        n.scale(-1.0)
+    } else {
+        n
+    };
+    face_light(light, n)
 }
 
 /// The `(start, count)` a part builder returns, in vertex counts.
 fn part_range(start: usize, len: usize) -> (u32, u32) {
     (start as u32, len.saturating_sub(start) as u32)
+}
+
+/// A tall beam's triangles in `frame`, cut into bands and faded (`super::beam`).
+fn beam_part(
+    part: &Part,
+    frame: &Frame,
+    beam: &super::beam::Beam,
+    colour: [f32; 4],
+    out: &mut Vec<FxVertex>,
+    faces: &mut Vec<SolidFace>,
+) -> (u32, u32) {
+    let start = out.len();
+    let colour = part_colour(part, colour);
+    for [a, b, c] in part.indices.as_chunks::<3>().0 {
+        let corner = |i: &u32| {
+            let p = part.positions.get(*i as usize).copied()?;
+            let uv = part.uvs.get(*i as usize).copied()?;
+            Some((p, uv))
+        };
+        let (Some(a), Some(b), Some(c)) = (corner(a), corner(b), corner(c)) else {
+            continue;
+        };
+        // An alpha-blended beam is lit and fogged as `mesh_part` does it, by the whole face:
+        // every slice of the face takes the face's light when its frame is drawn.
+        let solid = is_solid(part.blend);
+        let first = out.len();
+        beam.slice([a, b, c], |local, uv| {
+            let w = frame.point(local);
+            let at = to_render(Vec3::from_array(w));
+            let mut colour = colour;
+            colour[3] *= beam.fade(w[2], at);
+            out.push(FxVertex {
+                position: at.to_array(),
+                uv,
+                colour,
+                layer: part.layer as f32,
+                fog: if solid { 1.0 } else { 0.0 },
+            });
+        });
+        if solid && out.len() > first {
+            let [pa, pb, pc] = [a, b, c].map(|(p, _)| to_render(Vec3::from_array(frame.point(p))));
+            faces.push(SolidFace {
+                first: first as u32,
+                count: (out.len() - first) as u32,
+                normal: face_normal(pa, pb, pc),
+            });
+        }
+    }
+    part_range(start, out.len())
 }
 
 fn mesh_part_unlit(
@@ -1302,6 +1690,9 @@ pub struct EffectRenderer {
     shadow_pipeline: wgpu::RenderPipeline,
     shadow_uniform: wgpu::Buffer,
     shadow_group: wgpu::BindGroup,
+    /// The same for the near sun cascade of Lighting Extreme (its own matrix).
+    near_uniform: wgpu::Buffer,
+    near_group: wgpu::BindGroup,
     casters: std::sync::Mutex<(wgpu::Buffer, u64, u32)>,
     /// The frame's fog as [`EffectRenderer::prepare`] writes it: eye, colour, curve a, curve b.
     fog: std::sync::Mutex<[[f32; 4]; 4]>,
@@ -1413,6 +1804,12 @@ impl EffectRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let near_uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sf-render effect near shadow uniform"),
+            size: FX_UNIFORM_BYTES,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sf-render effect layout"),
             entries: &[
@@ -1515,6 +1912,11 @@ impl EffectRenderer {
             &shadow_uniform,
             [&v0.0, &v1.0, &v2.0, &v3.0],
             "sf-render effect shadow bind group",
+        );
+        let near_group = group(
+            &near_uniform,
+            [&v0.0, &v1.0, &v2.0, &v3.0],
+            "sf-render effect near shadow bind group",
         );
         let raw_bind_group = group(
             &uniform,
@@ -1651,6 +2053,8 @@ impl EffectRenderer {
             shadow_pipeline,
             shadow_uniform,
             shadow_group,
+            near_uniform,
+            near_group,
             casters: std::sync::Mutex::new((casters, 256, 0)),
             fog: std::sync::Mutex::new([[0.0; 4]; 4]),
             stream: std::sync::Mutex::new((buffer, capacity)),
@@ -1672,6 +2076,11 @@ impl EffectRenderer {
             .lock()
             .map(|b| b.lights.clone())
             .unwrap_or_default()
+    }
+
+    /// The last batch's [`EffectBatch::extreme`] lists.
+    pub fn extreme_lights(&self) -> Option<ExtremeLights> {
+        self.batch.lock().ok().and_then(|b| b.extreme.clone())
     }
 
     /// The frame's fog for the next [`EffectRenderer::prepare`]: the eye, the encoded colour
@@ -1733,8 +2142,38 @@ impl EffectRenderer {
         1
     }
 
+    /// Write the near cascade's box ([`Self::prepare_shadow`] wrote the casters).
+    pub fn prepare_near_shadow(&self, queue: &wgpu::Queue, light_vp: &Mat4) {
+        queue.write_buffer(
+            &self.near_uniform,
+            0,
+            bytemuck::cast_slice(&light_vp.to_arrays()),
+        );
+    }
+
+    /// Draw the casting meshes into the bound near cascade. Returns the draw count.
+    pub fn draw_near_shadow(&self, pass: &mut wgpu::RenderPass<'_>) -> u32 {
+        let Ok(held) = self.casters.lock() else {
+            return 0;
+        };
+        if held.2 == 0 {
+            return 0;
+        }
+        pass.set_pipeline(&self.shadow_pipeline);
+        pass.set_bind_group(0, &self.near_group, &[]);
+        pass.set_vertex_buffer(0, held.0.slice(..));
+        pass.draw(0..held.2, 0..1);
+        1
+    }
+
     /// Write the view-projection and the stream before the pass.
-    pub fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, view_projection: &Mat4) {
+    pub fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view_projection: &Mat4,
+        solid: Option<&SolidLight>,
+    ) {
         queue.write_buffer(
             &self.uniform,
             0,
@@ -1766,7 +2205,12 @@ impl EffectRenderer {
             });
             stream.1 = capacity;
         }
-        queue.write_buffer(&stream.0, 0, bytemuck::cast_slice(&batch.vertices));
+        // The solid faces take this frame's light here, on the thread that draws the frame.
+        queue.write_buffer(
+            &stream.0,
+            0,
+            bytemuck::cast_slice(&batch.lit_vertices(solid)),
+        );
     }
 
     /// Draw the batch's under-water runs ([`EffectBatch::under_water_runs`]) inside the scene
@@ -2152,7 +2596,11 @@ mod tests {
 
     fn quad_mesh() -> FxMesh {
         FxMesh {
+            middle: [0.0; 3],
+            floor: [-1.0, 1.0],
             parts: vec![Part {
+                mean: [0.0; 3],
+                areas: [0.0; 3],
                 positions: vec![
                     [-1.0, 0.0, -1.0],
                     [1.0, 0.0, -1.0],
@@ -2170,6 +2618,64 @@ mod tests {
             radius: (2.0f32).sqrt(),
             plane_radius: (2.0f32).sqrt(),
         }
+    }
+
+    /// RENDER-01-R36-xlight36-1: a derived light comes only from the parts that add to the
+    /// picture. An alpha-blended billboard - smoke, dust, blood, a leaf, a water splash - adds
+    /// nothing, however bright its colour, so it derives no light; an adding part does. The
+    /// banks of haze add but are no source.
+    #[test]
+    fn only_adding_parts_derive_a_light() {
+        use crate::effects::eval::LightClass;
+        let class = LightClass {
+            derive: true,
+            ..LightClass::default()
+        };
+        let emission_of = |blend: Blend| {
+            let mut art = EffectArt::default();
+            let mut mesh = quad_mesh();
+            mesh.parts[0].blend = blend;
+            mesh.parts[0].mean = [1.0; 3];
+            mesh.parts[0].areas = [1.0; 3];
+            art.meshes.insert("q".to_string(), mesh);
+            art.emission(&[Draw::Billboard {
+                centre: [0.0; 3],
+                width: 1.0,
+                height: 1.0,
+                colour: [1.0; 4],
+                mesh: "q",
+                heading: 0.0,
+            }])
+        };
+        for blend in [Blend::Alpha, Blend::DestAdd] {
+            let emission = emission_of(blend);
+            assert_eq!(emission.power(), 0.0, "{blend:?}");
+            assert!(
+                crate::effects::glow::derived_light(&emission, &class, [0.0; 3]).is_none(),
+                "{blend:?} derived a light"
+            );
+        }
+        for blend in [Blend::Additive, Blend::AddOne, Blend::Premultiplied] {
+            let emission = emission_of(blend);
+            assert!(emission.power() > 0.0, "{blend:?}");
+            assert!(
+                crate::effects::glow::derived_light(&emission, &class, [0.0; 3]).is_some(),
+                "{blend:?} derived none"
+            );
+        }
+        let haze = LightClass {
+            derive: true,
+            haze: true,
+            ..LightClass::default()
+        };
+        let emission = emission_of(Blend::Additive);
+        assert!(crate::effects::glow::derived_light(&emission, &haze, [0.0; 3]).is_none());
+        // No atom means nothing to keep the data's light from: a class that does not derive
+        // gives none.
+        assert!(
+            crate::effects::glow::derived_light(&emission, &LightClass::default(), [0.0; 3])
+                .is_none()
+        );
     }
 
     /// RENDER-01-79/80: a solid mesh of a casting effect goes into the caster list,
@@ -2206,6 +2712,79 @@ mod tests {
         let glow = build(one("glow", [0.0, 5.0, 0.0], true));
         assert!(glow.casters.is_empty());
         assert!(glow.vertices.iter().all(|v| v.fog == 0.0), "{glow:?}");
+    }
+
+    /// RENDER-01-R45-det45-1: the batch leaves a solid face unlit and names it; the frame that
+    /// draws the batch lights it (RENDER-02-11's face light), and an adding part is never lit. The
+    /// batch itself reads no light, so it is the same whatever the render thread drew last.
+    #[test]
+    fn a_solid_face_takes_the_light_of_the_frame_that_draws_it() {
+        let mut art = EffectArt::default();
+        let mut solid = quad_mesh();
+        solid.parts[0].blend = Blend::Opaque;
+        art.meshes.insert("door".to_string(), solid);
+        art.meshes.insert("glow".to_string(), quad_mesh());
+        let camera =
+            Camera::look_at(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), Vec3::Y).with_clip(0.4, 1000.0);
+        let draw = |mesh: &'static str, at: [f32; 3]| Draw::Mesh {
+            frame: Frame::at(at),
+            colour: [1.0; 4],
+            mesh,
+        };
+        let emitted = Emitted {
+            draws: vec![draw("glow", [0.0, 4.0, 0.0]), draw("door", [0.0, 6.0, 0.0])],
+            ..Emitted::default()
+        };
+        let batch = EffectBatch::build(&art, &[emitted], &camera, 16.0 / 9.0);
+        assert_eq!(batch.vertices.len(), 12);
+        // Two triangles of the door, covering exactly its (fogged) vertices.
+        assert_eq!(batch.solid_faces.len(), 2, "{batch:?}");
+        let mut owned = [false; 12];
+        for face in &batch.solid_faces {
+            for i in face.first..face.first + face.count {
+                owned[i as usize] = true;
+            }
+        }
+        for (v, owned) in batch.vertices.iter().zip(owned) {
+            assert_eq!(owned, v.fog == 1.0, "{v:?}");
+        }
+        // Without a light the vertices are the batch's own.
+        assert_eq!(&*batch.lit_vertices(None), &batch.vertices[..]);
+        let light = SolidLight {
+            ambient: [0.2, 0.3, 0.4],
+            directed: [0.5, 0.5, 0.5],
+            sun_dir: [0.0, 1.0, 0.0],
+            cap: 1.0,
+            gain: 1.0,
+            exponent: 1.0,
+        };
+        let lit = batch.lit_vertices(Some(&light));
+        for (k, (before, after)) in batch.vertices.iter().zip(lit.iter()).enumerate() {
+            let want = if owned[k] {
+                let face = batch
+                    .solid_faces
+                    .iter()
+                    .find(|f| (f.first..f.first + f.count).contains(&(k as u32)))
+                    .map(|f| lit_face(&light, f.normal))
+                    .unwrap_or([1.0; 3]);
+                [
+                    before.colour[0] * want_channel(&face, 0),
+                    before.colour[1] * want_channel(&face, 1),
+                    before.colour[2] * want_channel(&face, 2),
+                    before.colour[3],
+                ]
+            } else {
+                before.colour
+            };
+            assert_eq!(after.colour, want, "vertex {k}");
+            assert_eq!(after.position, before.position);
+        }
+        // The door faces the eye (no sun on it): ambient only, so the light did change it.
+        assert_ne!(&*lit, &batch.vertices[..]);
+    }
+
+    fn want_channel(face: &[f32; 3], k: usize) -> f32 {
+        face.get(k).copied().unwrap_or(1.0)
     }
 
     /// EFFECT-01-06b: a billboard is rolled by its frame's heading less the camera's; a quarter
@@ -2378,7 +2957,7 @@ mod tests {
     /// over black, and the test checks that instead.
     #[test]
     fn the_gpu_adds_the_effects_in_gamma_space() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = crate::gpu::GpuContext::create().unwrap() else {
             return;
         };
@@ -2456,7 +3035,7 @@ mod tests {
     /// first and the far quad (blue) after it, at the same sort depth: the far one must lose.
     #[test]
     fn a_solid_mesh_hides_its_far_face_by_depth_not_by_order() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = crate::gpu::GpuContext::create().unwrap() else {
             return;
         };
@@ -2520,6 +3099,20 @@ mod tests {
     /// render-r66: an effect drawn under the water (the fish) comes first in its own runs, so
     /// the renderer draws it before the water surface and the rest after; a run never spans
     /// the two. The base had one run for both.
+    /// EFFECT-02-R37-matemit35-1: the adding draw is `SRCALPHA, ONE` for `Additive` (the part's
+    /// texel alpha times its vertex alpha weights the colour) and `ONE, ONE` for `AddOne`; the
+    /// weight is applied in the shader before the target's `One, One`, so the blend state itself
+    /// stays `One, One`.
+    #[test]
+    fn the_additive_part_is_weighted_by_its_vertex_alpha() {
+        assert!(FX_WGSL.contains("let a = t.a * in.colour.a;"));
+        assert!(FX_WGSL.contains("screen_add(in, true)"), "Additive weighs");
+        assert!(FX_WGSL.contains("screen_add(in, false)"), "AddOne does not");
+        let blend = add_blend();
+        assert_eq!(blend.color.src_factor, wgpu::BlendFactor::One);
+        assert_eq!(blend.color.dst_factor, wgpu::BlendFactor::One);
+    }
+
     #[test]
     fn the_under_water_effects_come_first_in_their_own_runs() {
         let mut art = EffectArt::default();
@@ -2613,6 +3206,7 @@ mod tests {
         let mut art = EffectArt::default();
         art.meshes.insert("q".into(), quad_mesh());
         let emitted = vec![Emitted {
+            light_class: Default::default(),
             lantern_boost: None,
             draws: vec![Draw::Billboard {
                 centre: [0.0, 0.0, 0.0],
@@ -2652,6 +3246,7 @@ mod tests {
         // (0, 0, -10) looking along +z — nearer than the light in view, so the eye-distance
         // rule alone kept it; to_render swaps y and z.
         let emitted = vec![Emitted {
+            light_class: Default::default(),
             lantern_boost: None,
             draws: Vec::new(),
             tint: None,
@@ -2699,6 +3294,7 @@ mod tests {
             colour,
         };
         let emitted = vec![Emitted {
+            light_class: Default::default(),
             lantern_boost: None,
             draws: Vec::new(),
             tint: None,
@@ -2736,6 +3332,7 @@ mod tests {
             })
             .collect();
         let emitted = vec![Emitted {
+            light_class: Default::default(),
             lantern_boost: None,
             draws: Vec::new(),
             tint: None,
@@ -2754,5 +3351,133 @@ mod tests {
         let batch = EffectBatch::build(&art, &emitted, &camera, 1.0);
         assert_eq!(batch.lights.len(), MAX_EFFECT_LIGHTS);
         assert_eq!(MAX_EFFECT_LIGHTS, 64, "the uniform's slot count");
+    }
+
+    /// The slot budget keeps a standing light (a lantern's, a torch's, a monument's) before the
+    /// moving ones: the original's light map holds every light (RENDER-02-14), so a town's
+    /// lantern must not vanish because a battle's spell flashes are nearer (lightsrc54).
+    #[test]
+    fn a_standing_light_keeps_its_slot_against_nearer_moving_lights() {
+        use crate::effects::eval::LightClass;
+        let art = EffectArt::default();
+        let light = |pos: [f32; 3], range: f32, colour: [f32; 4]| LightDraw { pos, range, colour };
+        let standing = Emitted {
+            light_class: LightClass {
+                fixed: true,
+                ..LightClass::default()
+            },
+            world_light: true,
+            lights: vec![light([0.0, 40.0, 1.0], 4.0, [0.3, 0.3, 0.3, 1.0])],
+            ..Emitted::default()
+        };
+        let moving: Vec<Emitted> = (0..MAX_EFFECT_LIGHTS)
+            .map(|i| Emitted {
+                light_class: LightClass::default(),
+                lights: vec![light(
+                    [i as f32 * 0.1 - 3.0, 0.0, 1.0],
+                    6.0,
+                    [1.0, 1.0, 1.0, 1.0],
+                )],
+                ..Emitted::default()
+            })
+            .collect();
+        let mut emitted = moving;
+        emitted.push(standing);
+        let camera = Camera::look_at(Vec3::new(0.0, 0.0, -10.0), Vec3::ZERO, Vec3::Y);
+        let batch = EffectBatch::build(&art, &emitted, &camera, 1.0);
+        assert!(
+            batch.lights.iter().any(|l| (l.pos[2] - 40.0).abs() < 1e-3),
+            "the standing light kept its slot: {:?}",
+            batch.lights.iter().map(|l| l.pos).collect::<Vec<_>>()
+        );
+    }
+
+    /// RENDER-02-19a (ours, owner 2026-12-11): at Lighting Extreme a spell's moving light gets
+    /// the minimum reach and the gain; below Extreme the data's reach and colour stay; a fire
+    /// is not a spell and keeps its own light at both levels.
+    #[test]
+    fn a_spell_light_is_raised_at_extreme_only() {
+        use crate::effects::eval::LightClass;
+        use crate::xtune;
+        let art = EffectArt::default();
+        let light = |range: f32, colour: [f32; 4]| LightDraw {
+            pos: [0.0, 0.0, 1.0],
+            range,
+            colour,
+        };
+        let emitted = vec![
+            Emitted {
+                light_class: LightClass {
+                    spell: true,
+                    ..LightClass::default()
+                },
+                lights: vec![light(0.3, [0.4, 0.3, 0.1, 3.3])],
+                ..Emitted::default()
+            },
+            Emitted {
+                light_class: LightClass {
+                    fixed: true,
+                    fire: true,
+                    ..LightClass::default()
+                },
+                lights: vec![light(6.3, [0.5, 0.25, 0.1, 3.3])],
+                ..Emitted::default()
+            },
+        ];
+        let camera = Camera::look_at(Vec3::new(0.0, 0.0, -10.0), Vec3::ZERO, Vec3::Y);
+        // These rows and the level are process-wide: keep what the test found and put it back.
+        let saved = (
+            crate::quality::extreme_lights(),
+            crate::quality::light_override(),
+            crate::quality::modern_point_lights(),
+            xtune::value("spell_light_reach"),
+            xtune::value("spell_light_gain"),
+        );
+        crate::quality::set_light_override(Some(true));
+        crate::quality::set_modern_point_lights(true);
+        xtune::set("spell_light_reach", 3.0);
+        xtune::set("spell_light_gain", 1.5);
+
+        // Below Extreme (High): the data's light.
+        crate::quality::set_extreme_lights(false);
+        let high = EffectBatch::build(&art, &emitted, &camera, 1.0);
+        assert!(high.extreme.is_none());
+        let high_ranges: Vec<f32> = high.lights.iter().map(|l| l.range).collect();
+        assert!(high_ranges.contains(&0.3), "{high_ranges:?}");
+        assert!(high_ranges.contains(&6.3), "{high_ranges:?}");
+        assert!(
+            high.lights.iter().any(|l| l.colour == [0.4, 0.3, 0.1, 3.3]),
+            "the spell's own colour below Extreme: {:?}",
+            high.lights
+        );
+
+        // At Extreme: the spell's 0.3 reach comes out at the minimum, its colour gained; the
+        // campfire keeps the fire rule's reach (the Modern world reach) and its own colour.
+        crate::quality::set_extreme_lights(true);
+        let extreme = EffectBatch::build(&art, &emitted, &camera, 1.0);
+        let lists = extreme.extreme.as_ref().unwrap();
+        let spell = lists.moving.first().unwrap();
+        assert!((spell.light.range - 3.0).abs() < 1e-6, "{:?}", spell.light);
+        let gained = [0.4 * 1.5, 0.3 * 1.5, 0.1 * 1.5, 3.3];
+        assert_eq!(spell.light.colour, gained);
+        let fire = lists.fixed.first().unwrap();
+        assert!(
+            (fire.light.range - 6.3 * MODERN_WORLD_LIGHT_REACH).abs() < 1e-4,
+            "{:?}",
+            fire.light
+        );
+        assert_eq!(fire.light.colour, [0.5, 0.25, 0.1, 3.3]);
+
+        crate::quality::set_extreme_lights(saved.0);
+        crate::quality::set_light_override(saved.1);
+        crate::quality::set_modern_point_lights(saved.2);
+        for (name, value) in [
+            ("spell_light_reach", saved.3),
+            ("spell_light_gain", saved.4),
+        ] {
+            if let Some(v) = value {
+                xtune::set(name, v);
+            }
+        }
     }
 }

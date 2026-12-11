@@ -381,6 +381,211 @@ pub struct LiveScene {
     /// Where a streamed build's textures are read from (PERF-01-RAM): the art's own source, the
     /// bytes the build would have read. `None` for a build that kept its textures' pixels.
     source: Option<Art>,
+    /// The map's texture-slot table the ground was built from (chunk `0x4`), kept so a live
+    /// Texture quality switch can build the ground again at the other tier
+    /// ([`LiveScene::retier_textures`]). Empty for a scene built without art.
+    ground_numbers: Vec<u8>,
+}
+
+/// The GPU bytes a texture of this shape takes with its mip chain (an estimate from the format:
+/// 4 bits a texel for BC1 and BC4, 8 for the other blocks, 32 uncompressed, plus the chain's third).
+fn shape_bytes(format: Option<sf_image::PixelFormat>, texture: &TextureData) -> u64 {
+    use sf_image::PixelFormat as F;
+    let texels = u64::from(texture.width) * u64::from(texture.height);
+    let level0 = match format {
+        Some(F::Bc1 | F::Bc4) => texels / 2,
+        Some(F::Bc2 | F::Bc3 | F::Bc5 | F::Bc7) => texels,
+        _ => texels * 4,
+    };
+    level0 + level0 / 3
+}
+
+/// What a Texture quality switch changed ([`RetierResult::report`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RetierReport {
+    /// Streamed scene textures whose file is now another size, format or name.
+    pub textures: usize,
+    /// Their GPU bytes before and after (the part of the VRAM peak the swap adds is the new one).
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+    /// Whether the terrain's ground layers (colour, detail and normal bundles) were rebuilt.
+    pub ground: bool,
+    /// Wall time of the work, ms (on the worker: the game thread only applies the result).
+    pub ms: f64,
+}
+
+/// One streamed scene texture that is another file at the new tier.
+#[derive(Clone, Debug)]
+pub struct TextureChange {
+    /// The scene texture's index.
+    pub index: usize,
+    /// The name the scene held when the job was made: a change is applied only to a texture that
+    /// still has it.
+    old_name: String,
+    /// The texture as the art resolves it now (name, size and format, no pixels).
+    fresh: TextureData,
+    /// Estimated GPU bytes before and after.
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+}
+
+/// The work of a Texture quality switch, taken from the scene on the game thread
+/// ([`LiveScene::retier_job`]) and run anywhere ([`RetierJob::run`]): it holds copies only, so the
+/// game goes on simulating and drawing the old textures while it runs.
+pub struct RetierJob {
+    /// The scene's textures, a copy of each streamed one (`None`: it holds pixels and stays).
+    textures: Vec<Option<TextureData>>,
+    grid: sf_game::MapGrid,
+    ground_numbers: Vec<u8>,
+    ground: bool,
+}
+
+/// What [`RetierJob::run`] found; [`LiveScene::apply_retier`] puts it in the scene.
+pub struct RetierResult {
+    pub changes: Vec<TextureChange>,
+    /// The ground built again at the new tier (`None`: the HD tier did not move).
+    ground: Option<TerrainSurface>,
+    /// Wall time of the job, ms.
+    pub ms: f64,
+}
+
+impl RetierResult {
+    /// Whether the ground layers were built again.
+    pub fn has_ground(&self) -> bool {
+        self.ground.is_some()
+    }
+
+    /// Take the ground out (it goes in with the first batch).
+    pub fn take_ground(&mut self) -> Option<TerrainSurface> {
+        self.ground.take()
+    }
+}
+
+impl RetierJob {
+    /// Resolve every streamed texture's name again and, when the HD tier moved, build the ground
+    /// again, with `art` (the game's own: its HD setting is the one that was switched).
+    pub fn run(self, art: &Art) -> RetierResult {
+        let started = std::time::Instant::now();
+        let mut changes = Vec::new();
+        art.streamed_for(|| {
+            for (index, texture) in self.textures.iter().enumerate() {
+                let Some(texture) = texture else {
+                    continue;
+                };
+                let Some(fresh) = art.texture(&texture.name) else {
+                    continue;
+                };
+                if !fresh.pixels_released() {
+                    continue;
+                }
+                // The name too: the file the art resolves the name to may be spelt another way
+                // at this tier (`x.ktx2` in the HD folder, `x.dds` as shipped), and the renderer
+                // reads the file by the name the scene holds.
+                let same = (fresh.width, fresh.height) == (texture.width, texture.height)
+                    && fresh.pixel_format() == texture.pixel_format()
+                    && fresh.name == texture.name;
+                if same {
+                    continue;
+                }
+                changes.push(TextureChange {
+                    index,
+                    old_name: texture.name.clone(),
+                    bytes_before: shape_bytes(texture.pixel_format(), texture),
+                    bytes_after: shape_bytes(fresh.pixel_format(), &fresh),
+                    fresh,
+                });
+            }
+        });
+        let ground = (self.ground && !self.ground_numbers.is_empty())
+            .then(|| terrain_base(&self.grid).ok())
+            .flatten()
+            .map(|base| {
+                surface_terrain(
+                    &self.grid,
+                    base,
+                    &GroundArt {
+                        art,
+                        tile_numbers: &self.ground_numbers,
+                    },
+                )
+                .1
+            });
+        RetierResult {
+            changes,
+            ground,
+            ms: started.elapsed().as_secs_f64() * 1000.0,
+        }
+    }
+}
+
+impl LiveScene {
+    /// The work a Texture quality switch asks of the scene (texswap36), copied out so a worker can
+    /// do it: every **streamed** scene texture (its pixels are released; the renderer fills it
+    /// from its file) is resolved again by the art - the HD copy while `hd_textures` is on, the
+    /// converted or shipped one otherwise - and, when `ground` (the HD tier moved: the pictures
+    /// are other files), the terrain's ground layers are built again at that tier.
+    ///
+    /// A texture that still holds pixels (a generated one, a face head, one not uploaded yet) and
+    /// a name the art cannot resolve (a normal map when the HD tier went off) keep what they are.
+    pub fn retier_job(&self, grid: &sf_game::MapGrid, ground: bool) -> RetierJob {
+        RetierJob {
+            textures: self
+                .scene
+                .textures
+                .iter()
+                .map(|t| t.pixels_released().then(|| t.clone()))
+                .collect(),
+            grid: grid.clone(),
+            ground_numbers: self.ground_numbers.clone(),
+            ground,
+        }
+    }
+
+    /// Put `changes` into the scene: each texture takes its new name, size and format. The
+    /// scene's texture list keeps its order and its materials their indices, so the renderer's
+    /// rebuild shares every texture that did not change and streams the changed ones, while the
+    /// old renderer keeps drawing. A change whose texture is not what the job saw (renamed since)
+    /// is skipped. Returns the report of what was applied (`ground` and `ms` are the caller's).
+    pub fn apply_retier(&mut self, changes: Vec<TextureChange>) -> RetierReport {
+        let mut report = RetierReport::default();
+        for change in changes {
+            let Some(texture) = self.scene.textures.get_mut(change.index) else {
+                continue;
+            };
+            if texture.name != change.old_name || !texture.pixels_released() {
+                continue;
+            }
+            texture.name = change.fresh.name;
+            texture.width = change.fresh.width;
+            texture.height = change.fresh.height;
+            texture.pixels = change.fresh.pixels;
+            report.bytes_before = report.bytes_before.saturating_add(change.bytes_before);
+            report.bytes_after = report.bytes_after.saturating_add(change.bytes_after);
+            report.textures += 1;
+        }
+        report
+    }
+
+    /// Put a ground built at the new tier into the scene: the layers, their mix and the overlay's
+    /// layer numbers go together; the light map, heights, contact ground and mesh index are the
+    /// scene's own.
+    pub fn apply_retier_ground(&mut self, fresh: TerrainSurface) -> bool {
+        let Some(surface) = self.scene.terrain_surface.as_mut() else {
+            return false;
+        };
+        surface.layers = fresh.layers;
+        surface.detail_layers = fresh.detail_layers;
+        surface.normal_layers = fresh.normal_layers;
+        surface.detail_is_base = fresh.detail_is_base;
+        surface.mirrored = fresh.mirrored;
+        surface.d_variant_from = fresh.d_variant_from;
+        surface.cell_layers = fresh.cell_layers;
+        surface.cell_weights = fresh.cell_weights;
+        surface.repeat_cells = fresh.repeat_cells;
+        surface.base_repeats = fresh.base_repeats;
+        surface.overlay = fresh.overlay;
+        true
+    }
 }
 
 impl LiveScene {
@@ -453,6 +658,7 @@ impl LiveScene {
             preloaded: BTreeMap::new(),
             sheets: crate::black_sheet::BlackSheets::default(),
             source: None,
+            ground_numbers: Vec::new(),
         }
     }
 
@@ -1614,6 +1820,10 @@ pub struct TextureClasses {
     /// `name side` of the scene environment's art: the water normals, the cloud layers, the sky
     /// dome and star, the classic sky's atlas, the glare and the lake bump frames.
     pub environment: Vec<String>,
+    /// How many of the scene's textures the HD folder serves (0 with HD textures off).
+    pub from_hd: usize,
+    /// How many of the scene's materials carry a normal map.
+    pub normal_mapped: usize,
 }
 
 static TEXTURE_CLASSES: std::sync::Mutex<Option<TextureClasses>> = std::sync::Mutex::new(None);
@@ -1839,13 +2049,39 @@ fn flat_terrain(world: &World, mut terrain: Mesh) -> (Mesh, Vec<Material>, Vec<T
     (terrain, materials, Vec::new())
 }
 
+/// What the terrain's surface is built from: the art and the map's texture-slot table (chunk
+/// `0x4`). A live Texture quality switch rebuilds the surface from these alone
+/// ([`LiveScene::retier_textures`]), without the map document.
+struct GroundArt<'a> {
+    art: &'a Art,
+    tile_numbers: &'a [u8],
+}
+
+/// The terrain's flat grid mesh of `world`'s height field (cell uvs), before any quad is left
+/// out: what [`surface_terrain`] takes as its base.
+fn terrain_base(grid: &sf_game::MapGrid) -> R<Mesh> {
+    let side = grid.size();
+    let raw: Vec<u16> = (0..usize::from(side) * usize::from(side))
+        .map(|i| {
+            let (x, y) = (i % usize::from(side), i / usize::from(side));
+            grid.height(Cell::new(x as u16, y as u16))
+        })
+        .collect();
+    let mut terrain = terrain_mesh_from_height_field(side, &raw, TerrainScale::ENGINE)?;
+    for (i, v) in terrain.vertices.iter_mut().enumerate() {
+        let (x, y) = (i % usize::from(side), i / usize::from(side));
+        v.uv = [x as f32 / TEXTURE_CELLS, y as f32 / TEXTURE_CELLS];
+    }
+    Ok(terrain)
+}
+
 /// Terrain with the install's textures (MAP-01-T2): one mesh of every ground quad, and the
 /// [`TerrainSurface`] the terrain pipeline blends per pixel: each ground at its full resolution,
 /// each cell's mix, the four nearest cell centres smoothstepped.
 fn surface_terrain(
-    world: &World,
+    cells: &sf_game::MapGrid,
     base: Mesh,
-    art: &LiveArt<'_>,
+    art: &GroundArt<'_>,
 ) -> (
     Mesh,
     TerrainSurface,
@@ -1853,11 +2089,11 @@ fn surface_terrain(
     crate::tile_climate::TileClimate,
     String,
 ) {
-    let side = usize::from(world.grid.size());
+    let side = usize::from(cells.size());
     let quads = side.saturating_sub(1);
     // The mix of every tile id, once.
     let mixes: Vec<Vec<(Ground, f32)>> = (0..=255u8)
-        .map(|t| tile_mix(t, &world.grid.tile(t).bytes, &art.tile_numbers))
+        .map(|t| tile_mix(t, &cells.tile(t).bytes, art.tile_numbers))
         .collect();
     // The ground an **edge tile** (224+) replaces: the tile table's byte 7 names the base tile
     // whose ground the `...D` overlay is cut against (MAP-01-T2's fallback rule; the shader
@@ -1866,7 +2102,7 @@ fn surface_terrain(
         .map(|t| {
             (t >= 224)
                 .then(|| {
-                    let base = world.grid.tile(t).bytes[7];
+                    let base = cells.tile(t).bytes[7];
                     mixes
                         .get(usize::from(base))
                         .and_then(|m| m.first())
@@ -1878,7 +2114,7 @@ fn surface_terrain(
     let tiles: Vec<u8> = (0..side * side)
         .map(|i| {
             let cell = Cell::new((i % side) as u16, (i / side) as u16);
-            world.grid.cell(cell).map_or(0, |c| c.tile)
+            cells.cell(cell).map_or(0, |c| c.tile)
         })
         .collect();
     // Untextured cells (tile 0, outside the playable ground) borrow the nearest textured tile for
@@ -1893,7 +2129,7 @@ fn surface_terrain(
         let textured = mix
             .iter()
             .any(|(g, _)| matches!(g, Ground::Landscape(_) | Ground::LandscapeD(_)));
-        if world.grid.flags(cell) & cell_flags::WATER != 0 && !textured {
+        if cells.flags(cell) & cell_flags::WATER != 0 && !textured {
             return vec![(Ground::Water, 1.0)];
         }
         mix
@@ -2220,9 +2456,9 @@ fn surface_terrain(
     let overlay = crate::terrain_overlay::TerrainOverlay::build(
         side,
         &filled,
-        |t| world.grid.tile(t).bytes,
+        |t| cells.tile(t).bytes,
         |slot| {
-            let g = crate::terrain_blend::slot_ground(&art.tile_numbers, slot)?;
+            let g = crate::terrain_blend::slot_ground(art.tile_numbers, slot)?;
             let layer = u16::try_from(*layer_of.get(&g)?).ok()?;
             let (edge, colour) = match g {
                 Ground::LandscapeD(n) => (true, rows.d_colour(n)),
@@ -3193,19 +3429,21 @@ pub fn build_live_scene_with(
             world.grid.height(Cell::new(x as u16, y as u16))
         })
         .collect();
-    let mut terrain = terrain_mesh_from_height_field(side, &raw, TerrainScale::ENGINE)?;
-    for (i, v) in terrain.vertices.iter_mut().enumerate() {
-        let (x, y) = (i % usize::from(side), i / usize::from(side));
-        v.uv = [x as f32 / TEXTURE_CELLS, y as f32 / TEXTURE_CELLS];
-    }
+    let terrain = terrain_base(&world.grid)?;
 
     let mut stages = crate::perf::StageClock::start();
     let mut scene = Scene::empty();
     let (terrain, materials, textures) = match art {
         Some(a) => {
             let terrain_clock = std::time::Instant::now();
-            let (mesh, mut surface, climate, tile_climate, note) =
-                surface_terrain(world, terrain, a);
+            let (mesh, mut surface, climate, tile_climate, note) = surface_terrain(
+                &world.grid,
+                terrain,
+                &GroundArt {
+                    art: a.art,
+                    tile_numbers: &a.tile_numbers,
+                },
+            );
             let surface_ms = terrain_clock.elapsed().as_secs_f64() * 1000.0;
             // The light of the world's hour (RENDER-01-05); the light map is computed once, at
             // the build.
@@ -3365,6 +3603,7 @@ pub fn build_live_scene_with(
         preloaded: preloaded.into_iter().collect(),
         sheets,
         source: art.map(|a| a.art.clone()),
+        ground_numbers: art.map(|a| a.tile_numbers.clone()).unwrap_or_default(),
     };
     for (index, figure) in world.figures().filter(|(_, f)| !f.is_free()) {
         live.push_figure(
@@ -3447,6 +3686,7 @@ pub fn build_live_scene_with(
         work: _,
         collapse: _,
         source,
+        ground_numbers,
     } = live;
     scene.notes.push(stages.note("scene build stages"));
 
@@ -3537,10 +3777,30 @@ pub fn build_live_scene_with(
         if !environment.is_empty() {
             eprintln!("environment: {}", environment.join(", "));
         }
+        // Where those textures come from and what carries relief: a player's log answers "is the
+        // HD folder read" and "are the normal maps bound" without a debug switch.
+        let from_hd = art.map_or(0, |a| {
+            let hd = |t: &&crate::scene::TextureData| a.art.has_hd_texture(&t.name);
+            scene.textures.iter().filter(hd).count()
+        });
+        let normal_mapped = scene
+            .materials
+            .iter()
+            .filter(|m| m.normal_map.is_some())
+            .count();
+        eprintln!(
+            "textures from textures_hd: {from_hd} of {}; normal maps on {normal_mapped} of {} \
+             material(s) (surface relief {})",
+            scene.textures.len(),
+            scene.materials.len(),
+            crate::devtweak::normal_maps().name(),
+        );
         if let Ok(mut held) = TEXTURE_CLASSES.lock() {
             *held = Some(TextureClasses {
                 classes,
                 environment,
+                from_hd,
+                normal_mapped,
             });
         }
     }
@@ -3609,6 +3869,7 @@ pub fn build_live_scene_with(
         work: crate::work_pose::WorkPoses::default(),
         collapse: crate::collapse::CollapseFx::default(),
         source,
+        ground_numbers,
     })
 }
 

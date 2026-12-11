@@ -1,0 +1,104 @@
+# xlight34_review (lane xlight34; RENDER-01-R34-xlight34-1..5; ours, owner 2026-12-08): Lighting
+# High against Extreme, Shadows High, borderless at the monitor's resolution, each state 20 s,
+# ending with `handover`. Run it with `--realtime`.
+#   1/2  night, a camp on the path before the hero monument: High, then Extreme. At Extreme the
+#        campfire lights farther and the figures round it throw shadows away from it; the moon's
+#        shadows are full and soft-edged;
+#   3/4  night, a town of about a hundred lanterns: High, then Extreme. No seams in the lantern
+#        pools on the ground;
+#   5/6  noon, the same town: High, then Extreme (near shadow edges sharp at the foot, soft
+#        away from it).
+# After the states the window is yours, at Extreme.
+set covers render
+set retired a live review for the eye
+set lighting modern
+set windowmode borderless
+set autostart on
+set hour 23
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+
+# The town (placed first, so nothing is built while the states run).
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 87 214 298 complete for 2
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup building 3 214 308 complete for 1
+setup building 2 224 308 complete for 2
+setup building 32 234 308 complete for 2
+setup building 2 204 278 complete for 2
+wait 5s
+
+# The camp on the gravel path.
+setup hero_at 72 261
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
+setup spawn 783 66 258 1 1
+setup spawn 783 71 257 1 1
+setup spawn 783 69 255 1 1
+wait 3s
+pan_to cell 69 259
+wheel 9
+wait 3s
+
+# 1: camp, High.
+wait 20sw
+capture 01_camp_high
+# 2: camp, Extreme.
+xlight on
+wait 20sw
+capture 02_camp_extreme
+print render.xlight
+expect render.xlight.shadowed > 0
+
+# 3: town, High.
+xlight off
+pan_to cell 220 292
+wheel -3
+wait 3s
+wait 20sw
+capture 03_town_high
+# 4: town, Extreme.
+xlight on
+wait 20sw
+capture 04_town_extreme
+print render.xlight
+
+# 5: the town at noon, High.
+xlight off
+hour 12
+wait 3s
+wait 20sw
+capture 05_noon_high
+# 6: noon, Extreme.
+xlight on
+wait 20sw
+capture 06_noon_extreme
+print render.xlight
+
+# Back to the night camp, Extreme, and the window is yours.
+hour 23
+pan_to cell 69 259
+wheel 3
+wait 3s
+handover

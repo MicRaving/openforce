@@ -177,6 +177,30 @@ fn texture_names_of(texture_of: &BTreeMap<String, usize>) -> Vec<String> {
     named.into_iter().map(|(_, n)| n).collect()
 }
 
+/// The generated normal map of a worn equipment texture (ours, `RENDER-01-R36-reliefeq59-1`):
+/// its index in the model's texture list, appended once per texture name (`loaded` keeps them).
+/// `None` when the Surface relief row is Off - nothing is read or appended, so the model is
+/// exactly the one it was - or when the HD tier holds no `<name>_n.ktx2` for the texture.
+fn equipment_normal(
+    art: &Art,
+    name: Option<&str>,
+    textures: &mut Vec<TextureData>,
+    loaded: &mut BTreeMap<String, usize>,
+) -> Option<usize> {
+    if !crate::devtweak::normal_maps_on() {
+        return None;
+    }
+    let name = name?;
+    if let Some(at) = loaded.get(name) {
+        return Some(*at);
+    }
+    let data = art.normal_texture(name)?;
+    textures.push(data);
+    let at = textures.len() - 1;
+    loaded.insert(name.to_string(), at);
+    Some(at)
+}
+
 impl FigureModel {
     /// The model's textures again, read by name from `art` (the live scene took the model's own
     /// copies, perf-r44): what a portrait draws with. An entry that does not load is skipped,
@@ -559,6 +583,8 @@ impl FigurePlan {
         let mut materials = Vec::new();
         let mut textures: Vec<TextureData> = Vec::new();
         let mut texture_of: BTreeMap<String, usize> = BTreeMap::new();
+        // The generated normal maps the worn equipment already took, by colour texture name.
+        let mut equipment_normals: BTreeMap<String, usize> = BTreeMap::new();
         let mut parts = Vec::new();
         let mut held = Vec::new();
         for planned in planned {
@@ -573,6 +599,10 @@ impl FigurePlan {
                 hook_bone: _,
                 held: worn,
             } = planned;
+            // A worn equipment piece (an attachment hung on a bone) is the only figure part
+            // whose textures may take a generated normal map (ours, RENDER-01-R36-reliefeq59-1);
+            // a body part, a head and a carried good keep the vertex normal.
+            let worn_equipment = worn.is_some();
             held.extend(worn);
             let base_vertex = mesh.vertices.len();
             let base_index = mesh.indices.len();
@@ -604,6 +634,20 @@ impl FigurePlan {
                     Some(stem.as_str()),
                     texture_name.as_deref(),
                 );
+                // The Surface relief row's generated map on a worn equipment piece (ours,
+                // RENDER-01-R36-reliefeq59-1): Off appends nothing, so the model is exactly the
+                // one it was; the level is the row's strength on the material.
+                if worn_equipment {
+                    if let Some(at) = equipment_normal(
+                        art,
+                        texture_name.as_deref(),
+                        &mut textures,
+                        &mut equipment_normals,
+                    ) {
+                        material.normal_map = Some(at);
+                        material.normal_strength = crate::devtweak::normal_strength();
+                    }
+                }
                 materials.push(material);
             }
             parts.push(Part {

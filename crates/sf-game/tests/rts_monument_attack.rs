@@ -290,3 +290,33 @@ fn blows_raise_the_hit_event_and_a_lost_stone_takes_no_production() {
     assert_eq!(slot.owner, 0);
     assert!(w.queue_production(2, m, ProductionItem::Worker).is_err());
 }
+
+/// melee44 (COMBAT-01-R37-melee44-2): the walk to a stone ends on the slot cell it took (0x006DEB30
+/// walks to the slot; the arrival switch 0x007693A0 is job 8 -> 40), not a cell short of it: the
+/// blows start with the attacker standing exactly on its slot, whatever its weapon band.
+#[test]
+fn the_blows_on_a_stone_start_on_the_slot_cell() {
+    let mut w = world();
+    let m = monument(&mut w, 7, 0x303, Cell::new(20, 20), 2, 600);
+    for (k, from) in [Cell::new(10, 20), Cell::new(20, 10), Cell::new(30, 22)]
+        .into_iter()
+        .enumerate()
+    {
+        let idx = 9 + k as u16;
+        fighter(&mut w, idx, from, PLAYER);
+        assert!(w.order_attack_monument(idx, m));
+    }
+    let slots: Vec<Cell> = (9..12u16)
+        .map(|i| {
+            let n = w.figure(i).unwrap().next_job;
+            Cell::new(n.walk_to.0, n.walk_to.1)
+        })
+        .collect();
+    for (k, slot) in slots.iter().enumerate() {
+        let idx = 9 + k as u16;
+        assert!(step_until(&mut w, 600, |w| w.figure(idx).is_some_and(
+            |f| { f.job.id == JobId::HIT_TARGET && f.job.target.kind == 3 }
+        )));
+        assert_eq!(w.figure(idx).unwrap().cell, *slot, "attacker {idx}");
+    }
+}

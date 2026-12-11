@@ -271,6 +271,19 @@ pub fn upscale_settings(factor: u32, downscale: u32) -> String {
     }
 }
 
+/// [`upscale_settings`] with the gentle blend the pixels went through (`hd_detail`, `hd_blend`):
+/// `x4/2 detail 60`, `x4/2 blend 50`, or both. Nothing appended when both are off.
+pub fn upscale_settings_gentle(factor: u32, downscale: u32, detail: u32, blend: u32) -> String {
+    let mut s = upscale_settings(factor, downscale);
+    if detail > 0 {
+        s.push_str(&format!(" detail {detail}"));
+    }
+    if blend > 0 {
+        s.push_str(&format!(" blend {blend}"));
+    }
+    s
+}
+
 /// Whether an HD entry's recorded upscaler makes its source stale. `gpu` names the tool this run
 /// would use (its stamp, [`gpu_upscale::Tool::version`]): the intended upscaler, so a source the
 /// CPU filter made is made again by it (and an old nearest copy from before the id was recorded
@@ -2385,6 +2398,21 @@ pub fn cmd_assets_convert_with(
                 "assets.convert: hd_downscale must be 1 or 2, not {hd_downscale}"
             )));
         }
+        // `hd_detail` / `hd_blend` (texgentle58): the gentler upscale. `hd_detail` keeps that
+        // percent of the model's detail on textured art (15 % of it on flat art, the source's
+        // variance mask), `hd_blend` keeps it uniformly; both 0 is the model's own result.
+        let hd_detail = params.get("hd_detail").and_then(Value::as_u64).unwrap_or(0) as u32;
+        if hd_detail > 100 {
+            return Err(schema(format!(
+                "assets.convert: hd_detail must be 0..=100, not {hd_detail}"
+            )));
+        }
+        let hd_blend = params.get("hd_blend").and_then(Value::as_u64).unwrap_or(0) as u32;
+        if hd_blend > 100 {
+            return Err(schema(format!(
+                "assets.convert: hd_blend must be 0..=100, not {hd_blend}"
+            )));
+        }
         // The upscaler of every source this run made (stem -> id), and the existing sources an
         // older run left that were checked and are fine: both are stamped on the entries below.
         let mut made: BTreeMap<String, String> = BTreeMap::new();
@@ -2709,10 +2737,15 @@ pub fn cmd_assets_convert_with(
                                     .collect();
                                 // Each texture is halved and written as it comes off the GPU,
                                 // on every core, while the tool runs the next chunk.
-                                let outcomes = gpu_upscale::upscale_batch_with(
+                                let gentle = gpu_upscale::Gentle {
+                                    detail: hd_detail,
+                                    blend: hd_blend,
+                                };
+                                let outcomes = gpu_upscale::upscale_batch_gentle(
                                     tool,
                                     &items,
                                     hd_upscale,
+                                    gentle,
                                     &scratch,
                                     |index, result| {
                                         let Some((write_stem, key, image)) = decoded.get(index)
@@ -2984,7 +3017,8 @@ pub fn cmd_assets_convert_with(
                     let stem = key.trim_start_matches("hd:").to_string();
                     if let Some(id) = made.get(stem.as_str()) {
                         e.upscale = id.clone();
-                        e.upscale_settings = upscale_settings(hd_upscale, hd_downscale);
+                        e.upscale_settings =
+                            upscale_settings_gentle(hd_upscale, hd_downscale, hd_detail, hd_blend);
                     } else if kept_stems.contains(&stem) {
                         e.upscale = UPSCALE_KEPT.to_string();
                     } else if e.upscale.is_empty() && verified_stems.contains(&stem) {
@@ -5482,5 +5516,18 @@ mod tests {
             "the loose record is the fresher copy"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The manifest states the gentle blend a run used, and nothing when it used none.
+    #[test]
+    fn the_upscale_settings_name_the_gentle_blend() {
+        assert_eq!(upscale_settings(4, 2), "x4/2");
+        assert_eq!(upscale_settings_gentle(4, 2, 0, 0), "x4/2");
+        assert_eq!(upscale_settings_gentle(4, 2, 60, 0), "x4/2 detail 60");
+        assert_eq!(upscale_settings_gentle(4, 2, 0, 50), "x4/2 blend 50");
+        assert_eq!(
+            upscale_settings_gentle(4, 2, 35, 50),
+            "x4/2 detail 35 blend 50"
+        );
     }
 }

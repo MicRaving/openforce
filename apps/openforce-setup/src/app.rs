@@ -3669,6 +3669,7 @@ mod tests {
             ids,
             vec![
                 StageId::Install,
+                StageId::Mods,
                 StageId::Resources,
                 StageId::Textures,
                 StageId::Models,

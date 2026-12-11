@@ -522,7 +522,17 @@ pub struct State {
     /// The sim's scheduler feeds this state (RENDER-03-19, chunk `0x2B`): the render machine's
     /// own picks stop, the kind and its blend follow [`State::follow_sim`].
     sim: bool,
+    /// The sim slot last followed ([`NO_SLOT`] before one) and whether a snowbound map's
+    /// Cloudy roll of it snows (RENDER-03-R34-reg34-1, ours): drawn once per slot.
+    sim_slot: u8,
+    sim_snow: bool,
 }
+
+/// The share of a Cloudy roll that snows on a snowbound map, in 100 (ours: the particle share
+/// the temperate split gives rain and snow together, RENDER-03-14).
+const CLOUDY_SNOW_SHARE: u32 = 45;
+/// The sim scheduler's slot before its first roll (`sf_game::weather::NO_SLOT`).
+const NO_SLOT: u8 = 0xFF;
 
 // The original's ramp is `weather.original_transition_seconds` (RENDER-03-19, 0x008791B0: steps
 // since the roll over 300 ticks; 30 s by default).
@@ -547,6 +557,8 @@ impl State {
             drift: [0.0; 2],
             original: false,
             sim: false,
+            sim_slot: NO_SLOT,
+            sim_snow: false,
         }
     }
 
@@ -572,7 +584,16 @@ impl State {
             3..=7 => WeatherKind::Fog,
             _ => return,
         };
-        let kind = self.climate.clamp(kind);
+        let mut kind = self.climate.clamp(kind);
+        if slot != self.sim_slot {
+            self.sim_slot = slot;
+            self.change = self.change.wrapping_add(1);
+            self.sim_snow = slot == 1 && self.split_draw() < CLOUDY_SNOW_SHARE;
+        }
+        if kind == WeatherKind::Overcast && slot == 1 && self.sim_snow && self.snowbound() {
+            kind = WeatherKind::Snow;
+        }
+        let kind = self.on_snow(kind);
         if kind != self.kind {
             self.from = self.kind;
             self.kind = kind;
@@ -580,6 +601,31 @@ impl State {
             // clock lands there, so its blend reads exactly the sim's.
             self.at = now - ramp.clamp(0.0, 1.0) * tune(weather::ORIGINAL_TRANSITION_SECONDS);
         }
+    }
+
+    /// Whether our precipitation looks fall as snow here: the climate snows and the Modern
+    /// coupling is on (the original's keeps the data's kinds and draws no particle).
+    fn snowbound(&self) -> bool {
+        !self.original && self.climate.snows()
+    }
+
+    /// A natural pick on a snowbound map falls as snow, never as rain
+    /// (RENDER-03-R34-reg34-1, ours). A forced kind ([`State::set`]) stays what was asked.
+    fn on_snow(&self, kind: WeatherKind) -> WeatherKind {
+        match kind {
+            WeatherKind::Rain | WeatherKind::Storm if self.snowbound() => WeatherKind::Snow,
+            _ => kind,
+        }
+    }
+
+    /// A draw `0..100` for the sim's current roll, from the seed and the change count: it moves
+    /// no other stream (the wind schedule reads the seed).
+    fn split_draw(&self) -> u32 {
+        let mut x = self.seed ^ self.change.wrapping_mul(0x9E37_79B9);
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x % 100
     }
 
     /// Whether the original's scheduler timing is in force.
@@ -725,8 +771,13 @@ impl State {
     /// shares ours): where the palette snows the window can snow, where it rains it can rain.
     fn cloudy_split(&mut self) -> WeatherKind {
         let draw = self.step() % 100;
-        if self.climate.snows() && draw < 15 {
-            WeatherKind::Snow
+        if self.climate.snows() {
+            // RENDER-03-R34-reg34-1: a snowbound map's whole particle share is snow.
+            if draw < CLOUDY_SNOW_SHARE {
+                WeatherKind::Snow
+            } else {
+                WeatherKind::Overcast
+            }
         } else if self.climate.rains() && draw < 45 {
             WeatherKind::Rain
         } else {
@@ -780,7 +831,8 @@ impl State {
             return;
         }
         if now >= self.next_change_at {
-            let next = self.climate.clamp(self.pick());
+            let picked = self.pick();
+            let next = self.on_snow(self.climate.clamp(picked));
             let draw = self.step();
             let hold = self.hold_for(next, draw);
             if next == self.kind {
@@ -805,6 +857,8 @@ impl State {
                 drift,
                 original: self.original,
                 sim: self.sim,
+                sim_slot: self.sim_slot,
+                sim_snow: self.sim_snow,
             };
         }
     }
@@ -838,6 +892,8 @@ impl State {
                 drift,
                 original: self.original,
                 sim: self.sim,
+                sim_slot: self.sim_slot,
+                sim_snow: self.sim_snow,
             };
         } else {
             self.override_until = self.last + hold;
@@ -1319,6 +1375,42 @@ mod tests {
         state.tick(700.0);
         state.follow_sim(1, 1.0, 700.1);
         assert_eq!(state.kind(), WeatherKind::Overcast);
+    }
+
+    /// RENDER-03-R34-reg34-1: on a snowbound map the sim's scheduler snows, never rains; the
+    /// original coupling keeps the data's storm, a forced kind stays forced.
+    #[test]
+    fn a_snowbound_map_snows_under_the_sims_scheduler() {
+        let snowy = Climate::from_grounds(&[("snow", 0.3), ("grass", 0.7)], 0.3);
+        let mut cloudy_snowed = false;
+        for seed in 0..32 {
+            let mut state = State::new(snowy, seed, 0.0, Vec::new());
+            state.follow_sim(2, 0.0, 100.0);
+            assert_eq!(state.kind(), WeatherKind::Snow, "the storm slot snows");
+            assert!(state.mix(200.0).snow > 0.0 && state.mix(200.0).rain == 0.0);
+            state.follow_sim(0, 0.0, 300.0);
+            state.follow_sim(1, 0.0, 400.0);
+            let cloudy = state.kind();
+            assert!(matches!(cloudy, WeatherKind::Overcast | WeatherKind::Snow));
+            cloudy_snowed |= cloudy == WeatherKind::Snow;
+            // The same slot next frame keeps its pick.
+            state.follow_sim(1, 0.5, 410.0);
+            assert_eq!(state.kind(), cloudy);
+        }
+        assert!(cloudy_snowed, "some Cloudy rolls snow");
+        let mut original = State::new(snowy, 1, 0.0, Vec::new());
+        original.set_original(true);
+        original.follow_sim(2, 0.0, 100.0);
+        assert_eq!(original.kind(), WeatherKind::Storm);
+        let mut forced = State::new(snowy, 1, 0.0, Vec::new());
+        forced.set(WeatherKind::Rain, 10.0, 60.0);
+        assert_eq!(forced.kind(), WeatherKind::Rain);
+        // A temperate map's slots are unchanged.
+        let mut temperate = State::new(Climate::default(), 1, 0.0, Vec::new());
+        temperate.follow_sim(2, 0.0, 100.0);
+        assert_eq!(temperate.kind(), WeatherKind::Storm);
+        temperate.follow_sim(1, 0.0, 400.0);
+        assert_eq!(temperate.kind(), WeatherKind::Overcast);
     }
 
     #[test]

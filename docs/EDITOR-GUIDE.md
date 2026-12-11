@@ -122,7 +122,10 @@ and press **OK** (or Enter), or press **Browse...** to choose it in the system's
 Places that ask for a folder or a file (the game folder in Settings, a project, a map, a saved
 game, an import, a package) have a **Browse...** button beside their text field in the same way;
 typing or pasting a path still works. For **Open map** the field starts on the game's
-`map\campaign\000_Greyfell.map`, so you can edit the name to open another map.
+`map\campaign\000_Greyfell.map`, so you can edit the name to open another map. An **Open map**
+dialog of a project also lists the maps of your mod above the field, one click each: the maps it
+ships (under `maps\`) first, marked **the mod's**, then the game maps it overrides (under `map\`),
+marked **overrides the game's**.
 
 **The dock** under the working area has three tabs:
 
@@ -144,7 +147,9 @@ typing or pasting a path still works. For **Open map** the field starts on the g
   list: every quest, text and dialog edit is one named campaign step. Spells joined it:
   every level edit is one step named after the line ("Pain: mana 15 -> 17"), and the editor
   has no Undo row of its own.
-- **Output** keeps the editor's messages, newest at the bottom, in colour (errors red).
+- **Output** keeps the editor's messages, newest at the bottom, in colour (errors red). The same
+  lines, with every panic, go to the editor's log file (`editor.log`, in the folder the game logs
+  to: see section 9).
 
 **The Maps section's three panes.** The 3-D map is in the centre with the **tool strip** in its
 top-left corner (see 5.1) and the **minimap** floating in its top-right corner: it shows the whole
@@ -195,7 +200,10 @@ one unit stronger and plays the result.
 1. **Start a project.** On the start page press **New project…** (or *Start page → New project*,
    or a template). Type a name and the folder that will hold everything the mod contains, pick a
    template (or **Blank mod**) and press **Create project**. The editor writes `my-first-mod.sfedit`
-   and the mod's `sfmod.json` there and opens the project on the template's section. A template
+   and the mod's `sfmod.json` there and opens the project on the template's section. The folder is
+   proposed for you: `<the OpenForce installation>\mods\<the mod id of the name>`, the folder the
+   game loads mods from, and it follows the name while you type it. Type another folder if you want
+   the mod somewhere else (an existing mod folder still opens from the start page). A template
    other than **Blank mod** writes a starter kit too (a sample map with one unit, and the quest, the
    copied race, the spell tweak or the copied unit it is about; section 5.8), so the new project
    holds something to look at and play at once. A project you opened before is on the start page's
@@ -1076,6 +1084,14 @@ Everything for sharing is in **Mod settings → Package and publish**. Save the 
 4. Press **Export .ofpak**. It writes `<mod id>-<version>.ofpak`, one file that holds the whole mod.
    The project file, older packages, temporary files, hidden files and the `dist` folder are left
    out. Send this file to other players.
+5. **Publish into the game** writes the same package into the game's own mods folder as
+   `<mod id>.ofpak`, so the game loads it at its next start. Press **Publish**; when the mod's
+   earlier package is there, the editor asks first and **Replace** overwrites exactly that one
+   file (other files in the folder are never touched). The mod id is the one in your
+   `sfmod.json`, the same id the editable folder carries, so one mod is never loaded twice. While
+   the editable folder `<mods folder>\<name>\` exists, the game uses that folder copy instead of
+   the package: publish to play a mod you do not keep as a folder, or after you move the folder
+   away.
 
 **Installing a package** (yours or someone else's), in **Install a package**:
 
@@ -1111,7 +1127,8 @@ you work.
 
 - A project is a `.sfedit` file. Its folder is the mod. Keep one folder per mod.
 - **New project…** (start page or the project menu) asks for a name and a folder in one step and
-  writes the project and its `sfmod.json`; the start page lists the projects you opened last.
+  writes the project and its `sfmod.json`; the folder is proposed under the installation's
+  `mods\` as `<mod id>` and follows the name, and the start page lists the projects you opened last.
 - The project file also keeps where you left it: the tab and the selected item of the last Save
   (section 5.8). Opening the project again returns to them, whichever way you open it.
 - The **Play** card on the Project page (section 5.8) stores what the Play button starts - a map,
@@ -1137,7 +1154,8 @@ you work.
 
 ## 8. What the editor never does
 
-- It never writes into the SpellForce installation.
+- It never changes the installation's game files. The only things it writes there are your mods,
+  under the installation's mods folder: a new mod's own folder and the package **Publish** writes.
 - It never changes the original map: it saves an edited copy in the mod.
 - It never overwrites a saved game: the quest book writes to a new file.
 - It does not ship any game data. Everything it shows is read from your own installation.
@@ -1192,6 +1210,14 @@ every two minutes a snapshot was written while you worked. Pick the newest one y
 **Restore**: its files replace what is in the mod folder, the project and the map are read again,
 and files you made after the snapshot stay. If no snapshot is listed, autosave was off or the
 project had no unsaved edits.
+
+**Where is the editor's log?** The editor keeps no console window in a release build: everything
+it prints, and every crash, goes to `editor.log` in the folder the game writes its logs to - the
+`logs` folder beside the editor program (in the OpenForce folder), or `%LOCALAPPDATA%\OpenForce\logs`
+when that folder cannot be written. The `OPENFORCE_LOG_DIR` environment variable names another
+folder. Each start moves the previous `editor.log` aside as `editor-<date>-<time>.log` and keeps the
+newest ten runs, so an old log of a problem is still there after you restart. The dock's **Output**
+tab holds the same messages of this run.
 
 ## 10. The Settings window
 

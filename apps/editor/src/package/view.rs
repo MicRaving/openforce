@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use egui::RichText;
 
-use super::export::{default_out_dir, export, Exported};
+use super::export::{default_out_dir, export, publish, publish_target, Exported};
 use super::install::{install, install_campaign, Installed};
 use super::validate::{validate, Report, Severity};
 use crate::campaign::manifest::{Manifest, MANIFEST_NAME};
@@ -31,6 +31,11 @@ pub struct PackageState {
     report: Option<(PathBuf, Report)>,
     /// The last export, when one succeeded.
     exported: Option<Exported>,
+    /// A publish that would replace the mod's previous package: the target waiting for the
+    /// confirmation click.
+    publish_confirm: Option<PathBuf>,
+    /// The last publish into the game's mods folder, when one succeeded.
+    published: Option<Exported>,
     /// The last install, when one succeeded.
     installed: Option<Installed>,
     /// The Custom Campaigns folder a campaign package is copied into, as
@@ -126,6 +131,31 @@ impl PackageState {
         }
     }
 
+    /// Publish the project's package into the game's mods folder (`<id>.ofpak`), replacing the
+    /// mod's own previous package when it is there.
+    fn publish(&mut self, project: &Path, mods_dir: &Path) {
+        self.publish_confirm = None;
+        let root = self.mods_root();
+        match publish(project, mods_dir, root.as_deref()) {
+            Ok(done) => {
+                self.message = Some((
+                    false,
+                    format!(
+                        "published {} files ({} bytes) to {}",
+                        done.files,
+                        done.package_bytes,
+                        done.path.display()
+                    ),
+                ));
+                self.published = Some(done);
+            }
+            Err(e) => {
+                self.message = Some((true, e));
+                self.published = None;
+            }
+        }
+    }
+
     /// Read `campaign.json` of the project's folder into the fields, once per project.
     fn load_campaign(&mut self, project: &Path) {
         if self.campaign_for.as_deref() == Some(project) {
@@ -212,8 +242,9 @@ impl PackageState {
     }
 }
 
-/// Draw the package panel for a project (`project` is the `.sfedit` file).
-pub fn show(ui: &mut egui::Ui, state: &mut PackageState, project: &Path) {
+/// Draw the package panel for a project (`project` is the `.sfedit` file). `mods_dir` is the
+/// game's mods folder (`<mods root>\mods`) when the editor knows an install: the publish target.
+pub fn show(ui: &mut egui::Ui, state: &mut PackageState, project: &Path, mods_dir: Option<&Path>) {
     state.load_campaign(project);
     ui.heading("Package and publish");
     ui.label(
@@ -258,6 +289,61 @@ pub fn show(ui: &mut egui::Ui, state: &mut PackageState, project: &Path) {
             state.export(project);
         }
     });
+
+    // Publishing: the package the game loads, in its own mods folder, under the manifest's id
+    // (the same id the editable folder carries, so one mod never loads twice).
+    ui.separator();
+    ui.heading("Publish into the game");
+    match mods_dir {
+        Some(mods) => match publish_target(project, mods) {
+            Ok(target) => {
+                ui.label(format!("Writes {}", target.display()));
+                ui.label(
+                    RichText::new(
+                        "The game loads it at its next start. While the editable folder of this \
+                         mod exists under mods\\, the game uses that folder copy instead of the \
+                         package.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                let confirming = state.publish_confirm.as_deref() == Some(target.as_path());
+                ui.horizontal(|ui| {
+                    if confirming {
+                        ui.colored_label(
+                            crate::ui::style::EMBER_FORGE.warn,
+                            "This replaces the mod's previous package.",
+                        );
+                        if ui.button("Replace").clicked() {
+                            state.publish(project, mods);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            state.publish_confirm = None;
+                        }
+                    } else if ui.button("Publish").clicked() {
+                        if target.exists() {
+                            // The mod's own earlier package: ask once, then replace it.
+                            state.publish_confirm = Some(target.clone());
+                        } else {
+                            state.publish(project, mods);
+                        }
+                    }
+                });
+            }
+            Err(e) => {
+                ui.colored_label(crate::ui::style::EMBER_FORGE.error, e);
+            }
+        },
+        None => {
+            ui.label(
+                RichText::new(
+                    "No game folder is known: choose one in Settings to publish into its mods \
+                     folder.",
+                )
+                .weak(),
+            );
+        }
+    }
 
     if let Some((_, report)) = state.report.as_ref() {
         ui.add_space(4.0);
@@ -366,7 +452,7 @@ mod tests {
         let context = egui::Context::default();
         for _ in 0..2 {
             let mut output = context.run_ui(egui::RawInput::default(), |ui| {
-                show(ui, &mut state, Path::new("target/none/demo.sfedit"));
+                show(ui, &mut state, Path::new("target/none/demo.sfedit"), None);
             });
             output.textures_delta.clear();
         }

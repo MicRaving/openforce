@@ -894,6 +894,13 @@ struct Handover {
     /// The rebuilt renderer, held while the live one keeps drawing a same-map reload
     /// (PERF-01-SCENE-47): its ground and few new textures fill over the slices, then it swaps.
     built: Option<GpuRenderer>,
+    /// The effect art the build worker already attached to `built` (texswap36): a swap that finds
+    /// the host's art is that one attaches nothing, so the 3 s of the effects pass's upload and
+    /// pipelines are not part of the frame that swaps.
+    built_effects: Option<Arc<crate::effects::EffectArt>>,
+    /// A Texture quality switch (texswap36): the upload takes small slices, so the frames drawn
+    /// through it stay short (the swap takes longer, the game does not hitch).
+    gentle: bool,
     /// The scene's renderer was grown (`extend`) rather than rebuilt.
     extended: bool,
     /// The old renderer is whole and still drawing (PERF-01-SCENE-47): this reload names the same
@@ -1068,7 +1075,38 @@ enum HandoverStep {
 /// wgpu's device is shared across threads, so the build needs nothing from the render thread; the
 /// renderer and the scene it was built from come back together.
 struct BuildJob {
-    result: std::sync::mpsc::Receiver<(Scene, R<GpuRenderer>)>,
+    result: std::sync::mpsc::Receiver<BuiltScene>,
+}
+
+/// What a build worker sends back: the scene, its renderer and the effect art the worker attached.
+type BuiltScene = (
+    Scene,
+    R<GpuRenderer>,
+    Option<Arc<crate::effects::EffectArt>>,
+);
+
+/// [`GpuRenderer::new_deferred_ground_sharing`] and, when `effects` is given, the effects pass on
+/// it: both are GPU uploads and pipeline builds the render thread would otherwise pay in a frame.
+fn build_renderer(
+    context: &GpuContext,
+    scene: Scene,
+    format: wgpu::TextureFormat,
+    shared: &[SharedTexture],
+    effects: Option<Arc<crate::effects::EffectArt>>,
+) -> BuiltScene {
+    // The ground layers are left for the hand-over's slices (perf-r48).
+    let built = GpuRenderer::new_deferred_ground_sharing(context, &scene, format, shared);
+    let attached = match (built, effects) {
+        (Ok(mut renderer), Some(art)) => match renderer.attach_effects(context, &art) {
+            Ok(()) => (Ok(renderer), Some(art)),
+            Err(e) => {
+                eprintln!("sf-render: effects pass not attached: {e}");
+                (Ok(renderer), None)
+            }
+        },
+        (built, _) => (built, None),
+    };
+    (scene, attached.0, attached.1)
 }
 
 impl BuildJob {
@@ -1079,12 +1117,19 @@ impl BuildJob {
         scene: Scene,
         format: wgpu::TextureFormat,
         shared: Vec<SharedTexture>,
+        effects: Option<Arc<crate::effects::EffectArt>>,
     ) -> BuildJob {
         let (tx, result) = std::sync::mpsc::channel();
-        type Payload = (GpuContext, Scene, wgpu::TextureFormat, Vec<SharedTexture>);
-        let held = std::sync::Arc::new(std::sync::Mutex::new(Some(
-            (context, scene, format, shared) as Payload,
-        )));
+        type Payload = (
+            GpuContext,
+            Scene,
+            wgpu::TextureFormat,
+            Vec<SharedTexture>,
+            Option<Arc<crate::effects::EffectArt>>,
+        );
+        let held = std::sync::Arc::new(std::sync::Mutex::new(Some((
+            context, scene, format, shared, effects,
+        ) as Payload)));
         let theirs = std::sync::Arc::clone(&held);
         let sender = tx.clone();
         let spawned = std::thread::Builder::new()
@@ -1094,11 +1139,8 @@ impl BuildJob {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take();
-                if let Some((context, scene, format, shared)) = taken {
-                    // The ground layers are left for the hand-over's slices (perf-r48).
-                    let built =
-                        GpuRenderer::new_deferred_ground_sharing(&context, &scene, format, &shared);
-                    let _ = sender.send((scene, built));
+                if let Some((context, scene, format, shared, effects)) = taken {
+                    let _ = sender.send(build_renderer(&context, scene, format, &shared, effects));
                 }
             });
         if let Err(e) = spawned {
@@ -1107,10 +1149,8 @@ impl BuildJob {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
-            if let Some((context, scene, format, shared)) = taken {
-                let built =
-                    GpuRenderer::new_deferred_ground_sharing(&context, &scene, format, &shared);
-                let _ = tx.send((scene, built));
+            if let Some((context, scene, format, shared, effects)) = taken {
+                let _ = tx.send(build_renderer(&context, scene, format, &shared, effects));
             }
         }
         BuildJob { result }
@@ -1772,6 +1812,12 @@ impl RenderHost {
         // caller's again (inline, the same thread and the same value).
         let held_budget = frame_tick_budget();
         set_frame_tick_budget(job.tick_budget);
+        self.renderer.set_display_peak(
+            self.hdr
+                .as_ref()
+                .filter(|h| h.hdr)
+                .map_or(1.0, |h| h.levels.peak_scale() / h.levels.white_scale()),
+        );
         self.renderer.render_to(
             &self.context.device,
             &self.context.queue,
@@ -1901,6 +1947,7 @@ impl RenderHost {
         };
         let mut build = None;
         let mut keep_old = false;
+        let mut gentle = false;
         let mut shared_keys: Vec<(String, u32, u32)> = Vec::new();
         let mut scene = Some(scene);
         if !extended {
@@ -1943,7 +1990,12 @@ impl RenderHost {
                 .as_ref()
                 .is_some_and(|s| self.renderer.terrain_matches(s))
                 && !cold_reset;
-            keep_old = !needed.is_empty() && same_map && !shared.is_empty();
+            // A Texture quality switch in play (texswap36) shares nothing when every texture
+            // changed its file: the old renderer keeps drawing all the same, the world never
+            // shows a texture that is not there yet.
+            let tier_switch = scene.as_ref().is_some_and(|s| s.tier_switch);
+            gentle = tier_switch && !cold_reset;
+            keep_old = !needed.is_empty() && same_map && (!shared.is_empty() || tier_switch);
             if self.profile {
                 let missing = needed
                     .iter()
@@ -2005,6 +2057,13 @@ impl RenderHost {
                     scene,
                     self.render_format,
                     shared,
+                    // The effects pass is attached on the worker when the swap will be a
+                    // drawn-through one (texswap36); a cold rebuild attaches at the swap as before.
+                    if keep_old {
+                        self.effect_art.clone()
+                    } else {
+                        None
+                    },
                 ));
             }
             if self.profile {
@@ -2023,6 +2082,8 @@ impl RenderHost {
             art,
             build,
             built: None,
+            built_effects: None,
+            gentle,
             extended,
             keep_old,
             shared_keys,
@@ -2067,6 +2128,8 @@ impl RenderHost {
             art,
             build: None,
             built: None,
+            built_effects: None,
+            gentle: false,
             extended: true,
             keep_old: false,
             shared_keys: Vec::new(),
@@ -2117,7 +2180,7 @@ impl RenderHost {
                 }
             }
         };
-        let Some((scene, built)) = got else {
+        let Some((scene, built, attached)) = got else {
             return Ok(None);
         };
         let built = built?;
@@ -2128,6 +2191,7 @@ impl RenderHost {
             pending.build = None;
             pending.scene = Some(scene);
             pending.built = Some(built);
+            pending.built_effects = attached;
         } else {
             let keep = std::mem::take(&mut pending.shared_keys);
             swap_in_rebuilt(
@@ -2135,6 +2199,8 @@ impl RenderHost {
                 &mut self.renderer,
                 built,
                 self.effect_art.as_deref(),
+                None,
+                !keep.is_empty(),
                 &keep,
             );
             pending.build = None;
@@ -2214,6 +2280,7 @@ impl RenderHost {
         // Nothing of the game is on screen while a rebuilt renderer fills (PERF-01-102):
         // the slices take more at a time. A grown or still-drawing renderer keeps the small ones.
         let cold = !pending.extended && !pending.keep_old;
+        let gentle = pending.gentle;
         let budget = |max_ms: f64| {
             if frame_tick_budget() > 0 {
                 // A scenario's fixed clock draws a frame per tick: how many frames a hand-over
@@ -2225,6 +2292,12 @@ impl RenderHost {
                 };
             }
             let mut budget = slice_budget(max_ms);
+            if gentle {
+                // The old renderer draws through a tier switch: a slice stays small enough for
+                // the frame it rides on to stay near the frame time.
+                budget.ms = budget.ms.min(tier_slice_ms());
+                budget.bytes = budget.bytes.min(tier_slice_bytes());
+            }
             if cold {
                 if std::env::var_os("OPENFORCE_UPLOAD_SLICE_MS").is_none() {
                     budget.ms = COLD_SLICE_MS;
@@ -2324,6 +2397,8 @@ impl RenderHost {
                 &mut self.renderer,
                 built,
                 self.effect_art.as_deref(),
+                pending.built_effects.as_deref(),
+                pending.keep_old || !pending.shared_keys.is_empty(),
                 &pending.shared_keys,
             );
         }
@@ -2387,26 +2462,46 @@ fn swap_in_rebuilt(
     slot: &mut GpuRenderer,
     built: GpuRenderer,
     art: Option<&crate::effects::EffectArt>,
+    attached: Option<&crate::effects::EffectArt>,
+    same_map: bool,
     keep: &[(String, u32, u32)],
 ) {
+    let clock = std::time::Instant::now();
     let mut built = built;
     // A warm runner's reset is a cold start: the fresh renderer keeps its own first frame's
     // state, never the previous scenario's fade, sun and clocks (`Scene::cold_reset`, which the
     // caller checked).
-    if !keep.is_empty() && slot.same_terrain(&built) {
+    if same_map && slot.same_terrain(&built) {
         built.take_over_temporal_state(slot);
     }
-    if !keep.is_empty() {
+    let taken = clock.elapsed();
+    if same_map {
         // A same-map reload (PERF-01-SCENE-47): the old renderer's textures are the new one's now.
         // Its handles are dropped and the rest freed; the shared ones only lose a reference, so
-        // `destroy` must not run on them.
+        // `destroy` must not run on them. (Freeing them on a thread of its own was tried for a
+        // Texture quality switch, texswap36: the new renderer's first frame then waited ~1 s for
+        // the device, five times what the inline release costs.)
         slot.release_scene_except(&context.device, keep);
     }
+    let released = clock.elapsed();
     *slot = built;
-    if let Some(art) = art {
+    let swapped = clock.elapsed();
+    // The worker attached this art already (the same one the host holds): nothing to do.
+    let done = attached.zip(art).is_some_and(|(a, b)| std::ptr::eq(a, b)) && slot.has_effects();
+    if let (Some(art), false) = (art, done) {
         if let Err(e) = slot.attach_effects(context, art) {
             eprintln!("sf-render: effects pass not attached: {e}");
         }
+    }
+    if std::env::var_os("OPENFORCE_PROFILE").is_some() {
+        eprintln!(
+            "profile: swap in the rebuilt renderer: temporal state {:.1} ms, release old scene {:.1} ms, drop old renderer {:.1} ms, effects {:.1} ms{}",
+            taken.as_secs_f64() * 1000.0,
+            (released - taken).as_secs_f64() * 1000.0,
+            (swapped - released).as_secs_f64() * 1000.0,
+            (clock.elapsed() - swapped).as_secs_f64() * 1000.0,
+            if done { " (attached by the worker)" } else { "" },
+        );
     }
 }
 
@@ -2833,6 +2928,23 @@ fn upload_slice() -> f64 {
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
         .unwrap_or(60.0)
+}
+
+/// How long one slice of a Texture quality switch may upload (`OPENFORCE_TIER_SLICE_MS`): the
+/// game keeps drawing the old textures through it, so a frame must stay short.
+fn tier_slice_ms() -> f64 {
+    std::env::var("OPENFORCE_TIER_SLICE_MS")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(10.0)
+}
+
+/// The most bytes one slice of a Texture quality switch writes (`OPENFORCE_TIER_SLICE_MB`).
+fn tier_slice_bytes() -> u64 {
+    std::env::var("OPENFORCE_TIER_SLICE_MB")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map_or(16 << 20, |mb| mb << 20)
 }
 
 /// The most texture bytes one hand-over slice writes (gpumem-r60). The 20 ms of a slice is CPU
@@ -4014,7 +4126,8 @@ fn build_state(
         desired_maximum_frame_latency: 2,
     };
     surface.configure(&context.device, &config);
-    let bloom = crate::quality::bloom();
+    // Lighting Extreme's bounce and tone curve need the linear picture too (xlight35).
+    let bloom = crate::quality::bloom() || crate::quality::extreme_lights();
     let hdr = if setup.hdr || bloom {
         // An HDR surface maps the linear scene to the paper white; the bloom on an SDR surface uses
         // the same linear path at white 1.0, which is then exactly the picture the direct draw
@@ -4346,7 +4459,7 @@ mod tests {
     /// once it is swapped in, whatever order the window's `Effects` command came in.
     #[test]
     fn a_rebuilt_renderer_keeps_the_effects_pass() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };
@@ -4359,11 +4472,11 @@ mod tests {
         // The build worker's renderer comes without one.
         let built = GpuRenderer::new(&context, &scene, format).unwrap();
         assert!(!built.has_effects());
-        swap_in_rebuilt(&context, &mut live, built, Some(&art), &[]);
+        swap_in_rebuilt(&context, &mut live, built, Some(&art), None, false, &[]);
         assert!(live.has_effects(), "the rebuilt renderer drew no effect");
         // Before the art ever arrived there is nothing to attach.
         let built = GpuRenderer::new(&context, &scene, format).unwrap();
-        swap_in_rebuilt(&context, &mut live, built, None, &[]);
+        swap_in_rebuilt(&context, &mut live, built, None, None, false, &[]);
         assert!(!live.has_effects());
     }
 }

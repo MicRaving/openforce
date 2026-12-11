@@ -481,6 +481,10 @@ fn decode_rows(format: PixelFormat, data: &[u8], w: usize, h: usize, rgba8: &mut
     // The decoder packs 0xAARRGGBB.
     for (px, v) in rgba8.as_chunks_mut::<4>().0.iter_mut().zip(packed) {
         let [b, g, r, a] = v.to_le_bytes();
+        // A BC5 block carries only x and y and no alpha: the decoder leaves the others at zero,
+        // so a decoded normal map would have alpha 0 and any alpha-weighted mip chain below it
+        // would zero its colour. A vector map is fully opaque (RENDER-01-R28-normbc5-1).
+        let a = if format == PixelFormat::Bc5 { 255 } else { a };
         px.copy_from_slice(&[r, g, b, a]);
     }
     Ok(())
@@ -816,6 +820,29 @@ mod tests {
         bytes[at..at + 4].copy_from_slice(&32u32.to_le_bytes());
         let error = BlockImage::parse(&bytes).unwrap_err();
         assert!(format!("{error}").contains("no block form"), "{error}");
+    }
+
+    /// A BC5 block carries x and y and **no alpha**: the decoder leaves a normal map's alpha at 0,
+    /// and an alpha-weighted mip chain below it would zero the colour (RENDER-01-R28-normbc5-1).
+    /// The decode marks a BC5 texel fully opaque; the RGB texels stay the two channels.
+    #[test]
+    fn a_bc5_decode_is_opaque_and_keeps_its_two_channels() {
+        // One BC5 block: both channels' endpoints 0 and 255, every index 0 -> every texel (0, 0).
+        let mut data = vec![0u8; 16];
+        data[0] = 255; // red channel endpoint 0
+        data[1] = 0; // red channel endpoint 1
+        data[8] = 255; // green channel endpoint 0
+        data[9] = 0; // green channel endpoint 1
+        let surface = BlockSurface {
+            width: 4,
+            height: 4,
+            data,
+        };
+        let mut rgba = vec![0u8; 4 * 4 * 4];
+        decode_rows(PixelFormat::Bc5, &surface.data, 4, 4, &mut rgba).unwrap();
+        for px in rgba.as_chunks::<4>().0 {
+            assert_eq!((px[0], px[1], px[2], px[3]), (255, 255, 0, 255), "{px:?}");
+        }
     }
 
     #[test]

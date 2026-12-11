@@ -586,7 +586,12 @@ fn texture_classes_json() -> Value {
             })
         })
         .collect();
-    json!({"classes": classes, "environment": note.environment})
+    json!({
+        "classes": classes,
+        "environment": note.environment,
+        "from_hd": note.from_hd,
+        "normal_mapped": note.normal_mapped,
+    })
 }
 
 /// What the live terrain is drawn from (MAP-01-22): the two ground arrays as the
@@ -731,6 +736,32 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         }),
         None => json!({"open": false}),
     };
+    // The mounted mod sources, one per id (`sf_mod::Inventory` merged the mods folder with the
+    // list): a scenario asserts a mod is mounted exactly once and from which source (the folder
+    // wins over a package of the same id).
+    let sources = shell.mod_sources_probe();
+    let mut mounted: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for (id, _, _) in &sources {
+        *mounted.entry(id.clone()).or_default() += 1;
+    }
+    root["mods"] = json!({
+        "sources": sources
+            .iter()
+            .map(|(id, path, package)| json!({ "id": id, "path": path, "package": package }))
+            .collect::<Vec<_>>(),
+        "mounted": mounted,
+        // The Mods tab's own sections: one per mounted mod, with its heading and options.
+        "sections": shell
+            .mod_entries()
+            .iter()
+            .map(|entry| json!({
+                "id": entry.id,
+                "name": entry.name,
+                "version": entry.version,
+                "options": entry.options.iter().map(|o| o.label.clone()).collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>(),
+    });
     // The menu screens' worst event and frame time, ms (J6's click-latency check): the boot
     // warm-up frames are excluded (the shell only starts counting once it is over).
     root["frame"] = json!({"recent_max_ms": shell.recent_frame_max_ms(), "recent_event_max_ms": shell.recent_event_max_ms()});
@@ -2601,6 +2632,26 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
         // The post chain's switches (lane visao31): the AO and the bloom the process draws with
         // (a scenario's `ao on|off` / `bloom on|off` and the settings' rows land here), and the
         // opaque submeshes the AO depth prepass drew (0 = nothing to occlude).
+        // Lighting Extreme's last frame (lane xlight34): the standing and moving lights, the
+        // fire shadow maps, the grid's rebuilds and their CPU cost.
+        "xlight": {
+            "on": sf_render::xlight::last_stats().lights_on,
+            "sun": sf_render::xlight::last_stats().sun_on,
+            "fixed": sf_render::xlight::last_stats().fixed,
+            "moving": sf_render::xlight::last_stats().moving,
+            "shadowed": sf_render::xlight::last_stats().shadowed,
+            "cells_rebuilt": sf_render::xlight::last_stats().cells_rebuilt,
+            "cells_total": sf_render::xlight::last_stats().cells_total,
+            "update_us": sf_render::xlight::last_stats().update_us,
+            "longest_us": sf_render::xlight::last_stats().longest_us,
+            "near_draws": sf_render::xlight::last_stats().near_draws,
+            "point_draws": sf_render::xlight::last_stats().point_draws,
+            "exposure": sf_render::xscreen::last_exposure().0,
+            "luminance": sf_render::xscreen::last_exposure().1,
+            "night": sf_render::xtune::night(),
+            "window_materials": sf_render::xwindows::materials().0,
+            "materials": sf_render::xwindows::materials().1,
+        },
         "post": {
             "ao": sf_render::quality::ao(),
             "bloom": sf_render::quality::bloom(),
@@ -2648,6 +2699,9 @@ fn root_json(shell: &Shell, frame: u64, viewport: (u32, u32)) -> Value {
             "lights": crate::effects_view::last_frame_lights().into_iter().map(|(p, r, c, n)| json!({"pos": p, "range": r, "colour": c, "draws": n})).collect::<Vec<_>>(),
             "light_summary": (crate::effects_view::light_summary_json()),
             "named": crate::effects_view::last_frame_effect_names(),
+            // How each effect instance of the last frame is classed at Lighting Extreme and
+            // what light it gives (the plight57 audit; collected only with OPENFORCE_FX_CENSUS).
+            "classes": crate::effects_view::classes_json(),
             // The `kGdEffect*` types the last frame's records drew (a register row with no saved
             // name - the produced figure's appearance, kind 8 - shows only here).
             "kinds": crate::effects_view::last_frame_effect_kinds(),
@@ -5095,6 +5149,19 @@ pub fn apply_setup(
         world.set_spell_memory(sf_game::avatar::HERO_OWNER, 0, Some(hero), memory);
         return Ok(format!("spell memory set to items {items:?}"));
     }
+    if let Setup::LearnUpgrade(id) = setup {
+        let game = shell.running_game_mut().ok_or("no game is running")?;
+        let hero = game.hero();
+        let world = game.world_for_script();
+        let player = world.figure(hero).ok_or("the hero is gone")?.owner;
+        world
+            .rts
+            .upgrades
+            .entry(player)
+            .or_default()
+            .insert(*id, sf_game::rts::upgrades::LEARNED);
+        return Ok(format!("upgrade {id} learned for player {player}"));
+    }
     if let Setup::Producers(n) = setup {
         let game = shell.running_game_mut().ok_or("no game is running")?;
         let hero = game.hero();
@@ -5420,6 +5487,7 @@ pub fn apply_setup(
         | Setup::Memory(_)
         | Setup::QueueUnit(..)
         | Setup::Producers(_)
+        | Setup::LearnUpgrade(_)
         | Setup::Counter(..) => Ok(String::new()),
         Setup::EmptyChest(..) | Setup::ColdEmptyChest(..) => Ok(String::new()),
         Setup::AiWalk(..) | Setup::Follow(..) => Ok(String::new()),
@@ -6191,6 +6259,10 @@ pub fn apply_setup(
             game.select(Some(hero));
             Ok("selected the hero".to_string())
         }
+        Setup::CentreCamera => {
+            game.scenario_centre_camera();
+            Ok("the camera stands on the hero".to_string())
+        }
         Setup::ClockWatch => {
             reset_effect_clock_watch();
             Ok("effect clock watch reset".to_string())
@@ -6418,6 +6490,10 @@ pub fn apply_setup(
             Ok(format!(
                 "{n} hostile figure(s) within 20 of the target removed (script vanish)"
             ))
+        }
+        Setup::Rng(a, b, c) => {
+            game.world_for_script().rng = sf_game::GameRng::from_words(*a, *b, *c);
+            Ok(format!("the random stream set to ({a}, {b}, {c})"))
         }
         Setup::Mana(n) => {
             // `mana N`: the hero's current mana becomes N (the base is raised when N is above

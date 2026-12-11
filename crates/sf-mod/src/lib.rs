@@ -58,6 +58,7 @@ pub mod compat;
 pub mod config;
 pub mod discover;
 pub mod footprint;
+pub mod inventory;
 pub mod loader;
 pub mod loadorder;
 pub mod manifest;
@@ -92,6 +93,7 @@ pub use discover::{
     MountReport, MountedEntry, PlanOptions, Shadowed, ASSETS_PAK_NAME, DATA_CFF_NAME,
     MOUNT_ORDER_RECORDED,
 };
+pub use inventory::{InstalledMod, Inventory};
 pub use loadorder::{
     conflict_report, ConflictReport, LoadEntry, LoadError, LoadList, LoadPlan, PlannedMod,
     LOAD_LIST_NAME, LOAD_RULE, MAX_LOAD_ENTRIES,

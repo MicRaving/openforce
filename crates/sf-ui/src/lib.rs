@@ -70,6 +70,7 @@ pub mod options_ambient;
 pub mod options_cloth;
 pub mod options_collapse;
 pub mod options_dialogcam;
+pub mod options_expert;
 pub mod options_gfxperf;
 pub mod options_health;
 pub mod options_language;

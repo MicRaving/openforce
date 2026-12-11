@@ -1,0 +1,34 @@
+# apps/editor/scenarios/edfix50_modmaps.scn - where a new mod goes, and the map picker's mod maps.
+#
+# Two captures of the editor fixes of round 28 (edfix50), judged by eye:
+#   new_project_folder - the New-project dialog proposes the install's mods folder; no project is
+#                        written before Create, so the folder field is all this shows.
+#   map_picker         - the Open map dialog of a project that ships a map (the Quest template
+#                        seeds maps/<id>_sample.map): the mod's maps are listed first, marked as
+#                        the mod's, above the path field.
+#
+# The install path in the fields is @install, the same on every run of this machine.
+#
+# Run: cargo xtask slot -- cargo xtask editor-scenarios --only edfix50_modmaps --profile dev
+# Reference: golden/edfix50_modmaps/ (pending: the lead approves after a second look).
+
+set window 1280 800
+set timeout 180s
+
+newproject
+wait 1s
+capture new_project_folder
+probe status
+
+# A project with a sample map under its maps folder (the Quest template seeds one).
+newproject:Modmaps Picker,@work/project,quest
+wait 5s
+expect project.open == yes
+expect project.saved == yes
+probe status
+
+# The picker stays open (no OK) so the capture shows the list.
+openmap
+wait 1s
+capture map_picker
+probe status

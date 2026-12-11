@@ -1,0 +1,142 @@
+# xlight36_review (lane xlight36; RENDER-01-R36-xlight36-1..3; ours, owner 2026-12-08): Lighting
+# High against Extreme (effects as light, light in the air, our flame), Shadows High, borderless
+# at the monitor's resolution, each state 20 s, ending with `handover`. Run it with `--realtime`.
+#   1/2   night, the campfire close: High, then Extreme (our flame; its light flickers with it);
+#   3/4   night, a monument's beams, an obelisk and a glowing cloud: High, then Extreme;
+#   5/6   night, a monument's beams beside Greyfell's claimed bindstone: High, then Extreme;
+#   7/8   night, Greyfell's portal: High, then Extreme;
+#   9/10  night, a burning house: High, then Extreme (its own light and flames);
+#   11/12 night, Fire Balls: High, then Extreme.
+# The High states run on the window opened for Extreme (a linear picture), so they may differ
+# very slightly from a game started at High. After the states the window is yours, at Extreme.
+set covers render
+set retired a live review for the eye
+set lighting extreme
+set windowmode borderless
+set autostart on
+set hour 23
+set hero_spells 6
+set speed 6
+set timeout 1500
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+setup hero_level 8
+setup building 2 214 288 complete for 2
+setup building 4 214 278 complete for 2
+setup claim 1721 for 1
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
+setup script_action SetEffect{Effect = "HeroMonumentActive", X = 182, Y = 291}
+setup script_action SetEffect{Effect = "HeroMonumentActive", X = 62, Y = 251}
+setup script_action SetEffect{Effect = "Obelisk", X = 67, Y = 251}
+setup script_action SetEffect{Effect = "AcidCloud", X = 58, Y = 256}
+setup spawn 783 67 258 1 1
+setup spawn 783 69 260 1 1
+setup hero_at 72 261
+wait 5s
+
+# 1/2: the campfire, close.
+pan_to cell 69 258
+wheel 18
+wait 3s
+xlight off
+wait 20sw
+capture 01_camp_high
+xlight on
+wait 20sw
+capture 02_camp_extreme
+print render.xlight
+
+# 3/4: monument, obelisk, cloud.
+pan_to cell 64 252
+wheel -8
+wait 3s
+xlight off
+wait 20sw
+capture 03_magic_high
+xlight on
+wait 20sw
+capture 04_magic_extreme
+
+# 5/6: the monument and the bindstone.
+setup hero_at 190 297
+pan_to cell 185 293
+wheel 2
+wait 3s
+xlight off
+wait 20sw
+capture 05_bindstone_high
+xlight on
+wait 20sw
+capture 06_bindstone_extreme
+
+# 7/8: the portal.
+setup hero_at 470 336
+pan_to cell 470 340
+wait 3s
+xlight off
+wait 20sw
+capture 07_portal_high
+xlight on
+wait 20sw
+capture 08_portal_extreme
+
+# 9/10: the burning house.
+setup building_damage 2 70
+setup hero_at 206 292
+pan_to cell 214 286
+wait 4s
+xlight off
+wait 20sw
+capture 09_burning_high
+xlight on
+wait 20sw
+capture 10_burning_extreme
+print render.xlight
+
+# 11/12: Fire Balls.
+setup hero_at 197 297
+setup spawn 783 194 303 0
+let m = nearest hostile
+setup hero_beside figure $m at 6
+wait 2s
+pan_to figure $m
+wheel -6
+wait 3s
+xlight off
+setup mana 4000
+click hud Command(0)
+click figure $m
+move canvas 300 640
+wait 10f
+capture 11_spell_high
+wait 19sw
+xlight on
+setup spawn 783 192 301 0
+wait 2s
+let n = nearest hostile
+setup mana 4000
+click hud Command(0)
+click figure $n
+move canvas 300 640
+wait 10f
+capture 12_spell_extreme
+print render.xlight
+wait 19sw
+
+# Back to the camp, Extreme, and the window is yours.
+setup hero_at 72 261
+pan_to cell 69 258
+wheel 12
+wait 3s
+capture 13_end
+handover

@@ -108,6 +108,8 @@ pub const FLAG_OPTIONS: &[&str] = &[
     // A release exe has no console window of its own: this opens one (or uses the terminal it
     // was started from) and shows the log lines there too (`gamelog.rs`).
     "console",
+    // The lighting lab: F11 opens the developer menu on its lighting rows (`docs/DEVMENU.md`).
+    "devtweak",
 ];
 
 /// The parsed command line.

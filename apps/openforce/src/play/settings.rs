@@ -51,9 +51,10 @@ impl Game {
         self.hd_models = sf_ui::options_levels::Graphics::of(s).hd_models;
         // Cloth physics (ours, figure-r41): capes and robe skirts swing; off unless asked for.
         sf_render::cloth::set_enabled(sf_ui::options_levels::Graphics::of(s).cloth);
-        // The wind's ambient particles (ours, RENDER-04 V-07): leaves, dust and embers riding the
-        // map's wind; off unless asked for (the owner picks the default after the look).
-        sf_render::quality::set_ambient(sf_ui::options_levels::Graphics::of(s).ambient);
+        // The wind's ambient particles (ours, RENDER-04 V-07) have no setting any more (owner
+        // 2026-12-09, "it doesn't look good"): the effect is never switched on by the game.
+        // The Expert page's rows (ours, `sf_ui::options_expert`): the Extreme light's numbers.
+        sf_ui::options_expert::apply(s);
         // Building collapse (ours, DESTRUCT-01): classic sink or pieces (the default).
         sf_render::collapse::set_pieces(sf_ui::options_collapse::is_pieces(s.int(
             "Graphic",
@@ -63,10 +64,24 @@ impl Game {
         // The HD textures switch (ours, ASSETS-02-CURATED): the art this game draws from prefers
         // the curated folder's upscaled textures. The art is shared with the scene, so the switch
         // takes effect on the next texture the art loads (the dialog's own art is not this one).
+        let hd = crate::shell::hdtextures::enabled(s);
         if let Some(art) = self.figure_art() {
             // Through the shell's reader, so a scenario's `set hdtextures off` holds here too.
-            art.set_hd_textures(crate::shell::hdtextures::enabled(s));
+            art.set_hd_textures(hd);
         }
+        // Texture quality acts in play (texswap36): Low and Medium differ in the sampler's lowest
+        // mip, Medium and High in the files the scene's textures are made of. A change after the
+        // first call makes the next scene hand-over re-shape the textures
+        // ([`Game::drive_retier`]); the old renderer keeps drawing until the new one is ready.
+        let tier = (hd, sf_ui::options_levels::Graphics::of(s).texture_low);
+        if let Some(before) = self.texture_tier.filter(|before| *before != tier) {
+            crate::shell::hdtextures::note(s);
+            self.retier_due = true;
+            // The ground's pictures are other files only when the HD tier moved.
+            self.retier_ground |= before.0 != tier.0;
+            self.scene_changed = Some(0);
+        }
+        self.texture_tier = Some(tier);
         // The dialog countershot camera (ours, dialog-r44; round 47: on by default, hard cuts).
         dialog_cam::set_countershot(s.int("Graphic", "DialogCamera", 1) != 0);
         // What the computer players know of the enemy (ours, AI-01-17b, owner decision 11-09
@@ -207,6 +222,24 @@ impl Game {
                 .figure_art()
                 .is_some_and(|art| art.has_hd_texture_setting()),
             "hd_models_setting": sf_render::hd_models::hd_models_enabled(),
+            // The last in-play Texture quality switch (texswap36): the scene's textures that
+            // changed file shape, their estimated GPU MiB before and after, and the CPU time.
+            "retier_busy": self.retier_busy(),
+            "retier": self.last_retier.as_ref().map(|r| serde_json::json!({
+                "textures": r.textures,
+                "mib_before": r.bytes_before as f64 / 1048576.0,
+                "mib_after": r.bytes_after as f64 / 1048576.0,
+                "ground": r.ground,
+                "ms": r.ms,
+            })),
+            "scene_textures_max_side": self
+                .live
+                .scene
+                .textures
+                .iter()
+                .map(|t| t.width.max(t.height))
+                .max()
+                .unwrap_or(0),
             // O5-42: the refined figure files in use, their triangles, and the segments per edge
             // the game folder's figures have (0: unknown).
             "hd_figures_loaded": hd_figures.0,
@@ -224,6 +257,7 @@ impl Game {
             },
             "modern_light": sf_render::quality::light_override(),
             "modern_point_lights": sf_render::quality::modern_point_lights(),
+            "extreme_lights": sf_render::quality::extreme_lights(),
             "mirror_off": sf_render::quality::mirror_off(),
             "mirror_half": sf_render::mirror_half(),
             "anisotropy": sf_render::anisotropy_in_effect(),

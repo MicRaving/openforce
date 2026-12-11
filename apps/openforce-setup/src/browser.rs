@@ -1129,7 +1129,7 @@ impl Extras {
             );
         }
         for (i, row) in rows.iter().enumerate() {
-            self.mod_row(ui, i, row, rows.len(), &mut action);
+            self.mod_row(ui, &root, i, row, rows.len(), &mut action);
         }
         if let Some((i, a)) = action.take() {
             self.apply_row_action(&root, location, i, a);
@@ -1316,6 +1316,7 @@ impl Extras {
     fn mod_row(
         &mut self,
         ui: &mut egui::Ui,
+        root: &Path,
         i: usize,
         row: &ModRow,
         count: usize,
@@ -1349,8 +1350,17 @@ impl Extras {
                         ui.label(egui::RichText::new(info.kind.label()).weak());
                         badge(ui, info);
                     }
-                    if !row.listed {
+                    if row.auto && row.enabled {
+                        ui.label(egui::RichText::new("loads automatically").weak());
+                    } else if !row.listed {
                         ui.label(egui::RichText::new("not on the list").weak());
+                    }
+                    for shadowed in &row.shadowed {
+                        ui.label(
+                            egui::RichText::new(format!("{shadowed} is not used"))
+                                .small()
+                                .weak(),
+                        );
                     }
                     if let Some(problem) = &row.problem {
                         ui.label(egui::RichText::new(problem).color(ui.visuals().warn_fg_color));
@@ -1414,11 +1424,7 @@ impl Extras {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(
                     egui::Color32::from_rgb(214, 90, 90),
-                    format!(
-                        "Delete \"{}\"? Its package is removed from the mods folder (the game's \
-                         own files and your saves are not touched).",
-                        row.id
-                    ),
+                    mods::remove_description(root, row),
                 );
                 if ui.button("Delete").clicked() {
                     *action = Some((i, RowAction::Remove));

@@ -728,7 +728,7 @@ mod tests {
 
     /// A device to draw on, or none on a machine without one (the crate's other device tests).
     fn context() -> Option<GpuContext> {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         GpuContext::create().ok().flatten()
     }
 

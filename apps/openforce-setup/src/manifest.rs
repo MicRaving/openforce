@@ -95,6 +95,12 @@ pub struct Manifest {
     /// player removed it (`crate::included`).
     #[serde(default)]
     pub included_offered: Vec<String>,
+    /// Per stage, the signature of the plan it was last run for ([`crate::job::Plan`]): a stage
+    /// whose signature is unchanged and whose recorded outputs are all served is up to date and
+    /// is not run again. Written only by a run that finished cleanly; an interrupted run clears
+    /// it, so the next run redoes its stages.
+    #[serde(default)]
+    pub stage_plan: BTreeMap<String, String>,
 }
 
 impl Manifest {
@@ -194,6 +200,42 @@ impl Manifest {
     /// The stage's record, when a run wrote it.
     pub fn stage(&self, name: &str) -> Option<&StageRecord> {
         self.stages.get(name)
+    }
+
+    /// The signature the stage was last run for (`None`: never, or an interrupted run cleared
+    /// it).
+    pub fn plan_signature(&self, stage: &str) -> Option<&str> {
+        self.stage_plan.get(stage).map(String::as_str)
+    }
+
+    /// Whether every output the stage recorded is still served at `root`: a loose file, or an
+    /// entry of its folder's pack (a packed install keeps the outputs in `<folder>.ofpak`). A
+    /// stage with no record, or one whose output is gone, is not current.
+    pub fn stage_outputs_present(&self, root: &Path, stage: &str) -> bool {
+        let Some(record) = self.stage(stage) else {
+            return false;
+        };
+        let mut packs: BTreeMap<String, Option<sf_pack::Archive>> = BTreeMap::new();
+        for relative in &record.outputs {
+            let Some(path) = safe_join(root, relative) else {
+                return false;
+            };
+            if path.is_file() {
+                continue;
+            }
+            let folder = relative.split('/').next().unwrap_or_default();
+            let pack = packs.entry(folder.to_string()).or_insert_with(|| {
+                sf_pack::Archive::open(root.join(format!("{folder}.{}", sf_pack::PACK_EXTENSION)))
+                    .ok()
+            });
+            if !pack
+                .as_ref()
+                .is_some_and(|archive| archive.contains(relative))
+            {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -582,6 +624,35 @@ mod tests {
         let first = install_fingerprint(&root);
         std::fs::write(root.join("pak/sf0.pak"), b"another size").unwrap();
         assert_ne!(first, install_fingerprint(&root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_stage_is_current_only_while_every_recorded_output_is_served() {
+        let root = temp("outputs");
+        std::fs::create_dir_all(root.join("textures")).unwrap();
+        std::fs::write(root.join("textures/a.ktx2"), b"x").unwrap();
+        let mut writer = sf_pack::PackWriter::new();
+        writer.add(sf_pack::EntryInput::new("textures_hd/b.ktx2", vec![1u8; 4]));
+        std::fs::write(root.join("textures_hd.ofpak"), writer.finish().unwrap()).unwrap();
+        let mut manifest = Manifest::default();
+        manifest.stages.insert(
+            "textures".to_string(),
+            StageRecord {
+                outputs: vec![
+                    "textures/a.ktx2".to_string(),
+                    "textures_hd/b.ktx2".to_string(),
+                ],
+                ..StageRecord::default()
+            },
+        );
+        assert!(manifest.stage_outputs_present(&root, "textures"));
+        assert!(
+            !manifest.stage_outputs_present(&root, "faces"),
+            "no record, nothing current"
+        );
+        std::fs::remove_file(root.join("textures/a.ktx2")).unwrap();
+        assert!(!manifest.stage_outputs_present(&root, "textures"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

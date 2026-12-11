@@ -1,0 +1,46 @@
+# texrebuild60_greyfell (lane texrebuild60): the HD pack's look, old against new, on Greyfell.
+# Roofs of the sawmill close up (an animated building body) and the ground of the start plaza, with
+# HD textures and surface relief High on. Run it once per game folder, the SAME scenario both times:
+#   $env:OPENFORCE_GOLDEN_GAMEDATA = "<folder with textures.ofpak and textures_hd.ofpak>"
+#   cargo xtask scenarios --only texrebuild60_greyfell --profile dev
+# The old folder holds the pack in use before this lane (relief56's combined) and the new one this
+# lane's combined pack (hd_detail 60, regenerated relief), so the pair of captures differs only by
+# the pack. `print render.textures` carries the HD texture and normal-map counts into the log.
+set gamedata needed
+set hdtextures on
+set normalmaps high
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 1920 1080
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+weather clear
+hour 10
+setup reveal all
+setup follow on
+setup scenery_building 5 184 287
+setup hero_at 184 291
+wait 4s
+wheel 6
+wait 6s
+capture roofs
+
+view off
+setup follow on
+setup hero_at 69 267
+wait 4s
+wheel -4
+wait 6s
+capture ground
+print render.textures
+
+handover

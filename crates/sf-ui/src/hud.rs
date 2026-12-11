@@ -4208,7 +4208,7 @@ impl Hud {
         origin: (i32, i32),
         scale: UiScale,
         (kind, outline): (usize, bool),
-        skin: &Skin,
+        (skin, companion): (&Skin, Option<&Skin>),
         tint: [u8; 3],
     ) {
         let smooth = !scale.is_identity();
@@ -4240,8 +4240,22 @@ impl Hud {
                 kept.clear();
             }
             let texels = kept.entry(key).or_insert_with(|| {
-                skin.quad_texels(quad, cols, rows, smooth, tint)
-                    .unwrap_or_default()
+                let own = skin
+                    .sprite_texels(quad, cols, rows, smooth, tint)
+                    .unwrap_or_default();
+                // A scaled or HD draw lays the outline as a soft one-pixel edge round the body
+                // (UI-01-R40-minimap40-2); the native 1:1 draw keeps the shipped opaque ring.
+                let soft = smooth || q.texture.as_deref().is_some_and(|t| t.is_upscale());
+                match companion {
+                    Some(body) if soft => body
+                        .sprite_texels(quad, cols, rows, smooth, [255; 3])
+                        .filter(|b| b.len() == own.len())
+                        .map_or_else(
+                            || own.clone(),
+                            |b| soft_ring(&b, &own, cols as usize, rows as usize),
+                        ),
+                    _ => own,
+                }
             });
             surface.blend_tile(cx0, cy0, key.cols, key.rows, texels);
         }
@@ -4301,10 +4315,17 @@ impl Hud {
                 (cx, cy),
                 scale,
                 (index, true),
-                outline,
+                (outline, Some(body)),
                 DOT_OUTLINE,
             );
-            self.blend_dot(surface, (cx, cy), scale, (index, false), body, dot.colour);
+            self.blend_dot(
+                surface,
+                (cx, cy),
+                scale,
+                (index, false),
+                (body, None),
+                dot.colour,
+            );
         }
         if let Some(quads) = &mark {
             minimap.draw_mark_quad(surface, rect, &quads[1]);
@@ -4337,6 +4358,43 @@ impl Hud {
             }
         }
     }
+}
+
+/// How dark the outline of a dot is at a scaled or HD draw (UI-01-R40-minimap40-2): the shipped
+/// ring is opaque black one texel wide, which at a scaled window grows to several pixels and
+/// reads as a black seam round the coloured core.
+pub(crate) const SOFT_RING_ALPHA: f32 = 0.55;
+
+/// The dot outline for a scaled draw: black, as wide as one screen pixel round the body and no
+/// further, `SOFT_RING_ALPHA` strong, and never outside the shipped outline's own shape.
+/// `body` and `outline` are the same `cols` x `rows` box (row-major), the body cut white.
+pub(crate) fn soft_ring(
+    body: &[[u8; 4]],
+    outline: &[[u8; 4]],
+    cols: usize,
+    rows: usize,
+) -> Vec<[u8; 4]> {
+    let at = |x: isize, y: isize| -> u8 {
+        if x < 0 || y < 0 || x as usize >= cols || y as usize >= rows {
+            return 0;
+        }
+        body.get(y as usize * cols + x as usize).map_or(0, |t| t[3])
+    };
+    let mut out = Vec::with_capacity(outline.len());
+    for y in 0..rows {
+        for x in 0..cols {
+            let mut reach = 0u8;
+            for dy in -1isize..=1 {
+                for dx in -1isize..=1 {
+                    reach = reach.max(at(x as isize + dx, y as isize + dy));
+                }
+            }
+            let shape = outline.get(y * cols + x).map_or(0, |t| t[3]);
+            let a = f32::from(reach) / 255.0 * f32::from(shape) * SOFT_RING_ALPHA;
+            out.push([0, 0, 0, a.round().clamp(0.0, 255.0) as u8]);
+        }
+    }
+    out
 }
 
 /// An [`Area`] in surface pixels: `(x, y, w, h)`.
@@ -4998,6 +5056,29 @@ pub const HUD_CANVAS: (u32, u32) = (CANVAS_WIDTH, CANVAS_HEIGHT);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// minimap40: a scaled dot's outline is a soft edge one pixel round the body, never the
+    /// shipped solid disc, and never darker than `SOFT_RING_ALPHA`.
+    #[test]
+    fn the_soft_ring_is_one_pixel_wide_and_translucent() {
+        // A 9x9 box: a 3x3 opaque body in the middle, a solid opaque outline over all of it.
+        let (cols, rows) = (9usize, 9usize);
+        let mut body = vec![[255, 255, 255, 0]; cols * rows];
+        for y in 3..6 {
+            for x in 3..6 {
+                body[y * cols + x] = [255, 255, 255, 255];
+            }
+        }
+        let outline = vec![[0, 0, 0, 255]; cols * rows];
+        let ring = soft_ring(&body, &outline, cols, rows);
+        let a = |x: usize, y: usize| ring[y * cols + x][3];
+        let max = (SOFT_RING_ALPHA * 255.0).round() as u8;
+        assert_eq!(a(4, 4), max, "under the body");
+        assert_eq!(a(2, 4), max, "one pixel out");
+        assert_eq!(a(1, 4), 0, "two pixels out: no ring");
+        assert_eq!(a(0, 0), 0, "the corner: no ring");
+        assert!(ring.iter().all(|t| t[..3] == [0, 0, 0] && t[3] <= max));
+    }
 
     #[test]
     fn a_multi_cell_draws_a_life_and_a_mana_line_above_its_border() {

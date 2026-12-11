@@ -2554,9 +2554,13 @@ mod focus_tests {
         shell.game.as_ref().unwrap().tick()
     }
 
+    /// One frame that took [`AWAY`] of real time. The time is the test clock's, not slept: the
+    /// binary's tests take no wall time into their frames (`play::set_frame_time`, flake48).
     fn one_frame(shell: &mut Shell) -> (u32, u32) {
         let viewport = (1280, 720);
+        let before = crate::play::set_frame_time(Some(AWAY));
         shell.game.as_mut().unwrap().frame(viewport);
+        crate::play::set_frame_time(before);
         viewport
     }
 
@@ -2578,7 +2582,6 @@ mod focus_tests {
         // Active: 400 ms of real time runs the sim (the tick is 100 ms, one frame adds at most
         // 250 ms of it).
         let before = tick_of(&shell);
-        std::thread::sleep(AWAY);
         one_frame(&mut shell);
         assert!(
             tick_of(&shell) > before,
@@ -2593,7 +2596,6 @@ mod focus_tests {
             assert_eq!(sound.master_volume(), 0.0, "an inactive window is silent");
         }
         let held = tick_of(&shell);
-        std::thread::sleep(AWAY);
         one_frame(&mut shell);
         assert_eq!(
             tick_of(&shell),
@@ -2607,7 +2609,6 @@ mod focus_tests {
             assert_eq!(sound.master_volume(), 1.0, "the sound comes back");
         }
         let back = tick_of(&shell);
-        std::thread::sleep(AWAY);
         one_frame(&mut shell);
         let after = tick_of(&shell);
         assert!(after > back, "the sim runs again: {back} -> {after}");

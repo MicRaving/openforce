@@ -401,6 +401,9 @@ mod tests {
     /// machine's own.
     #[test]
     fn a_scenario_run_lists_its_own_root_and_the_installs_saves() {
+        // A scenario run's pins (`scenario::apply`) write the renderer's process-wide switches
+        // and the normal-map force: the tests that assert them take turns with this one.
+        let _settings = crate::test_locks::render_settings();
         let base =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/harness-r68/wiring");
         let _ = std::fs::remove_dir_all(&base);

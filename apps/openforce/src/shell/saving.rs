@@ -79,9 +79,9 @@ impl Shell {
             .ok_or("the savegame has no file name")?;
         let dir = self.char_save_dir().map_err(|e| e.to_string())?;
         let target = dir.join(&name);
-        let timestamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as u32);
+        // The scenario clock under the harness's pin, the system clock in a played game
+        // (SAVE-01-R26-det52-1): the char save's own stamp is what a pinned list shows.
+        let timestamp = crate::scenario::save_time(game.world_ref().tick);
         let file = sf_gamesave::charbook::character_save(
             bytes,
             game.world_ref(),
@@ -347,9 +347,9 @@ impl Shell {
             Some(session) => {
                 let stamp = sf_gamesave::SaveStamp {
                     label: label.to_string(),
-                    timestamp: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs() as u32),
+                    // The scenario clock under the harness's pin, the system clock in a played
+                    // game (SAVE-01-R26-det52-1): the save list shows this stamp.
+                    timestamp: crate::scenario::save_time(world.tick),
                     level: world.figure(game.hero()).map_or(1, |f| f.level.max(1)),
                     // The avatar's own words in `0x2F` (SAVE-01-04): bit 11 of its flags (the
                     // sex), its head and its sixteen equipment ids, so the original's load list
@@ -1249,9 +1249,9 @@ impl Shell {
             .boot
             .as_ref()
             .and_then(|boot| boot.catalogs.database.as_deref());
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as u32);
+        // The scenario clock under the harness's pin, the system clock in a played game
+        // (SAVE-01-R26-det52-1).
+        let stamp = crate::scenario::save_time(game.world_ref().tick);
         let spec = FreshSpec {
             player: saved_hero_name(&self.hero_name, &self.player),
             map_path: retail_map_path(&map),
@@ -1844,6 +1844,9 @@ mod crash_save_tests {
         let dir = temp_dir("crash-device");
         let mut shell = running_greyfell(&install, dir.clone());
         shell.tick();
+        // The hand-over statics are process-wide: the crash module's device tests take turns
+        // with this one (flake48).
+        let _device = crate::crash::tests::device_test_lock();
         crate::crash::test_request_device_loss(sf_render::gpu::EXIT_GPU_DEVICE_LOST);
         assert_eq!(
             crate::crash::device_loss_waiting(),

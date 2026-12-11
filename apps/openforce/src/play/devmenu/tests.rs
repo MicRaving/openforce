@@ -14,15 +14,13 @@
 use super::*;
 use sf_game::{Figure, JobTable, MapGrid, World};
 
-/// The dev menu's speed scale is process-wide (`mod.rs` `SPEED_SCALE`), so tests that can change it
-/// must not run side by side with one that reads it: each test takes this lock (the app itself runs
-/// one window thread, so nothing is serialised in the game).
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
+/// The dev menu's speed scale is process-wide (`mod.rs` `SPEED_SCALE`), and so are the renderer
+/// switches its visual and lab rows write (`sf_render::quality`, `devtweak`), so tests that can
+/// change them must not run side by side with one that reads them: each test takes the binary's
+/// shared lock for them (`test_locks::render_settings`; the app itself runs one window thread, so
+/// nothing is serialised in the game).
 fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    crate::test_locks::render_settings()
 }
 
 fn game() -> Game {
@@ -61,9 +59,16 @@ fn open(game: &mut Game) {
 }
 
 fn select(game: &mut Game, id: Id) {
-    while ROWS[game.devmenu.sel].0 != id {
+    // The row's own page (the Lighting lab rows are a page of their own), then Down until it is
+    // chosen - at most one lap, so a row that is not on the page fails instead of hanging.
+    game.devmenu.show_page(in_lab_page(id));
+    for _ in 0..=rows().len() {
+        if rows()[game.devmenu.sel].0 == id {
+            return;
+        }
         press(game, LiveKey::Down);
     }
+    panic!("row {id:?} is not on the page");
 }
 
 #[test]
@@ -280,7 +285,8 @@ fn numbers_clamp_and_stay_on_their_grid() {
     let _serial = serial();
     let mut menu = DevMenu::default();
     menu.open = true;
-    while ROWS[menu.sel].0 != Id::Sun {
+    menu.show_page(false);
+    while rows()[menu.sel].0 != Id::Sun {
         menu.key(LiveKey::Down, false, false);
     }
     for _ in 0..3 {
@@ -304,14 +310,14 @@ fn metrics() -> Metrics {
 const WINDOWS: [(i32, i32); 4] = [(1920, 1080), (1280, 720), (1024, 768), (800, 600)];
 
 fn row_of(id: Id) -> usize {
-    ROWS.iter().position(|(i, _, _)| *i == id).unwrap()
+    rows().iter().position(|(i, _, _)| *i == id).unwrap()
 }
 
 #[test]
 fn the_panel_stays_inside_the_window_at_every_size() {
     let _serial = serial();
     for (w, h) in WINDOWS {
-        let l = Layout::new((w, h), &metrics(), ROWS.len(), 0);
+        let l = Layout::new((w, h), &metrics(), rows().len(), 0);
         let p = l.panel;
         assert!(p.x >= 0 && p.y >= 0, "{w}x{h}");
         assert!(p.x + p.w <= w && p.y + p.h <= h, "{w}x{h}: {p:?}");
@@ -327,10 +333,10 @@ fn the_panel_stays_inside_the_window_at_every_size() {
     // A tall window shows every row and has no scroll bar; a short one scrolls. (Round 60 moved
     // the "tall" size from 1080p to 4K: the ECONOMY rows made the panel longer than 1080 lines;
     // the panel scrolls there like in a short window, which the other tests cover.)
-    assert!(Layout::new((3840, 2160), &metrics(), ROWS.len(), 0)
+    assert!(Layout::new((3840, 2160), &metrics(), rows().len(), 0)
         .track
         .is_none());
-    assert!(Layout::new((1280, 720), &metrics(), ROWS.len(), 0)
+    assert!(Layout::new((1280, 720), &metrics(), rows().len(), 0)
         .track
         .is_some());
 }
@@ -338,7 +344,7 @@ fn the_panel_stays_inside_the_window_at_every_size() {
 #[test]
 fn every_control_is_hit_where_it_is_drawn() {
     let _serial = serial();
-    let l = Layout::new((1280, 720), &metrics(), ROWS.len(), 5);
+    let l = Layout::new((1280, 720), &metrics(), rows().len(), 5);
     for slot in 0..l.shown {
         let row = l.first + slot;
         let mid = |r: Rect| (r.x + r.w / 2, r.y + r.h / 2);
@@ -373,15 +379,15 @@ fn every_control_is_hit_where_it_is_drawn() {
 #[test]
 fn the_scroll_bar_and_the_selection_keep_to_the_rows() {
     let _serial = serial();
-    let l = Layout::new((1280, 720), &metrics(), ROWS.len(), 0);
-    let span = ROWS.len() - l.shown;
+    let l = Layout::new((1280, 720), &metrics(), rows().len(), 0);
+    let span = rows().len() - l.shown;
     let track = l.track.unwrap();
     assert_eq!(l.scroll_for(-500), 0);
     assert_eq!(l.scroll_for(5000), span);
     let mid = l.scroll_for(track.y + track.h / 2);
     assert!(mid > 0 && mid < span);
     // A scroll past the end is held at the end.
-    let past = Layout::new((1280, 720), &metrics(), ROWS.len(), 999);
+    let past = Layout::new((1280, 720), &metrics(), rows().len(), 999);
     assert_eq!(past.first, span);
     let thumb = past.thumb().unwrap();
     assert_eq!(thumb.y + thumb.h, track.y + track.h);
@@ -389,7 +395,7 @@ fn the_scroll_bar_and_the_selection_keep_to_the_rows() {
     assert_eq!(l.follow(0), 0);
     assert_eq!(l.follow(l.shown - 1), 0);
     assert_eq!(l.follow(l.shown), 1);
-    assert_eq!(l.follow(ROWS.len() - 1), ROWS.len() - l.shown);
+    assert_eq!(l.follow(rows().len() - 1), rows().len() - l.shown);
 }
 
 #[test]
@@ -443,7 +449,7 @@ fn clicks_choose_step_slide_and_run() {
 #[test]
 fn dragging_a_slider_follows_the_pointer_and_stays_on_the_grid() {
     let _serial = serial();
-    let l = Layout::new((1280, 720), &metrics(), ROWS.len(), 0);
+    let l = Layout::new((1280, 720), &metrics(), rows().len(), 0);
     let mut menu = DevMenu::default();
     let hour = row_of(Id::Hour);
     menu.drag = Some(Drag::Slider(hour));
@@ -470,7 +476,7 @@ fn the_panel_keeps_its_pointer_and_a_camera_drag_outside_it_pins_the_pointer() {
     use sf_render::PointerLock;
     let mut g = game();
     open(&mut g);
-    let l = Layout::new((800, 600), &metrics(), ROWS.len(), 0);
+    let l = Layout::new((800, 600), &metrics(), rows().len(), 0);
     let right = |pressed| LiveEvent::Button {
         button: LiveButton::Right,
         pressed,
@@ -504,7 +510,7 @@ fn the_pointer_over_the_panel_is_the_menus_and_elsewhere_the_games() {
     let _serial = serial();
     let mut g = game();
     open(&mut g);
-    let l = Layout::new((800, 600), &metrics(), ROWS.len(), 0);
+    let l = Layout::new((800, 600), &metrics(), rows().len(), 0);
     let left = |pressed| LiveEvent::Button {
         button: LiveButton::Left,
         pressed,
@@ -604,4 +610,88 @@ fn items_and_spells_show_their_names_and_search_by_them() {
         1.0,
         "letters do nothing on a plain number"
     );
+}
+
+/// The lighting lab (RENDER-01-R37-xlab36-1): a row writes the renderer's override, Delete puts it
+/// back, and the default of every row is the renderer's own constant.
+#[test]
+fn lab_rows_write_the_renderer_and_delete_resets_them() {
+    use sf_render::devtweak::{lab, reset_lab_all, Lab};
+    let _serial = serial();
+    let mut g = game();
+    open(&mut g);
+    select(&mut g, Id::LExposure);
+    press(&mut g, LiveKey::Right);
+    assert!(
+        (lab(Lab::Exposure) - 1.05).abs() < 1e-4,
+        "{}",
+        lab(Lab::Exposure)
+    );
+    assert!(g.devmenu.off_default(g.devmenu.sel), "a moved row shows");
+    press(&mut g, LiveKey::Delete);
+    assert_eq!(lab(Lab::Exposure), 1.0);
+    // A switch row: the tone curve goes off and comes back with reset all.
+    select(&mut g, Id::LTone);
+    press(&mut g, LiveKey::Right);
+    assert_eq!(lab(Lab::ToneCurve), 0.0);
+    g.devmenu.reset_lab_rows();
+    g.devmenu.apply_visuals();
+    assert_eq!(lab(Lab::ToneCurve), 1.0);
+    reset_lab_all();
+}
+
+/// Every lab row is in the table in the renderer's order, with its label and default.
+#[test]
+fn the_lab_rows_are_the_renderers_table() {
+    use sf_render::devtweak::{LAB_COUNT, LAB_ROWS};
+    let g = DevMenu::default();
+    for (i, r) in LAB_ROWS.iter().enumerate() {
+        let (id, label, kind) = &ALL_ROWS[Id::LSky as usize + i];
+        assert_eq!(*label, r.label);
+        assert_eq!(lab::lab_key(*id), Some(r.key));
+        assert_eq!(g.v(*id), r.def, "{label}");
+        assert_eq!(matches!(kind, Kind::Toggle), r.toggle, "{label}");
+    }
+    assert_eq!(LAB_ROWS.len(), LAB_COUNT);
+    // The panel has a row for each, and none of the lab's rows is a header.
+    assert!(ALL_ROWS.iter().any(|r| r.0 == Id::LabLighting));
+}
+
+/// F11 opens the menu on the lab only in a `--devtweak` game; the values print and the defaults
+/// file round-trips.
+#[test]
+fn f11_opens_the_lab_only_with_the_flag_and_values_round_trip() {
+    use sf_render::devtweak::{lab, reset_lab_all, Lab};
+    let _serial = serial();
+    let mut g = game();
+    lab::set_enabled(false);
+    press(&mut g, LiveKey::F11);
+    assert!(!g.devmenu.open, "no flag, no lab");
+    lab::set_enabled(true);
+    press(&mut g, LiveKey::F11);
+    assert!(g.devmenu.open);
+    assert_eq!(rows()[g.devmenu.sel].0, Id::LabLighting);
+    press(&mut g, LiveKey::F11);
+    assert!(!g.devmenu.open, "F11 again closes");
+    lab::set_enabled(false);
+    open(&mut g);
+    select(&mut g, Id::LAo);
+    press(&mut g, LiveKey::Right);
+    let report = g.devmenu.lab_report();
+    assert!(
+        report.contains("GTAO strength = 1.80 (default 1.70)"),
+        "{report}"
+    );
+    let saved = g.devmenu.defaults_text();
+    g.devmenu.reset_lab_rows();
+    g.devmenu.apply_visuals();
+    assert!((lab(Lab::AoStrength) - 1.7).abs() < 1e-4);
+    assert!(g.devmenu.take_defaults(&saved) > 10);
+    g.devmenu.apply_visuals();
+    assert!(
+        (lab(Lab::AoStrength) - 1.8).abs() < 1e-4,
+        "{}",
+        lab(Lab::AoStrength)
+    );
+    reset_lab_all();
 }

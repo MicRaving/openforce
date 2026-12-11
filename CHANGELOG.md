@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.2.5 - 2026-12-11
+
+A new top lighting level, Extreme, with its own Expert page; cleaner HD textures and visible surface
+relief; texture quality you can change while playing; upgrades that show on your units; mods the game
+finds by itself; and fixes for fights, walking and the free game.
+
+### New
+- **Lighting Extreme** (Graphics page, off unless you choose it): light that pools and bounces off
+  walls and ground, lanterns and fires that cast shadows, lit windows on every race's buildings at
+  night, glowing air around lights, moonlit nights that stay dark. The Bloom switch applies here too.
+  Extreme costs more graphics time than High (about 15-17 ms a frame at 4K on a mid-range card).
+- **Spells and glowing effects light their surroundings at Extreme:** a cast lights the ground round
+  the caster and the target, and fire, sparks and magic glows light what is near them; smoke and dust
+  do not.
+- **Graphics > Expert...**: sliders for exposure, contrast, saturation, bloom, bounce light, fire and
+  lantern brightness, night brightness, fog, shadow softness and ambient occlusion, each with its
+  default and a reset. Most act at Lighting Extreme; the page says which.
+- **Ice and fire figures at Extreme:** the ice golem looks like glass; the fire elemental and the lava
+  golem glow like embers.
+- **Texture quality changes while you play.** Switching to or from High takes a few seconds with a
+  short "Loading textures" note; the game keeps running.
+
+### Mods
+- **Mod folders load by themselves.** A mod folder or a `.ofpak` in the `mods` folder loads at the next
+  start, switched on, without being listed first. A mod never loads twice: when a folder and a package
+  hold the same mod, the folder is used.
+- **The setup's Apply with only a mod change** now runs only the mod step, in seconds, instead of the
+  whole setup.
+- **Removing a mod in the setup keeps an editor project folder**; it removes only the packaged copies.
+- **Editor:** no console window (its log is `editor.log` in the logs folder); new mods are created in
+  `mods\<mod name>`; opening a map lists the mod's own maps first; *Publish* writes the mod straight into
+  the `mods` folder, so the game loads it at its next start.
+
+### Closer to the original
+- **Upgrades show on your units:** a unit trained after its upgrade is the upgraded unit, with its own
+  equipment (for example the cleric's shield). Units trained before keep their look, as in the original.
+- **Melee fighters hit buildings and monuments from up close** instead of from several cells away.
+- Light from standing lights (lanterns, torches, monuments) is no longer pushed out by spell flashes
+  nearby.
+
+### Changed
+- **Cleaner HD textures.** The setup's upscale now smooths the original's compression blocks first and
+  keeps only part of the upscaler's invented fine detail, so smooth ground, stone and roofs no longer
+  get crunchy grain. The setup rebuilds the HD textures once after the update.
+- **Surface relief is clearly visible** on ground, buildings and worn equipment (weapons, shields,
+  helmets, armour pieces), with Low, Medium and High levels; faces and bodies keep their painted look.
+  It needs an HD texture pack that carries the relief maps.
+- **Lighting Extreme's nights and days:** a darker, moonlit night and a slightly stronger sun.
+- Plants no longer poke through buildings standing on them.
+- Minimap unit dots: the black ring around them is now a faint edge, so the colour reads clearly.
+- The *Ambient particles* row is gone from the Graphics page.
+- *Surface relief*'s tooltip now says it needs the HD textures, and that buildings follow at the next map.
+
+### Fixed
+- In a free game the computer's armies leave their base and attack again.
+- The avatar and heroes no longer walk back to their last fight after you send them somewhere.
+- Lighting Extreme no longer glows with Bloom switched off, and no longer blows out by day.
+
+### Known
+- The setup builds the HD textures but not the surface relief maps; those come with a ready-made HD
+  texture pack.
+- At Surface relief High some rocky ground can show streaky highlights.
+
 ## 0.2.4 - 2026-12-08
 
 New optional graphics effects, building lights that light their surroundings again, a much faster HD

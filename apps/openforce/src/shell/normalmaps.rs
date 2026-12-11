@@ -77,6 +77,8 @@ mod tests {
 
     #[test]
     fn a_forced_run_wins_over_the_file() {
+        // The force is process-wide, and a scenario run's pins (`scenario::apply`) force it too.
+        let _settings = crate::test_locks::render_settings();
         force(Some(NormalMaps::High));
         assert_eq!(mode(&graphics("")), NormalMaps::High);
         force(None);

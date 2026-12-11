@@ -1,0 +1,131 @@
+# xpanel44_lab (lane xpanel44; ours, owner 2026-12-09): the lighting lab in a scenario run, and what
+# the owner found in it: "it is always night in the scenario". The lab starts at night (the pinned
+# light hour 23; the sim is run on to 22:00 so the map's fires burn, EFFECT-02-15). Then:
+#   01_night            the town and the camp by night, the light as pinned;
+#   02_lab_page         F11: the Lighting lab page (the raw rows; the cheat menu no longer carries them),
+#                       the Time of day row on it, a row's condition under the list;
+#   03_noon             the Time of day row typed to 12: the light is noon (it was stuck at night:
+#                       the scenario's pinned hour stood over the dev hour);
+#   04_auto             Delete on the row: "auto", the light follows the clock again (22:00, night);
+#   05_expert_night     Graphics > Expert in the game's own menu: Night brightness and Fog density moved,
+#                       Accept: the night picture changes (the rows act at Extreme, applied at once).
+# Run: cargo xtask scenarios --only xpanel44_lab --profile dev   (a borderless run: --realtime for the eye)
+set covers render
+set retired a lab proof for the eye (looked at, no golden)
+set lighting extreme
+set bloom on
+set devtweak on
+set windowmode borderless
+set autostart on
+set hour 23
+set hero_spells 6
+set speed 6
+set timeout 2400
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+setup hero_level 8
+
+# The town, every race's buildings (placed first, so nothing is built while you look).
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 87 214 298 complete for 2
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup building 3 214 308 complete for 1
+setup building 2 224 308 complete for 2
+setup building 32 234 308 complete for 2
+setup building 2 204 278 complete for 2
+setup claim 1721 for 1
+
+# The monument and its bindstone stand west of the town; the camp, the crystal obelisk and a loot
+# shimmer are set down between them, two figures at the fire.
+setup script_action SetEffect{Effect = "HeroMonumentActive", X = 182, Y = 291}
+setup script_action SetEffect{Effect = "Campfire", X = 192, Y = 297}
+setup script_action SetEffect{Effect = "Obelisk", X = 188, Y = 294}
+setup script_action SetEffect{Effect = "Loot", X = 191, Y = 293}
+setup spawn 783 190 299 1 1
+setup spawn 783 194 299 1 1
+setup building_damage 2 70
+setup hero_at 194 296
+wait 5s
+
+# The map's own fires follow the SIM clock (EFFECT-02-15: the scripts light at `TimeNightExtended`,
+# 19:00-05:00 of the sim's day, tick 0 = 07:00), not the light's pinned hour: run the sim on to
+# 22:00 (tick 9000) so they burn. `set hour 23` only pins the light until the hand-over.
+speed 12
+wait_until tick >= 9000 within 900s
+speed 1
+wait 2s
+
+# The view: the hero at the viewpoint, the camera jumps to it at once.
+setup hero_at 192 293
+setup select_hero
+setup centre_camera
+wheel 1
+wait 3s
+capture 01_night
+expect render.xlight.night > 0.9
+
+# F11: the lighting lab page. The Time of day row stands on it (and on the cheat menu's page).
+key f11
+wait 1s
+expect devmenu.open == true
+capture 02_lab_page
+devmenu row Time of day
+expect devmenu.row contains Time of day
+text 12
+wait 1s
+key escape
+wait 3s
+capture 03_noon
+expect render.xlight.night < 0.1
+
+# Back to auto: Delete resets the row, the light follows the clock (22:00).
+key f11
+wait 1s
+devmenu row Time of day
+key delete
+wait 1s
+key escape
+wait 3s
+capture 04_auto
+expect render.xlight.night > 0.9
+
+# The game's own menu: Options > Graphics > Expert, two rows moved, Accept.
+key escape
+wait 1s
+click options menu 0
+wait 1s
+click options mode 1
+wait 1s
+click options row 16
+wait 1s
+expect options.mode == 5
+click options row 6
+wait 1s
+click options row 7
+wait 1s
+expect options.value.Expert.NightBrightness >= 70
+click options accept
+wait 3s
+capture 05_expert_night
+handover

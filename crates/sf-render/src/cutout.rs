@@ -352,7 +352,7 @@ mod tests {
     /// on the shipped grid; the plain test fails every measure.
     #[test]
     fn a_magnified_cut_out_has_a_smooth_outline() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };

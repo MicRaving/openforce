@@ -220,6 +220,30 @@ impl World {
                     self.leave_through_door(index);
                 }
                 self.rts.build_backlog.remove(&index);
+                // The same cancel takes away the post a fight of its own would walk the figure
+                // back to (march46, `docs/spec/INPUT-01.md` INPUT-01-R46-march46-1): the avatar's
+                // chase base and a rune hero's `hunt_origin` are ours, the engine's memory is the
+                // base point emptied below. Without it the idle check at the walk's end took the
+                // figure back to where its last fight began.
+                if matches!(
+                    order,
+                    Order::Walk { .. }
+                        | Order::Talk { .. }
+                        | Order::TalkObject { .. }
+                        | Order::Stop
+                ) {
+                    self.hunt_origin.remove(&index);
+                    // The base point is the ordered figure's own (0x006FA3CE empties the base
+                    // point of the figure the order is for): the chase base goes only with an
+                    // order to the avatar that set it. A free game's computer seats have avatars
+                    // of their own (kind 10) that their seats walk about; their orders emptied
+                    // the player's chase base, and the player's avatar then measured its chase
+                    // limit from wherever it had got to (fix47).
+                    if self.avatar_chase_owner == Some(index) {
+                        self.avatar_chase_base = None;
+                        self.avatar_chase_owner = None;
+                    }
+                }
                 let Some(f) = self.figure_mut(index) else {
                     return false;
                 };
@@ -500,14 +524,36 @@ impl World {
     /// relation test `0x006DA2C0` (the player's attack-anything modifier, command `0xFB8`'s third
     /// byte).
     pub fn order_attack_building(&mut self, index: u16, target: u16) -> bool {
-        self.issue(
+        let given = self.issue(
             index,
             Order::AttackBuilding {
                 building: target,
                 all: false,
             },
             OrderMode::Now,
-        )
+        );
+        if given {
+            self.claim_attack_entry(index, target);
+        }
+        given
+    }
+
+    /// The job start of an attack on a building takes an entry cell for the figure and walks it
+    /// there (0x006DEA40: 0x006D9EC0 picks the nearest free entry, 0x006C84C0 claims it): a squad
+    /// ordered onto one building spreads over its entries instead of queueing on one cell. The
+    /// claimed cell replaces the order's access cell; without a footprint list the access cell
+    /// stays (COMBAT-01-R37-melee44-1).
+    pub(crate) fn claim_attack_entry(&mut self, index: u16, building: u16) {
+        let Some(cell) = self.claim_entry(building, index) else {
+            return;
+        };
+        if let Some(f) = self.figure_mut(index) {
+            if f.next_job.id == JobId::WALK_TO_ATTACK_BUILDING {
+                f.next_job.walk_to = (cell.x, cell.y);
+            } else if f.job.id == JobId::WALK_TO_ATTACK_BUILDING {
+                f.job.walk_to = (cell.x, cell.y);
+            }
+        }
     }
 
     /// Queue an attack on a building behind the figure's current order.

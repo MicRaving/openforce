@@ -844,21 +844,28 @@ impl Editor {
 
     /// Open the New-project dialog, with a template picked and a folder proposed.
     pub fn open_new_project(&mut self, template: Template) {
-        let folder = self
-            .path
-            .as_deref()
-            .and_then(std::path::Path::parent)
-            .and_then(std::path::Path::parent)
-            .map(std::path::Path::to_path_buf)
-            .or_else(|| {
-                self.settings
-                    .recent
-                    .first()
-                    .and_then(|entry| entry.path.parent().map(std::path::Path::to_path_buf))
-            })
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_default();
-        self.new_project = Some(NewProjectState::new(folder, template));
+        let state = match self.mods_dir() {
+            // A new mod is one folder under the install's mods folder, named by the mod's own
+            // id: never the game root, and the same id the package is published under.
+            Some(mods) => NewProjectState::under_mods(mods, template),
+            None => {
+                let folder =
+                    self.path
+                        .as_deref()
+                        .and_then(std::path::Path::parent)
+                        .and_then(std::path::Path::parent)
+                        .map(std::path::Path::to_path_buf)
+                        .or_else(|| {
+                            self.settings.recent.first().and_then(|entry| {
+                                entry.path.parent().map(std::path::Path::to_path_buf)
+                            })
+                        })
+                        .or_else(|| std::env::current_dir().ok())
+                        .unwrap_or_default();
+                NewProjectState::new(folder, template)
+            }
+        };
+        self.new_project = Some(state);
         self.start_open = true;
     }
 
@@ -896,8 +903,13 @@ impl Editor {
         self.open_new_project(template);
         if let Some(state) = self.new_project.as_mut() {
             state.name = parts.first().copied().unwrap_or_default().to_string();
-            if let Some(folder) = parts.get(1) {
-                state.folder = folder.to_string();
+            match parts.get(1) {
+                Some(folder) => {
+                    state.folder = folder.to_string();
+                    state.follows_name = false;
+                }
+                // No folder given: the dialog's own proposal (the mods folder, the name's).
+                None => state.follow_name(),
             }
             state.template = template;
         }
@@ -1138,7 +1150,8 @@ impl Editor {
         std::mem::take(&mut self.actions)
     }
 
-    /// The path the file dialog starts on: the project's own, or `<working dir>/untitled.sfedit`.
+    /// The path the file dialog starts on: the project's own, or the never-saved project's
+    /// proposal ([`Self::untitled_path`]).
     pub fn dialog_start(&self) -> PathBuf {
         if let Some(path) = &self.path {
             return path.clone();
@@ -1146,8 +1159,18 @@ impl Editor {
         self.untitled_path()
     }
 
-    /// Where a never-saved project would be written.
+    /// Where a never-saved project would be written: `<mods folder>\<mod id>\<mod id>.sfedit`
+    /// when an install is known (a mod lives under the game's mods folder, never at its root),
+    /// else `untitled.sfedit` in the working folder.
     pub fn untitled_path(&self) -> PathBuf {
+        let id = self.project.mod_id.trim();
+        if let Some(mods) = self.mods_dir() {
+            if !id.is_empty() {
+                return mods
+                    .join(id)
+                    .join(format!("{id}.{}", crate::project::EXTENSION));
+            }
+        }
         let dir = std::env::current_dir().unwrap_or_default();
         dir.join(format!("untitled.{}", crate::project::EXTENSION))
     }
@@ -1261,12 +1284,51 @@ impl Editor {
         let mut open = true;
         let mut confirm = false;
         let mut cancel = false;
+        // A map pick lists the mod's maps first (its own and the ones it overrides): the project's
+        // folder is the mod, and its `maps/` and `map/` trees are what it ships.
+        let mod_maps = if matches!(dialog.mode, Dialog::OpenMap | Dialog::Load) {
+            self.project_dir()
+                .map(|dir| crate::modmaps::list(&dir))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut picked_map: Option<PathBuf> = None;
         egui::Window::new(dialog.title)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
+                if !mod_maps.is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!("Your mod's maps ({})", mod_maps.len()))
+                            .strong(),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "The maps this mod ships or overrides. A click puts one in the field.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                    egui::ScrollArea::vertical()
+                        .id_salt("file-dialog-mod-maps")
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            for map in &mod_maps {
+                                let label = if map.overrides {
+                                    format!("{}  (overrides the game's)", map.relative)
+                                } else {
+                                    format!("{}  (the mod's)", map.relative)
+                                };
+                                if ui.selectable_label(false, label).clicked() {
+                                    picked_map = Some(map.path.clone());
+                                }
+                            }
+                        });
+                    ui.separator();
+                }
                 ui.label(match dialog.mode {
                     Dialog::OpenMap => "Map file (.map)",
                     Dialog::Open | Dialog::Save => "Project file (.sfedit)",
@@ -1311,6 +1373,11 @@ impl Editor {
                     }
                 });
             });
+        if let Some(path) = picked_map {
+            if let Some(entry) = self.dialog.as_mut() {
+                entry.path = path.display().to_string();
+            }
+        }
         if !open || cancel {
             self.dialog = None;
             return;
@@ -2246,6 +2313,14 @@ impl Editor {
             .clone()
             .or_else(|| self.install.clone())
             .or_else(|| self.game_folder.clone())
+    }
+
+    /// The folder installed mods live in: `<mods root>\mods`, where the mods root is the game's
+    /// own rule (`sf_mod::mods_root`: `OPENFORCE_MODS_ROOT` when set, else the install). `None`
+    /// while no install is known.
+    pub fn mods_dir(&self) -> Option<PathBuf> {
+        self.install_dir()
+            .map(|install| sf_mod::mods_root(&install).join("mods"))
     }
 
     /// Keep the game folder the user chose, and write the choice with the editor settings.
@@ -5007,7 +5082,8 @@ impl Editor {
                         .weak(),
                     );
                 }
-                crate::package::show(ui, &mut self.package, &path);
+                let mods_dir = self.mods_dir();
+                crate::package::show(ui, &mut self.package, &path, mods_dir.as_deref());
             }
             None => {
                 ui.label(egui::RichText::new("To share this mod, save the project first (Ctrl+S); then you can package it here.").weak());
@@ -5171,6 +5247,54 @@ mod tests {
             "the dialog stays up with the reason"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A new mod is proposed under the install's mods folder, named by the mod's id - never at
+    /// the game root; a rename before Create moves the folder.
+    #[test]
+    fn a_new_project_defaults_under_the_installs_mods_folder() {
+        let root = std::env::temp_dir().join(format!("editor-mods-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("root");
+        let mut editor = Editor::new();
+        // The map's own tree is the first install the editor reads; with no map open, the run's.
+        editor.terrain.install = None;
+        editor.install = Some(root.clone());
+        let mods = editor.mods_dir().expect("an install names its mods folder");
+        assert_eq!(mods, root.join("mods"));
+
+        editor.open_new_project(crate::ui::start::Template::Blank);
+        let state = editor.new_project.as_ref().expect("the dialog opens");
+        assert_eq!(state.folder, mods.display().to_string());
+        assert!(state.follows_name);
+
+        // A name moves the proposed folder; the scripted step with no folder creates there.
+        let action = editor
+            .script_new_project("My Mod")
+            .expect("the step creates");
+        let Action::CreateProject(request) = action else {
+            panic!("the step must ask for the project to be written");
+        };
+        assert_eq!(request.folder, mods.join("my-mod"));
+        assert!(
+            !request.folder.exists(),
+            "the editor does not write; the shell does"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A project with no file yet is proposed under the mods folder too, never at its root.
+    #[test]
+    fn a_never_saved_project_is_proposed_under_the_mods_folder() {
+        let mut editor = Editor::new();
+        editor.terrain.install = None;
+        editor.install = Some(PathBuf::from("C:/Games/SpellForce"));
+        editor.project.mod_id = "demo".to_string();
+        let mods = editor.mods_dir().expect("an install names its mods folder");
+        assert_eq!(
+            editor.untitled_path(),
+            mods.join("demo").join("demo.sfedit")
+        );
     }
 
     #[test]

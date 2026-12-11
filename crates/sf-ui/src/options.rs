@@ -98,8 +98,6 @@ pub enum List {
     ShadowLevel,
     /// Off, Simple, Full: the facial animation.
     Facial,
-    /// Off, Low, High (ours, RENDER-04 V-07): the wind-blown ambient particles.
-    Ambient,
     /// Off, Low, Medium, High (ours, RENDER-01-R26-visnorm31-2): the generated normal maps' relief.
     NormalMaps,
     /// Off, FXAA: the post-process anti-aliasing (ours, V-10).
@@ -154,11 +152,6 @@ impl List {
                 crate::options_normalmaps::LABEL_MEDIUM,
                 crate::options_ambient::LABEL_HIGH,
             ],
-            List::Ambient => &[
-                crate::options_ambient::LABEL_OFF,
-                crate::options_ambient::LABEL_LOW,
-                crate::options_ambient::LABEL_HIGH,
-            ],
             List::PostAa => &crate::options_levels::POST_AA_ENTRIES,
             List::Sharpness => &crate::options_levels::SHARPNESS_ENTRIES,
             List::Mod(slot) => crate::options_mods::choice_entries(slot),
@@ -205,6 +198,9 @@ pub enum Kind {
     },
     /// A checkbox: 0 unchecked, anything else checked (ours, r70).
     Check,
+    /// A button that opens another page of the dialog (ours, owner 2026-12-09: the Graphics
+    /// page's "Expert..."). It holds no value; `0` is the page's mode.
+    Page(u8),
 }
 
 /// How far OpenForce honours a setting.
@@ -344,7 +340,7 @@ pub const LABEL_AO: u16 = 0xF0FB;
 pub const LABEL_BLOOM: u16 = 0xF0FC;
 /// The General tab's caption (ours).
 pub const LABEL_GENERAL: u16 = 0xF0EC;
-const OUR_LABELS: [(u16, &str); 57] = [
+const OUR_LABELS: [(u16, &str); 56] = [
     (LABEL_GENERAL, "General"),
     (
         crate::options_language::LABEL_TEXT_LANGUAGE,
@@ -423,10 +419,6 @@ const OUR_LABELS: [(u16, &str); 57] = [
     ),
     (LABEL_ALLIED_AURAS, "Friendly auras on allies"),
     (LABEL_ORDER_STAGGER, "Spread large group orders over ticks"),
-    (
-        crate::options_ambient::LABEL_AMBIENT,
-        crate::options_ambient::TEXT,
-    ),
     (crate::options_ambient::LABEL_OFF, "Off"),
     (crate::options_ambient::LABEL_LOW, "Low"),
     (crate::options_ambient::LABEL_HIGH, "High"),
@@ -443,7 +435,7 @@ const OUR_LABELS: [(u16, &str); 57] = [
 /// bindings, no rows here) and Mods (the rows that change the original's look). The `row` of each
 /// spec is its place on its page, in reading order (8 per column, 0x00A14630) - except the Mods
 /// tab's, whose scrollable list lays the rows out by their order (`options_mods`).
-pub const SPECS: [Spec; 55] = [
+pub const SPECS: [Spec; 67] = [
     // Mode 0, General: the languages, the camera and input behaviour, then the volumes.
     Spec {
         mode: 0,
@@ -680,8 +672,17 @@ pub const SPECS: [Spec; 55] = [
     // round 17 (GND-2, owner 2026-11-23). Rows 16..23 are the page's third column: OpenForce's own
     // look rows (owner 2026-12-07; they stood on the Mods tab in round 31), all off by default,
     // the long text the row's tooltip (`options_levels::effects_tip`).
-    // Wind-blown ambient particles (RENDER-04 V-07): Off, Low or High, applied at once.
-    crate::options_ambient::SPEC,
+    // Slot 16 (the third column's first) is the Expert button (`options_expert`); the wind-blown
+    // ambient particles that stood here are gone (owner 2026-12-09).
+    spec(
+        1,
+        16,
+        ("Graphic", "ExpertPage"),
+        (crate::options_expert::LABEL_BUTTON, 0),
+        Kind::Page(crate::options_expert::MODE as u8),
+        0,
+        Now,
+    ),
     // Anti-aliasing (Off / FXAA) and the contrast-adaptive sharpening after it (Off / Low / High;
     // V-10, owner 2026-12-06, `docs/PLAN.md` D19). Both act as soon as the dialog is accepted.
     crate::options_levels::POST_AA,
@@ -881,6 +882,20 @@ pub const SPECS: [Spec; 55] = [
         0,
         Now,
     ),
+    // Mode 5, Expert (ours, owner 2026-12-09, `options_expert`): the Graphics page's Expert...
+    // button opens it; twelve sliders of the Extreme light, stored in hundredths.
+    crate::options_expert::spec(0),
+    crate::options_expert::spec(1),
+    crate::options_expert::spec(2),
+    crate::options_expert::spec(3),
+    crate::options_expert::spec(4),
+    crate::options_expert::spec(5),
+    crate::options_expert::spec(6),
+    crate::options_expert::spec(7),
+    crate::options_expert::spec(8),
+    crate::options_expert::spec(9),
+    crate::options_expert::spec(10),
+    crate::options_expert::spec(11),
 ];
 
 /// The captions of the mode buttons: General, Graphics, Game, Controls and Mods. Game keeps the
@@ -900,6 +915,8 @@ pub const GAME_MODE: usize = 2;
 pub const KEYS_MODE: usize = 3;
 /// The mode page of the ours-only look settings (ours, the Mods tab, formerly Enhancements).
 pub const ENHANCEMENTS_MODE: usize = 4;
+/// The mode page of the Expert sliders (ours, `options_expert`): no tab, opened from Graphics.
+pub const EXPERT_MODE: usize = crate::options_expert::MODE;
 /// The extended tooltips of the mode buttons (0x1B08) as UI strings of the original's button
 /// hints, by page; the pages that are ours have none.
 pub const MODE_HINTS: [u16; 5] = [0, 0, 0x1B08, 0, 0];
@@ -1001,6 +1018,8 @@ impl Settings {
             Kind::Choice(list) => value.clamp(0, i32::try_from(list.len()).unwrap_or(1) - 1),
             Kind::Slider { min, max } => value.clamp(min, max),
             Kind::Check => value.clamp(0, 1),
+            // A page button holds no value.
+            Kind::Page(_) => return,
         };
         self.set(spec.section, spec.key, value);
         // The window size is stored beside its index, as plain numbers other tools can read, and
@@ -1108,8 +1127,8 @@ pub fn needs_restart(spec: &Spec) -> bool {
         && matches!(
             spec.key,
             "Hdr"
-                // The samplers are made when the world starts.
-                | "TextureLevel"
+                // The samplers are made when the world starts. (The texture level is not here:
+                // it acts in play since texswap36.)
                 | "Anisotropy"
         )
 }
@@ -1159,6 +1178,16 @@ const GFX_LABEL_H: i32 = 16;
 /// The gap between a checkbox and its label.
 const GFX_CHECK_GAP: i32 = 8;
 
+/// The grid slot of row `i`: the Graphics page's own order; the Expert page's twelve rows are two
+/// columns of six (slots 0..5 and 8..13).
+fn slot_of(mode: usize, i: usize) -> usize {
+    if mode == EXPERT_MODE {
+        (i / 6) * ROWS_PER_COLUMN + i % 6
+    } else {
+        i
+    }
+}
+
 /// The top left corner of slot `i` on the Graphics page.
 fn gfx_slot(i: usize) -> (i32, i32) {
     let col = i32::try_from(i / ROWS_PER_COLUMN).unwrap_or(0);
@@ -1168,8 +1197,8 @@ fn gfx_slot(i: usize) -> (i32, i32) {
 
 /// [`row_rect`] on page `mode`.
 pub fn row_rect_in(mode: usize, i: usize) -> Area {
-    if mode == 1 {
-        let (x, y) = gfx_slot(i);
+    if mode == 1 || mode == EXPERT_MODE {
+        let (x, y) = gfx_slot(slot_of(mode, i));
         return (x, y + GFX_LABEL_H, 229, 29);
     }
     let col = i32::from(i >= ROWS_PER_COLUMN);
@@ -1370,8 +1399,8 @@ pub fn row_rect_for(mode: usize, i: usize, kind: Kind) -> Area {
 
 /// [`label_rect`] on page `mode`: left of the control, or above it on the Graphics page.
 pub fn label_rect_in(mode: usize, i: usize) -> Area {
-    if mode == 1 {
-        let (x, y) = gfx_slot(i);
+    if mode == 1 || mode == EXPERT_MODE {
+        let (x, y) = gfx_slot(slot_of(mode, i));
         return (x, y, GFX_SLOT_W, GFX_LABEL_H as u32);
     }
     let (x, y, _, h) = row_rect_in(mode, i);
@@ -1420,6 +1449,9 @@ pub fn reset_rect() -> Area {
 }
 /// The Mods button (ours, MOD-OPT-01): above Reset, shown only when a loaded mod offers options.
 pub const MODS_RECT: Area = (644, 477, 122, 32);
+/// The Expert page's two buttons (ours): back to the Graphics page, and reset to the defaults.
+pub const EXPERT_BACK: Area = (52, 470, 250, 32);
+pub const EXPERT_RESET: Area = (324, 470, 250, 32);
 /// The in-game Back and Accept, small, relative to the panel.
 pub const BACK_SMALL: Area = (36, 547, 43, 38);
 pub const ACCEPT_SMALL: Area = (797, 547, 43, 38);
@@ -1492,6 +1524,9 @@ enum Hit {
     Reset,
     /// The Mods button (ours).
     Mods,
+    /// The Expert page's Back to Graphics and reset buttons (ours).
+    PageBack,
+    PageReset,
     Back,
     Accept,
     /// The control of row `i`: the arrow or the body of a drop-down, the track of a slider.
@@ -1608,6 +1643,8 @@ impl Words {
         // (HDR, the levels) carry theirs in their own modules.
         ids.extend(OUR_LABELS.iter().map(|(id, _)| *id));
         ids.extend(crate::options_levels::LABELS.iter().map(|(id, _)| *id));
+        ids.extend(crate::options_expert::LABELS.iter().map(|(id, _)| *id));
+        ids.extend(crate::options_expert::ROWS.iter().map(|r| r.label));
         ids.sort_unstable();
         ids.dedup();
         let map = ids
@@ -2107,6 +2144,10 @@ impl OptionsWindow {
         if self.mods_button {
             out.push((Hit::Mods, shift(MODS_RECT, o)));
         }
+        if self.mode == EXPERT_MODE {
+            out.push((Hit::PageBack, shift(EXPERT_BACK, o)));
+            out.push((Hit::PageReset, shift(EXPERT_RESET, o)));
+        }
         match self.context {
             Context::MainMenu => {
                 out.push((Hit::Back, BACK_BIG));
@@ -2195,6 +2236,8 @@ impl OptionsWindow {
             ("modheader", Hit::ModHeader(n)),
             ("modupscroll", Hit::ModScroll(false)),
             ("moddownscroll", Hit::ModScroll(true)),
+            ("expertback", Hit::PageBack),
+            ("expertreset", Hit::PageReset),
         ];
         if let Some((_, hit)) = ours.iter().find(|(key, _)| *key == kind) {
             return self.area_of(*hit);
@@ -2370,7 +2413,7 @@ impl OptionsWindow {
             Hit::Reset => {
                 // Reset puts every setting of every tab back to its default, the key bindings
                 // included (ours, r70: the last row of the General tab).
-                for mode in 0..MODE_CAPTIONS.len() {
+                for mode in (0..MODE_CAPTIONS.len()).chain([EXPERT_MODE]) {
                     for spec in specs_of(mode) {
                         self.work.set_spec(spec, default_of(spec));
                     }
@@ -2412,6 +2455,17 @@ impl OptionsWindow {
             }
 
             Hit::Mods => Some(OptionsEvent::OpenMods),
+            Hit::PageBack => {
+                self.mode = 1;
+                self.open = None;
+                None
+            }
+            Hit::PageReset => {
+                for spec in specs_of(EXPERT_MODE) {
+                    self.work.set_spec(spec, default_of(spec));
+                }
+                None
+            }
             Hit::Back => self.back(),
             Hit::Accept => {
                 // The real window size is shown, not stored: the settings go back as they were.
@@ -2438,6 +2492,10 @@ impl OptionsWindow {
                         }
                     }
                     Kind::Slider { .. } => {}
+                    Kind::Page(mode) => {
+                        self.mode = usize::from(mode);
+                        self.open = None;
+                    }
                 }
                 None
             }
@@ -2466,6 +2524,12 @@ impl OptionsWindow {
 
     /// Back: from the settings of the game to its menu page, else out.
     fn back(&mut self) -> Option<OptionsEvent> {
+        // The Expert page is a sub-page of Graphics: Back leaves it for the Graphics page first.
+        if self.page == 1 && self.mode == EXPERT_MODE {
+            self.mode = 1;
+            self.open = None;
+            return None;
+        }
         match self.context {
             Context::InGame if self.page == 1 => {
                 self.page = 0;
@@ -2498,7 +2562,7 @@ impl OptionsWindow {
         let row = self.open?;
         match self.specs().get(row)?.kind {
             Kind::Choice(list) => Some(list),
-            Kind::Slider { .. } | Kind::Check => None,
+            Kind::Slider { .. } | Kind::Check | Kind::Page(_) => None,
         }
     }
 
@@ -2554,7 +2618,9 @@ impl OptionsWindow {
                 let spec = *self.specs().get(i)?;
                 // A Mods row's tooltip is the option's own description (or its text when the mod
                 // gives none); the engine's rows keep their chunk-2059 tooltip (ours).
-                if self.is_mods() && i > 0 {
+                if let Some(text) = crate::options_expert::tip_of(spec.label) {
+                    Tip::new("", crate::own_text::tr(text))
+                } else if self.is_mods() && i > 0 {
                     let text = crate::options_mods::description(spec.label)
                         .map(str::to_string)
                         .unwrap_or_else(|| self.caption(spec.label));
@@ -2574,6 +2640,7 @@ impl OptionsWindow {
             },
             // Reset goes to the defaults of the page, not to the saved values (ours).
             Hit::Reset => Tip::new("", crate::own_text::tr(RESET_TIP)),
+            Hit::PageReset => Tip::new("", crate::own_text::tr(crate::options_expert::TIP_RESET)),
             // A greyed language or Extreme says why (ours, LANG-01, ASSETS-03-18).
             Hit::Entry(n) => {
                 let reason = crate::options_levels::disabled_reason(self.open_list()?, n)?;
@@ -2726,14 +2793,19 @@ impl OptionsWindow {
     fn draw_settings_front(&self, paint: &mut Paint<'_>) {
         let o = self.origin();
         // The name of the page, under the panel's top edge.
-        let name = self.caption(MODE_CAPTIONS.get(self.mode).copied().unwrap_or(0));
+        let name = self.caption(if self.mode == EXPERT_MODE {
+            crate::options_expert::LABEL_PAGE
+        } else {
+            MODE_CAPTIONS.get(self.mode).copied().unwrap_or(0)
+        });
         paint.text(6, o.0 + 443, o.1 + 40, &name, GOLD, TextAlign::Centre);
         for (i, id) in MODE_CAPTIONS.iter().enumerate() {
             let caption = self.caption(*id);
             let area = shift(mode_rect(i), o);
             // The page being shown is drawn pressed.
             let hit = Hit::Mode(i);
-            if self.mode == i {
+            // The Expert page belongs to Graphics: that tab stays pressed while it is up.
+            if self.mode == i || (self.mode == EXPERT_MODE && i == 1) {
                 paint.skin_in(&self.art.gold_small.pressed, area);
                 let lh = paint.line_height(7);
                 paint.text(
@@ -2757,6 +2829,35 @@ impl OptionsWindow {
                 shift(reset_rect(), o),
                 &reset,
                 9,
+            );
+        }
+        if self.mode == EXPERT_MODE {
+            let back = self.caption(crate::options_expert::LABEL_BACK);
+            let reset = self.caption(crate::options_expert::LABEL_RESET);
+            self.button(
+                paint,
+                &self.art.gold_small,
+                Hit::PageBack,
+                shift(EXPERT_BACK, o),
+                &back,
+                9,
+            );
+            self.button(
+                paint,
+                &self.art.gold_small,
+                Hit::PageReset,
+                shift(EXPERT_RESET, o),
+                &reset,
+                9,
+            );
+            // What the page acts on, under the sliders.
+            paint.text(
+                6,
+                o.0 + 443,
+                o.1 + 440,
+                &self.caption(crate::options_expert::LABEL_NOTE),
+                ORANGE,
+                TextAlign::Centre,
             );
         }
         if self.mods_button {
@@ -3061,7 +3162,7 @@ impl OptionsWindow {
         let la = self.label_area(i);
         // The label's text: the engine's UI-2 string, or one of ours where the table has none.
         let label = self.caption(spec.label);
-        let labels: Vec<String> = if one_line || self.mode == 1 {
+        let labels: Vec<String> = if one_line || self.mode == 1 || self.mode == EXPERT_MODE {
             // A Mods row and a Graphics row are one line; a label too long for the column is cut
             // with an ellipsis, the full text staying in the row's tooltip (ours). Every Graphics
             // label fits (`every_graphics_label_fits_its_slot_in_every_language`).
@@ -3074,10 +3175,12 @@ impl OptionsWindow {
         let greyed = self.greyed(spec);
         // A label the open list covers (on the Graphics page it stands above its control) is not
         // drawn: it would ghost among the entries.
-        let covered = self.mode == 1
+        let covered = (self.mode == 1 || self.mode == EXPERT_MODE)
             && self.open != Some(i)
+            && !matches!(spec.kind, Kind::Page(_))
             && self.open_sheet().is_some_and(|s| overlaps_area(s, la));
-        for (n, line) in labels.iter().enumerate().filter(|_| !covered) {
+        let is_page = matches!(spec.kind, Kind::Page(_));
+        for (n, line) in labels.iter().enumerate().filter(|_| !covered && !is_page) {
             paint.text(
                 6,
                 la.0,
@@ -3136,8 +3239,40 @@ impl OptionsWindow {
                 };
                 paint.skin_in(skin, arrow);
             }
+            Kind::Page(_) => {
+                // A button in the row's box: the row's own label is its caption.
+                let hit = Hit::Row(i);
+                self.button(paint, &self.art.gold_small, hit, a, &label, 9);
+            }
             Kind::Slider { min, max } => {
+                // The Expert page shows each slider's value at the label's end, and a thin mark on
+                // the track where its default stands.
+                if self.mode == EXPERT_MODE {
+                    let value = self.work.value(spec) as f32 / crate::options_expert::SCALE;
+                    paint.text(
+                        6,
+                        la.0 + la.2 as i32,
+                        la.1 + (la.3 as i32 - lh) / 2,
+                        &format!("{value:.2}"),
+                        ENTRY_INK,
+                        TextAlign::Right,
+                    );
+                }
                 paint.skin_in(&self.art.slide_border, a);
+                if self.mode == EXPERT_MODE {
+                    let travel = (a.2 as i32 - 2 * 3 - THUMB).max(1);
+                    let span = (max - min).max(1);
+                    let mark = (spec.default - min).clamp(0, span) * travel / span;
+                    paint.fill(
+                        (
+                            a.0 + 3 + THUMB / 2 + mark,
+                            a.1 + 3,
+                            1,
+                            a.3.saturating_sub(6),
+                        ),
+                        [GOLD[0], GOLD[1], GOLD[2], 150],
+                    );
+                }
                 let travel = (a.2 as i32 - 2 * 3 - THUMB).max(1);
                 let span = (max - min).max(1);
                 let at = (self.work.value(spec) - min).clamp(0, span) * travel / span;
@@ -3227,6 +3362,7 @@ fn builtin_label(id: u16) -> Option<&'static str> {
         .find(|(our, _)| *our == id)
         .map(|(_, t)| *t)
         .or_else(|| crate::options_levels::label_text(id))
+        .or_else(|| crate::options_expert::label_text(id))
 }
 
 /// What the dialog draws for one of our labels: the text language's own text for a label of
@@ -3246,6 +3382,7 @@ pub fn own_label_texts() -> Vec<&'static str> {
         .iter()
         .map(|(_, t)| *t)
         .chain(crate::options_levels::LABELS.iter().map(|(_, t)| *t))
+        .chain(crate::options_expert::own_texts())
         // One tooltip per look row of the Graphics page.
         .chain(
             crate::options_levels::EFFECTS_TIPS
@@ -3355,6 +3492,9 @@ mod tests {
             .map(|m| specs_of(m).count())
             .collect();
         assert_eq!(counts, vec![15, 24, 15, 0, 1]);
+        // The Expert page (no tab): twelve sliders, rows 0..11.
+        let expert: Vec<u8> = specs_of(EXPERT_MODE).map(|s| s.row).collect();
+        assert_eq!(expert, (0..12u8).collect::<Vec<_>>());
         for m in 0..MODE_CAPTIONS.len() {
             let rows: Vec<u8> = specs_of(m).map(|s| s.row).collect();
             assert_eq!(rows, (0..rows.len() as u8).collect::<Vec<_>>());
@@ -3375,7 +3515,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                (16, "AmbientParticles", Honour::Now),
+                (16, "ExpertPage", Honour::Now),
                 (17, "PostAA", Honour::NextStart),
                 (18, "Sharpness", Honour::NextStart),
                 (19, "Ao", Honour::Now),
@@ -3388,7 +3528,11 @@ mod tests {
         );
         for s in SPECS.iter().filter(|s| s.mode == 1 && s.row >= 16) {
             assert_eq!(s.default, 0, "{} ships on", s.key);
-            assert!(effects_tip(s.label).is_some(), "{} has no tooltip", s.key);
+            assert!(
+                effects_tip(s.label).is_some() || crate::options_expert::tip_of(s.label).is_some(),
+                "{} has no tooltip",
+                s.key
+            );
             assert_eq!(row_rect_in(1, usize::from(s.row)).0, row_rect_in(1, 16).0);
         }
         assert_eq!(SPECS.iter().filter(|s| s.mode == 4).count(), 1);
@@ -3487,8 +3631,77 @@ mod tests {
                     check(format!("{} entry {n}", s.key), entry, room);
                 }
             }
+            // The Expert page: a label shares its line with the value ("1.12", about 60 px), the
+            // buttons and the note have their own boxes.
+            for (i, s) in specs_of(EXPERT_MODE).enumerate() {
+                let room = label_rect_for(EXPERT_MODE, i, s.kind).2 - 60;
+                check(format!("{} expert label", s.key), text(s.label), room);
+            }
+            for (id, room) in [
+                (crate::options_expert::LABEL_BACK, EXPERT_BACK.2 - 20),
+                (crate::options_expert::LABEL_RESET, EXPERT_RESET.2 - 20),
+                (crate::options_expert::LABEL_PAGE, 400),
+                (crate::options_expert::LABEL_NOTE, 800),
+                (crate::options_expert::LABEL_BUTTON, 200),
+            ] {
+                check(format!("expert text {id:#x}"), text(id), room);
+            }
         }
         assert!(wide.is_empty(), "{wide:#?}");
+    }
+
+    /// The Graphics page's Expert... button opens the Expert page, a drag on a slider sets the
+    /// stored hundredths, the page's reset puts them back, and Back returns to Graphics (owner
+    /// 2026-12-09, `options_expert`).
+    #[test]
+    fn the_expert_button_opens_the_page_and_its_sliders_and_reset_work() {
+        let mut window = window_with(Settings::defaults(), 1, None);
+        let button = specs_of(1)
+            .position(|s| matches!(s.kind, Kind::Page(_)))
+            .unwrap();
+        assert_eq!(button, 16, "the third column's first slot");
+        let a = window.row_area(button);
+        window.pointer_down(a.0 + 10, a.1 + 10);
+        assert!(window.pointer_up(a.0 + 10, a.1 + 10).is_none());
+        assert_eq!(window.mode(), EXPERT_MODE);
+        // Contrast is row 1: a press on the far right of its track sets the top of its range.
+        let contrast = 1;
+        let track = window.row_area(contrast);
+        window.pointer_down(track.0 + track.2 as i32 - 2, track.1 + 5);
+        window.pointer_up(track.0 + track.2 as i32 - 2, track.1 + 5);
+        let spec = specs_of(EXPERT_MODE).nth(contrast).unwrap();
+        assert_eq!(
+            window.work.value(spec),
+            160,
+            "the top of the 0.7..1.6 range"
+        );
+        assert!(window.work.to_text().contains("Expert.Contrast = 160"));
+        // The page's own reset button puts every slider back to its default.
+        let reset = window
+            .control_area("expertreset")
+            .expect("the reset button");
+        window.pointer_down(reset.0 + 5, reset.1 + 5);
+        window.pointer_up(reset.0 + 5, reset.1 + 5);
+        assert_eq!(window.work.value(spec), 112);
+        // Back leaves for the Graphics page (and Escape does the same).
+        assert_eq!(window.escape(), None);
+        assert_eq!(window.mode(), 1);
+        assert_eq!(window.control_area("expertreset"), None);
+    }
+
+    /// The wind-blown ambient particles setting is gone: a settings file that still holds it is
+    /// read, the key is dropped and never written again (owner 2026-12-09).
+    #[test]
+    fn a_saved_ambient_particles_value_is_dropped() {
+        let loaded = Settings::from_text("Graphic.AmbientParticles = 2\nGraphic.Bloom = 1\n");
+        assert_eq!(loaded.get("Graphic", "AmbientParticles"), None);
+        assert_eq!(
+            loaded.get("Graphic", "Bloom"),
+            Some(1),
+            "the neighbours stay"
+        );
+        assert!(!loaded.to_text().contains("AmbientParticles"));
+        assert!(!SPECS.iter().any(|s| s.key == "AmbientParticles"));
     }
 
     #[test]
@@ -4046,7 +4259,7 @@ mod tests {
             .filter(|s| needs_restart(s))
             .map(|s| s.key)
             .collect();
-        assert_eq!(flagged, vec!["Anisotropy", "TextureLevel", "Hdr"]);
+        assert_eq!(flagged, vec!["Anisotropy", "Hdr"]);
     }
 
     #[test]

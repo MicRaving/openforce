@@ -1,0 +1,35 @@
+# mapfx41: a map's own effects script (EffectsP63.lua: Lagerfeuer / Fackelfeuer, run by the platform's
+# npc-0 definition in GdsBase.lua) lights Greyfell's three campfires and its bridge/town torches at
+# night. The scripts read the sim's own clock (tick 0 = 07:00, so 19:00 is tick 7200), not the
+# scenario's pinned light hour: the run plays the sim past tick 7300 first, then looks.
+# Orc camp fire 175,161; goblin fire 191,167; the town torch Stadt1 391,246.
+set covers render
+set window 1280 720
+set autostart on
+set hour 22
+set speed 6
+set timeout 1200
+
+wait_until phase == InGame within 120s
+wait_until cutscene == true within 90s
+speed 12
+wait_until cutscene == false within 240s
+setup peace
+setup reveal all
+setup hero_at 178 163
+key space
+speed 12
+wait_until tick >= 7400 within 1100s
+speed 6
+setup select_hero
+pan_to cell 175 161
+wheel 3
+wait 3s
+clock 40
+wait 2f
+print script_effects
+capture 01_orc_campfire
+# (The town and bridge torches are proven by the print above - 43 `at<x>,<y>:1001` rows - and by
+# the headless test; `pan_to` cannot reach them from the camp.)
+expect render.effects.instances > 0
+handover

@@ -11,7 +11,9 @@
 //! in it), and no model for the UI-like classes. Font and UI atlases, cube maps, tiny sources
 //! (< 32 px) and sources that would pass the 2048 px cap are not upscaled; terrain and water are
 //! wrap-padded so they stay seamless; the colour under transparent texels is bled outward before
-//! the pass; RGB and alpha go through the model separately; normal maps (decided from the texels)
+//! the pass; the 4 x 4 block grid of a compressed source is smoothed first (`deblock`) so the
+//! sharpening model does not turn its quantisation steps into visible tiles; RGB and alpha go
+//! through the model separately; normal maps (decided from the texels)
 //! are renormalised, every other result has its colour brought back to the source
 //! (`assets_convert::restore_source_colour`). A result that is not
 //! registered to its source is refused. Without the tool, without the model, without a Vulkan
@@ -309,6 +311,30 @@ pub struct GpuItem {
 /// An upscaled RGBA8 image.
 pub type Upscaled = (Vec<u8>, u32, u32);
 
+/// The run's gentler-upscale settings (`hd_detail`, `hd_blend` of `assets.convert`): percents of
+/// the model's result that are kept against the faithful Lanczos resize of the source. Zero is
+/// the model's own result (the default).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gentle {
+    /// Variance-masked detail: the model's high frequencies are kept on textured art and
+    /// attenuated on flat art (the mask of the source), so the model cannot invent grain where
+    /// the original is smooth.
+    pub detail: u32,
+    /// A uniform blend with the resize: the model is diluted everywhere, flat or not.
+    pub blend: u32,
+}
+
+impl Gentle {
+    /// Whether the settings change anything.
+    pub fn is_off(&self) -> bool {
+        self.detail == 0 && self.blend == 0
+    }
+}
+
+/// The percent of the model's detail a flat area keeps when the mask is 0 (`hd_detail`): the
+/// shading is still the model's there, only its invented texture is damped.
+pub const DETAIL_FLOOR: u32 = 15;
+
 struct Prepared {
     id: String,
     pad: u32,
@@ -337,6 +363,20 @@ pub fn upscale_batch_with<T: Send>(
     tool: &Tool,
     items: &[GpuItem],
     factor: u32,
+    work: &Path,
+    finish: impl Fn(usize, Result<Upscaled, String>) -> T + Sync,
+) -> Vec<T> {
+    upscale_batch_gentle(tool, items, factor, Gentle::default(), work, finish)
+}
+
+/// [`upscale_batch_with`] with the run's [`Gentle`] settings: the class blend is skipped when
+/// they are set (they are the treatment of every model class instead), and each result is blended
+/// against the Lanczos resize of its source before `finish` sees it.
+pub fn upscale_batch_gentle<T: Send>(
+    tool: &Tool,
+    items: &[GpuItem],
+    factor: u32,
+    gentle: Gentle,
     work: &Path,
     finish: impl Fn(usize, Result<Upscaled, String>) -> T + Sync,
 ) -> Vec<T> {
@@ -370,7 +410,7 @@ pub fn upscale_batch_with<T: Send>(
                         {
                             Err(format!("tool failed: {e}"))
                         }
-                        (_, Some(item)) => combine(item, &p, &ran.dir_out, factor),
+                        (_, Some(item)) => combine(item, &p, &ran.dir_out, factor, gentle),
                     });
                     (i, finish(i, result))
                 })
@@ -484,6 +524,12 @@ fn prepare(item: &GpuItem, index: usize, dir_in: &Path) -> Result<Prepared, Stri
         .chunks_exact(4)
         .flat_map(|p| [p[0], p[1], p[2]])
         .collect();
+    // The 4 x 4 block grid of the compressed source is smoothed before the model sees it
+    // (texclean51): a sharpening upscaler turns its quantisation steps into visible tiles.
+    // On by default; `OPENFORCE_UPSCALE_NO_DEBLOCK=1` turns it off for a comparison build.
+    if std::env::var_os("OPENFORCE_UPSCALE_NO_DEBLOCK").is_none_or(|v| v == "0") {
+        deblock(&mut rgb, w, h);
+    }
     if has_alpha && !is_ground_key(&item.key) {
         bleed(&mut rgb, &alpha, w, h, ALPHA_BLEED);
     }
@@ -522,7 +568,13 @@ fn prepare(item: &GpuItem, index: usize, dir_in: &Path) -> Result<Prepared, Stri
     })
 }
 
-fn combine(item: &GpuItem, p: &Prepared, dir_out: &Path, factor: u32) -> Result<Upscaled, String> {
+fn combine(
+    item: &GpuItem,
+    p: &Prepared,
+    dir_out: &Path,
+    factor: u32,
+    gentle: Gentle,
+) -> Result<Upscaled, String> {
     let (w, h) = (item.width, item.height);
     let native = (w * EXE_SCALE, h * EXE_SCALE);
     let read = |name: String| -> Result<Vec<u8>, String> {
@@ -590,8 +642,12 @@ fn combine(item: &GpuItem, p: &Prepared, dir_out: &Path, factor: u32) -> Result<
     }
     // The equipment's blend: half the model, half the Lanczos resize of the source, at the model's
     // native size. The model's detail stays, its invented dither pattern is diluted (upscale31).
-    if p.blend {
+    // A run with its own gentle settings applies those to every class instead.
+    if p.blend && gentle.is_off() {
         blend_with_lanczos(&mut rgba, &item.rgba, w, h)?;
+    }
+    if !gentle.is_off() {
+        blend_gentle(&mut rgba, &item.rgba, w, h, gentle)?;
     }
     if p.normal {
         renormalize(&mut rgba);
@@ -728,6 +784,65 @@ fn box_visible(rgba: &[u8], w: usize, h: usize) -> (Vec<f32>, Vec<f32>) {
     (out, weights)
 }
 
+/// Smooth the 4 x 4 block grid of a decoded texture before the model sees it. A block-compressed
+/// source carries a step at every 4 x 4 block boundary that is quantisation, not art, and the
+/// sharpening upscaler turns those steps into visible tiles (the `texclean51` diagnosis: the pack
+/// amplifies the grid, a deblocked source does not). Both texels of a boundary are pulled together
+/// when the step across it is small - below a fixed limit, or small against the variation just
+/// inside the two blocks - so a real edge keeps its step. Two passes, each over the horizontal and
+/// the vertical boundaries, on RGB only (the alpha plane is the cut-out's shape and is untouched).
+/// Integer arithmetic: the same input always gives the same output, and a flat picture is unchanged.
+fn deblock(rgb: &mut [u8], w: usize, h: usize) {
+    /// A step across a block boundary below this many levels is quantisation.
+    const LIMIT: i32 = 12;
+    if w < 5 || h < 5 {
+        return;
+    }
+    for _ in 0..2 {
+        for b in (4..w).step_by(4) {
+            for y in 0..h {
+                let at = |x: usize| (y * w + x) * 3;
+                deblock_pair(rgb, [at(b - 2), at(b - 1), at(b), at(b + 1)], LIMIT);
+            }
+        }
+        for b in (4..h).step_by(4) {
+            for x in 0..w {
+                let at = |y: usize| (y * w + x) * 3;
+                deblock_pair(rgb, [at(b - 2), at(b - 1), at(b), at(b + 1)], LIMIT);
+            }
+        }
+    }
+}
+
+/// One pair of texels either side of a block boundary (`at` = the next texel into the left block,
+/// the left texel, the right texel, the next texel into the right block) plus the two texels in a
+/// row. Moves each by two fifths of the step when the step is quantisation: below `limit`, or
+/// below nine tenths of the variation inside the two blocks.
+fn deblock_pair(rgb: &mut [u8], at: [usize; 4], limit: i32) {
+    let [a2, a, c, c2] = at;
+    let mut step = 0i32;
+    let mut inside = 0i32;
+    for k in 0..3 {
+        let (va2, va, vc, vc2) = (
+            i32::from(rgb[a2 + k]),
+            i32::from(rgb[a + k]),
+            i32::from(rgb[c + k]),
+            i32::from(rgb[c2 + k]),
+        );
+        step = step.max((va - vc).abs());
+        inside = inside.max((va - va2).abs() + (vc - vc2).abs());
+    }
+    if step == 0 || !(step < limit || step * 10 < inside * 9) {
+        return;
+    }
+    for k in 0..3 {
+        let (va, vc) = (i32::from(rgb[a + k]), i32::from(rgb[c + k]));
+        let d = (vc - va) * 2 / 5;
+        rgb[a + k] = u8::try_from(va + d).unwrap_or(rgb[a + k]);
+        rgb[c + k] = u8::try_from(vc - d).unwrap_or(rgb[c + k]);
+    }
+}
+
 /// Push opaque colour into the transparent texels (4-neighbour dilation).
 fn bleed(rgb: &mut [u8], alpha: &[u8], w: usize, h: usize, iterations: u32) {
     let mut known: Vec<bool> = alpha.iter().map(|&a| a > 0).collect();
@@ -798,6 +913,78 @@ fn blend_with_lanczos(rgba: &mut [u8], source: &[u8], w: u32, h: u32) -> Result<
         }
     }
     Ok(())
+}
+
+/// The run's [`Gentle`] treatment at the model's native size: the model's difference from the
+/// Lanczos resize of the source is kept by `blend` percent everywhere, and by `detail` percent
+/// scaled by the source's texture mask (only [`DETAIL_FLOOR`] percent on flat art). Integer
+/// percents: the same input always gives the same output, and the alpha stays the model's.
+fn blend_gentle(
+    rgba: &mut [u8],
+    source: &[u8],
+    w: u32,
+    h: u32,
+    gentle: Gentle,
+) -> Result<(), String> {
+    let (lanczos, lw, lh) =
+        crate::assets_convert::upscale_rgba_channel_separated(source, w, h, EXE_SCALE)
+            .ok_or_else(|| "the Lanczos blend refused the image".to_string())?;
+    if (lw, lh) != (w * EXE_SCALE, h * EXE_SCALE) || lanczos.len() != rgba.len() {
+        return Err("the Lanczos blend wrote another size".to_string());
+    }
+    let (sw, sh) = (w as usize, h as usize);
+    let k = EXE_SCALE as usize;
+    let mask = variance_mask(source, sw, sh);
+    for (i, (px, lp)) in rgba
+        .chunks_exact_mut(4)
+        .zip(lanczos.chunks_exact(4))
+        .enumerate()
+    {
+        let (x, y) = (i % (sw * k), i / (sw * k));
+        let m = u32::from(mask.get((y / k) * sw + x / k).copied().unwrap_or(0));
+        let masked = DETAIL_FLOOR + (100 - DETAIL_FLOOR) * m / 100;
+        let keep = (gentle.blend + gentle.detail * masked / 100).min(100) as i32;
+        for c in 0..3 {
+            let low = i32::from(lp[c]);
+            let high = i32::from(px[c]) - low;
+            px[c] = (low + high * keep / 100).clamp(0, 255) as u8;
+        }
+    }
+    Ok(())
+}
+
+/// The texture mask of a source, per texel, 0..=100: 0 where a 5 x 5 box around it is flat (luma
+/// standard deviation under 2 levels), 100 where the deviation reaches 8, linear between. Integer
+/// luma, edges clamped.
+fn variance_mask(source: &[u8], w: usize, h: usize) -> Vec<u8> {
+    if w == 0 || h == 0 || source.len() < w * h * 4 {
+        return Vec::new();
+    }
+    let luma: Vec<i64> = source
+        .chunks_exact(4)
+        .map(|p| (i64::from(p[0]) * 299 + i64::from(p[1]) * 587 + i64::from(p[2]) * 114) / 1000)
+        .collect();
+    const R: usize = 2;
+    let mut out = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (mut s, mut s2, mut n) = (0i64, 0i64, 0i64);
+            for dy in 0..2 * R + 1 {
+                let yy = (y + dy).saturating_sub(R).min(h - 1);
+                for dx in 0..2 * R + 1 {
+                    let xx = (x + dx).saturating_sub(R).min(w - 1);
+                    let v = luma[yy * w + xx];
+                    s += v;
+                    s2 += v * v;
+                    n += 1;
+                }
+            }
+            let var = (n * s2 - s * s) as f64 / (n * n) as f64;
+            let m = ((var.sqrt() - 2.0) / 6.0).clamp(0.0, 1.0);
+            out[y * w + x] = (m * 100.0).round() as u8;
+        }
+    }
+    out
 }
 
 /// Renormalise tangent-space normals to unit length.
@@ -1052,6 +1239,152 @@ mod tests {
         }
     }
 
+    /// A flat source and a checkerboard model: `hd_detail` keeps only the floor of the model's
+    /// contrast on art that has no texture, and `hd_blend` keeps the given share everywhere.
+    #[test]
+    fn the_gentle_blend_damps_the_model_where_the_source_is_flat() {
+        let (w, h) = (8u32, 8u32);
+        let flat: Vec<u8> = vec![[100u8, 120, 140, 255]; (w * h) as usize]
+            .into_iter()
+            .flatten()
+            .collect();
+        let checker: Vec<u8> = (0..(w * EXE_SCALE * h * EXE_SCALE) as usize)
+            .flat_map(|i| {
+                let (x, y) = (i % (w * EXE_SCALE) as usize, i / (w * EXE_SCALE) as usize);
+                let v = if (x + y).is_multiple_of(2) { 40u8 } else { 200 };
+                [v, v, v, 255]
+            })
+            .collect();
+        let spread = |img: &[u8]| -> u8 {
+            let v: Vec<u8> = img.chunks_exact(4).map(|p| p[0]).collect();
+            v.iter().max().unwrap() - v.iter().min().unwrap()
+        };
+        let mean = |img: &[u8], c: usize| -> f32 {
+            let v: Vec<u8> = img.chunks_exact(4).map(|p| p[c]).collect();
+            v.iter().map(|&x| f32::from(x)).sum::<f32>() / v.len() as f32
+        };
+        let mut off = checker.clone();
+        blend_gentle(&mut off, &flat, w, h, Gentle::default()).unwrap();
+        assert_eq!(spread(&off), 0, "no share of the model kept");
+        assert_eq!(
+            off.chunks_exact(4).next(),
+            Some(&[100u8, 120, 140, 255][..]),
+            "the source's colour"
+        );
+        let mut on = checker.clone();
+        blend_gentle(
+            &mut on,
+            &flat,
+            w,
+            h,
+            Gentle {
+                detail: 100,
+                blend: 0,
+            },
+        )
+        .unwrap();
+        assert!(
+            spread(&on) <= 26,
+            "flat art keeps only {DETAIL_FLOOR} % of the model's contrast: {}",
+            spread(&on)
+        );
+        assert!(spread(&on) < spread(&checker) / 4);
+        // The model's own colour shift (+20 levels) is damped to the floor, not kept.
+        assert!(
+            (mean(&on, 0) - 100.0).abs() <= 4.0,
+            "colours held: {}",
+            mean(&on, 0)
+        );
+        let mut half = checker.clone();
+        blend_gentle(
+            &mut half,
+            &flat,
+            w,
+            h,
+            Gentle {
+                detail: 0,
+                blend: 50,
+            },
+        )
+        .unwrap();
+        assert_eq!(spread(&half), 80, "half of the checker's 160");
+        assert_eq!(mean(&half, 0), 110.0, "half of the model's shift");
+    }
+
+    /// On textured art the mask is full, so `hd_detail` 100 keeps the model exactly: the blend
+    /// only removes what the source does not support.
+    #[test]
+    fn the_gentle_blend_keeps_the_model_on_textured_art() {
+        let (w, h) = (8u32, 8u32);
+        let stripes: Vec<u8> = (0..(w * h) as usize)
+            .flat_map(|i| {
+                let v = if (i % w as usize).is_multiple_of(2) {
+                    0u8
+                } else {
+                    255
+                };
+                [v, v, v, 255]
+            })
+            .collect();
+        let model: Vec<u8> = (0..(w * EXE_SCALE * h * EXE_SCALE) as usize)
+            .flat_map(|i| {
+                let x = i % (w * EXE_SCALE) as usize;
+                let v = if (x / EXE_SCALE as usize).is_multiple_of(2) {
+                    30u8
+                } else {
+                    225
+                };
+                [v, v, v, 255]
+            })
+            .collect();
+        let mut out = model.clone();
+        blend_gentle(
+            &mut out,
+            &stripes,
+            w,
+            h,
+            Gentle {
+                detail: 100,
+                blend: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(out, model, "textured art keeps the model");
+    }
+
+    /// The same source and model give the same bytes every run.
+    #[test]
+    fn the_gentle_blend_is_deterministic() {
+        let (w, h) = (16u32, 16u32);
+        let mut seed = 12345u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 24) as u8
+        };
+        let source: Vec<u8> = (0..(w * h) as usize)
+            .flat_map(|_| [next(), next(), next(), 255])
+            .collect();
+        let model: Vec<u8> = (0..(w * EXE_SCALE * h * EXE_SCALE) as usize)
+            .flat_map(|_| [next(), next(), next(), 255])
+            .collect();
+        let run = || {
+            let mut m = model.clone();
+            blend_gentle(
+                &mut m,
+                &source,
+                w,
+                h,
+                Gentle {
+                    detail: 60,
+                    blend: 25,
+                },
+            )
+            .unwrap();
+            m
+        };
+        assert_eq!(run(), run());
+    }
+
     #[test]
     fn wrap_pad_copies_the_opposite_edge() {
         // 2 x 1 image: pixels A B; pad 1 -> B A B A in the middle row.
@@ -1065,6 +1398,60 @@ mod tests {
             .copied()
             .collect();
         assert_eq!(mid, vec![2, 1, 2, 1]);
+    }
+
+    /// The deblock of texclean51: the small steps of a compressed source's block grid shrink, a
+    /// real edge keeps its step, a flat picture is unchanged, and the result is deterministic.
+    #[test]
+    fn the_deblock_smooths_the_block_grid_and_keeps_a_real_edge() {
+        // 8 x 8, four 4 x 4 blocks with small quantisation steps between them.
+        let mut blocks = vec![0u8; 8 * 8 * 3];
+        for y in 0..8 {
+            for x in 0..8 {
+                let v = match (x < 4, y < 4) {
+                    (true, true) => 100u8,
+                    (false, true) => 106,
+                    (true, false) => 94,
+                    (false, false) => 100,
+                };
+                for c in 0..3 {
+                    blocks[(y * 8 + x) * 3 + c] = v;
+                }
+            }
+        }
+        let step = |img: &[u8], x0: usize, x1: usize, y: usize| -> i32 {
+            (i32::from(img[(y * 8 + x0) * 3]) - i32::from(img[(y * 8 + x1) * 3])).abs()
+        };
+        let mut smoothed = blocks.clone();
+        deblock(&mut smoothed, 8, 8);
+        assert!(
+            step(&smoothed, 3, 4, 1) < step(&blocks, 3, 4, 1),
+            "the block step shrank"
+        );
+        assert!(
+            step(&smoothed, 3, 4, 6) < step(&blocks, 3, 4, 6),
+            "the other block step shrank"
+        );
+        // A real edge is not smoothed: 20 against 220.
+        let mut edge = vec![0u8; 8 * 8 * 3];
+        for y in 0..8 {
+            for x in 0..8 {
+                for c in 0..3 {
+                    edge[(y * 8 + x) * 3 + c] = if x < 4 { 20 } else { 220 };
+                }
+            }
+        }
+        let mut kept = edge.clone();
+        deblock(&mut kept, 8, 8);
+        assert_eq!(kept, edge, "a real edge keeps its step");
+        // A flat picture is unchanged, and the pass is deterministic.
+        let flat = vec![77u8; 8 * 8 * 3];
+        let mut unchanged = flat.clone();
+        deblock(&mut unchanged, 8, 8);
+        assert_eq!(unchanged, flat);
+        let mut again = blocks.clone();
+        deblock(&mut again, 8, 8);
+        assert_eq!(again, smoothed);
     }
 
     /// A 16 x 16 source: the left half visible (a gradient), the right half transparent with the

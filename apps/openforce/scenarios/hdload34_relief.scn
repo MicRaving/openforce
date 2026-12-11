@@ -1,0 +1,42 @@
+# hdload34_relief (lane hdload34): buildings close up with HD textures and surface relief High,
+# the owner's settings of 2026-12-08, at a low sun that rakes the walls. The sawmill (an animated body)
+# and a headquarters. `hdload34_flat` is the same views with surface
+# relief off, `hdload34_medium` with the HD textures off (texture quality Medium).
+# The pack never ships with the fixtures, so name a converted game folder that holds one:
+#   $env:OPENFORCE_GOLDEN_GAMEDATA = "<folder with textures.ofpak and textures_hd.ofpak>"
+#   cargo xtask scenarios --only hdload34_relief --profile dev
+# The log line `textures from textures_hd: ...` counts the HD textures and the normal maps bound;
+# `print render.textures` carries both counts into the scenario's own log.
+set gamedata needed
+set hdtextures on
+set normalmaps high
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+weather clear
+hour 8
+setup reveal all
+setup follow on
+setup scenery_building 5 184 287
+setup scenery_building 2 168 262
+setup hero_at 184 291
+wait 4s
+wheel 6
+wait 6s
+capture sawmill
+setup hero_at 168 268
+wait 4s
+wait 6s
+capture hq
+print render.textures

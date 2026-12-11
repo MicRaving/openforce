@@ -1,0 +1,38 @@
+# modload50_folder: an unpacked mod folder in <mods root>\mods\ loads by itself, beside a
+# published .ofpak of the same id that is NOT mounted (one source per mod id, the folder wins).
+# The fixture (generated, nothing of the install is committed):
+#   mods/editor-mod/       id modload50, version 2.0, option "Folder copy", own_text correction
+#   mods/modload50.ofpak   id modload50, version 1.0, option "Packed copy", another correction
+#   mods.json              lists neither
+# The probe counts the mounted sources per id and reads the Mods tab's own sections; the main
+# menu's "Custom Campaigns" label is the folder's own text ("Custom Campaigns (mod)"), not the
+# package's - the folder's loose files are what mounted.
+# prepare cargo test -p openforce --bin openforce generate_modload50_fixture -- --ignored
+# env OPENFORCE_MODS_ROOT=../../../target/modload50/modroot
+set covers ui,mods
+set window 1280 720
+set timeout 300
+
+wait_until phase == MainMenu within 90s
+# Exactly one source of the id is mounted, and it is the folder (never the .ofpak).
+expect mods.mounted.modload50 == 1
+expect mods.sources.0.id == "modload50"
+expect mods.sources.0.package == false
+expect mods.sources.0.path contains "editor-mod"
+# The Mods tab has ONE section for the id: the folder's version and option, and its heading
+# says the package copy is not used.
+expect mods.sections.len == 1
+expect mods.sections.0.version == "2.0"
+expect mods.sections.0.name contains "not used"
+expect mods.sections.0.options.len == 1
+expect mods.sections.0.options.0 == "Folder copy"
+capture main_menu_folder_text
+# The same section in the window (Options > Mods tab).
+click button Options
+wait_until phase == Options within 10s
+click options mode 4
+wait 3f
+expect options.mode == 4
+expect options.mods_sections == 1
+expect options.mods_counted contains "modload50"
+capture mods_tab_one_section

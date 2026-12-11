@@ -324,6 +324,9 @@ impl SaveSession {
         // already in and setting them again changes nothing.
         if result.is_ok() {
             extras::apply_rts_parts(world, &self.extras)?;
+            // The buildings are in: any finished one without its standing effect gets it
+            // (EFFECT-02-10; a save written before the map's mindbreakers started theirs).
+            world.start_standing_effects();
             // PATH-01-14: a **retail** save has its node graph in chunk `0x34` - the engine's
             // own in-place table (`0x00723AB0` loads the freed-node pairs and then the records)
             // - because its image carries none. Reading it keeps the node numbers its stored

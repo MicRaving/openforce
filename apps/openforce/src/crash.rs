@@ -793,7 +793,7 @@ pub fn startup_error(error: &str) {
     clippy::panic,
     clippy::indexing_slicing
 )]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
@@ -933,8 +933,17 @@ mod tests {
         );
     }
 
-    /// The device tests share the process-wide hand-over statics.
-    static DEVICE_TEST: Mutex<()> = Mutex::new(());
+    /// The device tests share the process-wide hand-over statics; the shell's device-loss test
+    /// (`shell::saving`) takes the same lock (`device_test_lock`).
+    pub(crate) static DEVICE_TEST: Mutex<()> = Mutex::new(());
+
+    /// The lock every test that raises or answers a device loss holds (flake48: the shell's
+    /// answer could clear a request this module's tests were waiting on).
+    pub(crate) fn device_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        DEVICE_TEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     /// G4-NEW-1 (ROBUST-01-10): a loss raised on the loop's own thread - the way wgpu reports it,
     /// from inside a submit - is deferred (the hook returns `true`, so `sf_render::gpu` does not

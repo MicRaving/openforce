@@ -639,6 +639,7 @@ pub fn lava_material_with(texture: Option<usize>, repeat_cells: f32) -> Material
         blend: Blend::Opaque,
         depth_write: true,
         self_illum: [1.0; 3],
+        emission: [0.0; 3],
         ..Material::flat(Some("lava".to_string()), [1.0; 4])
     }
 }

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# reg34_snow (RENDER-03-R34-reg34-1): Southern Godmark, a snowbound map, with nothing forced - the
+# sim's own weather scheduler runs (`set daylight on` leaves the weather unpinned) and the first
+# precipitation it brings falls as snow, in flakes, never as rain. A review: borderless, the snow
+# held 30 s, then the game is handed over.
+set retired a review of the live scheduler; the rule is pinned by weather::tests
+set covers render
+set windowmode borderless
+set autostart on
+set map map/campaign/021_southern_godmark.map
+set daylight on
+set speed 6
+set timeout 1800
+
+wait_until phase == InGame within 600s
+wait 2s
+setup peace
+key space
+wait 1s
+print weather
+speed 40
+wait_until weather contains "kind snow" within 600s
+speed 1
+wait 20s
+print weather
+print render.rain
+expect weather contains "rain 0.000"
+capture godmark_snow
+wait 30s
+handover

@@ -69,6 +69,8 @@ mod effects_corpus;
 mod effects_coverage;
 #[path = "effects_dump.rs"]
 mod effects_dump;
+#[path = "equipment_normals.rs"]
+mod equipment_normals;
 #[path = "fogveil_water.rs"]
 mod fogveil_water;
 #[path = "fonts.rs"]
@@ -87,6 +89,8 @@ mod lake_kinds_corpus;
 mod lava_slot;
 #[path = "live_corpus.rs"]
 mod live_corpus;
+#[path = "material_emission.rs"]
+mod material_emission;
 #[path = "material_maps.rs"]
 mod material_maps;
 #[path = "metal_corpus.rs"]
@@ -95,6 +99,8 @@ mod metal_corpus;
 mod no_driver_validation;
 #[path = "ragdoll.rs"]
 mod ragdoll;
+#[path = "refract.rs"]
+mod refract;
 #[path = "review.rs"]
 mod review;
 #[path = "scale_corpus.rs"]

@@ -346,6 +346,7 @@ struct Material {
     swing: vec4<f32>,
     specular: vec4<f32>,
     normal: vec4<f32>,
+    emission: vec4<f32>,
 };
 @group(1) @binding(0) var t_unused: texture_2d<f32>;
 @group(1) @binding(1) var s_unused: sampler;

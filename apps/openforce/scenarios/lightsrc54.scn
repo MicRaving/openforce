@@ -1,0 +1,153 @@
+# lightsrc54 (lane lightsrc54, owner 2026-12-10): the effect lights at Lighting High and
+# Extreme - a row of environmental sources (a campfire, a torch, a portal, an obelisk, a
+# dragon stone and a bindstone) and a row of spells (fire, ice, heal, lightning, dark), each
+# state photographed twice: xlight off (the Modern light's High: point lights, no Extreme
+# behaviours) and xlight on (Extreme). The probes print the frame's light list so a source
+# that draws without a light row is named, not guessed from the picture.
+set covers render
+set lighting modern
+set window 1920 1080
+set autostart on
+set hour 23
+# Spell ids, not lines (SPELL-01): Fire Burst 1, Ice Burst 9, Area Healing 45, Shock 72
+# (line 69), Pain 14 (line 18). 69 and 18 were the lines, so those two cells were empty.
+set hero_spells 1,9,45,72,14
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+setup peace
+setup reveal all
+setup hero_at 195 296
+key space
+wait 2s
+
+# --- The environmental row: six standing sources on one line, seen from the south.
+setup script_action SetEffect{Effect = "Campfire", X = 188, Y = 301}
+setup script_action SetEffect{Effect = "Torch", X = 190, Y = 301}
+setup script_action SetEffect{Effect = "Portal", X = 192, Y = 301}
+setup script_action SetEffect{Effect = "Obelisk", X = 194, Y = 301}
+setup script_action SetEffect{Effect = "DragonStone", X = 196, Y = 301}
+setup script_action SetEffect{Effect = "Bindstone", X = 198, Y = 301}
+wait 3s
+pan_to cell 193 301
+wheel 6
+wait 3s
+clock 40
+wait 2f
+print render.effects.named
+print render.effects.lights
+print render.effects.light_summary
+capture 01_env_high
+xlight on
+wait 2s
+print render.effects.lights
+print render.effects.light_summary
+capture 02_env_extreme
+xlight off
+wait 2s
+
+# --- The spells, one after another on a dummy goblin (the spellfx_r38 pattern).
+# Fire Burst (spell 1).
+setup stop
+setup mana 4000
+setup spawn 783 196 297 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(0)
+print armed_spell
+click figure $m
+wait 20f
+print render.effects.named
+print render.effects.lights
+print render.effects.light_summary
+capture 03_fire_high
+xlight on
+wait 1s
+capture 04_fire_extreme
+xlight off
+wait 2s
+
+# Ice Burst (spell 9).
+setup stop
+setup mana 4000
+setup spawn 783 196 297 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(1)
+print armed_spell
+click figure $m
+wait 20f
+print render.effects.named
+print render.effects.lights
+print render.effects.light_summary
+capture 05_ice_high
+xlight on
+wait 1s
+capture 06_ice_extreme
+xlight off
+wait 2s
+
+# Area Healing (spell 45).
+setup stop
+setup mana 4000
+setup spawn 783 196 297 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(2)
+print armed_spell
+click hero
+wait 20f
+print render.effects.named
+print render.effects.lights
+print render.effects.light_summary
+capture 07_heal_high
+xlight on
+wait 1s
+capture 08_heal_extreme
+xlight off
+wait 2s
+
+# Shock (the lightning, spell 72, line 69).
+setup stop
+setup mana 4000
+setup spawn 783 196 297 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(3)
+print armed_spell
+click figure $m
+wait 20f
+print render.effects.named
+print render.effects.lights
+print render.effects.light_summary
+capture 09_lightning_high
+xlight on
+wait 1s
+capture 10_lightning_extreme
+xlight off
+wait 2s
+
+# Pain (the dark magic, spell 14, line 18).
+setup stop
+setup mana 4000
+setup spawn 783 196 297 0 1
+wait 5f
+let m = nearest hostile
+click hud Command(4)
+print armed_spell
+click figure $m
+wait 20f
+print render.effects.named
+print render.effects.lights
+print render.effects.light_summary
+capture 11_dark_high
+xlight on
+wait 1s
+capture 12_dark_extreme
+xlight off
+wait 2s

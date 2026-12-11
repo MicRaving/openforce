@@ -306,4 +306,37 @@ mod tests {
         let grown = w.rts.objects.resources[&entry.object];
         assert_eq!((grown.size, grown.amount), (100, 80));
     }
+
+    #[test]
+    fn the_return_regrowth_follows_the_random_stream_alone() {
+        // Which cut trees stand again on a map's return is a draw per entry (RTS-01-16): the
+        // same stream state gives the same trees, so a scenario that pins the stream pins the
+        // picture; some state leaves the entry unregrown, another grows it.
+        let outcome = |words: (u16, u16, u16)| {
+            let mut w = world();
+            w.cut_down(2);
+            w.rng = crate::rng::GameRng::from_words(words.0, words.1, words.2);
+            w.return_to_map();
+            let entry = w.rts.objects.trees[0];
+            (
+                entry.object,
+                w.rts.objects.resources.get(&entry.object).map(|t| t.size),
+            )
+        };
+        assert_eq!(
+            outcome((43821, 44821, 45821)),
+            outcome((43821, 44821, 45821))
+        );
+        let results: Vec<_> = (1..200u16)
+            .map(|n| {
+                outcome((
+                    n.wrapping_mul(7919),
+                    n.wrapping_mul(40_503),
+                    n.wrapping_mul(1_299),
+                ))
+            })
+            .collect();
+        assert!(results.iter().any(|(object, _)| *object == 0), "left cut");
+        assert!(results.iter().any(|(object, _)| *object != 0), "grown back");
+    }
 }

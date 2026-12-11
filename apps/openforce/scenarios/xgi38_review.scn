@@ -1,0 +1,224 @@
+# xgi38_review (lane xgi38; RENDER-01-R38-xgi38-1..8; ours, owner 2026-12-09): Lighting Extreme's
+# global illumination and HDR chain for the eye. Lighting High against Extreme, Shadows High,
+# borderless at the monitor's resolution, each state 20 s, ending with `handover`. Run it with
+# `--realtime`. Every light comes from a real source object as the game creates it (owner 12-09): no
+# effect is placed by script. The camp's fires are Greyfell's own: the map's script lights
+# three campfires at night (`P63/EffectsP63.lua` `Lagerfeuer`, 175,161 / 191,167 / 195,153); the bindstone shows only
+# what the game gives a claimed stone (its violet `Bindstone` light); the crystal only what the
+# game registers on it.
+#   01/02 night, the town of lanterns and lit windows, the game camera;
+#   03/04 night, a street between the houses, close;
+#   05/06 night, the white-magic tower's braziers and the houses beside it;
+#   06b/06c night, the elf, orc and dark-elf buildings (their windows and coals);
+#   07/08 night, the orc and goblin camp's three campfires (the map's own);
+#   09/10 night, Greyfell's claimed bindstone and the houses beside it;
+#   11/12 night, the start camp's crystal and the hero monument as the game shows them;
+#   13/14 night, a burning house;
+#   15/16 night, the street at Extreme without the global illumination (xgi.gi off), then with it
+#         (the sub-option that drops the dear part);
+#   17/18 morning in fog;
+#   19/20 noon, clear: the town.
+# The High states run on the window opened for Extreme (a linear picture), so they may differ
+# very slightly from a game started at High. After the states the window is yours, at Extreme,
+# at night in the town.
+set covers render
+set retired a live review for the eye
+set lighting extreme
+set windowmode borderless
+set wallclock on
+set autostart on
+set hour 23
+set hero_spells 6
+set speed 6
+set timeout 2400
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+setup hero_level 8
+
+# The town (placed first, so nothing is built while the states run).
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup claim 1721 for 1
+# The other races' buildings (their windows and coals): the harness finds each a free site
+# round the town; the elf and orc ones stand round (220, 262).
+setup building 26 244 288 complete for 2
+setup building 31 244 298 complete for 2
+setup building 52 214 320 complete for 2
+setup building 72 254 288 complete for 2
+setup building 99 224 320 complete for 2
+setup building 102 234 320 complete for 2
+setup spawn 783 67 258 1 1
+setup spawn 783 69 260 1 1
+setup hero_at 72 261
+wait 5s
+
+# The map's own fires follow the SIM clock (EFFECT-02-15: the scripts light at `TimeNightExtended`,
+# 19:00-05:00 of the sim's day, tick 0 = 07:00), not the light's pinned hour: run the sim on to
+# 22:00 (tick 9000) so they burn. `set hour 23` only pins the light until the hand-over.
+speed 12
+wait_until tick >= 9000 within 900s
+speed 1
+wait 2s
+
+# 01/02: the town, the game camera.
+setup hero_at 199 292
+pan_to cell 222 292
+wheel -4
+move canvas 300 640
+wait 4s
+xlight off
+wait 20sw
+capture 01_town_high
+xlight on
+wait 20sw
+capture 02_town_extreme
+print render.xlight
+
+# 03/04: a street, close.
+pan_to cell 219 294
+wheel 10
+wait 3s
+xlight off
+wait 20sw
+capture 03_street_high
+xlight on
+wait 20sw
+capture 04_street_extreme
+
+# 05/06: the white-magic tower's braziers.
+pan_to cell 232 290
+wait 3s
+xlight off
+wait 20sw
+capture 05_braziers_high
+xlight on
+wait 20sw
+capture 06_braziers_extreme
+
+# 06b: the other races' quarter, High then Extreme.
+setup hero_at 215 268
+pan_to cell 220 262
+wheel -2
+wait 3s
+xlight off
+wait 20sw
+capture 06b_races_high
+xlight on
+wait 20sw
+capture 06c_races_extreme
+
+# 07/08: the camp.
+setup hero_at 186 160
+pan_to cell 190 159
+wheel 4
+wait 3s
+xlight off
+wait 20sw
+capture 07_camp_high
+xlight on
+wait 20sw
+capture 08_camp_extreme
+print render.xlight
+
+# 09/10: the claimed bindstone.
+setup hero_at 190 297
+pan_to cell 186 294
+wheel -6
+wait 3s
+xlight off
+wait 20sw
+capture 09_bindstone_high
+xlight on
+wait 20sw
+capture 10_bindstone_extreme
+
+# 11/12: the crystal.
+setup hero_at 72 261
+pan_to cell 65 253
+wait 3s
+xlight off
+wait 20sw
+capture 11_crystal_high
+xlight on
+wait 20sw
+capture 12_crystal_extreme
+
+# 13/14: the burning house.
+setup building_damage 2 70
+setup hero_at 206 292
+pan_to cell 214 286
+wheel -6
+wait 4s
+xlight off
+wait 20sw
+capture 13_burning_high
+xlight on
+wait 20sw
+capture 14_burning_extreme
+print render.xlight
+
+# 15/16: the street at Extreme, the global illumination off and on.
+pan_to cell 219 294
+wheel 6
+wait 3s
+xtune xgi.gi 0
+wait 20sw
+capture 15_street_extreme_no_gi
+xtune xgi.gi 1
+wait 20sw
+capture 16_street_extreme_gi
+
+# 17/18: morning in fog.
+hour 6
+weather fog
+setup hero_at 199 292
+pan_to cell 222 292
+wheel -6
+wait 6s
+xlight off
+wait 20sw
+capture 17_fog_morning_high
+xlight on
+wait 20sw
+capture 18_fog_morning_extreme
+print render.xlight
+
+# 19/20: noon, clear, the town.
+hour 12
+weather clear
+wait 6s
+xlight off
+wait 20sw
+capture 19_noon_high
+xlight on
+wait 20sw
+capture 20_noon_extreme
+print render.xlight
+
+# Back to the town at night, Extreme, and the window is yours.
+hour 23
+pan_to cell 219 294
+wheel 6
+wait 3s
+handover

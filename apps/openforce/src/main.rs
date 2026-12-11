@@ -52,6 +52,8 @@ mod saves;
 mod scenario;
 mod sheet;
 mod shell;
+#[cfg(test)]
+mod test_locks;
 
 use args::Args;
 use sf_render::{err, ErrorKind, R};
@@ -123,6 +125,9 @@ fn dispatch() -> R<()> {
         return game_run(&Args::default());
     }
     let args = Args::parse(&argv)?;
+    if args.flag("devtweak") {
+        play::set_devtweak(true);
+    }
     if args.flag("help") {
         print_help();
         return Ok(());

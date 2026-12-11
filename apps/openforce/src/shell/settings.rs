@@ -76,6 +76,7 @@ pub fn apply_graphics(g: &sf_ui::options_levels::Graphics) {
         sf_render::quality::set_light_override(Some(g.modern_light));
     }
     sf_render::quality::set_modern_point_lights(g.modern_point_lights);
+    sf_render::quality::set_extreme_lights(g.extreme_light);
     sf_render::quality::set_shadows(match g.shadows {
         ShadowLevel::Simple => sf_render::quality::Shadows::Simple,
         ShadowLevel::Normal => sf_render::quality::Shadows::Normal,

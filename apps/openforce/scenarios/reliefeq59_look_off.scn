@@ -1,0 +1,58 @@
+# reliefeq59_look_off (lane reliefeq59): reliefeq59_look's views with surface relief off;
+# see there. The fixed clock pairs each capture with the High run's.
+set gamedata needed
+set hdtextures on
+set normalmaps off
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+setup vip
+setup reveal all
+weather clear
+hour 8
+# The open flat field south-west of Greyfell (raw height 2300 = 23.0 over (216..236, 260)).
+setup hero_at 222 262
+setup wear 0 625
+setup equip 3 708
+setup spawn 1077 222 260 1
+setup spawn 478 223 260 1
+setup spawn 1537 221 260 0 2
+setup spawn 1540 224 260 0
+setup spawn 160 220 259 1
+setup spawn 281 225 259 0
+wait 4s
+
+# 1. The group, from the south, at chest height.
+view 310.8,24.9,372.0,310.8,24.2,366.0
+wait 2s
+capture 01_group
+# 2. The hero from the front at 2.5 m (helmet and shield).
+setup face_view 0 2.5
+wait 2s
+capture 02_hero_front
+# 3. The hero's helmet at 1.0 m.
+setup face_view 0 1.0
+wait 2s
+capture 03_helmet
+setup face_view off
+# 4. The skerg's club.
+setup face_view unit 1537 1.5
+wait 2s
+capture 04_club
+# 5. The hooked sword.
+setup face_view unit 1540 1.5
+wait 2s
+capture 05_sword
+setup face_view off
+print render.textures

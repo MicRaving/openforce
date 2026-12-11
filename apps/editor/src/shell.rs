@@ -84,7 +84,7 @@ pub struct Options {
 /// unknown-step error, so the two cannot drift apart.
 macro_rules! step_words {
     () => {
-        "open:PATH, save:PATH, confirm, tab:NAME (also section:NAME), map:PATH, \
+        "open:PATH, save:PATH, confirm, tab:NAME (also section:NAME), map:PATH, openmap[:PATH], \
          start, newproject[:NAME,FOLDER[,TEMPLATE]], settings[:snapshots|keys], autosave, restore:STAMP, \
          brush:KIND,RADIUS,STRENGTH, paint:X,Y[,SECONDS], stroke, undo, redo, \
          view:textured|tiles, savemap:PATH, play, playstop, playmenu, saveproject, close, quit, windowclose, \
@@ -130,6 +130,9 @@ pub enum Step {
     Tab(String),
     /// File → Open map…, with the dialog's path field pre-filled, then its OK.
     Map(String),
+    /// File → Open map…, with the dialog's path field pre-filled when given, and no OK: the
+    /// picker stays open for a capture of what it lists.
+    OpenMapDialog(Option<String>),
     /// The brush: `brush:KIND,RADIUS,STRENGTH` (raise, lower, smooth, flatten).
     Brush(String),
     /// One brush step at a cell: `paint:X,Y,SECONDS`.
@@ -328,6 +331,9 @@ impl Step {
             "section" if !rest.is_empty() => Ok(Step::Tab(rest.to_string())),
             "tab" if !rest.is_empty() => Ok(Step::Tab(rest.to_string())),
             "map" if !rest.is_empty() => Ok(Step::Map(rest.to_string())),
+            "openmap" => Ok(Step::OpenMapDialog(
+                (!rest.is_empty()).then(|| rest.to_string()),
+            )),
             "brush" if !rest.is_empty() => Ok(Step::Brush(rest.to_string())),
             "paint" => {
                 let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
@@ -1791,6 +1797,10 @@ impl App {
                     None => self.editor.failed("scripted map: the dialog has no path"),
                 }
             }
+            Step::OpenMapDialog(path) => match path {
+                Some(path) => self.editor.ask_open_map_at(path),
+                None => self.editor.ask_open_map(),
+            },
             Step::Brush(spec) => {
                 let parts: Vec<&str> = spec.split(',').map(str::trim).collect();
                 let terrain = &mut self.editor.terrain;
@@ -4198,6 +4208,12 @@ mod tests {
         );
         assert_eq!(Step::parse("autosave"), Ok(Step::Autosave));
         assert_eq!(Step::parse("newproject"), Ok(Step::NewProject(None)));
+        // Open map… shows the picker; `map:` shows it and presses OK.
+        assert_eq!(Step::parse("openmap"), Ok(Step::OpenMapDialog(None)));
+        assert_eq!(
+            Step::parse("openmap:D:\\maps\\a.map"),
+            Ok(Step::OpenMapDialog(Some("D:\\maps\\a.map".to_string())))
+        );
         // The one Save and the save-first question (UX-07).
         assert_eq!(Step::parse("saveproject"), Ok(Step::SaveProject));
         assert_eq!(

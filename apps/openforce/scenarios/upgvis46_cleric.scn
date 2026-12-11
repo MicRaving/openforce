@@ -1,0 +1,59 @@
+# upgvis46: a learned advancement changes the unit an order trains (RTS-01-37 r46). The order
+# 0x006BB290 asks 0x006FA4A3 for the unit once its checks passed: with the player's upgrade
+# learned, the cleric (unit 538, upgrade 6) is trained as unit 1227 - its own unit row, so its
+# equipment (chunk 2025) adds the human shield (item 3244). A figure already trained keeps its look.
+#
+# Greyfell, the claimed monument (object 1718): two clerics are trained first (no shield), the
+# upgrade is learned, two more follow (the shield in the left hand). The camera is pinned
+# (renderer space: cell * 1.4, y up) on the monument's exit.
+set covers rts,render
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 900
+set map map/campaign/000_Greyfell.map
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+wait 1s
+setup hero_at 190 297
+setup peace
+key space
+wait 1s
+pan_to cell 194 293
+rclick cell 194 293
+wait_until rts.claimed >= 1 within 240s
+
+setup stock wood 500
+setup stock stone 500
+setup stock iron 500
+setup stock moonsilver 500
+setup stock aria 500
+setup stock lenya 500
+setup stock food 500
+setup producers 3
+
+# Before: two ordinary clerics.
+setup queue_unit 1718 538 2
+speed 12
+wait 30s
+expect figure.7.unit == 538
+expect figure.14.unit == 538
+view 264.6,29.0,416.0,264.6,19.5,402.5
+wait 1s
+capture before_upgrade
+
+# The advancement is learned; two more clerics are ordered.
+setup learn_upgrade 6
+setup queue_unit 1718 538 2
+wait 30s
+# The two new ones are the upgraded unit 1227; the two trained before keep their look.
+expect figure.15.unit == 1227
+expect figure.16.unit == 1227
+expect figure.7.unit == 538
+expect figure.14.unit == 538
+wait 1s
+capture after_upgrade

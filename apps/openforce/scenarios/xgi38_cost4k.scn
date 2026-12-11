@@ -1,0 +1,92 @@
+# xgi38_cost4k (lane xgi38): the GPU cost of Lighting Extreme's global illumination and HDR chain
+# at 3840 x 2160 (xgi38_cost: 1920 x 1080), on a town of lanterns at night and on the camp
+# (the crystal and the hero monument, as the game shows them). Per place, 12 s a state: High; Extreme as phase 4 left it
+# (xgi.hdr, xgi.gi, xgi.contact and xgi.lantern_shadows off); Extreme with the HDR chain only;
+# Extreme with every row on, the lanterns' shadows included. Run the game exe itself with OPENFORCE_PROFILE=1 and
+# OPENFORCE_GPU_PROFILE=1: the stderr "profile WxH: ..." lines are the measurement.
+set covers perf
+set retired a measuring rig, run by name
+set lighting extreme
+set window 3840 2160
+set autostart on
+set wallclock on
+set hour 23
+set speed 1
+set timeout 1200
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 87 214 298 complete for 2
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup building 3 214 308 complete for 1
+setup building 2 224 308 complete for 2
+setup building 32 234 308 complete for 2
+setup building 2 204 278 complete for 2
+# A real lit campfire object (3059); the game hangs its Campfire on it.
+setup object 69 258 3059
+# A real lit torch object (3061) beside it; the game hangs its Torch on it.
+setup object 66 260 3061
+
+# The town.
+setup hero_at 199 292
+pan_to cell 222 292
+wheel -4
+wait 5s
+xlight off
+wait 12sw
+print render.xlight
+xlight on
+xtune xgi.hdr 0
+xtune xgi.gi 0
+xtune xgi.contact 0
+xtune xgi.lantern_shadows 0
+wait 12sw
+print render.xlight
+xtune xgi.hdr 1
+wait 12sw
+print render.xlight
+xtune reset
+xtune xgi.lantern_shadows 1
+wait 12sw
+print render.xlight
+
+# The camp.
+setup hero_at 72 261
+pan_to cell 65 254
+wait 5s
+xlight off
+wait 12sw
+print render.xlight
+xlight on
+xtune xgi.hdr 0
+xtune xgi.gi 0
+xtune xgi.contact 0
+xtune xgi.lantern_shadows 0
+wait 12sw
+print render.xlight
+xtune xgi.hdr 1
+wait 12sw
+print render.xlight
+xtune reset
+xtune xgi.lantern_shadows 1
+wait 12sw
+print render.xlight

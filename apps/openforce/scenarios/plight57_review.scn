@@ -1,0 +1,108 @@
+# plight57_review (lane plight57, RENDER-01-R34-xlight34-2, RENDER-01-R36-xlight36-1; ours):
+# every glowing effect lights its surroundings at Lighting Extreme, against High. Borderless at
+# the monitor's resolution, each state held 20 s, ending with handover. Run it with --realtime.
+#   1/2   night, Greyfell's camp: a campfire, a scripted torch and the map's own fires - High | Extreme
+#   3     night, a town of lanterns at Extreme
+#   4     night, Greyfell's portal: a derived light (its data carries no light atom)
+#   5     night, a fog bank: haze adds but gives no light
+#   6/7   night, Liannon's torches - High | Extreme
+#   8     night, a falling house's dust: alpha-blended smoke, no light
+# After the states the window is yours, at Extreme.
+set covers render
+set windowmode borderless
+set lighting extreme
+set autostart on
+set hour 23
+set wallclock on
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+
+# The camp.
+setup hero_at 72 261
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
+setup script_action SetEffect{Effect = "Torch", X = 67, Y = 258}
+pan_to cell 69 258
+wheel 18
+wait 3s
+xlight off
+wait 20sw
+capture 01_camp_high
+xlight on
+wait 20sw
+capture 02_camp_extreme
+
+# A town of lanterns.
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+pan_to cell 218 288
+wheel -4
+wait 4s
+wait 20sw
+capture 03_town_extreme
+
+# The portal.
+setup hero_at 470 336
+pan_to cell 470 340
+wheel 6
+wait 4s
+wait 20sw
+capture 04_portal_extreme
+
+# A fog bank: haze, no light.
+setup hero_at 72 261
+pan_to cell 66 260
+wheel 2
+setup script_action SetEffect{Effect = "FogForever", X = 68, Y = 260}
+wait 4s
+wait 20sw
+capture 05_fog_extreme
+
+# Liannon's torches.
+set map map map/campaign/001_liannon.map
+wait_until map.stem == "001_liannon" within 240s
+wait 12s
+wait_until phase == InGame within 60s
+setup select_hero
+setup peace
+setup reveal all
+setup hero_at 140 135
+hour 23
+pan_to cell 148 139
+wheel 6
+wait 3s
+xlight off
+wait 20sw
+capture 06_liannon_high
+xlight on
+wait 20sw
+capture 07_liannon_extreme
+
+# A falling house's dust: alpha-blended smoke, no light of its own.
+setup script_action SetEffect{Effect = "Destroy", X = 144, Y = 137}
+wait 2s
+wait 20sw
+capture 08_dust_extreme
+
+# The window is yours, at Extreme.
+pan_to cell 148 139
+handover

@@ -1,0 +1,72 @@
+# plight57_census (lane plight57, RENDER-01-R34-xlight34-2, RENDER-01-R36-xlight36-1): the
+# classification census at Lighting Extreme - every effect instance Greyfell spawns at night
+# (the map's own objects, its buildings' lanterns, the scripted camp), a spell's stages, a
+# smoke and a fog bank - with the world grid's per-frame rebuilds watched while the camp
+# flickers. `render.effects.classes` lists each instance's class (standing -> the light grid,
+# else the moving list), the light its data carries, the one derived from what it adds and the
+# facts the class is decided from; run with OPENFORCE_FX_CENSUS=1 (the emission column is a
+# tool, off in ordinary runs).
+# One map only: a mid-run `set map` advances a wall-clock-dependent number of ticks during the
+# load, so a two-map run cannot pass `--twice` (measured: 12 ticks, every later capture moved).
+set covers render
+set lighting extreme
+set window 1920 1080
+set autostart on
+set hour 23
+set hero_spells 1,45
+set speed 1
+set timeout 1800
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+speed 1
+setup select_hero
+setup peace
+setup reveal all
+setup hero_at 72 261
+hour 23
+wait 2s
+
+# --- The camp: a fire and a scripted torch beside it. Every map object's effect is an
+# instance whatever the camera sees, so this frame is the map's census.
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
+setup script_action SetEffect{Effect = "Torch", X = 67, Y = 258}
+pan_to cell 69 258
+wheel 18
+wait 3s
+print render.xlight
+watch 40 render.xlight.cells_rebuilt
+print render.effects.classes
+capture 01_camp_extreme
+xlight off
+wait 2s
+capture 02_camp_high
+xlight on
+wait 2s
+
+# --- A spell's stages on a goblin: the cast, the flight and the hit.
+setup stop
+setup mana 4000
+setup spawn 783 196 297 0 1
+setup hero_at 195 296
+pan_to cell 196 297
+wheel 6
+wait 2s
+let m = nearest hostile
+click hud Command(0)
+click figure $m
+wait 3f
+print render.effects.classes
+wait 12f
+print render.effects.classes
+wait 20f
+print render.effects.classes
+
+# --- A fog bank and a house's falling dust: they add to the picture but are no light source.
+setup script_action SetEffect{Effect = "FogForever", X = 75, Y = 262}
+setup script_action SetEffect{Effect = "Destroy", X = 66, Y = 262}
+wait 2s
+print render.effects.classes
+capture 03_haze_smoke_extreme
+print render.xlight

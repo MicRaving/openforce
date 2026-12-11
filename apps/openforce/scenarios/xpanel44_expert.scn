@@ -1,0 +1,105 @@
+# xpanel44_expert (lane xpanel44; ours, owner 2026-12-09): the Graphics page's "Expert..." button and
+# the Expert page behind it (`sf_ui::options_expert`), at 1920x1080. The third column of the Graphics
+# page has the button where the wind-blown particles row stood (that setting is gone). The page:
+# twelve sliders in two columns, each with its value at the label's end and a thin gold mark where its
+# default stands; "Back to Graphics" and "Reset expert settings" below; the note that most rows act at
+# Lighting Extreme only. Two rows are changed (Bloom strength and Fog density: a click on the middle of
+# the track), a tooltip is looked at, the German and Russian pages are looked at, and the values are
+# kept through Accept and a reopened dialog.
+# Run: cargo xtask scenarios --only xpanel44_expert --profile dev
+set covers ui
+set window 1920 1080
+set timeout 500
+
+wait_until phase == MainMenu within 90s
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+capture graphics_with_button
+move options row 16
+wait 25f
+expect options.tip == true
+capture button_tip
+click options row 16
+wait 3f
+expect options.mode == 5
+capture expert_defaults
+expect options.value.Expert.BloomStrength == 10
+expect options.value.Expert.FogDensity == 100
+
+# Two rows: Bloom strength (row 3, 0..0.40, default 0.10) and Fog density (row 7, 0.25..4.00, 1.00).
+click options row 3
+wait 3f
+click options row 7
+wait 3f
+expect options.value.Expert.BloomStrength >= 15
+expect options.value.Expert.FogDensity >= 150
+capture expert_two_rows_changed
+move options row 3
+wait 25f
+expect options.tip == true
+capture row_tip
+
+# The page's own reset, then the two rows again, then Back to Graphics and Accept: the values are
+# stored and the reopened dialog shows them.
+click options expertreset
+wait 3f
+expect options.value.Expert.BloomStrength == 10
+click options row 3
+wait 3f
+click options row 7
+wait 3f
+click options expertback
+wait 3f
+expect options.mode == 1
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+click options row 16
+wait 3f
+expect options.mode == 5
+expect options.value.Expert.BloomStrength >= 15
+capture expert_reopened
+
+# German and Russian, looked at for: every label whole on its line, the value at its end.
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 0
+wait 3f
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+click options row 16
+wait 3f
+capture expert_german
+click options mode 0
+wait 3f
+click options row 0
+wait 3f
+click options entry 5
+wait 3f
+click options accept
+wait_until phase == MainMenu within 10s
+wait 10f
+click button Options
+wait_until phase == Options within 10s
+wait 5f
+click options mode 1
+wait 3f
+click options row 16
+wait 3f
+capture expert_russian

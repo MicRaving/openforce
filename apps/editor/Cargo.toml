@@ -90,3 +90,15 @@ sf-walk = { path = "../../crates/sf-walk" }
 # family the renderer's decoder pairs with, so the first-frame path is proven on a genuine stream
 # without committing a movie (EDT-10).
 openh264 = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+# The editor log's output tee (`editorlog.rs`): a release editor is a GUI-subsystem program, so
+# its standard handles are re-pointed at a pipe and forwarded to where they went before.
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+] }
+
+[target.'cfg(unix)'.dependencies]
+# The same tee on Unix: `dup`/`dup2` re-point descriptors 1 and 2 at the log's pipe.
+libc = "0.2"

@@ -1,0 +1,146 @@
+# xlight36_look (lane xlight36; RENDER-01-R36-xlight36-1..3; ours, owner 2026-12-08): Lighting
+# High against Extreme in a 1080p window - the campfire close (our flame), a claimed bindstone
+# with a monument's beams, a burning building, a portal, a crystal stone and the fountain, a
+# Fire Ball, and fog at noon. Run the game exe with OPENFORCE_PROFILE=1 and
+# OPENFORCE_GPU_PROFILE=1 for the passes' GPU times.
+set covers render
+set retired a measuring rig, run by name
+set lighting extreme
+set window 1920 1080
+set autostart on
+set hour 23
+set hero_spells 6
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+setup select_hero
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+
+setup hero_level 8
+setup building 2 214 288 complete for 2
+setup building 4 214 278 complete for 2
+setup claim 1721 for 1
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
+setup script_action SetEffect{Effect = "HeroMonumentActive", X = 182, Y = 291}
+setup script_action SetEffect{Effect = "HeroMonumentActive", X = 62, Y = 251}
+setup script_action SetEffect{Effect = "Obelisk", X = 67, Y = 251}
+setup script_action SetEffect{Effect = "AcidCloud", X = 58, Y = 256}
+setup spawn 783 67 258 1 1
+setup spawn 783 69 260 1 1
+setup hero_at 72 261
+wait 5s
+
+# The camp, close.
+pan_to cell 69 258
+wheel 13
+wait 3s
+clock 40
+xlight off
+wait 4sw
+capture 01_camp_high
+xlight on
+wait 6sw
+capture 02_camp_extreme
+clock 40.15
+wait 2f
+capture 03_camp_extreme_later
+print render.xlight
+
+# A monument's beams, an obelisk and a glowing cloud.
+pan_to cell 64 252
+wheel -8
+wait 3s
+clock 40
+xlight off
+wait 4sw
+capture 04_magic_high
+xlight on
+wait 6sw
+capture 05_magic_extreme
+print render.xlight
+
+# The monument and the bindstone.
+setup hero_at 190 297
+pan_to cell 185 293
+wait 3s
+clock 40
+xlight off
+wait 4sw
+capture 06_monument_high
+xlight on
+wait 6sw
+capture 07_monument_extreme
+print render.xlight
+
+# Greyfell's portal.
+setup hero_at 470 336
+pan_to cell 470 340
+wait 4s
+clock 40
+xlight off
+wait 4sw
+capture 15_portal_high
+xlight on
+wait 6sw
+capture 16_portal_extreme
+print render.effects.named
+print render.xlight
+
+# The burning building.
+setup building_damage 2 70
+setup hero_at 206 292
+pan_to cell 214 286
+wait 4s
+clock 40
+xlight off
+wait 4sw
+capture 08_burning_high
+xlight on
+wait 6sw
+capture 09_burning_extreme
+print render.xlight
+
+# A Fire Ball.
+setup hero_at 197 297
+setup spawn 783 194 303 0
+let m = nearest hostile
+setup hero_beside figure $m at 6
+wait 2s
+pan_to figure $m
+wheel 3
+wait 3s
+click hud Command(0)
+click figure $m
+move canvas 300 640
+wait 10f
+capture 10_spell_a
+wait 3f
+capture 11_spell_b
+wait 3f
+capture 12_spell_c
+print render.xlight
+
+# Noon in fog: the shafts and the camp.
+setup hero_at 72 261
+hour 12
+weather fog
+pan_to cell 66 260
+wheel 5
+wait 8s
+clock 40
+xlight off
+wait 4sw
+capture 13_fog_noon_high
+xlight on
+wait 6sw
+capture 14_fog_noon_extreme
+print render.xlight

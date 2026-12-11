@@ -485,7 +485,8 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
             }
         }
         sf_save::SaveKind::Char => {
-            let hero = file.char_save().map(|c| &c.hero);
+            let save = file.char_save();
+            let hero = save.map(|c| &c.hero);
             let name = hero.map(|h| h.name.clone()).unwrap_or_default();
             let level = hero.map(|h| h.level).unwrap_or(0);
             let label = path
@@ -502,12 +503,7 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
                         name.clone()
                     }
                 });
-            let ts = std::fs::metadata(path)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as u32)
-                .unwrap_or(0);
+            let ts = char_row_stamp(path, save);
             sf_ui::SaveRow {
                 label,
                 map: "(new character)".into(),
@@ -538,6 +534,25 @@ fn row_from_file_inner(path: &Path) -> sf_ui::SaveRow {
     }
 }
 
+/// The date a character save's row shows (SAVE-01-R26-det52-1): a pinned scenario run writes its
+/// character saves during the run, so their file time is the run's and two runs of one script
+/// would differ; the save's own recorded stamp (written from the scenario clock) is shown then.
+/// A played game, and a save whose recorded stamp is 0 (a retail save), show the file's modified
+/// time.
+fn char_row_stamp(path: &Path, save: Option<&sf_save::charsave::CharSave>) -> u32 {
+    if crate::scenario::is_pinned() {
+        if let Some(ts) = save.map(|s| s.timestamp).filter(|t| *t != 0) {
+            return ts;
+        }
+    }
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+}
+
 /// The mods and the rules hash a save recorded, from OpenForce's extras image in the outer save
 /// trailer (`0x1B5A`): `None` for a retail save or one played on the shipped rules with no mods.
 /// The load list warns when this differs from the running game (`docs/MODS.md` 6.2, UI-01-64).
@@ -566,7 +581,19 @@ const ADDON_SAVE_DIRS: [&str; 3] = ["campaign2", "campaign3", sf_mod::variant::S
 /// to another variant, or to the original while a variant runs, or the reverse. `None` for a
 /// fitting save and for any save that cannot be read here (the loader reports that itself).
 pub fn variant_refusal(path: &Path) -> Option<String> {
-    variant_refusal_for(path, sf_mod::variant::active_id().as_deref())
+    variant_refusal_for(path, running_variant().as_deref())
+}
+
+/// The game variant the load check holds a save to: the process's
+/// ([`sf_mod::variant::active_id`]). A unit test names its own for its thread
+/// (`tests::VariantForThisThread`): the process-wide pick is every parallel test's, and one
+/// test's "other" variant made another's retail save load fail (flake48).
+fn running_variant() -> Option<String> {
+    #[cfg(test)]
+    if let Some(picked) = tests::THREAD_VARIANT.with(|v| v.borrow().clone()) {
+        return picked;
+    }
+    sf_mod::variant::active_id()
 }
 
 /// [`variant_refusal`] for an explicit running variant (`None`: the original game).
@@ -1066,6 +1093,31 @@ pub fn rows_of_player(rows: Vec<sf_ui::SaveRow>, player: &str) -> Vec<sf_ui::Sav
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The variant this thread's load checks hold a save to (`None`: the process's own).
+        pub(super) static THREAD_VARIANT: std::cell::RefCell<Option<Option<String>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Names the running game variant for this test's thread alone (`Some(None)`: the original
+    /// game) and puts the thread back on the process's on drop, also when the test fails. The
+    /// process-wide `sf_mod::variant::set_active` is never touched, so no parallel test's load
+    /// sees this test's variant.
+    pub(super) struct VariantForThisThread;
+
+    impl VariantForThisThread {
+        pub(super) fn set(id: Option<&str>) -> Self {
+            THREAD_VARIANT.with(|v| *v.borrow_mut() = Some(id.map(str::to_string)));
+            VariantForThisThread
+        }
+    }
+
+    impl Drop for VariantForThisThread {
+        fn drop(&mut self) {
+            THREAD_VARIANT.with(|v| *v.borrow_mut() = None);
+        }
+    }
 
     /// SAVE-01-75: the import list is the two folder passes (base first, then the
     /// add-on's `campaign2`), each in name order; a `campaign3` or variant row is in neither, as
@@ -1904,9 +1956,12 @@ mod tests {
         let in_variant = variant_refusal_for(&retail, Some("synthetic")).expect("refused");
         assert!(in_variant.contains("original game"), "{in_variant}");
         // The load path refuses it too, whatever brought the file (`--load`, a copied file).
-        sf_mod::variant::set_active(Some("other"));
-        let refused = load_save(&own, &catalogs, std::slice::from_ref(&install));
-        sf_mod::variant::set_active(None);
+        // The variant is this thread's alone (a process-wide pick leaked into the parallel
+        // `a_save_row_carries_the_mods_it_was_played_with`, whose retail save was refused).
+        let refused = {
+            let _other = VariantForThisThread::set(Some("other"));
+            load_save(&own, &catalogs, std::slice::from_ref(&install))
+        };
         assert!(
             refused.is_err(),
             "the loader refuses a save of another variant"

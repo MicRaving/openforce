@@ -422,6 +422,26 @@ struct ColorUniform {
     /// The normal map (RENDER-01-R28-matlook-2): x the strength `0..1` (`0` draws the vertex
     /// normal), yzw unused. Zero for a material with no map.
     normal: [f32; 4],
+    /// xyz: [`crate::scene::Material::emission`], added after the texture modulation; w unused.
+    /// Last in the block so a per-frame update writes just these 16 bytes
+    /// ([`EMISSION_OFFSET`]).
+    emission: [f32; 4],
+}
+
+/// Where `ColorUniform::emission` starts in the material block.
+const EMISSION_OFFSET: u64 = 112;
+
+/// A material's per-frame change ([`GpuRenderer::apply_material_updates`]): the flat emission
+/// colour added after the texture modulation. Ours; SF1 never sends one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialUpdate {
+    /// The scene material's index.
+    pub index: usize,
+    /// The new emission colour (`lit = lit + emission`).
+    pub emission: [f32; 3],
+    /// Whether the emission follows the texel's brightness (only the bright texels glow: a lava
+    /// golem's veins) instead of lighting the whole surface evenly.
+    pub hot: bool,
 }
 
 /// The frame's uniform, as the shaders' `Frame` (`crate::shaders::COMMON_WGSL`).
@@ -510,6 +530,34 @@ struct FrameUniform {
 
 const _: () = assert!(std::mem::size_of::<FrameUniform>() == 2800);
 
+/// Lighting Extreme's night grade of a frame (RENDER-01-R38-xgi38-1, ours): the sky's light -
+/// the objects' ambient and directed light, the ground's map sun and map sky, the bounce and the
+/// fog - takes `crate::xtune::night_grade` in the share `night` of the night.
+/// The directed rows (objects' `directed`, the ground's `map_sun`) take the sun's or the moon's
+/// row instead (`crate::xtune::directed_grade`, owner 2026-12-11), by day too.
+fn grade_night(frame: &mut FrameUniform, night: f32) {
+    for row in [&mut frame.directed, &mut frame.map_sun] {
+        let [r, g, b] = crate::xtune::directed_grade([row[0], row[1], row[2]], night);
+        row[0] = r;
+        row[1] = g;
+        row[2] = b;
+    }
+    if night <= 0.0 {
+        return;
+    }
+    for row in [
+        &mut frame.ambient,
+        &mut frame.map_sky,
+        &mut frame.bounce,
+        &mut frame.fog_colour,
+    ] {
+        let [r, g, b] = crate::xtune::night_grade([row[0], row[1], row[2]], night);
+        row[0] = r;
+        row[1] = g;
+        row[2] = b;
+    }
+}
+
 /// What the last frame lit the ground with (the probe `render.ground.light`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GroundLightState {
@@ -574,7 +622,8 @@ pub const ALPHA_CUT_BC7: f32 = (sf_image::ktx2::BC7_ALPHA_FLOOR as f32 + 0.5) / 
 /// The material uniform must match the shader's `Material` struct: `color` (vec4), `uv_scale` +
 /// `alpha_cut` + `fog_mode` (one vec4), then five more vec4 rows (`shading`, `sway`, `swing`,
 /// `specular`, `normal`) — 7 rows, 112 bytes.
-const _: () = assert!(std::mem::size_of::<ColorUniform>() == 112);
+const _: () = assert!(std::mem::size_of::<ColorUniform>() == 128);
+const _: () = assert!(std::mem::offset_of!(ColorUniform, emission) == EMISSION_OFFSET as usize);
 
 /// The side of the sun's shadow map in texels (ours). At the standard view's widest zoom one
 /// texel is about one 1080p pixel at the focus (measured in round 38), so it stays.
@@ -1592,6 +1641,10 @@ static STREAM_SOURCE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 static STREAM_FILL_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub struct GpuRenderer {
+    /// The format's pipelines (the Extreme set is made from them on first use).
+    pipes: Arc<Pipelines>,
+    /// The Extreme levels' resources (`crate::xlight`), made on the first frame that asks.
+    xlight: Mutex<Option<Arc<crate::xlight::Resources>>>,
     pipelines: Vec<wgpu::RenderPipeline>,
     terrain_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
@@ -1633,6 +1686,10 @@ pub struct GpuRenderer {
     material_sheet: Vec<bool>,
     /// Whether a material culls its back faces, by material index (RENDER-01-29 4d).
     material_cull: Vec<bool>,
+    /// Each material's Extreme figure fx, by material index ([`crate::figure_fx`]).
+    material_fx: Vec<crate::figure_fx::FigureFx>,
+    /// Whether the last frame wrote an ember pulse (so switching Extreme off writes zeros once).
+    ember_drawn: std::sync::atomic::AtomicBool,
     /// The clock the water and the clouds move by, when pinned ([`GpuRenderer::set_clock`]).
     clock: Option<f32>,
     /// Each mesh's bounding sphere in its own space (centre, radius), for culling and ordering.
@@ -1725,6 +1782,9 @@ pub struct GpuRenderer {
     /// that is not water.
     water_materials: Vec<(wgpu::BindGroup, wgpu::Buffer)>,
     water_material_of: Vec<Option<usize>>,
+    /// The refractive materials' pass ([`crate::refract`]): `None` for a scene without one (every
+    /// SF1 scene), which then builds and draws nothing of it.
+    refract: Option<crate::refract::RefractGpu>,
     terrain: Option<GpuTerrain>,
     light: SceneLight,
     world_light: bool,
@@ -1752,6 +1812,8 @@ pub struct GpuRenderer {
     /// while `Graphic.PostAA` or `Graphic.Sharpness` asks for it, and the images the scene is
     /// drawn through while it does.
     post_aa: Mutex<Option<std::sync::Arc<crate::post_aa::PostChain>>>,
+    /// The display's top over white (bits of an `f32`), for Lighting Extreme's tone curve.
+    display_peak: std::sync::atomic::AtomicU32,
     stats: Mutex<RenderStats>,
     started: std::time::Instant,
     /// The main pass's clear alpha (1 = opaque; 0 for a preview on the screen art).
@@ -1764,6 +1826,11 @@ pub struct GpuRenderer {
     /// fragment stage stays under the downlevel 16-sampled-texture limit.
     water_material_bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// The lowest mip the sampler above was made with ([`crate::quality::texture_min_lod`]). A
+    /// live Texture quality switch between Low and Medium changes it; a renderer whose sampler
+    /// no longer matches is rebuilt rather than grown ([`GpuRenderer::extend`]), and the
+    /// rebuild shares every texture, so nothing is read or uploaded again (texswap36).
+    sampler_lod: f32,
     white_view: wgpu::TextureView,
     texture_views: Vec<wgpu::TextureView>,
     /// The same textures read as numbers, for a normal map (RENDER-01-R28-matlook-2).
@@ -2330,6 +2397,41 @@ pub fn world_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     })
 }
 
+/// The shadow maps' comparison sampler.
+fn shadow_sampler_descriptor() -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor {
+        label: Some("sf-render shadow sampler"),
+        address_mode_u: wgpu::AddressMode::ClampToEdge,
+        address_mode_v: wgpu::AddressMode::ClampToEdge,
+        address_mode_w: wgpu::AddressMode::ClampToEdge,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        compare: Some(wgpu::CompareFunction::LessEqual),
+        ..Default::default()
+    }
+}
+
+/// Whether Lighting Extreme draws its shadow parts: only with the Shadows level High (ours,
+/// owner 2026-12-08).
+fn extreme_shadows() -> bool {
+    crate::quality::extreme_lights() && crate::quality::shadows() == crate::quality::Shadows::High
+}
+
+/// One light face's casters: the first instance and the mesh runs ([`group_by_mesh_into`]).
+type FaceDraws = (u32, Vec<(usize, u32, u32)>);
+
+/// One frame's Extreme state ([`GpuRenderer::extreme_frame`]).
+struct ExtremeFrame {
+    res: Arc<crate::xlight::Resources>,
+    sun_on: bool,
+    near_vp: Mat4,
+    /// The casting lights by atlas row.
+    slots: Vec<Option<crate::xlight::Candidate>>,
+    stats: crate::xlight::Stats,
+    /// What shows in the air (`crate::xvolume`).
+    volume: crate::xvolume::Volume,
+}
+
 /// A depth texture for the sun's maps.
 fn shadow_texture(device: &wgpu::Device, side: u32, label: &str) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
@@ -2713,6 +2815,12 @@ pub(crate) fn material_passes(scene: &Scene) -> Vec<(Blend, bool)> {
         .iter()
         .enumerate()
         .map(|(i, m)| {
+            // A refractive pane is drawn after the opaque pass whatever its block says; where
+            // there is no copy to refract (one sample) this is how it is drawn.
+            if crate::refract::of(m).is_some() {
+                let pass = crate::refract::Refractive::pass(m.base_color[3]);
+                return (Blend::Alpha, pass.is_some_and(|p| p.depth_write));
+            }
             let ground = decal.get(i).copied().unwrap_or(false);
             (m.blend, m.depth_write && !ground)
         })
@@ -2752,6 +2860,10 @@ fn ground_decal_materials(scene: &Scene) -> Vec<bool> {
                 *flag = true;
             }
         }
+    }
+    // A refractive pane is never a ground decal, though SF2 names its Decal Map `*_decal`.
+    for (flag, m) in out.iter_mut().zip(&scene.materials) {
+        *flag &= crate::refract::of(m).is_none();
     }
     out
 }
@@ -2943,7 +3055,7 @@ fn sheet_materials(scene: &Scene, samples: u32) -> Vec<bool> {
     scene
         .materials
         .iter()
-        .map(|m| samples > 1 && m.coverage_sheet)
+        .map(|m| samples > 1 && m.coverage_sheet && crate::refract::of(m).is_none())
         .collect()
 }
 
@@ -2954,7 +3066,7 @@ fn caster_materials(scene: &Scene) -> Vec<bool> {
     scene
         .materials
         .iter()
-        .map(|m| m.blend == Blend::Opaque || m.coverage_sheet)
+        .map(|m| (m.blend == Blend::Opaque || m.coverage_sheet) && crate::refract::of(m).is_none())
         .collect()
 }
 
@@ -3079,6 +3191,17 @@ fn water_bind_groups(
     (groups, of)
 }
 
+/// A material's slot in the lit windows' table (`crate::xwindows`; 0 none), by its texture's
+/// name.
+fn window_slot(material: &crate::scene::Material, textures: &[crate::scene::TextureData]) -> f32 {
+    let slot = material
+        .texture
+        .and_then(|t| textures.get(t))
+        .map_or(0.0, |t| crate::xwindows::slot_of(&t.name));
+    crate::xwindows::count_material(slot > 0.0);
+    slot
+}
+
 /// A material's bind group (its texture, the sampler, its uniform) and the uniform's buffer.
 #[allow(
     clippy::too_many_arguments,
@@ -3097,6 +3220,7 @@ fn upload_material(
     metal_enabled: bool,
     extra: &ExtraMaps<'_>,
     ao: (&wgpu::TextureView, &wgpu::Sampler),
+    window: f32,
 ) -> (wgpu::BindGroup, wgpu::Buffer) {
     let curated_bc7 = texture.is_some_and(|t| t.format() == wgpu::TextureFormat::Bc7RgbaUnormSrgb);
     let body = match material.shading {
@@ -3186,8 +3310,16 @@ fn upload_material(
                 } else {
                     0.0
                 },
+                // The lit windows' table slot (`crate::xwindows`, RENDER-01-R38-xgi38-5): read
+                // by Lighting Extreme's object shader only; 0 for a texture with no windows.
+                window,
                 0.0,
                 0.0,
+            ],
+            emission: [
+                material.emission[0],
+                material.emission[1],
+                material.emission[2],
                 0.0,
             ],
         }),
@@ -3278,6 +3410,119 @@ struct Pipelines {
     silhouette: wgpu::RenderPipeline,
     reflection_object: wgpu::RenderPipeline,
     reflection_terrain: wgpu::RenderPipeline,
+    target_format: wgpu::TextureFormat,
+    samples: u32,
+    /// The Extreme levels' pipelines, built on first use (`crate::xlight`).
+    extreme: std::sync::OnceLock<ExtremePipelines>,
+}
+
+/// The world's pipelines of the Extreme levels: the object and terrain shaders with the Extreme
+/// functions ([`crate::xlight::extreme_source`]) over a wider shadow group.
+struct ExtremePipelines {
+    shadow_bgl: wgpu::BindGroupLayout,
+    material: Vec<wgpu::RenderPipeline>,
+    terrain: wgpu::RenderPipeline,
+    /// The terrain into a light's face (depth only).
+    terrain_depth: wgpu::RenderPipeline,
+}
+
+/// The refractive materials' state for `scene` ([`crate::refract`]), keeping `held`'s pipelines;
+/// `None` when the scene has no such material.
+fn refract_gpu(
+    context: &GpuContext,
+    scene: &Scene,
+    target_format: wgpu::TextureFormat,
+    held: Option<crate::refract::RefractGpu>,
+) -> Option<crate::refract::RefractGpu> {
+    if !scene.materials.iter().any(|m| {
+        crate::refract::of(m).is_some() || m.figure_fx == crate::figure_fx::FigureFx::IceGlass
+    }) {
+        return None;
+    }
+    let mut refract = held.unwrap_or_else(|| {
+        let pipes = cached_pipelines(context, target_format);
+        let attributes = vertex_attributes();
+        let instance_attributes = instance_attributes();
+        let buffers = vertex_buffers(&attributes, &instance_attributes);
+        let primitive = world_primitive();
+        crate::refract::RefractGpu::new(
+            &context.device,
+            &crate::refract::Parts {
+                frame_bgl: &pipes.frame_bgl,
+                material_bgl: &pipes.material_bgl,
+                shadow_bgl: &pipes.shadow_bgl,
+                buffers: &buffers,
+                primitive,
+                culling: culling_primitive(primitive),
+                samples: supported_samples(&context.adapter, target_format),
+                target_format,
+            },
+        )
+    });
+    refract.set_materials(&context.device, &scene.materials);
+    Some(refract)
+}
+
+/// The world vertex's attributes (position, normal, uv).
+fn vertex_attributes() -> [wgpu::VertexAttribute; 3] {
+    [
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 0,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 12,
+            shader_location: 1,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x2,
+            offset: 24,
+            shader_location: 2,
+        },
+    ]
+}
+
+/// The instance's five rows.
+fn instance_attributes() -> [wgpu::VertexAttribute; 5] {
+    std::array::from_fn(|i| wgpu::VertexAttribute {
+        format: wgpu::VertexFormat::Float32x4,
+        offset: 16 * i as u64,
+        shader_location: 3 + i as u32,
+    })
+}
+
+/// The vertex and instance buffer layouts of the world pipelines.
+fn vertex_buffers<'a>(
+    attributes: &'a [wgpu::VertexAttribute],
+    instance_attributes: &'a [wgpu::VertexAttribute],
+) -> [Option<wgpu::VertexBufferLayout<'a>>; 2] {
+    [
+        Some(wgpu::VertexBufferLayout {
+            array_stride: VERTEX_BYTES as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes,
+        }),
+        Some(wgpu::VertexBufferLayout {
+            array_stride: INSTANCE_BYTES,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: instance_attributes,
+        }),
+    ]
+}
+
+/// The world's triangles: no culling (a flagged material takes [`culling_primitive`]).
+fn world_primitive() -> wgpu::PrimitiveState {
+    wgpu::PrimitiveState {
+        topology: wgpu::PrimitiveTopology::TriangleList,
+        strip_index_format: None,
+        front_face: wgpu::FrontFace::Ccw,
+        cull_mode: None,
+        unclipped_depth: false,
+        polygon_mode: wgpu::PolygonMode::Fill,
+        conservative: false,
+    }
 }
 
 /// [`build_pipelines`]' answer for a format, kept for the process (one device): the cache is what
@@ -3347,6 +3592,329 @@ fn build_threads() -> usize {
         .max(1)
 }
 
+/// What the world's surface pipelines are built from.
+struct WorldPipeline<'a> {
+    device: &'a wgpu::Device,
+    buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
+    primitive: wgpu::PrimitiveState,
+    samples: u32,
+    target_format: wgpu::TextureFormat,
+}
+
+/// The material pipelines in [`pipeline_for`]'s order, of `shader` over `layout`.
+fn material_pipelines(
+    world: &WorldPipeline<'_>,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> Vec<wgpu::RenderPipeline> {
+    let WorldPipeline {
+        device,
+        buffers,
+        primitive,
+        samples,
+        target_format,
+    } = *world;
+    let multisample = wgpu::MultisampleState {
+        count: samples,
+        mask: !0,
+        alpha_to_coverage_enabled: false,
+    };
+    // The world's surfaces test depth with the D3D default (LESSEQUAL; the engine never
+    // sets ZFUNC), so two overlapping same-plane textures — a farm house's timber frame
+    // over its wall, a lamp quad on a roof — keep one stable priority: the draw order, not
+    // the rasteriser's per-pixel rounding of an exact tie (the owner's flicker).
+    let depth_compare = wgpu::CompareFunction::LessEqual;
+
+    let make_pipeline_with =
+        |blend: Blend, depth_write: bool, a2c: f64, cull_back: bool, fading: bool| {
+            let primitive = if cull_back {
+                culling_primitive(primitive)
+            } else {
+                primitive
+            };
+            // A cut-out (mode 0) material's coverage comes from its alpha (RENDER-05-B2); a black
+            // sheet's ([`SHEET_PIPELINE`]) is its alpha as it is (`a2c` 2).
+            let cutout = blend == Blend::Opaque && samples > 1 && !fading;
+            let a2c_constants = [("a2c", a2c)];
+            let fade_constants = [("blend_fade", 1.0)];
+            let multisample = wgpu::MultisampleState {
+                alpha_to_coverage_enabled: cutout,
+                ..multisample
+            };
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("sf-render pipeline"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: if fading {
+                            &fade_constants
+                        } else if cutout {
+                            &a2c_constants
+                        } else {
+                            &[]
+                        },
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(blend_state(if fading { Blend::Alpha } else { blend })),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive,
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    // Translucent passes test depth but do not write it, so what lies behind them
+                    // (drawn first) still shows through.
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(depth_compare),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+    // Two sets ([`pipeline_for`]): both sides, then back faces culled (RENDER-01-29 4d).
+    // The order is the pipelines' index ([`pipeline_for`]); the wanted ones are listed first and
+    // built together: wgpu translates the shader once per pipeline (the single largest cost of
+    // a start, testspeed28a), the device takes pipelines from several threads, and the answers
+    // are joined in the listed order, so the set is the one built one after another before.
+    let mut wanted: Vec<(Blend, bool, f64, bool, bool)> = Vec::with_capacity(FADE_PIPELINE + 2);
+    for cull_back in [false, true] {
+        for b in Blend::ALL {
+            wanted.push((b, false, 1.0, cull_back, false));
+            wanted.push((b, true, 1.0, cull_back, false));
+        }
+        // The black sheets' coverage pipeline, at [`SHEET_PIPELINE`] (render2-r64 item 2).
+        wanted.push((Blend::Opaque, true, 2.0, cull_back, false));
+    }
+    for cull_back in [false, true] {
+        wanted.push((Blend::Opaque, true, 0.0, cull_back, true));
+    }
+    let pipelines: Vec<wgpu::RenderPipeline> = if build_threads() > 1 {
+        let make = &make_pipeline_with;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = wanted
+                .chunks(wanted.len().div_ceil(build_threads()))
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|&(b, write, a2c, cull, fade)| make(b, write, a2c, cull, fade))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+                .collect()
+        })
+    } else {
+        wanted
+            .iter()
+            .map(|&(b, write, a2c, cull, fade)| make_pipeline_with(b, write, a2c, cull, fade))
+            .collect()
+    };
+    pipelines
+}
+
+/// The terrain pipeline of `shader` over `layout`.
+fn terrain_pipeline_of(
+    world: &WorldPipeline<'_>,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> wgpu::RenderPipeline {
+    let WorldPipeline {
+        device,
+        buffers,
+        primitive,
+        samples,
+        target_format,
+    } = *world;
+    let multisample = wgpu::MultisampleState {
+        count: samples,
+        mask: !0,
+        alpha_to_coverage_enabled: false,
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("sf-render terrain pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_terrain"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers,
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_terrain"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: target_format,
+                blend: Some(wgpu::BlendState::REPLACE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive,
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: TERRAIN_DEPTH_BIAS,
+        }),
+        multisample,
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// The world's shadow group, bindings 0..=6 (the Extreme layout appends its own).
+fn shadow_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    vec![
+        texture_entry(
+            0,
+            wgpu::TextureSampleType::Depth,
+            wgpu::TextureViewDimension::D2,
+        ),
+        sampler_entry(1, wgpu::SamplerBindingType::Comparison),
+        texture_entry(
+            2,
+            wgpu::TextureSampleType::Float { filterable: true },
+            wgpu::TextureViewDimension::Cube,
+        ),
+        sampler_entry(3, wgpu::SamplerBindingType::Filtering),
+        // The weather's surface maps (RENDER-09-02, `wetness.rs`). These two slots held
+        // the cloud layer's texture, which no shader read any more (the cloud shade is
+        // the deck's 3-D density, `cloud_visibility`); the water pipeline is at the
+        // 16 sampled textures per stage limit, so the maps reuse them.
+        texture_entry(
+            4,
+            wgpu::TextureSampleType::Float { filterable: true },
+            wgpu::TextureViewDimension::D2,
+        ),
+        sampler_entry(5, wgpu::SamplerBindingType::Filtering),
+        // faceF1-r41: the talking figures' overlay slots (`face_morph.rs`).
+        wgpu::BindGroupLayoutEntry {
+            binding: 6,
+            visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ]
+}
+
+/// The Extreme levels' pipelines ([`ExtremePipelines`]).
+fn build_extreme(device: &wgpu::Device, pipes: &Pipelines) -> ExtremePipelines {
+    let started = std::time::Instant::now();
+    let module = |label: &str, source: String| {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        })
+    };
+    let object = module(
+        "sf-render xlight object shader",
+        crate::xlight::extreme_source(&crate::shaders::object_source()),
+    );
+    let terrain_shader = module(
+        "sf-render xlight terrain shader",
+        format!(
+            "{}{}",
+            crate::xlight::extreme_source(&crate::shaders::terrain_source()),
+            crate::xlight::TERRAIN_DEPTH_WGSL
+        ),
+    );
+    let mut entries = shadow_layout_entries();
+    entries.extend(crate::xlight::layout_entries());
+    let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sf-render xlight shadow layout"),
+        entries: &entries,
+    });
+    let layout_of = |groups: &[Option<&wgpu::BindGroupLayout>]| {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sf-render xlight pipeline layout"),
+            bind_group_layouts: groups,
+            immediate_size: 0,
+        })
+    };
+    let layout = layout_of(&[
+        Some(&pipes.frame_bgl),
+        Some(&pipes.material_bgl),
+        Some(&shadow_bgl),
+    ]);
+    let terrain_layout = layout_of(&[
+        Some(&pipes.frame_bgl),
+        Some(&pipes.terrain_bgl),
+        Some(&shadow_bgl),
+    ]);
+    let attributes = vertex_attributes();
+    let instance_attributes = instance_attributes();
+    let buffers = vertex_buffers(&attributes, &instance_attributes);
+    let world = WorldPipeline {
+        device,
+        buffers: &buffers,
+        primitive: world_primitive(),
+        samples: pipes.samples,
+        target_format: pipes.target_format,
+    };
+    let material = material_pipelines(&world, &layout, &object);
+    let terrain = terrain_pipeline_of(&world, &terrain_layout, &terrain_shader);
+    let depth_layout = layout_of(&[Some(&pipes.frame_bgl)]);
+    let terrain_depth = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("sf-render xlight terrain depth pipeline"),
+        layout: Some(&depth_layout),
+        vertex: wgpu::VertexState {
+            module: &terrain_shader,
+            entry_point: Some("vs_terrain_depth"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &buffers,
+        },
+        fragment: None,
+        primitive: world_primitive(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: SHADOW_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState {
+                constant: 0,
+                slope_scale: 2.0,
+                clamp: 0.0,
+            },
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    if std::env::var_os("OPENFORCE_PROFILE").is_some() {
+        eprintln!(
+            "profile: Extreme lighting pipelines built in {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    ExtremePipelines {
+        shadow_bgl,
+        material,
+        terrain,
+        terrain_depth,
+    }
+}
 /// The render pipelines and the layouts they bind, built once per target format and sample
 /// count (perf-r47): they are a function of the device and the surface, not of the scene - a
 /// map change used to build them again (the 1-2.4 s "renderer rebuilt" line).
@@ -3452,41 +4020,7 @@ fn build_pipelines(
 
     let shadow_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("sf-render shadow layout"),
-        entries: &[
-            texture_entry(
-                0,
-                wgpu::TextureSampleType::Depth,
-                wgpu::TextureViewDimension::D2,
-            ),
-            sampler_entry(1, wgpu::SamplerBindingType::Comparison),
-            texture_entry(
-                2,
-                wgpu::TextureSampleType::Float { filterable: true },
-                wgpu::TextureViewDimension::Cube,
-            ),
-            sampler_entry(3, wgpu::SamplerBindingType::Filtering),
-            // The weather's surface maps (RENDER-09-02, `wetness.rs`). These two slots held
-            // the cloud layer's texture, which no shader read any more (the cloud shade is
-            // the deck's 3-D density, `cloud_visibility`); the water pipeline is at the
-            // 16 sampled textures per stage limit, so the maps reuse them.
-            texture_entry(
-                4,
-                wgpu::TextureSampleType::Float { filterable: true },
-                wgpu::TextureViewDimension::D2,
-            ),
-            sampler_entry(5, wgpu::SamplerBindingType::Filtering),
-            // faceF1-r41: the talking figures' overlay slots (`face_morph.rs`).
-            wgpu::BindGroupLayoutEntry {
-                binding: 6,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ],
+        entries: &shadow_layout_entries(),
     });
     let terrain_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("sf-render terrain layout"),
@@ -3612,150 +4146,23 @@ fn build_pipelines(
         polygon_mode: wgpu::PolygonMode::Fill,
         conservative: false,
     };
+
+    // The world's surfaces ([`material_pipelines`]) and the ground ([`terrain_pipeline_of`]).
+    let world = WorldPipeline {
+        device,
+        buffers: &buffers,
+        primitive,
+        samples,
+        target_format,
+    };
+    let pipelines = material_pipelines(&world, &layout, &shader);
+    let terrain_pipeline = terrain_pipeline_of(&world, &terrain_layout, &terrain_shader);
     let multisample = wgpu::MultisampleState {
         count: samples,
         mask: !0,
         alpha_to_coverage_enabled: false,
     };
-
-    // The world's surfaces test depth with the D3D default (LESSEQUAL; the engine never
-    // sets ZFUNC), so two overlapping same-plane textures — a farm house's timber frame
-    // over its wall, a lamp quad on a roof — keep one stable priority: the draw order, not
-    // the rasteriser's per-pixel rounding of an exact tie (the owner's flicker).
     let depth_compare = wgpu::CompareFunction::LessEqual;
-
-    let make_pipeline_with =
-        |blend: Blend, depth_write: bool, a2c: f64, cull_back: bool, fading: bool| {
-            let primitive = if cull_back {
-                culling_primitive(primitive)
-            } else {
-                primitive
-            };
-            // A cut-out (mode 0) material's coverage comes from its alpha (RENDER-05-B2); a black
-            // sheet's ([`SHEET_PIPELINE`]) is its alpha as it is (`a2c` 2).
-            let cutout = blend == Blend::Opaque && samples > 1 && !fading;
-            let a2c_constants = [("a2c", a2c)];
-            let fade_constants = [("blend_fade", 1.0)];
-            let multisample = wgpu::MultisampleState {
-                alpha_to_coverage_enabled: cutout,
-                ..multisample
-            };
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("sf-render pipeline"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &buffers,
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: if fading {
-                            &fade_constants
-                        } else if cutout {
-                            &a2c_constants
-                        } else {
-                            &[]
-                        },
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target_format,
-                        blend: Some(blend_state(if fading { Blend::Alpha } else { blend })),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive,
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    // Translucent passes test depth but do not write it, so what lies behind them
-                    // (drawn first) still shows through.
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(depth_compare),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample,
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-    // Two sets ([`pipeline_for`]): both sides, then back faces culled (RENDER-01-29 4d).
-    // The order is the pipelines' index ([`pipeline_for`]); the wanted ones are listed first and
-    // built together: wgpu translates the shader once per pipeline (the single largest cost of
-    // a start, testspeed28a), the device takes pipelines from several threads, and the answers
-    // are joined in the listed order, so the set is the one built one after another before.
-    let mut wanted: Vec<(Blend, bool, f64, bool, bool)> = Vec::with_capacity(FADE_PIPELINE + 2);
-    for cull_back in [false, true] {
-        for b in Blend::ALL {
-            wanted.push((b, false, 1.0, cull_back, false));
-            wanted.push((b, true, 1.0, cull_back, false));
-        }
-        // The black sheets' coverage pipeline, at [`SHEET_PIPELINE`] (render2-r64 item 2).
-        wanted.push((Blend::Opaque, true, 2.0, cull_back, false));
-    }
-    for cull_back in [false, true] {
-        wanted.push((Blend::Opaque, true, 0.0, cull_back, true));
-    }
-    let pipelines: Vec<wgpu::RenderPipeline> = if build_threads() > 1 {
-        let make = &make_pipeline_with;
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = wanted
-                .chunks(wanted.len().div_ceil(build_threads()))
-                .map(|chunk| {
-                    scope.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|&(b, write, a2c, cull, fade)| make(b, write, a2c, cull, fade))
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|h| h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-                .collect()
-        })
-    } else {
-        wanted
-            .iter()
-            .map(|&(b, write, a2c, cull, fade)| make_pipeline_with(b, write, a2c, cull, fade))
-            .collect()
-    };
-    let terrain_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("sf-render terrain pipeline"),
-        layout: Some(&terrain_layout),
-        vertex: wgpu::VertexState {
-            module: &terrain_shader,
-            entry_point: Some("vs_terrain"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &buffers,
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &terrain_shader,
-            entry_point: Some("fs_terrain"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: target_format,
-                blend: Some(wgpu::BlendState::REPLACE),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive,
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: wgpu::StencilState::default(),
-            bias: TERRAIN_DEPTH_BIAS,
-        }),
-        multisample,
-        multiview_mask: None,
-        cache: None,
-    });
     let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("sf-render shadow pipeline"),
         layout: Some(&shadow_layout),
@@ -3906,6 +4313,9 @@ fn build_pipelines(
         silhouette: silhouette_pipeline,
         reflection_object,
         reflection_terrain,
+        target_format,
+        samples,
+        extreme: std::sync::OnceLock::new(),
     }
 }
 impl GpuRenderer {
@@ -4213,16 +4623,7 @@ impl GpuRenderer {
             frame: frame_map,
             side: shadow_side,
         };
-        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("sf-render shadow sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..Default::default()
-        });
+        let shadow_sampler = device.create_sampler(&shadow_sampler_descriptor());
         let wet_maps = crate::wetness::WetMaps::new(
             device,
             scene
@@ -4308,6 +4709,7 @@ impl GpuRenderer {
         lap(&mut stages, &mut lap_at, "meshes");
 
         // Textures, and a 1×1 white fallback for materials without one.
+        let sampler_lod = crate::quality::texture_min_lod();
         let sampler = world_sampler(device);
         let mut textures = Vec::with_capacity(scene.textures.len());
         let mut texture_views: Vec<wgpu::TextureView> = Vec::with_capacity(scene.textures.len());
@@ -4426,6 +4828,7 @@ impl GpuRenderer {
                     normal: normal_view,
                 },
                 ao_pass.result(),
+                window_slot(material, &scene.textures),
             );
             materials.push(bind_group);
             color_buffers.push(color);
@@ -4755,6 +5158,8 @@ impl GpuRenderer {
             shadow_pipeline,
             silhouette_pipeline,
             silhouette_nodes: Vec::new(),
+            pipes: Arc::clone(&pipes),
+            xlight: Mutex::new(None),
             mirror_level: Mutex::new(None),
             sky_pipeline,
             sky,
@@ -4793,6 +5198,8 @@ impl GpuRenderer {
             material_decal: ground_decal_materials(scene),
             material_sheet: sheet_materials(scene, samples),
             material_cull: cull_materials(scene),
+            material_fx: scene.materials.iter().map(|m| m.figure_fx).collect(),
+            ember_drawn: std::sync::atomic::AtomicBool::new(false),
             clock: None,
             mesh_bounds,
             mesh_half_heights,
@@ -4823,6 +5230,7 @@ impl GpuRenderer {
             materials,
             water_materials: water_groups,
             water_material_of,
+            refract: refract_gpu(context, scene, target_format, None),
             terrain,
             light,
             world_light: scene.light.is_some(),
@@ -4837,6 +5245,7 @@ impl GpuRenderer {
             samples,
             targets: Mutex::new(None),
             post_aa: Mutex::new(None),
+            display_peak: std::sync::atomic::AtomicU32::new(1.0f32.to_bits()),
             stats: Mutex::new(RenderStats::default()),
             gpu_timer: crate::perf::GpuTimer::new(device, &context.queue),
             timings: Mutex::new(crate::perf::Spans::default()),
@@ -4845,6 +5254,7 @@ impl GpuRenderer {
             material_bgl,
             water_material_bgl,
             sampler,
+            sampler_lod,
             white_view,
             texture_views,
             texture_linear,
@@ -5003,7 +5413,10 @@ impl GpuRenderer {
         }
         let textures = texture_keys(scene);
         let meshes = mesh_keys(scene);
-        let grew = textures.get(..self.texture_keys.len()) == Some(&self.texture_keys[..])
+        // A sampler made for another Texture quality level (Low starts at the second mip) cannot
+        // be swapped under the bind groups: the scene is rebuilt, sharing every texture.
+        let grew = self.sampler_lod == crate::quality::texture_min_lod()
+            && textures.get(..self.texture_keys.len()) == Some(&self.texture_keys[..])
             && meshes.get(..self.mesh_keys.len()) == Some(&self.mesh_keys[..])
             && scene.materials.len() >= self.materials.len()
             && scene.nodes.len() >= self.node_count
@@ -5117,6 +5530,7 @@ impl GpuRenderer {
                     normal: normal_view,
                 },
                 self.ao.result(),
+                window_slot(material, &scene.textures),
             );
             self.materials.push(bind_group);
             self._color_buffers.push(color);
@@ -5133,12 +5547,14 @@ impl GpuRenderer {
         );
         self.water_materials = groups;
         self.water_material_of = of;
+        self.refract = refract_gpu(context, scene, self.target_format, self.refract.take());
         lap!("materials");
         self.material_blends = material_passes(scene);
         self.material_water = water_materials(scene);
         self.material_decal = ground_decal_materials(scene);
         self.material_sheet = sheet_materials(scene, self.samples);
         self.material_cull = cull_materials(scene);
+        self.material_fx = scene.materials.iter().map(|m| m.figure_fx).collect();
         let held = self.mesh_half_heights.len();
         self.mesh_half_heights
             .extend(scene.meshes.iter().skip(held).map(|m| half_height(m)));
@@ -5577,6 +5993,12 @@ impl GpuRenderer {
 
     /// A material's blend and depth write.
     fn pass_of(&self, material: usize) -> (Blend, bool) {
+        // The ice golem's glass is drawn after the opaque pass, like a pane (Extreme only).
+        if self.material_fx.get(material) == Some(&crate::figure_fx::FigureFx::IceGlass)
+            && crate::quality::extreme_lights()
+        {
+            return (Blend::Alpha, true);
+        }
         self.material_blends
             .get(material)
             .copied()
@@ -6062,6 +6484,38 @@ impl GpuRenderer {
         (strength(&self.light) / strength(&reference).max(1e-3)).clamp(0.2, 1.0)
     }
 
+    /// The objects' tone exponent and light gain for this frame's light.
+    fn object_tone(&self) -> (f32, f32) {
+        if !self.world_light {
+            return (1.0, 1.0);
+        }
+        if self.light.modern {
+            (sf_config::f32(sf_config::light::EXPONENT), 1.0)
+        } else if crate::classic::classic().light {
+            // The original's object pass doubles texture x saturated vertex light
+            // (`MODULATE2X`, 0x009461C0; RENDER-08-C10).
+            (2.2, crate::lighting::ORIGINAL_OBJECT_STAGE)
+        } else {
+            (2.2, crate::lighting::OBJECT_GAIN)
+        }
+    }
+
+    /// The light solid effect meshes (gate leaves, walls, the monuments' braziers) take this
+    /// frame: the objects' own (RENDER-02-11). The effect batch is lit with it when this frame
+    /// uploads it (RENDER-01-R45-det45-1); `None` without a world light.
+    fn solid_light(&self) -> Option<crate::effects::draw::SolidLight> {
+        let l = &self.light;
+        let (exponent, gain) = self.object_tone();
+        self.world_light.then(|| crate::effects::draw::SolidLight {
+            ambient: l.ambient,
+            directed: l.directed,
+            sun_dir: Vec3::from_array(l.sun_dir).normalize_or(Vec3::Y).to_array(),
+            cap: l.exposure()[1],
+            gain,
+            exponent,
+        })
+    }
+
     /// The frame's uniform.
     fn frame_uniform(
         &self,
@@ -6077,30 +6531,7 @@ impl GpuRenderer {
         let eye_w = self.seconds() % 3600.0;
         let sun = Vec3::from_array(l.sun_dir).normalize_or(Vec3::Y);
         let look = crate::classic::classic();
-        let (exponent, doubling) = if self.world_light {
-            if l.modern {
-                (sf_config::f32(sf_config::light::EXPONENT), 1.0)
-            } else if look.light {
-                // The original's object pass doubles texture x saturated vertex light
-                // (`MODULATE2X`, 0x009461C0; RENDER-08-C10).
-                (2.2, crate::lighting::ORIGINAL_OBJECT_STAGE)
-            } else {
-                (2.2, crate::lighting::OBJECT_GAIN)
-            }
-        } else {
-            (1.0, 1.0)
-        };
-        // Solid effect meshes (gate leaves, walls) take the objects' light (RENDER-02-11).
-        crate::effects::draw::set_solid_light(self.world_light.then(|| {
-            crate::effects::draw::SolidLight {
-                ambient: l.ambient,
-                directed: l.directed,
-                sun_dir: sun.to_array(),
-                cap: l.exposure()[1],
-                gain: doubling,
-                exponent,
-            }
-        }));
+        let (exponent, doubling) = self.object_tone();
         let (side, repeat, lit, reps, d_from) =
             self.terrain
                 .as_ref()
@@ -6121,7 +6552,11 @@ impl GpuRenderer {
         let (fog_on, fog_a, fog_b) = match self.fog() {
             Some(([a, b, c, d, e], shift, _)) => (
                 1.0,
-                [a + shift, b + shift, c, d + shift],
+                // The lighting lab's fog density: the curve's distances shrink by it.
+                {
+                    let k = crate::devtweak::lab(crate::devtweak::Lab::FogDensity).max(0.01);
+                    [(a + shift) / k, (b + shift) / k, c, (d + shift) / k]
+                },
                 [
                     e,
                     fade_scale,
@@ -6380,7 +6815,14 @@ impl GpuRenderer {
                 0.0,
                 0.0,
                 (GROUND_SHADOW_STRENGTH
-                    * if l.night { NIGHT_SHADOW_FACTOR } else { 1.0 }
+                    * if !l.night {
+                        1.0
+                    } else if extreme_shadows() {
+                        // The moon casts at full strength (ours, RENDER-01-R34-xlight34-5).
+                        crate::xlight::MOON_SHADOW_FACTOR
+                    } else {
+                        NIGHT_SHADOW_FACTOR
+                    }
                     * crate::devtweak::shadow_scale())
                 .min(1.0),
                 self.ground_shadow_texel_uv(),
@@ -6434,6 +6876,308 @@ impl GpuRenderer {
                 [0.0; 4]
             },
         }
+    }
+
+    /// The near cascade's side: half the sun box's (the near box is a third as wide, so its
+    /// texels are still finer).
+    fn near_shadow_side(&self) -> u32 {
+        (self.shadow.side / 2).max(1)
+    }
+
+    /// Whether this frame draws Lighting Extreme: the level, the world light, the Modern light.
+    fn extreme_on(&self, frame: &FrameUniform) -> bool {
+        crate::quality::extreme_lights() && self.world_light && frame.sky_layer[2] > 0.5
+    }
+
+    /// The drawn ground's height at a renderer-space `(x, z)`, when the scene has a terrain.
+    fn ground_height(&self, x: f32, z: f32) -> Option<f32> {
+        let t = self.terrain.as_ref()?;
+        let side = t.side as usize;
+        if side < 2 || t.heights.len() < side * side {
+            return None;
+        }
+        let heights = &t.heights;
+        let corner = |cx: u16, cy: u16| {
+            heights
+                .get(usize::from(cy) * side + usize::from(cx))
+                .map_or(0.0, |&h| crate::terrain::vertex_drawn_height(h))
+        };
+        Some(crate::objects::plane_height_at(
+            u16::try_from(side).unwrap_or(u16::MAX),
+            &corner,
+            x,
+            z,
+        ))
+    }
+
+    /// What Lighting Extreme needs of this frame (ours, `crate::xlight`,
+    /// RENDER-01-R34-xlight34-1..5): the world light grid brought up to date, the moving lights,
+    /// the casting fires' slots, the near cascade's box, and their uploads. `None` at every
+    /// other level.
+    fn extreme_frame(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &FrameUniform,
+        light_vp: &Mat4,
+        casts_shadows: bool,
+        size: (u32, u32),
+    ) -> Option<ExtremeFrame> {
+        use crate::xlight;
+        // The Modern light and its point lights; the frame's own word says so.
+        if !self.extreme_on(frame) {
+            xlight::record(xlight::Stats::default());
+            return None;
+        }
+        // The shadow parts keep to the Shadows level: only High takes them.
+        let shadows = extreme_shadows();
+        let sun_on = shadows && casts_shadows;
+        let pipes = self
+            .pipes
+            .extreme
+            .get_or_init(|| build_extreme(device, &self.pipes));
+        let res = {
+            let mut held = self
+                .xlight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(held.get_or_insert_with(|| {
+                let sampler = device.create_sampler(&shadow_sampler_descriptor());
+                let base = [
+                    wgpu::BindingResource::TextureView(&self.shadow.frame_view),
+                    wgpu::BindingResource::Sampler(&sampler),
+                    wgpu::BindingResource::TextureView(&self.sky.cube_view),
+                    wgpu::BindingResource::Sampler(&self.sky.cube_sampler),
+                    wgpu::BindingResource::TextureView(&self.wet_maps.view),
+                    wgpu::BindingResource::Sampler(&self.wet_maps.sampler),
+                    self.face_buffer.as_entire_binding(),
+                ];
+                let base: Vec<wgpu::BindGroupEntry<'_>> = base
+                    .into_iter()
+                    .enumerate()
+                    .map(|(binding, resource)| wgpu::BindGroupEntry {
+                        binding: binding as u32,
+                        resource,
+                    })
+                    .collect();
+                let extent = self.terrain.as_ref().map_or(1024.0, |t| t.side) * CELL_UNITS;
+                Arc::new(xlight::Resources::new(
+                    device,
+                    queue,
+                    &pipes.shadow_bgl,
+                    &self.pipes.frame_bgl,
+                    std::mem::size_of::<FrameUniform>() as u64,
+                    self.near_shadow_side(),
+                    extent,
+                    &base,
+                ))
+            }))
+        };
+        // The near cascade: the shadow light's own direction round the camera's focus.
+        let level = crate::quality::shadows();
+        let cast = shadow_light_direction(shadow_sun(self.frame_shadow_sun(), level));
+        let ahead = self.camera.target - self.camera.eye;
+        let focus = self.camera.eye + ahead.normalize_or(Vec3::Y).scale(self.shadow_distance());
+        let near_half = xlight::near_half_width(self.shadow_distance());
+        // The snap in whole texels of the near map (a multiple of the far map's, which the
+        // matrix counts in), so a moving camera never shifts its edges by half a texel.
+        let texel = 2.0 * near_half / self.near_shadow_side() as f32;
+        let snap = (xlight::NEAR_SNAP / texel).floor().max(1.0) * texel * 1.000_1;
+        let near_vp = sun_view_projection_snapped(cast, focus, near_half, snap);
+        // The lights, coloured as the frame uniform colours its 64.
+        let emission = if self.light.night && self.light.modern {
+            crate::lighting::night_emission()
+        } else {
+            1.0
+        };
+        // The lighting lab's fire and lantern luminance, the fires' height and the reach
+        // (`devtweak::Lab`; all neutral by default).
+        use crate::devtweak::{lab, Lab};
+        let reach = frame.exposure[2] * lab(Lab::LightReach);
+        // The global illumination's lit-ground bounce needs the ground under each light
+        // (RENDER-01-R38-xgi38-2); the lanterns cast too when the registry says so
+        // (RENDER-01-R38-xgi38-6).
+        let gi = crate::xtune::on(crate::xtune::K::Gi);
+        let lanterns_cast = crate::xtune::on(crate::xtune::K::LanternShadows);
+        let colour = |c: &crate::effects::draw::ClassedLight, standing: bool| {
+            let l = &c.light;
+            let (factor, rise) = if c.fire {
+                (lab(Lab::FireLight), lab(Lab::FireHeight))
+            } else {
+                (lab(Lab::LanternLight), 0.0)
+            };
+            let sum = emission * l.draws as f32 * l.boost * factor;
+            let [r, g, b, a] = l.colour;
+            let ground = gi
+                .then(|| self.ground_height(l.pos[0], l.pos[2]))
+                .flatten()
+                .filter(|h| *h <= l.pos[1] + 0.25);
+            let light = xlight::GpuLight {
+                pos: [l.pos[0], l.pos[1] + rise, l.pos[2], l.range],
+                colour: [r * sum, g * sum, b * sum, a],
+                shadow: [
+                    -1.0,
+                    0.0,
+                    ground.unwrap_or(0.0),
+                    f32::from(u8::from(ground.is_some())),
+                ],
+            };
+            (light, c.fire || (standing && lanterns_cast))
+        };
+        let lists = self
+            .effects
+            .as_ref()
+            .and_then(|e| e.extreme_lights())
+            .unwrap_or_default();
+        let fixed: Vec<_> = lists.fixed.iter().map(|c| colour(c, true)).collect();
+        let moving: Vec<_> = lists.moving.iter().map(|c| colour(c, false)).collect();
+        let taken = res.lights(queue, &fixed, &moving, reach, focus, shadows);
+        res.write_xframe(
+            queue,
+            &xlight::XFrame {
+                near_from_far: (near_vp * xlight::affine_inverse(light_vp)).to_arrays(),
+                flags: [
+                    1.0,
+                    f32::from(u8::from(sun_on)),
+                    near_half,
+                    self.sun_box_radius(),
+                ],
+                grid: [
+                    1.0 / xlight::CELL,
+                    taken.dim as f32,
+                    taken.moving as f32,
+                    0.0,
+                ],
+                point: [
+                    xlight::POINT_NEAR,
+                    xlight::FACE_TAN,
+                    xlight::point_shadow_count() as f32,
+                    res.face_side() as f32,
+                ],
+                screen: [
+                    1.0 / size.0.max(1) as f32,
+                    1.0 / size.1.max(1) as f32,
+                    lab(Lab::ShadowSoft),
+                    0.0,
+                ],
+                hdr: {
+                    use crate::xtune::{get, on, K};
+                    [
+                        f32::from(u8::from(on(K::Hdr))),
+                        get(K::LightGain),
+                        get(K::GroundCap),
+                        if on(K::Hdr) { get(K::Specular) } else { 0.0 },
+                    ]
+                },
+                gi: [
+                    f32::from(u8::from(gi)),
+                    crate::xtune::get(crate::xtune::K::GroundBounce),
+                    crate::xtune::night(),
+                    f32::from(u8::from(
+                        crate::xtune::on(crate::xtune::K::Contact) && sun_on,
+                    )),
+                ],
+                win: [
+                    crate::xtune::get(crate::xtune::K::WindowGlow) * crate::xtune::night(),
+                    crate::xtune::get(crate::xtune::K::WindowShare),
+                    crate::xtune::get(crate::xtune::K::WallGain),
+                    crate::xtune::get(crate::xtune::K::LightWarmth),
+                ],
+            },
+        );
+        let mut caster = *frame;
+        if sun_on {
+            caster.light_vp = near_vp.to_arrays();
+            res.write_frame(queue, 0, bytemuck::bytes_of(&caster));
+        }
+        for (slot, light) in taken.slots.iter().enumerate() {
+            let Some(light) = light else {
+                continue;
+            };
+            for face in 0..6 {
+                caster.light_vp = xlight::face_matrix(light.pos, face, light.far).to_arrays();
+                res.write_frame(queue, 1 + slot * 6 + face, bytemuck::bytes_of(&caster));
+            }
+        }
+        let stats = xlight::Stats {
+            lights_on: true,
+            sun_on,
+            fixed: taken.fixed,
+            moving: taken.moving,
+            shadowed: taken.slots.iter().flatten().count() as u32,
+            cells_rebuilt: taken.cells_rebuilt,
+            cells_total: taken.cells_total,
+            update_us: taken.update_us,
+            longest_us: taken.longest_us,
+            near_draws: 0,
+            point_draws: 0,
+        };
+        // The night air's glow round every lantern and fire (RENDER-01-R38-xgi38-7): a light
+        // with no volume of its own takes the registry's share at night; the strong effects keep
+        // theirs.
+        let glow = if crate::xtune::on(crate::xtune::K::Hdr) {
+            crate::xtune::get(crate::xtune::K::AirGlow) * crate::xtune::night()
+        } else {
+            0.0
+        };
+        let air: Vec<crate::xvolume::AirLight> = lists
+            .fixed
+            .iter()
+            .chain(&lists.moving)
+            .filter_map(|c| {
+                let volume = if c.volume > 0.0 {
+                    c.volume
+                } else if glow > 0.0 && !(2.0..=2.6).contains(&c.light.colour[3]) {
+                    glow
+                } else {
+                    return None;
+                };
+                let l = &c.light;
+                let gain = l.draws as f32 * l.boost;
+                let [r, g, b, _] = l.colour;
+                Some(crate::xvolume::AirLight {
+                    pos: l.pos,
+                    radius: l.range * reach * crate::xvolume::RADIUS_SHARE,
+                    colour: [r, g, b].map(|v| {
+                        (v * gain).max(0.0).powf(crate::math::DISPLAY_GAMMA)
+                            * volume
+                            * lab(Lab::BeamGain)
+                    }),
+                    stretch: c.stretch,
+                })
+            })
+            .collect();
+        let mut volume = crate::xvolume::Volume {
+            light_vp: light_vp.to_arrays(),
+            eye: frame.eye,
+            fog_a: frame.fog_a,
+            fog_b: frame.fog_b,
+            sun_dir: frame.sun_dir,
+            ..Default::default()
+        };
+        // Shafts show in fog only, and need the sun's shadow map.
+        let foggy = frame.fog_colour[3] >= 0.5;
+        let [r, g, b, _] = frame.sun_colour;
+        let night = if frame.sky_misc[1] > 0.5 { 0.4 } else { 1.0 };
+        volume.sun = [
+            r,
+            g,
+            b,
+            if sun_on && foggy {
+                crate::xvolume::SHAFT_GAIN * night * lab(Lab::ShaftGain)
+            } else {
+                0.0
+            },
+        ];
+        volume.take_lights(&air, focus);
+        Some(ExtremeFrame {
+            volume,
+            res,
+            sun_on,
+            near_vp,
+            slots: taken.slots,
+            stats,
+        })
     }
 
     /// The seconds the water and the clouds have moved for: the pinned clock, else the time
@@ -6519,15 +7263,24 @@ impl GpuRenderer {
         guard.clone()
     }
 
+    /// The display's top over paper white (1 on an SDR surface): where Lighting Extreme's
+    /// tone curve ends.
+    pub fn set_display_peak(&self, peak: f32) {
+        self.display_peak
+            .store(peak.max(1.0).to_bits(), Ordering::Relaxed);
+    }
+
     /// The multisampled targets for this size, created on first use and on a resize.
     fn msaa_targets(&self, device: &wgpu::Device, width: u32, height: u32) -> Option<MsaaTargets> {
         if self.samples <= 1 {
             return None;
         }
         let mut guard = self.targets.lock().ok()?;
-        let fresh = guard
-            .as_ref()
-            .is_none_or(|t| t.width != width || t.height != height);
+        // The water and the refractive materials both read the opaque pass resolved apart.
+        let wants_copy = self.water.refracts() || self.refract.as_ref().is_some_and(|r| r.active());
+        let fresh = guard.as_ref().is_none_or(|t| {
+            t.width != width || t.height != height || (wants_copy && t.scene_copy.is_none())
+        });
         if fresh {
             let make = |format: wgpu::TextureFormat, label: &str| {
                 device
@@ -6553,7 +7306,7 @@ impl GpuRenderer {
                 height,
                 colour: Some(make(self.target_format, "sf-render msaa colour")),
                 depth: make(wgpu::TextureFormat::Depth32Float, "sf-render msaa depth"),
-                scene_copy: self.water.refracts().then(|| {
+                scene_copy: wants_copy.then(|| {
                     device
                         .create_texture(&wgpu::TextureDescriptor {
                             label: Some("sf-render scene copy"),
@@ -6808,6 +7561,7 @@ impl GpuRenderer {
             terrain_runs,
         } = &mut *scratch;
         self.take_sweep(queue);
+        self.drive_embers(queue);
         self.wet_maps.upload(queue);
         // The rain's minimum streak width is a pixel share of this target (RENDER-09-11).
         self.precip.set_viewport(queue, width, height);
@@ -6878,7 +7632,7 @@ impl GpuRenderer {
             && sun.y > 0.02
             && self.shadow.side > 1
             && crate::quality::shadows() != crate::quality::Shadows::Simple;
-        let frame = self.frame_uniform(
+        let mut frame = self.frame_uniform(
             &view_projection,
             &light_vp,
             casts_shadows,
@@ -6886,6 +7640,16 @@ impl GpuRenderer {
             width,
             height,
         );
+        // Lighting Extreme's night grade (RENDER-01-R38-xgi38-1): the sky's light at night is the
+        // registry's share of the tables', leaning to the moon's blue. Nothing changes below
+        // Extreme or with the HDR chain off.
+        if self.extreme_on(&frame) {
+            let night = self.light.angle.map_or(0.0, crate::xtune::night_share);
+            crate::xtune::set_night(night);
+            if crate::xtune::on(crate::xtune::K::Hdr) {
+                grade_night(&mut frame, night);
+            }
+        }
         queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
         if let (Some(shafts), true) = (&self.shafts, frame.shafts[3] > 0.5) {
             shafts.update(
@@ -6979,12 +7743,32 @@ impl GpuRenderer {
         let mut effect_casters = false;
         if let Some(effects) = &self.effects {
             effects.set_fog([frame.eye, frame.fog_colour, frame.fog_a, frame.fog_b]);
-            effects.prepare(device, queue, &view_projection);
+            effects.prepare(device, queue, &view_projection, self.solid_light().as_ref());
             if casts_shadows {
                 effect_casters = effects.prepare_shadow(device, queue, &light_vp);
             }
         }
         clock.lap("effects_prepare");
+
+        // Lighting and Shadows Extreme (ours, `crate::xlight`); `None` at every other level.
+        let extreme = self.extreme_frame(
+            device,
+            queue,
+            &frame,
+            &light_vp,
+            casts_shadows,
+            (width, height),
+        );
+        let near_planes = extreme
+            .as_ref()
+            .filter(|x| x.sun_on)
+            .map(|x| frustum_planes(&x.near_vp));
+        if let (Some(x), Some(effects), true) = (&extreme, &self.effects, effect_casters) {
+            effects.prepare_near_shadow(queue, &x.near_vp);
+        }
+        let mut near_casters: Vec<usize> = Vec::new();
+        let mut face_casters: Vec<Vec<usize>> =
+            vec![Vec::new(); extreme.as_ref().map_or(0, |x| x.slots.len() * 6)];
 
         let planes = frustum_planes(&view_projection);
         let light_planes = frustum_planes(&light_vp);
@@ -7081,6 +7865,33 @@ impl GpuRenderer {
                 visible.push(i);
             }
             let sways = self.mesh_sway.get(node.mesh).copied().unwrap_or(0.0) > 0.0;
+            if let Some(x) = &extreme {
+                let caster = r > 0.0
+                    && node.kind != NodeKind::Terrain
+                    && self.mesh_casts.get(node.mesh).copied().unwrap_or(false)
+                    && (!sways || tree_shadow_enabled());
+                if caster {
+                    if near_planes
+                        .as_ref()
+                        .is_some_and(|p| sphere_inside(p, world, r))
+                    {
+                        near_casters.push(i);
+                    }
+                    for (slot, c) in x.slots.iter().enumerate() {
+                        let Some(c) = c else {
+                            continue;
+                        };
+                        let mask = crate::xlight::faces_touched(c.pos, c.far, world, r);
+                        for face in 0..6 {
+                            if mask & (1 << face) != 0 {
+                                if let Some(list) = face_casters.get_mut(slot * 6 + face) {
+                                    list.push(i);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let casts = casts_shadows
                 && r > 0.0
                 && node.kind != NodeKind::Terrain
@@ -7206,6 +8017,40 @@ impl GpuRenderer {
             instance.params[3] = f32::from(side);
             stream.push(instance);
         }
+        // Lighting Extreme's screen-space depth: the solid things in view (no swaying plant).
+        let mut solid: Vec<usize> = if extreme.is_some() {
+            visible
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    scene
+                        .nodes
+                        .get(i)
+                        .is_some_and(|n| self.mesh_sway.get(n.mesh).copied().unwrap_or(0.0) <= 0.0)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut solid_runs = Vec::new();
+        group_by_mesh_into(mesh_per_node, &mut solid, &mut solid_runs);
+        let solid_base = stream.len() as u32;
+        stream.extend(solid.iter().map(|&i| instance_of(i)));
+        // The Extreme maps' casters: the near cascade's, then each light face's.
+        let mut near_runs = Vec::new();
+        group_by_mesh_into(mesh_per_node, &mut near_casters, &mut near_runs);
+        let near_base = stream.len() as u32;
+        stream.extend(near_casters.iter().map(|&i| instance_of(i)));
+        let face_draws: Vec<FaceDraws> = face_casters
+            .iter_mut()
+            .map(|list| {
+                let mut runs = Vec::new();
+                group_by_mesh_into(mesh_per_node, list, &mut runs);
+                let base = stream.len() as u32;
+                stream.extend(list.iter().map(|&i| instance_of(i)));
+                (base, runs)
+            })
+            .collect();
         let instance_buffer = {
             let mut instances = self
                 .instances
@@ -7511,6 +8356,7 @@ impl GpuRenderer {
                     still_runs,
                     still_base,
                     figure_draws,
+                    &self.frame_bind_group,
                 );
             }
             mark(&mut encoder, "shadow_still");
@@ -7556,6 +8402,7 @@ impl GpuRenderer {
                     moving_runs,
                     moving_base,
                     figure_draws,
+                    &self.frame_bind_group,
                 );
                 // The effect meshes that cast (gate doors, thrown rocks, arrows;
                 // RENDER-01-79), last: their pipeline has its own bindings.
@@ -7564,6 +8411,186 @@ impl GpuRenderer {
                 }
             }
             mark(&mut encoder, "shadow_moving");
+        }
+        if let Some(x) = &extreme {
+            let mut done = x.stats;
+            let depth_only = |view| wgpu::RenderPassDepthStencilAttachment {
+                view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            };
+            if let (true, Some(group)) = (x.sun_on, x.res.frame_group(0)) {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sf-render xlight near cascade"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(depth_only(x.res.near_view())),
+                    ..Default::default()
+                });
+                done.near_draws = self.draw_casters(
+                    &mut pass,
+                    scene,
+                    &instance_buffer,
+                    &near_runs,
+                    near_base,
+                    figure_draws,
+                    group,
+                );
+                if let (true, Some(effects)) = (effect_casters, &self.effects) {
+                    done.near_draws += effects.draw_near_shadow(&mut pass);
+                }
+            }
+            mark(&mut encoder, "xlight_near");
+            if x.slots.iter().any(Option::is_some) {
+                let side = x.res.face_side();
+                let terrain_depth = self.pipes.extreme.get().map(|p| &p.terrain_depth);
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sf-render xlight point maps"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(depth_only(x.res.atlas_view())),
+                    ..Default::default()
+                });
+                for (k, (base, runs)) in face_draws.iter().enumerate() {
+                    let (slot, face) = (k / 6, k % 6);
+                    let (Some(Some(light)), Some(group)) =
+                        (x.slots.get(slot), x.res.frame_group(1 + k))
+                    else {
+                        continue;
+                    };
+                    let (left, top) = (face as u32 * side, slot as u32 * side);
+                    pass.set_viewport(left as f32, top as f32, side as f32, side as f32, 0.0, 1.0);
+                    pass.set_scissor_rect(left, top, side, side);
+                    done.point_draws += self.draw_casters(
+                        &mut pass,
+                        scene,
+                        &instance_buffer,
+                        runs,
+                        *base,
+                        figure_draws,
+                        group,
+                    );
+                    // The ground casts too (a bank, a step in the cobbles).
+                    let (Some(terrain), Some(pipeline)) = (&self.terrain, terrain_depth) else {
+                        continue;
+                    };
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, group, &[]);
+                    for (n, &node) in terrain_nodes.iter().enumerate() {
+                        let Some(Some(gpu_mesh)) =
+                            scene.nodes.get(node).and_then(|n| self.meshes.get(n.mesh))
+                        else {
+                            continue;
+                        };
+                        let transform = self
+                            .node_transforms
+                            .get(node)
+                            .copied()
+                            .unwrap_or(Mat4::IDENTITY);
+                        pass.set_vertex_buffer(0, gpu_mesh.vertex.slice(..));
+                        pass.set_index_buffer(terrain.index.slice(..), wgpu::IndexFormat::Uint32);
+                        let instance = terrain_base + n as u32;
+                        for chunk in &terrain.chunks {
+                            let (lo, hi) = transform_box(&transform, chunk.lo, chunk.hi);
+                            if box_distance(Vec3::from_array(light.pos), lo, hi) > light.far {
+                                continue;
+                            }
+                            let centre = (lo + hi).scale(0.5);
+                            let radius = (hi - lo).length() * 0.5;
+                            let mask =
+                                crate::xlight::faces_touched(light.pos, light.far, centre, radius);
+                            if mask & (1 << face) == 0 {
+                                continue;
+                            }
+                            pass.draw_indexed(
+                                chunk.first..chunk.first + chunk.count,
+                                0,
+                                instance..instance + 1,
+                            );
+                            done.point_draws += 1;
+                        }
+                    }
+                }
+            }
+            mark(&mut encoder, "xlight_points");
+            crate::xlight::record(done);
+        }
+
+        // Lighting Extreme's occlusion and bounce (`crate::xscreen`,
+        // RENDER-01-R35-xlight35-4/-5): the solid scene's depth, ground included, then the
+        // compute passes the world shaders read from.
+        if let Some(x) = &extreme {
+            let screen = x.res.screen();
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sf-render xscreen depth prepass"),
+                    color_attachments: &[],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: screen.depth_view(),
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_pipeline(self.ao.depth_pipeline());
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_vertex_buffer(1, instance_buffer.slice(..));
+                self.draw_solid_depth(&mut pass, scene, &solid_runs, solid_base);
+                if let Some(terrain) = &self.terrain {
+                    for (n, &node) in terrain_nodes.iter().enumerate() {
+                        let Some(Some(gpu_mesh)) =
+                            scene.nodes.get(node).and_then(|n| self.meshes.get(n.mesh))
+                        else {
+                            continue;
+                        };
+                        let transform = self
+                            .node_transforms
+                            .get(node)
+                            .copied()
+                            .unwrap_or(Mat4::IDENTITY);
+                        pass.set_vertex_buffer(0, gpu_mesh.vertex.slice(..));
+                        pass.set_index_buffer(terrain.index.slice(..), wgpu::IndexFormat::Uint32);
+                        let instance = terrain_base + n as u32;
+                        for chunk in &terrain.chunks {
+                            let (lo, hi) = transform_box(&transform, chunk.lo, chunk.hi);
+                            if !sphere_inside(
+                                &planes,
+                                (lo + hi).scale(0.5),
+                                (hi - lo).length() * 0.5,
+                            ) {
+                                continue;
+                            }
+                            pass.draw_indexed(
+                                chunk.first..chunk.first + chunk.count,
+                                0,
+                                instance..instance + 1,
+                            );
+                        }
+                    }
+                }
+            }
+            mark(&mut encoder, "xlight_depth");
+            screen.encode(
+                queue,
+                &mut encoder,
+                &camera,
+                [camera.near, camera.far, 1.0 / tan_v, aspect],
+                &view_projection,
+                &x.volume,
+                // A pinned clock is a fixed-clock run (the scenario harness): the eye takes its
+                // target at once (a step past `xscreen::SNAP_SECONDS`). Following it by a time
+                // constant makes the exposure remember how many frames were drawn while the
+                // scene loaded, which a wall-time upload budget changes between two runs
+                // (monfx_r70: one level on the flames); a live run measures its frame time.
+                self.clock
+                    .filter(|c| c.is_finite())
+                    .map(|_| crate::xscreen::SNAP_SECONDS),
+            );
+            mark(&mut encoder, "xlight_screen");
         }
 
         // The screen-space ambient occlusion (lane visao31): a depth-only prepass of the solid
@@ -7588,38 +8615,7 @@ impl GpuRenderer {
                     pass.set_pipeline(self.ao.depth_pipeline());
                     pass.set_bind_group(0, &self.frame_bind_group, &[]);
                     pass.set_vertex_buffer(1, instance_buffer.slice(..));
-                    let mut bound_buffers: Option<usize> = None;
-                    let mut ao_draws = 0u32;
-                    for &(mesh_index, start, count) in visible_runs.iter() {
-                        let (Some(Some(gpu_mesh)), Some(mesh)) =
-                            (self.meshes.get(mesh_index), scene.meshes.get(mesh_index))
-                        else {
-                            continue;
-                        };
-                        // The solid occluders only: opaque, no hole in the texture (a leaf card's
-                        // quad would darken the ground around a tree), no swaying plant, no decal
-                        // or water, no terrain (it is not drawn here at all).
-                        if self.mesh_sway.get(mesh_index).copied().unwrap_or(0.0) > 0.0 {
-                            continue;
-                        }
-                        for submesh in &mesh.submeshes {
-                            let material = submesh.material;
-                            if self.blend_of(material) != Blend::Opaque
-                                || self.is_sheet(material)
-                                || self.material_water.get(material).copied().unwrap_or(false)
-                                || self.material_decal.get(material).copied().unwrap_or(false)
-                                || self.material_holes.get(material).copied().unwrap_or(false)
-                            {
-                                continue;
-                            }
-                            gpu_mesh.bind(&mut pass, mesh_index, &mut bound_buffers);
-                            let first = submesh.first_index as u32;
-                            let last = first.saturating_add(submesh.index_count as u32);
-                            let (indices, base) = gpu_mesh.draw_args(first, last);
-                            pass.draw_indexed(indices, base, start..start + count);
-                            ao_draws += 1;
-                        }
-                    }
+                    let ao_draws = self.draw_solid_depth(&mut pass, scene, visible_runs, 0);
                     AO_DRAWS.store(ao_draws, Ordering::Relaxed);
                 }
                 self.ao.encode(
@@ -7948,7 +8944,20 @@ impl GpuRenderer {
         });
         // With the refraction the opaque pass is resolved apart (the water samples it) and the
         // water and the rest drawn in a second pass over the kept multisampled targets.
-        let split = !water_draws.is_empty() && self.water.refracts() && scene_copy.is_some();
+        let water_split = !water_draws.is_empty() && self.water.refracts() && scene_copy.is_some();
+        // A refractive material in view needs the same split.
+        let refracting = self.refract.as_ref().filter(|r| {
+            other_draws.iter().any(|&(_, i, s)| {
+                scene
+                    .nodes
+                    .get(i)
+                    .and_then(|n| scene.meshes.get(n.mesh))
+                    .and_then(|m| m.submeshes.get(s))
+                    .is_some_and(|sm| r.holds(sm.material))
+            })
+        });
+        let refracting = refracting.zip(scene_copy);
+        let split = water_split || refracting.is_some();
         // The effects' gamma-space add (EFFECT-02-06) runs after the scene's last pass and reads
         // its multisampled colour and depth, so that pass keeps them.
         let adds = resolve.is_some()
@@ -7959,24 +8968,47 @@ impl GpuRenderer {
         let water_group = (!water_draws.is_empty()).then(|| {
             self.water.render_group(
                 device,
-                scene_copy.filter(|_| split).map(|v| (v, (width, height))),
+                scene_copy
+                    .filter(|_| water_split)
+                    .map(|v| (v, (width, height))),
                 reflection_view.as_ref(),
                 reflection_view
                     .as_ref()
                     .map(|_| reflection_target_size(width, height)),
                 reflection_id,
-                scene_depth.filter(|_| split),
+                scene_depth.filter(|_| water_split),
             )
         });
+        // The world's pipelines and shadow group of the frame's level.
+        let wide = extreme
+            .as_ref()
+            .and_then(|x| Some((self.pipes.extreme.get()?, x.res.bind_group())));
+        let object_pipelines: &[wgpu::RenderPipeline] =
+            wide.map_or(&self.pipelines, |(p, _)| &p.material);
+        let world_terrain = wide.map_or(&self.terrain_pipeline, |(p, _)| &p.terrain);
+        let world_group = wide.map_or(&self.shadow_bind_group, |(_, g)| g);
+        let wide_objects = wide.map(|(p, g)| (p.material.as_slice(), g));
+        // Lighting Extreme grades the linear picture and bounces its opaque surfaces
+        // (`crate::xscreen`): the pass breaks after them, before anything blended.
+        let graded = extreme
+            .as_ref()
+            .filter(|_| self.target_format == wgpu::TextureFormat::Rgba16Float);
+        let opaque_source = graded
+            .filter(|_| resolve.is_some())
+            .map(|x| x.res.screen().source(device, width, height));
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sf-render pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: colour_view,
-                    resolve_target: if split { scene_copy } else { resolve },
+                    resolve_target: match &opaque_source {
+                        Some(source) => Some(source),
+                        None if split => scene_copy,
+                        None => resolve,
+                    },
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(clear),
-                        store: if resolve.is_some() && !split && !adds {
+                        store: if resolve.is_some() && !split && !adds && graded.is_none() {
                             wgpu::StoreOp::Discard
                         } else {
                             wgpu::StoreOp::Store
@@ -7995,7 +9027,7 @@ impl GpuRenderer {
                 ..Default::default()
             });
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
-            pass.set_bind_group(2, &self.shadow_bind_group, &[]);
+            pass.set_bind_group(2, world_group, &[]);
             pass.set_vertex_buffer(1, instance_buffer.slice(..));
             // The sky behind everything, for a world with a clock.
             if sky_on {
@@ -8020,7 +9052,7 @@ impl GpuRenderer {
             macro_rules! draw_terrain {
                 () => {{
                     if let Some(terrain) = &self.terrain {
-                        pass.set_pipeline(&self.terrain_pipeline);
+                        pass.set_pipeline(world_terrain);
                         pass.set_bind_group(1, &terrain.bind_group, &[]);
                         for (k, &i) in terrain_nodes.iter().enumerate() {
                             let Some(Some(gpu_mesh)) =
@@ -8139,7 +9171,7 @@ impl GpuRenderer {
                         continue;
                     }
                     if current != Some(wanted) {
-                        if let Some(p) = self.pipelines.get(wanted) {
+                        if let Some(p) = object_pipelines.get(wanted) {
                             pass.set_pipeline(p);
                         }
                         current = Some(wanted);
@@ -8215,7 +9247,7 @@ impl GpuRenderer {
                     continue;
                 };
                 if current != Some(d.pipeline) {
-                    if let Some(p) = self.pipelines.get(d.pipeline) {
+                    if let Some(p) = object_pipelines.get(d.pipeline) {
                         pass.set_pipeline(p);
                     }
                     current = Some(d.pipeline);
@@ -8247,7 +9279,7 @@ impl GpuRenderer {
                 let (Some(Some(gpu_mesh)), Some(bind_group), Some(pipeline)) = (
                     self.meshes.get(d.mesh),
                     self.materials.get(d.material),
-                    self.pipelines.get(d.pipeline),
+                    object_pipelines.get(d.pipeline),
                 ) else {
                     continue;
                 };
@@ -8263,6 +9295,72 @@ impl GpuRenderer {
             if let Some(t) = timer {
                 t.mark_in_pass(&mut pass, "main_figures");
             }
+            // The opaque surfaces are drawn: keep them for the bounce, then go on in a second
+            // pass over the same targets.
+            if let Some(x) = graded {
+                drop(pass);
+                x.res.screen().keep(
+                    device,
+                    &mut encoder,
+                    opaque_source.as_ref().unwrap_or(colour_view),
+                    &self.frame_bind_group,
+                    |mask| {
+                        mask.set_vertex_buffer(1, instance_buffer.slice(..));
+                        let mut buffers: Option<usize> = None;
+                        for (k, &(node, _)) in self
+                            .silhouette_nodes
+                            .iter()
+                            .filter(|(i, _)| scene.is_visible(*i))
+                            .enumerate()
+                        {
+                            let Some(n) = scene.nodes.get(node) else {
+                                continue;
+                            };
+                            let (Some(Some(gpu_mesh)), Some(mesh)) =
+                                (self.meshes.get(n.mesh), scene.meshes.get(n.mesh))
+                            else {
+                                continue;
+                            };
+                            let instance = silhouette_base + k as u32;
+                            gpu_mesh.bind(mask, n.mesh, &mut buffers);
+                            for submesh in &mesh.submeshes {
+                                let first = submesh.first_index as u32;
+                                let last = first.saturating_add(submesh.index_count as u32);
+                                let (indices, base) = gpu_mesh.draw_args(first, last);
+                                mask.draw_indexed(indices, base, instance..instance + 1);
+                            }
+                        }
+                    },
+                );
+                pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("sf-render pass (over the opaque)"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: colour_view,
+                        resolve_target: if split { scene_copy } else { resolve },
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: if resolve.is_some() && !split && !adds {
+                                wgpu::StoreOp::Discard
+                            } else {
+                                wgpu::StoreOp::Store
+                            },
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                pass.set_bind_group(0, &self.frame_bind_group, &[]);
+                pass.set_bind_group(2, world_group, &[]);
+                pass.set_vertex_buffer(1, instance_buffer.slice(..));
+            }
             if let (Some(shafts), true) = (&self.shafts, shafts_on) {
                 shafts.draw(&mut pass);
                 stats.draws += 1;
@@ -8274,8 +9372,10 @@ impl GpuRenderer {
                     (water_draws, other_draws),
                     slot_of,
                     water_group.as_ref(),
+                    None,
                     &mut stats,
                     "main",
+                    wide_objects,
                 );
             }
             self.draw_weather(&mut pass, &mut stats);
@@ -8285,7 +9385,7 @@ impl GpuRenderer {
         // The opaque depth resolved apart, so the water can fade into the shore instead of
         // ending in a hard seam (ours, RENDER-01-23). A frame with the deck keeps the resolve
         // too: the deck's debug view reads it.
-        if split || clouds_drawn.is_some() {
+        if water_split || clouds_drawn.is_some() {
             if let Some(scene_depth) = scene_depth {
                 self.water.resolve_depth(
                     device,
@@ -8298,6 +9398,16 @@ impl GpuRenderer {
                 );
             }
         }
+        let refract_frame = refracting.map(|(r, copy)| {
+            r.encode(
+                device,
+                &mut encoder,
+                copy,
+                (width, height),
+                &self.texture_views,
+                &self.white_view,
+            )
+        });
         if split {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("sf-render pass (water and translucent)"),
@@ -8338,8 +9448,10 @@ impl GpuRenderer {
                 (water_draws, other_draws),
                 slot_of,
                 water_group.as_ref(),
+                refract_frame.as_ref(),
                 &mut stats,
                 "translucent",
+                wide_objects,
             );
             self.draw_weather(&mut pass, &mut stats);
             self.draw_ambient(&mut pass, &mut stats);
@@ -8366,11 +9478,22 @@ impl GpuRenderer {
         // The cautious bloom (lane visao31): only the light above white, added back over the
         // frame's linear target before the present pass maps it. The UI draws after this (onto the
         // surface on the SDR path), so the HUD never blooms.
-        if let Some(bloom) = &self.bloom {
+        // Lighting Extreme's HDR chain draws its own wide bloom instead (`crate::xbloom`).
+        let wide_bloom = graded.is_some() && crate::xtune::on(crate::xtune::K::Hdr);
+        if let (Some(bloom), false) = (&self.bloom, wide_bloom) {
             if crate::quality::bloom() && self.target_format == wgpu::TextureFormat::Rgba16Float {
                 bloom.encode(device, queue, &mut encoder, target, width, height);
                 mark(&mut encoder, "bloom");
             }
+        }
+        // Lighting Extreme's eye and tone curve (`crate::xscreen`, RENDER-01-R35-xlight35-3):
+        // on the linear picture only, before the UI.
+        if let Some(x) = graded {
+            let peak = f32::from_bits(self.display_peak.load(Ordering::Relaxed));
+            x.res
+                .screen()
+                .finish(device, queue, &mut encoder, target, width, height, peak);
+            mark(&mut encoder, "xlight_grade");
         }
         if let Some(t) = timer {
             t.resolve(&mut encoder);
@@ -8378,6 +9501,9 @@ impl GpuRenderer {
         clock.lap("encode");
         queue.submit(Some(encoder.finish()));
         clock.lap("submit");
+        if let Some(x) = graded {
+            x.res.screen().report();
+        }
         if let Ok(mut last) = self.stats.lock() {
             *last = stats;
         }
@@ -8410,9 +9536,16 @@ impl GpuRenderer {
         (water, others): (&[Translucent], &[Translucent]),
         slot_of: &[u32],
         water_group: Option<&wgpu::BindGroup>,
+        refract: Option<&crate::refract::RefractFrame<'_>>,
         stats: &mut RenderStats,
         before_effects: &'static str,
+        // The Extreme levels' object pipelines and shadow group; the water and the refraction
+        // keep the base ones.
+        wide: Option<(&[wgpu::RenderPipeline], &wgpu::BindGroup)>,
     ) {
+        pass.set_bind_group(2, &self.shadow_bind_group, &[]);
+        let objects: &[wgpu::RenderPipeline] = wide.map_or(&self.pipelines, |(p, _)| p);
+        let mut widened = false;
         let lookup = |i: usize, s: usize| {
             let node = scene.nodes.get(i)?;
             let gpu_mesh = self.meshes.get(node.mesh)?.as_ref()?;
@@ -8518,12 +9651,31 @@ impl GpuRenderer {
                 .get(submesh.material)
                 .copied()
                 .unwrap_or(false);
-            let wanted = pipeline_for(blend, depth_write, false, cull_back);
-            if current != Some(wanted) {
-                if let Some(p) = self.pipelines.get(wanted) {
-                    pass.set_pipeline(p);
+            match refract.map(|r| r.draw_of(submesh.material, cull_back)) {
+                // A pane of alpha 0 is not drawn (`SF2-RENDER-REFRACT`).
+                Some(Err(())) => continue,
+                Some(Ok(Some((pipeline, group)))) => {
+                    if widened {
+                        pass.set_bind_group(2, &self.shadow_bind_group, &[]);
+                        widened = false;
+                    }
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(3, group, &[]);
+                    current = None;
                 }
-                current = Some(wanted);
+                _ => {
+                    if let (Some((_, group)), false) = (wide, widened) {
+                        pass.set_bind_group(2, group, &[]);
+                        widened = true;
+                    }
+                    let wanted = pipeline_for(blend, depth_write, false, cull_back);
+                    if current != Some(wanted) {
+                        if let Some(p) = objects.get(wanted) {
+                            pass.set_pipeline(p);
+                        }
+                        current = Some(wanted);
+                    }
+                }
             }
             gpu_mesh.bind(pass, mesh_index, &mut bound_buffers);
             pass.set_bind_group(1, bind_group, &[]);
@@ -8533,6 +9685,9 @@ impl GpuRenderer {
             pass.draw_indexed(indices, base, slot..slot + 1);
             stats.draws += 1;
             stats.triangles += u64::from(last - first) / 3;
+        }
+        if widened {
+            pass.set_bind_group(2, &self.shadow_bind_group, &[]);
         }
         // The visual effects over everything else (EFFECT-01-11).
         if let Some(effects) = &self.effects {
@@ -8550,6 +9705,49 @@ impl GpuRenderer {
     /// `base` on): every caster submesh
     /// ([`caster_materials`]), alpha-tested. The figure draws collect into the
     /// caller's scratch (`figure_draws`, framerate-r45). Returns the draw count.
+    /// The solid occluders of `runs` (instances from `base` on) into a bound depth-only pass:
+    /// opaque, no hole in the texture (a leaf card's quad would darken the ground around a
+    /// tree), no swaying plant, no decal or water. Returns the draw count.
+    fn draw_solid_depth(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        scene: &Scene,
+        runs: &[(usize, u32, u32)],
+        base: u32,
+    ) -> u32 {
+        let mut bound_buffers: Option<usize> = None;
+        let mut draws = 0u32;
+        for &(mesh_index, start, count) in runs {
+            let (Some(Some(gpu_mesh)), Some(mesh)) =
+                (self.meshes.get(mesh_index), scene.meshes.get(mesh_index))
+            else {
+                continue;
+            };
+            if self.mesh_sway.get(mesh_index).copied().unwrap_or(0.0) > 0.0 {
+                continue;
+            }
+            for submesh in &mesh.submeshes {
+                let material = submesh.material;
+                if self.blend_of(material) != Blend::Opaque
+                    || self.is_sheet(material)
+                    || self.material_water.get(material).copied().unwrap_or(false)
+                    || self.material_decal.get(material).copied().unwrap_or(false)
+                    || self.material_holes.get(material).copied().unwrap_or(false)
+                {
+                    continue;
+                }
+                gpu_mesh.bind(pass, mesh_index, &mut bound_buffers);
+                let first = submesh.first_index as u32;
+                let last = first.saturating_add(submesh.index_count as u32);
+                let (indices, vertex_base) = gpu_mesh.draw_args(first, last);
+                pass.draw_indexed(indices, vertex_base, base + start..base + start + count);
+                draws += 1;
+            }
+        }
+        draws
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_casters(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -8558,9 +9756,11 @@ impl GpuRenderer {
         runs: &[(usize, u32, u32)],
         base: u32,
         figure_draws: &mut Vec<FigureDraw>,
+        // The frame whose `light_vp` is the map drawn into.
+        frame_group: &wgpu::BindGroup,
     ) -> u32 {
         pass.set_pipeline(&self.shadow_pipeline);
-        pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        pass.set_bind_group(0, frame_group, &[]);
         pass.set_vertex_buffer(1, instances.slice(..));
         let mut draws = 0;
         let mut bound_buffers: Option<usize> = None;
@@ -9442,6 +10642,55 @@ impl GpuRenderer {
             .get(mesh)
             .and_then(Option::as_ref)
             .map(GpuMesh::posed_range)
+    }
+
+    /// The fire bodies' ember pulse (ours, owner 2026-12-09, [`crate::figure_fx`]): at Lighting
+    /// Extreme every ember material's flat emission follows the pulse of the run's clock; the
+    /// frame after Extreme goes off writes zeros once. Below Extreme nothing is written.
+    fn drive_embers(&self, queue: &wgpu::Queue) {
+        use crate::figure_fx::{ember_emission, ember_level, FigureFx};
+        let on = crate::quality::extreme_lights();
+        let was = self.ember_drawn.load(Ordering::Relaxed);
+        if !on && !was {
+            return;
+        }
+        let seconds = self.seconds();
+        let updates: Vec<MaterialUpdate> = self
+            .material_fx
+            .iter()
+            .enumerate()
+            .filter_map(|(index, fx)| match fx {
+                FigureFx::Ember { hot } => Some(MaterialUpdate {
+                    index,
+                    emission: if on {
+                        // Each material breathes at its own phase.
+                        ember_emission(ember_level(seconds, index as f32 * 0.37), *hot)
+                    } else {
+                        [0.0; 3]
+                    },
+                    hot: *hot && on,
+                }),
+                _ => None,
+            })
+            .collect();
+        self.apply_material_updates(queue, &updates);
+        self.ember_drawn.store(on, Ordering::Relaxed);
+    }
+
+    /// Apply per-frame material changes: writes only the touched material's emission row (16
+    /// bytes). An index past the scene's materials is ignored; never panics.
+    pub fn apply_material_updates(&self, queue: &wgpu::Queue, updates: &[MaterialUpdate]) {
+        for update in updates {
+            if let Some(buffer) = self._color_buffers.get(update.index) {
+                let row = [
+                    update.emission[0],
+                    update.emission[1],
+                    update.emission[2],
+                    f32::from(u8::from(update.hot)),
+                ];
+                queue.write_buffer(buffer, EMISSION_OFFSET, bytemuck::bytes_of(&row));
+            }
+        }
     }
 
     /// Apply a live view's mesh update: new vertices now, or a pose the next frame's compute
@@ -11062,6 +12311,24 @@ fn adorn_distance(eye: Vec3, block: [f32; 2], transform: &Mat4) -> f32 {
 mod tests {
     use super::*;
 
+    /// A refractive pane keeps its own pass whatever its block, its Decal Map's name or the
+    /// black-sheet mark say (RENDER-01-R32-refract32-1): after the opaque pass, no ground decal,
+    /// no coverage sheet, no shadow.
+    #[test]
+    fn a_refractive_pane_is_no_decal_sheet_or_caster() {
+        let mut pane = crate::scene::Material::flat(Some("ice_decal".to_string()), [1.0; 4]);
+        pane.shading =
+            crate::scene::Shading::Refractive(crate::refract::Refractive::new(None, 1.2, None));
+        pane.blend = Blend::Alpha;
+        pane.coverage_sheet = true;
+        let mut scene = Scene::empty();
+        scene.materials.push(pane);
+        assert_eq!(material_passes(&scene), vec![(Blend::Alpha, true)]);
+        assert_eq!(ground_decal_materials(&scene), vec![false]);
+        assert_eq!(sheet_materials(&scene, 4), vec![false]);
+        assert_eq!(caster_materials(&scene), vec![false]);
+    }
+
     /// The decoded textures' levels made on worker threads (perf-r68) are the levels the inline
     /// path makes, in batch order, with the bad texture's error kept and the others untouched.
     #[test]
@@ -11650,7 +12917,7 @@ mod tests {
 
     #[test]
     fn a_bc_texture_uploads_natively_and_samples_like_the_decoded_form() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };
@@ -11699,7 +12966,7 @@ mod tests {
     /// instead of aborting with "carries no mip surface".
     #[test]
     fn a_rebuild_after_the_pixels_were_released_neither_aborts_nor_loses_the_texture() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };
@@ -11740,7 +13007,7 @@ mod tests {
     /// leaves the shared copy whole (`destroy` on it would gut the new renderer).
     #[test]
     fn a_same_map_reload_shares_the_textures_and_the_old_renderer_keeps_them_alive() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };
@@ -11804,9 +13071,171 @@ mod tests {
         );
     }
 
+    /// A 16×16 BC1 image with the file's three-level chain (16, 8, 4): 16 blocks, 4, then 1.
+    fn red_bc1_16x16_dds() -> Vec<u8> {
+        let mut payload = Vec::new();
+        for _ in 0..(16 + 4 + 1) {
+            payload.extend_from_slice(&red_bc1_block());
+        }
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"DDS ");
+        bytes.extend_from_slice(&124u32.to_le_bytes());
+        bytes.extend_from_slice(&0x0008_1007u32.to_le_bytes());
+        bytes.extend_from_slice(&16u32.to_le_bytes()); // height
+        bytes.extend_from_slice(&16u32.to_le_bytes()); // width
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // pitch
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // depth
+        bytes.extend_from_slice(&3u32.to_le_bytes()); // mip count
+        bytes.extend_from_slice(&[0u8; 44]); // reserved1
+        bytes.extend_from_slice(&32u32.to_le_bytes()); // pixel format size
+        bytes.extend_from_slice(&4u32.to_le_bytes()); // DDPF_FOURCC
+        bytes.extend_from_slice(b"DXT1");
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // rgb bit count
+        bytes.extend_from_slice(&[0u8; 16]); // masks
+        bytes.extend_from_slice(&0x1000u32.to_le_bytes()); // caps
+        bytes.extend_from_slice(&[0u8; 16]); // caps2..reserved2
+        bytes.extend_from_slice(&payload);
+        bytes
+    }
+
+    /// texswap36: a live Texture quality switch hands the renderer a scene whose streamed
+    /// textures changed size. The renderer is rebuilt, not grown; the rebuild keeps every
+    /// material (same count, each bound to its texture), shares the texture that did not change
+    /// and streams the one that did at its new size, filled from its file and drawn.
+    #[test]
+    fn a_tier_switch_rebinds_every_material_and_streams_only_the_changed_textures() {
+        let _gpu = crate::capture::switches_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut scene = Scene::empty();
+        for (name, x) in [("hut", 0.0), ("tree", 2.0)] {
+            add_textured_triangle(
+                &mut scene,
+                name,
+                x,
+                8,
+                8,
+                crate::scene::TexturePixels::blocks(red_bc1_8x8()),
+            );
+        }
+        let first = GpuRenderer::new(&context, &scene, format).unwrap();
+        assert!(first.release_texture_data(&mut scene) > 0);
+        let materials_before = first.materials.len();
+        assert_eq!(materials_before, scene.materials.len());
+        assert_eq!(first._textures[0].width(), 8);
+
+        // The tier switch: "hut" is a 16x16 file now, "tree" is the same file.
+        let hut =
+            crate::scene::TextureData::streamed("hut", 16, 16, sf_image::PixelFormat::Bc1).unwrap();
+        scene.textures[0].width = hut.width;
+        scene.textures[0].height = hut.height;
+        scene.textures[0].pixels = hut.pixels;
+        // The renderer cannot grow into it: the hand-over rebuilds.
+        let mut held = first;
+        assert!(
+            !held.extend(&context, &scene).unwrap(),
+            "a changed texture size is a rebuild, not a growth"
+        );
+        let shared = held.share_textures();
+        let mut rebuilt =
+            GpuRenderer::new_deferred_ground_sharing(&context, &scene, format, &shared).unwrap();
+        assert_eq!(
+            rebuilt.materials.len(),
+            materials_before,
+            "every material is bound again"
+        );
+        assert_eq!(rebuilt._textures[0].width(), 16, "hut at its new size");
+        assert_eq!(rebuilt._textures[1].width(), 8, "tree kept");
+        assert_eq!(
+            rebuilt.reused_keys,
+            vec![("tree".to_string(), 8, 8)],
+            "only the unchanged texture is shared"
+        );
+        // The changed one streams from its file; the shared one uploads nothing.
+        let ktx2 = red_bc1_16x16_dds();
+        let mut at = 0;
+        let (bytes, done) = rebuilt.upload_released_slice(
+            &context.device,
+            &context.queue,
+            &scene,
+            &|name| (name == "hut").then(|| ktx2.clone()),
+            &mut at,
+            crate::vram::SliceBudget::default(),
+        );
+        assert!(done);
+        assert!(bytes > 0, "the new-size texture was filled");
+        held.release_scene_except(&context.device, &[("tree".to_string(), 8, 8)]);
+        rebuilt.set_camera(
+            crate::camera::Camera::look_at(
+                Vec3::new(0.33, 0.33, -3.0),
+                Vec3::new(0.33, 0.33, 0.0),
+                Vec3::Y,
+            )
+            .with_clip(0.1, 100.0),
+        );
+        let frame = rebuilt
+            .render_offscreen(&context.device, &context.queue, &scene, 64, 32, format)
+            .unwrap();
+        let p = centre_pixel(&frame);
+        assert!(
+            p[0] > 200 && p[1] < 40,
+            "the re-streamed texture draws red: {p:?}"
+        );
+    }
+
+    /// texswap36: Low and Medium differ in the sampler's lowest mip. A renderer whose sampler was
+    /// made for the other level is rebuilt (the sampler sits under every bind group); the
+    /// rebuild takes every texture from the old renderer, nothing is read again.
+    #[test]
+    fn a_low_medium_switch_rebuilds_the_renderer_and_shares_every_texture() {
+        let _gpu = crate::capture::switches_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut scene = Scene::empty();
+        add_textured_triangle(
+            &mut scene,
+            "hut",
+            0.0,
+            8,
+            8,
+            crate::scene::TexturePixels::blocks(red_bc1_8x8()),
+        );
+        let mut first = GpuRenderer::new(&context, &scene, format).unwrap();
+        assert!(first.release_texture_data(&mut scene) > 0);
+        assert_eq!(first.sampler_lod, 0.0);
+        assert!(
+            first.extend(&context, &scene).unwrap(),
+            "same level, same scene: grown in place"
+        );
+        crate::quality::set_texture_low(true);
+        let extended = first.extend(&context, &scene);
+        let shared = first.share_textures();
+        let built = GpuRenderer::new_deferred_ground_sharing(&context, &scene, format, &shared);
+        crate::quality::set_texture_low(false);
+        assert!(
+            !extended.unwrap(),
+            "the sampler was made for Medium: Low rebuilds"
+        );
+        let built = built.unwrap();
+        assert_eq!(
+            built.sampler_lod, 1.0,
+            "the rebuild's sampler starts at mip 1"
+        );
+        assert_eq!(built.materials.len(), first.materials.len());
+        assert_eq!(
+            built.reused_keys.len(),
+            1,
+            "the texture is shared, not re-read"
+        );
+    }
+
     #[test]
     fn a_grown_scene_extends_the_renderer_and_another_scene_does_not() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };
@@ -11962,13 +13391,570 @@ mod tests {
             .unwrap()
     }
 
+    /// RENDER-01-R34-xlight34-3: at Lighting Extreme a fire's light is held back by what stands
+    /// between it and the ground, a lantern's is not. A floor, a wall east of the light and the
+    /// two mirrored spots behind and opposite it.
+    #[test]
+    fn a_fire_casts_a_shadow_at_extreme_and_a_lantern_as_its_row_says() {
+        use crate::effects::draw::{ClassedLight, EffectBatch, EffectLight, ExtremeLights};
+        let _gpu = crate::capture::switches_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let mut scene = Scene::empty();
+        let mut quad = |name: &str, corners: [[f32; 3]; 4], normal: [f32; 3]| {
+            let mesh = crate::scene::Mesh {
+                name: name.to_string(),
+                vertices: corners
+                    .iter()
+                    .map(|&position| Vertex {
+                        position,
+                        normal,
+                        uv: [0.0, 0.0],
+                    })
+                    .collect(),
+                indices: vec![0, 1, 2, 0, 2, 3],
+                submeshes: vec![crate::scene::SubMeshRange {
+                    first_index: 0,
+                    index_count: 6,
+                    material: 0,
+                }],
+                skin: None,
+            };
+            let material = crate::scene::Material::flat(Some(name.to_string()), [0.7; 4]);
+            let mesh = scene.add_model(mesh, vec![material], Vec::new());
+            scene.push_node(crate::scene::Node {
+                mesh,
+                transform: Mat4::IDENTITY,
+                kind: NodeKind::Object,
+                label: name.to_string(),
+                skinned: false,
+            });
+        };
+        quad(
+            "floor",
+            [
+                [-12.0, 0.0, -12.0],
+                [12.0, 0.0, -12.0],
+                [12.0, 0.0, 12.0],
+                [-12.0, 0.0, 12.0],
+            ],
+            [0.0, 1.0, 0.0],
+        );
+        quad(
+            "wall",
+            [
+                [1.5, 0.0, -2.0],
+                [1.5, 0.0, 2.0],
+                [1.5, 1.2, 2.0],
+                [1.5, 1.2, -2.0],
+            ],
+            [-1.0, 0.0, 0.0],
+        );
+        let (mut night, _) = crate::lighting::SceneLight::at_day_fraction_mode(
+            23.0 / 24.0,
+            crate::lighting::LightingMode::Modern,
+        );
+        night.directed = [0.0; 3];
+        night.ambient = [0.05; 3];
+        night.fog_curve = None;
+        scene.light = Some(night);
+        let camera =
+            crate::camera::Camera::look_at(Vec3::new(0.0, 14.0, -0.01), Vec3::ZERO, Vec3::Y)
+                .with_clip(0.2, 200.0);
+        scene.camera = crate::CameraSpec::named("fire shadow", camera);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+        renderer
+            .attach_effects(&context, &crate::effects::EffectArt::default())
+            .unwrap();
+        renderer.set_clock(Some(0.0));
+        renderer.set_weather_clock(0);
+        renderer.set_camera(scene.camera.to_camera());
+        let spot = |f: &Frame, world: Vec3| {
+            let m = scene.camera.to_camera().view_projection(160.0 / 120.0).0;
+            let clip: Vec<f32> = (0..4)
+                .map(|r| m[0][r] * world.x + m[1][r] * world.y + m[2][r] * world.z + m[3][r])
+                .collect();
+            let x = ((clip[0] / clip[3] * 0.5 + 0.5) * 160.0) as usize;
+            let y = ((0.5 - clip[1] / clip[3] * 0.5) * 120.0) as usize;
+            f32::from(f.rgba8[(y * 160 + x) * 4]) / 255.0
+        };
+        crate::quality::set_extreme_lights(true);
+        crate::quality::set_light_override(Some(true));
+        let shine = |renderer: &GpuRenderer, fire: bool| {
+            let light = EffectLight {
+                pos: [0.0, 1.0, 0.0],
+                range: 6.0,
+                colour: [0.5, 0.3, 0.1, 1.0],
+                draws: 1,
+                boost: 1.0,
+            };
+            renderer.set_effect_batch(EffectBatch {
+                extreme: Some(ExtremeLights {
+                    fixed: vec![ClassedLight {
+                        light,
+                        fire,
+                        volume: 0.0,
+                        stretch: 1.0,
+                    }],
+                    moving: Vec::new(),
+                }),
+                ..Default::default()
+            });
+            let frame = draw(&context, renderer, &scene);
+            (
+                spot(&frame, Vec3::new(3.0, 0.0, 0.0)),
+                spot(&frame, Vec3::new(-3.0, 0.0, 0.0)),
+                crate::xlight::last_stats(),
+            )
+        };
+        // The owner's 2026-12-09 decision (RENDER-01-R38-xgi38-6): lanterns cast at Extreme by
+        // default; the xlight34 rule ("lanterns cast none") is the `xgi.lantern_shadows` row off.
+        crate::xtune::set_key(crate::xtune::K::LanternShadows, 0.0);
+        let (lamp_behind, lamp_open, lamp) = shine(&renderer, false);
+        crate::xtune::set_key(crate::xtune::K::LanternShadows, 1.0);
+        let (cast_behind, cast_open, cast) = shine(&renderer, false);
+        let (fire_behind, fire_open, fire) = shine(&renderer, true);
+        crate::quality::set_extreme_lights(false);
+        crate::quality::set_light_override(None);
+        eprintln!("xlight34 lantern {lamp_behind} / {lamp_open}, fire {fire_behind} / {fire_open}");
+        assert_eq!((lamp.shadowed, fire.shadowed), (0, 1), "{lamp:?} {fire:?}");
+        assert_eq!(cast.shadowed, 1, "a lantern casts by default: {cast:?}");
+        assert!(
+            cast_behind < cast_open - 0.08,
+            "the wall shades the lantern's light: {cast_behind} {cast_open}"
+        );
+        assert!(
+            (lamp_behind - lamp_open).abs() < 0.04,
+            "a lantern casts nothing: {lamp_behind} {lamp_open}"
+        );
+        assert!(
+            fire_behind < fire_open - 0.08,
+            "the wall shades the fire's light: {fire_behind} {fire_open}"
+        );
+        assert!(
+            (fire_open - lamp_open).abs() < 0.04,
+            "the open side is lit as before"
+        );
+    }
+
+    /// RENDER-01-R35-xlight35-4: at Lighting Extreme the foot of a wall is darker than the open
+    /// floor, and the floor a few units off keeps its light (no halo).
+    #[test]
+    fn extreme_occlusion_darkens_a_walls_foot_and_leaves_the_open_floor() {
+        let _gpu = crate::capture::switches_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let mut scene = Scene::empty();
+        let mut quad = |name: &str, corners: [[f32; 3]; 4], normal: [f32; 3]| {
+            let mesh = crate::scene::Mesh {
+                name: name.to_string(),
+                vertices: corners
+                    .iter()
+                    .map(|&position| Vertex {
+                        position,
+                        normal,
+                        uv: [0.0, 0.0],
+                    })
+                    .collect(),
+                indices: vec![0, 1, 2, 0, 2, 3],
+                submeshes: vec![crate::scene::SubMeshRange {
+                    first_index: 0,
+                    index_count: 6,
+                    material: 0,
+                }],
+                skin: None,
+            };
+            let material = crate::scene::Material::flat(Some(name.to_string()), [0.7; 4]);
+            let mesh = scene.add_model(mesh, vec![material], Vec::new());
+            scene.push_node(crate::scene::Node {
+                mesh,
+                transform: Mat4::IDENTITY,
+                kind: NodeKind::Object,
+                label: name.to_string(),
+                skinned: false,
+            });
+        };
+        quad(
+            "floor",
+            [
+                [-12.0, 0.0, -12.0],
+                [12.0, 0.0, -12.0],
+                [12.0, 0.0, 12.0],
+                [-12.0, 0.0, 12.0],
+            ],
+            [0.0, 1.0, 0.0],
+        );
+        quad(
+            "wall",
+            [
+                [1.5, 0.0, -4.0],
+                [1.5, 0.0, 4.0],
+                [1.5, 3.0, 4.0],
+                [1.5, 3.0, -4.0],
+            ],
+            [-1.0, 0.0, 0.0],
+        );
+        let (mut day, _) = crate::lighting::SceneLight::at_day_fraction_mode(
+            0.5,
+            crate::lighting::LightingMode::Modern,
+        );
+        day.directed = [0.0; 3];
+        day.ambient = [0.6; 3];
+        day.fog_curve = None;
+        scene.light = Some(day);
+        let camera =
+            crate::camera::Camera::look_at(Vec3::new(-9.0, 11.0, -0.01), Vec3::ZERO, Vec3::Y)
+                .with_clip(0.5, 200.0);
+        scene.camera = crate::CameraSpec::named("occlusion", camera);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+        renderer.set_clock(Some(0.0));
+        renderer.set_weather_clock(0);
+        renderer.set_camera(scene.camera.to_camera());
+        let spot = |f: &Frame, world: Vec3| {
+            let m = scene.camera.to_camera().view_projection(160.0 / 120.0).0;
+            let clip: Vec<f32> = (0..4)
+                .map(|r| m[0][r] * world.x + m[1][r] * world.y + m[2][r] * world.z + m[3][r])
+                .collect();
+            let x = ((clip[0] / clip[3] * 0.5 + 0.5) * 160.0) as usize;
+            let y = ((0.5 - clip[1] / clip[3] * 0.5) * 120.0) as usize;
+            f32::from(f.rgba8[(y * 160 + x) * 4]) / 255.0
+        };
+        let read = |renderer: &GpuRenderer| {
+            let f = draw(&context, renderer, &scene);
+            [1.25, 0.7, -1.0, -4.0].map(|x| spot(&f, Vec3::new(x, 0.0, 0.0)))
+        };
+        crate::quality::set_light_override(Some(true));
+        let high = read(&renderer);
+        crate::quality::set_extreme_lights(true);
+        let extreme = read(&renderer);
+        crate::quality::set_extreme_lights(false);
+        crate::quality::set_light_override(None);
+        eprintln!("xlight35 occlusion high {high:?} extreme {extreme:?}");
+        assert!(
+            extreme[0] < high[0] - 0.08,
+            "the foot: {high:?} {extreme:?}"
+        );
+        assert!(
+            (extreme[3] - high[3]).abs() < 0.03,
+            "open floor: {high:?} {extreme:?}"
+        );
+    }
+
+    /// RENDER-01-R35-xlight35-2: a figure under a roof takes the roof's shadow at Lighting
+    /// Extreme (High: figures receive none), and a figure in the open does not shade itself.
+    #[test]
+    fn a_figure_receives_the_suns_shadow_at_extreme() {
+        let _gpu = crate::capture::switches_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let mut scene = Scene::empty();
+        let mut quad = |name: &str, kind: NodeKind, y: f32, z: (f32, f32), half: f32| {
+            let mesh = crate::scene::Mesh {
+                name: name.to_string(),
+                vertices: [
+                    [-half, y, z.0],
+                    [half, y, z.0],
+                    [half, y, z.1],
+                    [-half, y, z.1],
+                ]
+                .iter()
+                .map(|&position| Vertex {
+                    position,
+                    normal: [0.0, 1.0, 0.0],
+                    uv: [0.0, 0.0],
+                })
+                .collect(),
+                indices: vec![0, 1, 2, 0, 2, 3],
+                submeshes: vec![crate::scene::SubMeshRange {
+                    first_index: 0,
+                    index_count: 6,
+                    material: 0,
+                }],
+                skin: None,
+            };
+            let material = crate::scene::Material::flat(Some(name.to_string()), [0.7; 4]);
+            let mesh = scene.add_model(mesh, vec![material], Vec::new());
+            scene.push_node(crate::scene::Node {
+                mesh,
+                transform: Mat4::IDENTITY,
+                kind,
+                label: name.to_string(),
+                skinned: false,
+            });
+        };
+        quad("shaded", NodeKind::Figure, 0.6, (-1.0, 1.0), 1.0);
+        quad("open", NodeKind::Figure, 0.6, (5.0, 7.0), 1.0);
+        quad("roof", NodeKind::Object, 5.0, (-2.5, 2.5), 2.5);
+        let (mut day, _) = crate::lighting::SceneLight::at_day_fraction_mode(
+            0.5,
+            crate::lighting::LightingMode::Modern,
+        );
+        day.sun_dir = [0.05, 0.998, 0.02];
+        day.directed = [0.8; 3];
+        day.ambient = [0.2; 3];
+        day.shadows = true;
+        day.fog_curve = None;
+        scene.light = Some(day);
+        let camera = crate::camera::Camera::look_at(
+            Vec3::new(-11.0, 3.8, 3.0),
+            Vec3::new(0.0, 0.6, 3.0),
+            Vec3::Y,
+        )
+        .with_clip(0.5, 200.0);
+        scene.camera = crate::CameraSpec::named("figure shadow", camera);
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+        renderer.set_clock(Some(0.0));
+        renderer.set_weather_clock(0);
+        renderer.set_camera(scene.camera.to_camera());
+        let spot = |f: &Frame, world: Vec3| {
+            let m = scene.camera.to_camera().view_projection(160.0 / 120.0).0;
+            let clip: Vec<f32> = (0..4)
+                .map(|r| m[0][r] * world.x + m[1][r] * world.y + m[2][r] * world.z + m[3][r])
+                .collect();
+            let x = ((clip[0] / clip[3] * 0.5 + 0.5) * 160.0) as usize;
+            let y = ((0.5 - clip[1] / clip[3] * 0.5) * 120.0) as usize;
+            f32::from(f.rgba8[(y * 160 + x) * 4]) / 255.0
+        };
+        let read = |renderer: &GpuRenderer| {
+            let f = draw(&context, renderer, &scene);
+            [0.0, 6.0].map(|z| spot(&f, Vec3::new(0.0, 0.6, z)))
+        };
+        crate::quality::set_light_override(Some(true));
+        let high = read(&renderer);
+        crate::quality::set_extreme_lights(true);
+        // The test compares shadows, not the sun's strength: Extreme's sunlight row
+        // (RENDER-01-R26-xgi57-1, 1.20) is held at the tables' 1 so the open spot compares.
+        let sun = crate::xtune::value("xgi.sun_light");
+        crate::xtune::set("xgi.sun_light", 1.0);
+        let extreme = read(&renderer);
+        if let Some(v) = sun {
+            crate::xtune::set("xgi.sun_light", v);
+        }
+        crate::quality::set_extreme_lights(false);
+        crate::quality::set_light_override(None);
+        eprintln!("xlight35 figure shadow high {high:?} extreme {extreme:?}");
+        assert!(
+            extreme[0] < high[0] - 0.1,
+            "under the roof: {high:?} {extreme:?}"
+        );
+        assert!(
+            (extreme[1] - high[1]).abs() < 0.04,
+            "in the open: {high:?} {extreme:?}"
+        );
+    }
+
+    /// RENDER-01-R35-xlight35-5: the bounce gathers lit opaque surfaces only. A magenta floor
+    /// sheet tints the wall beside it when it is opaque and not at all when it is a blended
+    /// (added) effect, and the see-through tint of a hidden figure sends nothing.
+    #[test]
+    fn the_bounce_gathers_opaque_surfaces_only() {
+        let _gpu = crate::capture::switches_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        const GREY: [f32; 4] = [0.7; 4];
+        const MAGENTA: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
+        // The wall's red over green, and the floor's blue over green at the wall's foot, after
+        // the history has filled. `shine`: a figure stands hidden behind the wall, listed for
+        // the see-through tint or not.
+        let spots = |sheet: Option<Blend>, shine: Option<bool>| -> (f32, f32) {
+            let mut scene = Scene::empty();
+            let mut quad = |name: &str,
+                            corners: [[f32; 3]; 4],
+                            normal: [f32; 3],
+                            blend: Blend,
+                            colour: [f32; 4]| {
+                let mesh = crate::scene::Mesh {
+                    name: name.to_string(),
+                    vertices: corners
+                        .iter()
+                        .map(|&position| Vertex {
+                            position,
+                            normal,
+                            uv: [0.0, 0.0],
+                        })
+                        .collect(),
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    submeshes: vec![crate::scene::SubMeshRange {
+                        first_index: 0,
+                        index_count: 6,
+                        material: 0,
+                    }],
+                    skin: None,
+                };
+                let mut material = crate::scene::Material::flat(Some(name.to_string()), colour);
+                material.blend = blend;
+                material.depth_write = blend == Blend::Opaque;
+                let mesh = scene.add_model(mesh, vec![material], Vec::new());
+                scene.push_node(crate::scene::Node {
+                    mesh,
+                    transform: Mat4::IDENTITY,
+                    kind: NodeKind::Object,
+                    label: name.to_string(),
+                    skinned: false,
+                });
+            };
+            let flat = |x: (f32, f32), y: f32, z: f32| {
+                [[x.0, y, -z], [x.1, y, -z], [x.1, y, z], [x.0, y, z]]
+            };
+            quad(
+                "floor",
+                flat((-12.0, 12.0), 0.0, 12.0),
+                [0.0, 1.0, 0.0],
+                Blend::Opaque,
+                GREY,
+            );
+            quad(
+                "wall",
+                [
+                    [1.5, 0.0, -4.0],
+                    [1.5, 0.0, 4.0],
+                    [1.5, 3.0, 4.0],
+                    [1.5, 3.0, -4.0],
+                ],
+                [-1.0, 0.0, 0.0],
+                Blend::Opaque,
+                GREY,
+            );
+            if let Some(blend) = sheet {
+                quad(
+                    "sheet",
+                    flat((-2.0, 1.2), 0.03, 3.0),
+                    [0.0, 1.0, 0.0],
+                    blend,
+                    MAGENTA,
+                );
+            }
+            if shine.is_some() {
+                quad(
+                    "hidden",
+                    [
+                        [3.6, 0.0, -2.0],
+                        [3.6, 0.0, 2.0],
+                        [3.6, 1.6, 2.0],
+                        [3.6, 1.6, -2.0],
+                    ],
+                    [-1.0, 0.0, 0.0],
+                    Blend::Opaque,
+                    GREY,
+                );
+                scene.nodes[2].kind = NodeKind::Figure;
+            }
+            let (mut day, _) = crate::lighting::SceneLight::at_day_fraction_mode(
+                0.5,
+                crate::lighting::LightingMode::Modern,
+            );
+            day.directed = [0.0; 3];
+            day.ambient = [0.6; 3];
+            day.fog_curve = None;
+            scene.light = Some(day);
+            let camera =
+                crate::camera::Camera::look_at(Vec3::new(-9.0, 11.0, -0.01), Vec3::ZERO, Vec3::Y)
+                    .with_clip(0.5, 200.0);
+            scene.camera = crate::CameraSpec::named("bounce", camera);
+            let format = wgpu::TextureFormat::Rgba16Float;
+            let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+            renderer.set_clock(Some(0.0));
+            renderer.set_weather_clock(0);
+            renderer.set_camera(scene.camera.to_camera());
+            if shine == Some(true) {
+                renderer.set_silhouette_nodes(&[(2, 1)]);
+            }
+            let make = |format, usage| {
+                context.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("bounce test"),
+                    size: wgpu::Extent3d {
+                        width: 160,
+                        height: 120,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+            };
+            let target = make(
+                format,
+                wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+            );
+            let depth = make(
+                wgpu::TextureFormat::Depth32Float,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            );
+            let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+            let depth = depth.create_view(&wgpu::TextureViewDescriptor::default());
+            for _ in 0..4 {
+                renderer.render_to(
+                    &context.device,
+                    &context.queue,
+                    &scene,
+                    &view,
+                    &depth,
+                    160,
+                    120,
+                );
+            }
+            let raw =
+                read_texture_packed(&context.device, &context.queue, &target, 160, 120, 8).unwrap();
+            let m = scene.camera.to_camera().view_projection(160.0 / 120.0).0;
+            let over_green = |world: Vec3, channel: usize| {
+                let clip: Vec<f32> = (0..4)
+                    .map(|r| m[0][r] * world.x + m[1][r] * world.y + m[2][r] * world.z + m[3][r])
+                    .collect();
+                let x = ((clip[0] / clip[3] * 0.5 + 0.5) * 160.0) as usize;
+                let y = ((0.5 - clip[1] / clip[3] * 0.5) * 120.0) as usize;
+                let texel = &raw[(y * 160 + x) * 8..][..8];
+                half_at(texel, channel) / half_at(texel, 1)
+            };
+            (
+                over_green(Vec3::new(1.5, 0.8, 0.0), 0),
+                over_green(Vec3::new(0.9, 0.0, 0.0), 2),
+            )
+        };
+        crate::quality::set_light_override(Some(true));
+        crate::quality::set_extreme_lights(true);
+        let (bare, opaque, added) = (
+            spots(None, None).0,
+            spots(Some(Blend::Opaque), None).0,
+            spots(Some(Blend::AddOne), None).0,
+        );
+        let (unlisted, tinted) = (spots(None, Some(false)).1, spots(None, Some(true)).1);
+        crate::quality::set_extreme_lights(false);
+        crate::quality::set_light_override(None);
+        eprintln!("xlight35 bounce red/green: bare {bare} opaque {opaque} added {added}");
+        assert!(
+            opaque > bare + 0.05,
+            "an opaque sheet bounces: {bare} {opaque}"
+        );
+        assert!(
+            (added - bare).abs() < 0.01,
+            "an added one does not: {bare} {added}"
+        );
+        eprintln!("xlight35 bounce blue/green at the foot: unlisted {unlisted} tinted {tinted}");
+        assert!(
+            (tinted - unlisted).abs() < 0.01,
+            "the see-through tint sends nothing"
+        );
+    }
+
     /// lights31: an effect light beside the floor lights it - the guard for "the lamp is drawn,
     /// the light it casts is missing". A dark floor and one lantern light two units up and three
     /// to the side: the centre pixel takes its colour through the effect-light pass (the Classic
     /// falloff here; the Modern per-pixel path is photographed by `lights31_night`).
     #[test]
     fn the_effect_light_lights_the_floor() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };
@@ -12070,7 +14056,7 @@ mod tests {
     /// scene of one triangle lit the frame; hiding the only node leaves the clear colour.
     #[test]
     fn nodevis_a_hidden_node_leaves_no_pixel() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };
@@ -12101,7 +14087,7 @@ mod tests {
     /// frame times are printed for the report.
     #[test]
     fn nodevis_a_mover_toggle_keeps_the_kept_map() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };
@@ -12194,7 +14180,7 @@ mod tests {
     /// darkest floor pixel.
     #[test]
     fn nodevis_hiding_a_still_caster_removes_its_shadow() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };
@@ -12591,7 +14577,7 @@ mod tests {
     /// brighter one stays above white rather than clipping in the HDR target.
     #[test]
     fn the_present_pass_scales_the_scene_to_the_paper_white() {
-        let _gpu = crate::capture::gpu_lock();
+        let _gpu = crate::capture::switches_lock();
         let Some(context) = GpuContext::create().unwrap() else {
             return;
         };
@@ -12694,5 +14680,761 @@ mod tests {
             read_texture_rgba16f_sdr(device, queue, &target, 2, 1, levels.white_scale()).unwrap();
         assert_eq!(sdr.get(0..4), Some([255u8, 255, 255, 255].as_slice()));
         assert_eq!(sdr.get(4..8), Some([255u8, 255, 255, 255].as_slice()));
+    }
+
+    /// The lighting lab (RENDER-01-R37-xlab36-1): every row group changes the Extreme picture, and
+    /// the defaults leave it as it was. One floor, one wall and a fire and a lantern at night
+    /// (fog on), and a bright grey-orange day for the post rows, rendered to the linear
+    /// `Rgba16Float` target the grade needs; the frame's mean colour is compared per row.
+    #[test]
+    fn the_lab_rows_change_the_extreme_picture() {
+        use crate::devtweak::{reset_lab_all, set_lab, Lab};
+        use crate::effects::draw::{ClassedLight, EffectBatch, EffectLight, ExtremeLights};
+        let _gpu = crate::capture::switches_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let build = |kind: u8| {
+            // Kinds: 0 day, 1 night (fires with a beam of their own), 2 low sun in fog, 3 the
+            // same night with lights that have no volume of their own (the air glow's case).
+            let (night, sun) = (kind == 1 || kind == 3, kind == 2);
+            let mut scene = Scene::empty();
+            let mut quad = |name: &str, corners: [[f32; 3]; 4], normal: [f32; 3], rgb: [f32; 3]| {
+                let mesh = crate::scene::Mesh {
+                    name: name.to_string(),
+                    vertices: corners
+                        .iter()
+                        .map(|&position| Vertex {
+                            position,
+                            normal,
+                            uv: [0.0, 0.0],
+                        })
+                        .collect(),
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    submeshes: vec![crate::scene::SubMeshRange {
+                        first_index: 0,
+                        index_count: 6,
+                        material: 0,
+                    }],
+                    skin: None,
+                };
+                let material = crate::scene::Material::flat(
+                    Some(name.to_string()),
+                    [rgb[0], rgb[1], rgb[2], 1.0],
+                );
+                let mesh = scene.add_model(mesh, vec![material], Vec::new());
+                scene.push_node(crate::scene::Node {
+                    mesh,
+                    transform: Mat4::IDENTITY,
+                    kind: NodeKind::Object,
+                    label: name.to_string(),
+                    skinned: false,
+                });
+            };
+            quad(
+                "floor",
+                [
+                    [-12.0, 0.0, -12.0],
+                    [12.0, 0.0, -12.0],
+                    [12.0, 0.0, 12.0],
+                    [-12.0, 0.0, 12.0],
+                ],
+                [0.0, 1.0, 0.0],
+                [0.9, 0.55, 0.25],
+            );
+            quad(
+                "wall",
+                [
+                    [1.5, 0.0, -4.0],
+                    [1.5, 0.0, 4.0],
+                    [1.5, 3.0, 4.0],
+                    [1.5, 3.0, -4.0],
+                ],
+                [-1.0, 0.0, 0.0],
+                [0.7, 0.7, 0.7],
+            );
+            let (mut light, _) = crate::lighting::SceneLight::at_day_fraction_mode(
+                if night { 23.0 / 24.0 } else { 0.5 },
+                crate::lighting::LightingMode::Modern,
+            );
+            light.directed = [0.0; 3];
+            light.ambient = if night { [0.05; 3] } else { [1.6; 3] };
+            // Night has fog (its density row needs some); the day is clear.
+            light.fog_curve = night.then_some([4.0, 9.0, 0.7, 40.0, 0.2]);
+            if sun {
+                // A low sun with shadows in fog: the penumbra and the shafts.
+                light.directed = [1.0; 3];
+                light.ambient = [0.3; 3];
+                light.sun_dir = Vec3::new(-0.6, 0.7, 0.2).normalize_or(Vec3::Y).to_array();
+                light.shadows = true;
+                light.fog_curve = Some([6.0, 12.0, 0.8, 60.0, 0.3]);
+            }
+            scene.light = Some(light);
+            let camera =
+                crate::camera::Camera::look_at(Vec3::new(0.0, 14.0, -0.01), Vec3::ZERO, Vec3::Y)
+                    .with_clip(0.2, 200.0);
+            scene.camera = crate::CameraSpec::named("lab", camera);
+            scene
+        };
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let view_of = |format, usage| {
+            context.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("lab test"),
+                size: wgpu::Extent3d {
+                    width: 160,
+                    height: 120,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let target = view_of(
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let depth = view_of(
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = depth.create_view(&wgpu::TextureViewDescriptor::default());
+        crate::quality::set_extreme_lights(true);
+        crate::quality::set_light_override(Some(true));
+        let light = |fire: bool, at: [f32; 3], volume: f32| ClassedLight {
+            light: EffectLight {
+                pos: at,
+                range: 6.0,
+                colour: [0.9, 0.5, 0.2, 1.0],
+                draws: 1,
+                boost: 1.0,
+            },
+            fire,
+            volume,
+            stretch: 2.0,
+        };
+        // Each scene's mean linear colour with the lab rows `rows` and the tuning rows `tune` set
+        // (all others default).
+        // Tuning rows held for every render while a block of the test needs them (the lantern
+        // shadows off for the reach row); `mean_t` resets the registry, then sets these.
+        let standing: std::cell::RefCell<Vec<(&'static str, f32)>> = Default::default();
+        let mean_t = |kind: u8, rows: &[(Lab, f32)], tune: &[(&str, f32)]| -> Vec<[f32; 3]> {
+            let night = kind == 1 || kind == 3;
+            let volume = if kind == 3 { 0.0 } else { 0.9 };
+            reset_lab_all();
+            crate::xtune::reset_all();
+            for (name, value) in standing.borrow().iter() {
+                crate::xtune::set(name, *value);
+            }
+            for (key, value) in rows {
+                set_lab(*key, *value);
+            }
+            for (name, value) in tune {
+                assert!(crate::xtune::set(name, *value).is_some(), "{name}");
+            }
+            let scene = build(kind);
+            let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+            renderer
+                .attach_effects(&context, &crate::effects::EffectArt::default())
+                .unwrap();
+            renderer.set_clock(Some(0.0));
+            renderer.set_weather_clock(0);
+            renderer.set_camera(scene.camera.to_camera());
+            if night {
+                renderer.set_effect_batch(EffectBatch {
+                    extreme: Some(ExtremeLights {
+                        fixed: vec![
+                            light(true, [-3.0, 1.0, 0.0], volume),
+                            light(false, [3.0, 1.0, 3.0], volume),
+                        ],
+                        moving: Vec::new(),
+                    }),
+                    ..Default::default()
+                });
+            }
+            for _ in 0..4 {
+                renderer.render_to(
+                    &context.device,
+                    &context.queue,
+                    &scene,
+                    &view,
+                    &depth,
+                    160,
+                    120,
+                );
+            }
+            let raw =
+                read_texture_packed(&context.device, &context.queue, &target, 160, 120, 8).unwrap();
+            raw.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|t| [0, 1, 2].map(|c| half_at(t, c).clamp(0.0, 64.0)))
+                .collect()
+        };
+        let mean = |kind: u8, rows: &[(Lab, f32)]| mean_t(kind, rows, &[]);
+        let avg = |v: &[[f32; 3]]| -> [f32; 3] {
+            let n = v.len().max(1) as f32;
+            [0, 1, 2].map(|c| v.iter().map(|p| p[c]).sum::<f32>() / n)
+        };
+        let lum = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        // The mean absolute difference per pixel and channel, so a changed edge counts.
+        let moved = |a: &[[f32; 3]], b: &[[f32; 3]]| {
+            a.iter()
+                .zip(b)
+                .map(|(p, q)| (0..3).map(|i| (p[i] - q[i]).abs()).sum::<f32>())
+                .sum::<f32>()
+                / a.len().max(1) as f32
+        };
+        crate::quality::set_bloom(true);
+        let day = mean(0, &[]);
+        let night = mean(1, &[]);
+        let sunny = mean(2, &[]);
+        // The defaults are the frame as shipped: nothing set twice gives the same picture.
+        assert!(moved(&day, &mean(0, &[])) < 1e-4, "day is steady");
+        assert!(moved(&night, &mean(1, &[])) < 1e-4, "night is steady");
+        assert!(moved(&sunny, &mean(2, &[])) < 1e-4, "sun is steady");
+        let mut report = String::new();
+        let mut check = |name: &str, base: &[[f32; 3]], rows: &[(Lab, f32)], kind: u8| {
+            let now = mean(kind, rows);
+            let d = moved(base, &now);
+            let (a, b) = (avg(base), avg(&now));
+            report.push_str(&format!(
+                "{name}: moved {d:.4} (lum {:.4} -> {:.4})\n",
+                lum(a),
+                lum(b)
+            ));
+            assert!(
+                d > 0.0005,
+                "{name} does not change the picture: {d}\n{report}"
+            );
+            b
+        };
+        let (day_m, night_m, sunny_m) = (avg(&day), avg(&night), avg(&sunny));
+        // Post rows (the day).
+        let off = check(
+            "eye adaptation off + exposure 2",
+            &day,
+            &[(Lab::EyeAdapt, 0.0), (Lab::Exposure, 2.0)],
+            0,
+        );
+        assert!(lum(off) > lum(day_m), "a bigger exposure is brighter");
+        let flat = check("tone curve off", &day, &[(Lab::ToneCurve, 0.0)], 0);
+        assert!(
+            lum(flat) > lum(day_m),
+            "without the shoulder the highlights stay high"
+        );
+        let grey = check("saturation 0", &day, &[(Lab::Saturation, 0.0)], 0);
+        assert!(
+            (grey[0] - grey[2]).abs() < (day_m[0] - day_m[2]).abs(),
+            "saturation 0 greys the colour"
+        );
+        check("contrast 2", &day, &[(Lab::Contrast, 2.0)], 0);
+        check(
+            "exposure bounds",
+            &day,
+            &[(Lab::ExposureMin, 3.0), (Lab::ExposureMax, 4.0)],
+            0,
+        );
+        check("GTAO strength 4", &day, &[(Lab::AoStrength, 4.0)], 0);
+        check(
+            "GTAO radius 8",
+            &day,
+            &[(Lab::AoRadius, 8.0), (Lab::AoStrength, 4.0)],
+            0,
+        );
+        check("bloom strength 1", &day, &[(Lab::BloomStrength, 1.0)], 0);
+        check("bloom threshold 0", &day, &[(Lab::BloomThreshold, 0.0)], 0);
+        check("bounce 8", &day, &[(Lab::Bounce, 8.0)], 0);
+        // Light rows (the night, fog on).
+        let dark = check("fire light 0", &night, &[(Lab::FireLight, 0.0)], 1);
+        assert!(lum(dark) < lum(night_m), "no fire light is darker");
+        let bright = check("lantern light 4", &night, &[(Lab::LanternLight, 4.0)], 1);
+        assert!(
+            lum(bright) > lum(night_m),
+            "four times the lantern is brighter"
+        );
+        check("fire height 3", &night, &[(Lab::FireHeight, 3.0)], 1);
+        // With the eye held (RENDER-01-R37-det41-1: at a pinned clock the eye takes its target
+        // at once, so a darker picture is exposed up again and the mean says nothing of the
+        // light itself), and the lanterns not casting: the test's wall hides half the floor from
+        // the lantern (RENDER-01-R38-xgi38-6), which a short reach never lights anyway.
+        standing.borrow_mut().push(("xgi.lantern_shadows", 0.0));
+        let held = mean(1, &[(Lab::EyeAdapt, 0.0)]);
+        let short = check(
+            "light reach 0.25",
+            &held,
+            &[(Lab::LightReach, 0.25), (Lab::EyeAdapt, 0.0)],
+            1,
+        );
+        assert!(lum(short) < lum(avg(&held)), "a shorter reach lights less");
+        standing.borrow_mut().clear();
+        check("beam gain 8", &night, &[(Lab::BeamGain, 8.0)], 1);
+        check("fog density 3", &night, &[(Lab::FogDensity, 3.0)], 1);
+        check("shadow softness 4", &sunny, &[(Lab::ShadowSoft, 4.0)], 2);
+        check("shaft gain 8", &sunny, &[(Lab::ShaftGain, 8.0)], 2);
+        let _ = sunny_m;
+        // The tuning registry's rows (`xtune`, RENDER-01-R38-xgi38-1..8; audited by lane xpanel44):
+        // each row moves the picture of the scene its condition names (`xtune::condition`). A row
+        // is judged against the same scene with `base` set, so a row that only acts on top of
+        // another (the ground ceiling over a strong light) is shown to.
+        let mut audit = |name: &str, kind: u8, base: &[(&str, f32)], rows: &[(&str, f32)]| {
+            let first = mean_t(kind, &[], base);
+            let mut both: Vec<(&str, f32)> = base.to_vec();
+            both.extend_from_slice(rows);
+            let now = mean_t(kind, &[], &both);
+            let d = moved(&first, &now);
+            report.push_str(&format!("{name}: moved {d:.4} ({rows:?} over {base:?})\n"));
+            // The contact shadow fills the gaps of the shadow map (a short march at a wall's foot),
+            // so on this floor it moves the mean by a millionth: still more than a repeat (< 1e-4
+            // asserted above is the rows' tolerance; this row is judged against zero).
+            let least = if name == "xgi.contact" { 1e-7 } else { 0.0005 };
+            assert!(
+                d > least,
+                "tuning row {name} does not change scene {kind}: {d}\n{report}"
+            );
+            for (row, _) in rows {
+                assert!(crate::xtune::find(row).is_some(), "{row}");
+            }
+        };
+        audit("xgi.hdr off", 0, &[], &[("xgi.hdr", 0.0)]);
+        audit("xgi.gi off", 0, &[], &[("xgi.gi", 0.0)]);
+        audit("xgi.wall_gain", 1, &[], &[("xgi.wall_gain", 4.0)]);
+        audit("xgi.light_warmth", 1, &[], &[("xgi.light_warmth", 0.0)]);
+        // The row's default is 1.5 (RENDER-01-R26-xgi53-2): judge it at the darker end.
+        audit("xgi.night_ambient", 1, &[], &[("xgi.night_ambient", 0.55)]);
+        audit("xgi.moon_tint", 1, &[], &[("xgi.moon_tint", 0.0)]);
+        // The sunlight row acts on the directed light: the sunny scene (2) has one.
+        audit("xgi.sun_light", 2, &[], &[("xgi.sun_light", 2.0)]);
+        // The key is the exposure's target: a picture the bounds already clamp (this test's bright
+        // day is clamped at the lower one) ignores it, so the day's key is judged with the lower
+        // bound out of the way.
+        audit(
+            "xgi.key_day",
+            0,
+            &[("xgi.adapt", 1.0), ("xgi.exposure_min", 0.1)],
+            &[("xgi.key_day", 0.5)],
+        );
+        audit(
+            "xgi.key_night",
+            1,
+            &[("xgi.adapt", 1.0)],
+            &[("xgi.key_night", 0.3)],
+        );
+        audit(
+            "xgi.adapt",
+            0,
+            &[("xgi.exposure_min", 0.1)],
+            &[("xgi.adapt", 1.0)],
+        );
+        audit(
+            "xgi.exposure_min",
+            0,
+            &[],
+            &[("xgi.exposure_min", 1.8), ("xgi.exposure_max", 4.0)],
+        );
+        // The upper bound acts where the picture is darker than the key: a night with a high key.
+        audit(
+            "xgi.exposure_max",
+            1,
+            &[("xgi.adapt", 1.0), ("xgi.key_night", 0.3)],
+            &[("xgi.exposure_max", 4.0)],
+        );
+        audit("xgi.contrast", 0, &[], &[("xgi.contrast", 1.6)]);
+        audit("xgi.hue_keep", 0, &[], &[("xgi.hue_keep", 1.0)]);
+        audit("xgi.saturation", 0, &[], &[("xgi.saturation", 0.5)]);
+        audit("xgi.night_desat", 1, &[], &[("xgi.night_desat", 1.0)]);
+        audit("xgi.bloom", 0, &[], &[("xgi.bloom", 0.4)]);
+        audit(
+            "xgi.bloom_threshold",
+            0,
+            &[("xgi.bloom", 0.4)],
+            &[("xgi.bloom_threshold", 0.0)],
+        );
+        audit(
+            "xgi.bloom_radius",
+            0,
+            &[("xgi.bloom", 0.4), ("xgi.bloom_threshold", 0.0)],
+            &[("xgi.bloom_radius", 0.3)],
+        );
+        audit("xgi.ssgi_gain", 0, &[], &[("xgi.ssgi_gain", 6.0)]);
+        audit(
+            "xgi.ssgi_radius",
+            0,
+            &[("xgi.ssgi_gain", 6.0)],
+            &[("xgi.ssgi_radius", 12.0)],
+        );
+        audit("xgi.air_glow", 3, &[], &[("xgi.air_glow", 1.0)]);
+        // On by default now (owner 2026-12-09): the row is judged switched off.
+        audit(
+            "xgi.lantern_shadows",
+            1,
+            &[],
+            &[("xgi.lantern_shadows", 0.0)],
+        );
+        audit("xgi.contact", 2, &[], &[("xgi.contact", 0.0)]);
+        audit("xgi.specular", 1, &[], &[("xgi.specular", 2.0)]);
+        // Three rows the scene cannot show: the two window rows light the windows of a town's
+        // houses (a texture of the original's buildings, none here), and the light gain and the
+        // ground ceiling act on the terrain's ground only (`x_one`'s `ground` case; this scene's
+        // floor is an object), and the lit-ground bounce needs the terrain under the light
+        // (`ground_height`); the bounce's history keeps frames, and a pinned clock (every scenario
+        // and this test) takes the converged picture every frame (RENDER-01-R37-det41-1), so it
+        // acts on a live clock only. `xtune::condition` says so, and the review scenario shows them.
+        let shown: std::collections::BTreeSet<String> = report
+            .lines()
+            .filter_map(|l| l.split(" moved").next())
+            .map(|n| {
+                n.trim_end_matches(':')
+                    .split(' ')
+                    .next()
+                    .unwrap_or("")
+                    .to_string()
+            })
+            .collect();
+        for knob in crate::xtune::knobs() {
+            let by_audit = shown.contains(knob.name)
+                || matches!(
+                    knob.key,
+                    crate::xtune::K::WindowGlow
+                        | crate::xtune::K::WindowShare
+                        | crate::xtune::K::LightGain
+                        | crate::xtune::K::GroundCap
+                        | crate::xtune::K::GroundBounce
+                        | crate::xtune::K::SsgiHistory
+                        // The spell rows act on a spell effect's moving light; this scene casts
+                        // no spell (test `a_spell_light_is_raised_at_extreme_only` covers them).
+                        | crate::xtune::K::SpellLightReach
+                        | crate::xtune::K::SpellLightGain
+                        // The moon's row acts on the night's directed light; the night scenes
+                        // here have none (`directed` 0), the review scenario shows it.
+                        | crate::xtune::K::MoonLight
+                );
+            assert!(by_audit, "{} is in no audit line:\n{report}", knob.name);
+        }
+        crate::xtune::reset_all();
+        reset_lab_all();
+        crate::quality::set_bloom(false);
+        crate::quality::set_extreme_lights(false);
+        crate::quality::set_light_override(None);
+        eprintln!("xlab36 lab rows:\n{report}");
+    }
+
+    /// RENDER-01-R26-xgi53-1: at Extreme the Bloom setting is the wide bloom's only way in.
+    /// With it off the bloom's row changes nothing at all; with it on the picture changes, so a
+    /// regression that ignores the setting again fails here. A bright lamp face over a dark
+    /// floor, rendered to the linear `Rgba16Float` target the grade needs.
+    #[test]
+    fn bloom_off_is_no_bloom_at_extreme() {
+        let _gpu = crate::capture::switches_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        crate::devtweak::reset_lab_all();
+        crate::xtune::reset_all();
+        let mut scene = Scene::empty();
+        let mut quad = |name: &str, corners: [[f32; 3]; 4], normal: [f32; 3], rgb: [f32; 3]| {
+            let mesh = crate::scene::Mesh {
+                name: name.to_string(),
+                vertices: corners
+                    .iter()
+                    .map(|&position| Vertex {
+                        position,
+                        normal,
+                        uv: [0.0, 0.0],
+                    })
+                    .collect(),
+                indices: vec![0, 1, 2, 0, 2, 3],
+                submeshes: vec![crate::scene::SubMeshRange {
+                    first_index: 0,
+                    index_count: 6,
+                    material: 0,
+                }],
+                skin: None,
+            };
+            let material =
+                crate::scene::Material::flat(Some(name.to_string()), [rgb[0], rgb[1], rgb[2], 1.0]);
+            let mesh = scene.add_model(mesh, vec![material], Vec::new());
+            scene.push_node(crate::scene::Node {
+                mesh,
+                transform: Mat4::IDENTITY,
+                kind: NodeKind::Object,
+                label: name.to_string(),
+                skinned: false,
+            });
+        };
+        quad(
+            "lamp",
+            [
+                [-1.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 3.0, 0.0],
+                [-1.0, 3.0, 0.0],
+            ],
+            [0.0, 0.0, -1.0],
+            [6.0, 6.0, 6.0],
+        );
+        quad(
+            "floor",
+            [
+                [-12.0, 0.0, -12.0],
+                [12.0, 0.0, -12.0],
+                [12.0, 0.0, 12.0],
+                [-12.0, 0.0, 12.0],
+            ],
+            [0.0, 1.0, 0.0],
+            [0.02, 0.02, 0.02],
+        );
+        let (mut light, _) = crate::lighting::SceneLight::at_day_fraction_mode(
+            0.5,
+            crate::lighting::LightingMode::Modern,
+        );
+        light.directed = [0.0; 3];
+        light.ambient = [0.2; 3];
+        scene.light = Some(light);
+        let camera = crate::camera::Camera::look_at(
+            Vec3::new(0.0, 2.0, -6.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::Y,
+        )
+        .with_clip(0.2, 200.0);
+        scene.camera = crate::CameraSpec::named("bloom", camera);
+
+        let format = wgpu::TextureFormat::Rgba16Float;
+        let texture = |format, usage| {
+            context.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("bloom test"),
+                size: wgpu::Extent3d {
+                    width: 160,
+                    height: 120,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let target = texture(
+            format,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let depth = texture(
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = depth.create_view(&wgpu::TextureViewDescriptor::default());
+        crate::quality::set_extreme_lights(true);
+        crate::quality::set_light_override(Some(true));
+        let mut renderer = GpuRenderer::new(&context, &scene, format).unwrap();
+        renderer.set_clock(Some(0.0));
+        renderer.set_weather_clock(0);
+        renderer.set_camera(scene.camera.to_camera());
+        // The mean linear colour with the Bloom setting `bloom` and the wide bloom's row at
+        // `strength` (every other row default).
+        let shot = |bloom: bool, strength: f32| -> Vec<[f32; 3]> {
+            crate::quality::set_bloom(bloom);
+            assert!(crate::xtune::set("xgi.bloom", strength).is_some());
+            for _ in 0..4 {
+                renderer.render_to(
+                    &context.device,
+                    &context.queue,
+                    &scene,
+                    &view,
+                    &depth,
+                    160,
+                    120,
+                );
+            }
+            let raw =
+                read_texture_packed(&context.device, &context.queue, &target, 160, 120, 8).unwrap();
+            raw.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|t| [0, 1, 2].map(|c| half_at(t, c).clamp(0.0, 64.0)))
+                .collect()
+        };
+        // The mean absolute difference per pixel and channel.
+        let moved = |a: &[[f32; 3]], b: &[[f32; 3]]| -> f32 {
+            a.iter()
+                .zip(b)
+                .map(|(p, q)| (0..3).map(|i| (p[i] - q[i]).abs()).sum::<f32>())
+                .sum::<f32>()
+                / a.len().max(1) as f32
+        };
+        let off_with = shot(false, 0.1);
+        let off_without = shot(false, 0.0);
+        let on = shot(true, 0.1);
+        let off = moved(&off_with, &off_without);
+        assert!(
+            off < 1e-5,
+            "with the Bloom setting off the wide bloom's row changed the picture: {off}"
+        );
+        let on = moved(&on, &off_with);
+        assert!(
+            on > 1e-3,
+            "with the Bloom setting on the wide bloom changed nothing: {on}"
+        );
+        crate::xtune::reset_all();
+        crate::quality::set_bloom(false);
+        crate::quality::set_extreme_lights(false);
+        crate::quality::set_light_override(None);
+    }
+
+    /// RENDER-01-R39-icefire39-1..3: three figure quads side by side (a fire body, the ice golem's
+    /// glass, a plain one). Below Extreme the classified scene is byte-identical to the unclassified
+    /// one; at Extreme the fire body glows and pulses, the glass changes what it draws, the plain
+    /// one stays.
+    #[test]
+    fn figure_fx_acts_only_at_extreme_and_the_ember_pulses() {
+        use crate::figure_fx::FigureFx;
+        let _gpu = crate::capture::switches_lock();
+        let Some(context) = GpuContext::create().unwrap() else {
+            return;
+        };
+        let build = |fx: [FigureFx; 3]| {
+            let mut scene = Scene::empty();
+            for (i, fx) in fx.into_iter().enumerate() {
+                let x = (i as f32 - 1.0) * 3.0;
+                let mesh = crate::scene::Mesh {
+                    name: format!("fx{i}"),
+                    vertices: [
+                        [-1.0, 0.0, -1.0],
+                        [1.0, 0.0, -1.0],
+                        [1.0, 0.0, 1.0],
+                        [-1.0, 0.0, 1.0],
+                    ]
+                    .iter()
+                    .map(|&p| Vertex {
+                        position: [p[0] + x, p[1], p[2]],
+                        normal: [0.0, 1.0, 0.0],
+                        uv: [0.0, 0.0],
+                    })
+                    .collect(),
+                    indices: vec![0, 1, 2, 0, 2, 3],
+                    submeshes: vec![crate::scene::SubMeshRange {
+                        first_index: 0,
+                        index_count: 6,
+                        material: 0,
+                    }],
+                    skin: None,
+                };
+                let mut material = crate::scene::Material::flat(Some(format!("fx{i}")), [0.5; 4]);
+                material.figure_fx = fx;
+                let mesh = scene.add_model(mesh, vec![material], Vec::new());
+                scene.push_node(crate::scene::Node {
+                    mesh,
+                    transform: Mat4::IDENTITY,
+                    kind: NodeKind::Figure,
+                    label: format!("fx{i}"),
+                    skinned: false,
+                });
+            }
+            let (mut day, _) = crate::lighting::SceneLight::at_day_fraction_mode(
+                0.5,
+                crate::lighting::LightingMode::Modern,
+            );
+            day.shadows = false;
+            day.fog_curve = None;
+            day.directed = [0.15; 3];
+            day.ambient = [0.1; 3];
+            scene.light = Some(day);
+            let camera =
+                crate::camera::Camera::look_at(Vec3::new(0.0, 12.0, -0.01), Vec3::ZERO, Vec3::Y)
+                    .with_clip(0.5, 200.0);
+            scene.camera = crate::CameraSpec::named("figure fx", camera);
+            scene
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let frame = |scene: &Scene, seconds: f32| {
+            let mut renderer = GpuRenderer::new(&context, scene, format).unwrap();
+            renderer.set_clock(Some(seconds));
+            renderer.set_weather_clock(0);
+            renderer.set_camera(scene.camera.to_camera());
+            // Two frames: the first writes the ember pulse, the second shows it.
+            let _ = draw(&context, &renderer, scene);
+            draw(&context, &renderer, scene)
+        };
+        // The mean of a box around the quad `i`'s centre.
+        let mean = |f: &Frame, scene: &Scene, i: usize| {
+            let m = scene.camera.to_camera().view_projection(160.0 / 120.0).0;
+            let world = Vec3::new((i as f32 - 1.0) * 3.0, 0.0, 0.0);
+            let clip: Vec<f32> = (0..4)
+                .map(|r| m[0][r] * world.x + m[1][r] * world.y + m[2][r] * world.z + m[3][r])
+                .collect();
+            let cx = ((clip[0] / clip[3] * 0.5 + 0.5) * 160.0) as usize;
+            let cy = ((0.5 - clip[1] / clip[3] * 0.5) * 120.0) as usize;
+            let mut sum = [0.0f32; 3];
+            for y in cy - 3..cy + 3 {
+                for x in cx - 3..cx + 3 {
+                    for (c, s) in sum.iter_mut().enumerate() {
+                        *s += f32::from(f.rgba8[(y * 160 + x) * 4 + c]) / 36.0;
+                    }
+                }
+            }
+            sum
+        };
+        let plain = build([FigureFx::None; 3]);
+        let fx = build([
+            FigureFx::Ember { hot: false },
+            FigureFx::IceGlass,
+            FigureFx::None,
+        ]);
+        crate::quality::set_light_override(Some(true));
+        // Below Extreme: nothing changes, not one byte.
+        let (a, b) = (frame(&plain, 0.0), frame(&fx, 0.0));
+        assert_eq!(
+            a.rgba8, b.rgba8,
+            "High draws the classified figures as before"
+        );
+        // At Extreme.
+        crate::quality::set_extreme_lights(true);
+        let times = [0.0f32, 0.6, 1.2, 1.8];
+        let pulses: Vec<[f32; 3]> = times
+            .iter()
+            .map(|&t| mean(&frame(&fx, t), &fx, 0))
+            .collect();
+        let base = frame(&plain, 0.0);
+        let glow = frame(&fx, 0.0);
+        let glass_x = mean(&glow, &fx, 1);
+        let glass_plain = mean(&base, &plain, 1);
+        let control_x = mean(&glow, &fx, 2);
+        let control_plain = mean(&base, &plain, 2);
+        crate::quality::set_extreme_lights(false);
+        crate::quality::set_light_override(None);
+        let (lo, hi) = pulses.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| {
+            (lo.min(p[0]), hi.max(p[0]))
+        });
+        eprintln!("icefire39 ember red over time {pulses:?}; glass {glass_x:?} vs {glass_plain:?}");
+        assert!(hi - lo > 6.0, "the ember pulses: {lo}..{hi}");
+        assert!(
+            lo > mean(&base, &plain, 0)[0] + 5.0,
+            "the ember glows: {lo}"
+        );
+        let moved: f32 = glass_x
+            .iter()
+            .zip(glass_plain)
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(
+            moved > 4.0,
+            "the glass draws differently at Extreme: {moved}"
+        );
+        for (a, b) in control_x.iter().zip(control_plain) {
+            assert!(
+                (a - b).abs() < 1.5,
+                "the plain figure stays: {control_x:?} {control_plain:?}"
+            );
+        }
     }
 }

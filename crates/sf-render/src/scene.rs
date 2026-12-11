@@ -33,7 +33,7 @@ use crate::terrain_blend::TerrainSurface;
 use serde::{Deserialize, Serialize};
 use sf_assets::{BorDocument, BsiDocument, MsbDocument, MshDocument};
 use sf_game::World;
-use sf_image::{BlockImage, DecodedImage};
+use sf_image::{BlockImage, BlockSurface, DecodedImage, PixelFormat};
 use sf_view::{Cell, TerrainView};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -846,6 +846,11 @@ pub struct Material {
     /// `B, G, R, 0`), `0..=1`. Added to the lit colour so windows, lanterns and fire meshes glow
     /// in the dark (ours: the engine's self-illumination is not decoded beyond the block).
     pub self_illum: [f32; 3],
+    /// A flat emission colour added to the lit colour AFTER the texture modulation (ours, for
+    /// callers that drive a glow themselves: `lit = lit + emission`). Unlike `self_illum` it is
+    /// not multiplied by the texel. Zero for every SF1 material; changed per frame through
+    /// [`crate::gpu::GpuRenderer::apply_material_updates`].
+    pub emission: [f32; 3],
     /// An overlay marker material: its pixels keep exactly their own colour, whatever the scene's
     /// light and fog are (ours, UI-01). The owner-coloured and hero-highlight figure markers
     /// (`live.rs`) are scene furniture, not lit surfaces: a lit box lost the highlight's yellow
@@ -879,14 +884,19 @@ pub struct Material {
     /// The map holds the layout the renderer samples: the packed form SF2 ships (`<stem>_n.dds`,
     /// DXT5) has **x in the alpha channel, y in green**, each `0..255` meaning `-1..1`;
     /// [`TextureData::packed_normal_map`] rearranges it to **x in red, y in green** (z
-    /// reconstructed in the shader); the renderer binds a **non-sRGB** view of the map (it is a
-    /// vector, not a colour). A mesh needs no tangent attribute: the basis is derived per pixel
-    /// from the position and UV derivatives (`crate::shaders` `tangent_basis`), so SF1's vertex
-    /// format and every SF1 draw stay as they were.
+    /// reconstructed in the shader) and keeps it **BC5** — two channels, no alpha, a quarter of
+    /// the RGBA8 bytes (RENDER-01-R28-normbc5-1); BC5 has no sRGB form, so its one view is
+    /// linear (it is a vector, not a colour). A mesh needs no tangent attribute: the basis is
+    /// derived per pixel from the position and UV derivatives (`crate::shaders` `tangent_basis`),
+    /// so SF1's vertex format and every SF1 draw stay as they were.
     pub normal_map: Option<usize>,
     /// How strongly [`Material::normal_map`] bends the shading normal, `0..=1` (`1` for the map as
     /// shipped). `0` with a map set draws the vertex normal.
     pub normal_strength: f32,
+    /// What this figure body gets at Lighting Extreme (ours, owner 2026-12-09,
+    /// [`crate::figure_fx`]): the ice golem's glass, the fire bodies' ember pulse. Set by
+    /// [`Material::classify`] from the stems; changes no pixel below Extreme.
+    pub figure_fx: crate::figure_fx::FigureFx,
 }
 
 /// A material's own specular highlight (RENDER-01-R28-matlook-1). **Ours**: SF1's engine has no
@@ -950,6 +960,9 @@ pub enum Shading {
     Water(WaterBody),
     /// Environment-mapped reflection (RENDER-01-25), from a metal or glass label.
     Reflective(Reflective),
+    /// A refractive translucent surface ([`crate::refract`], RENDER-01-R32-refract32-1..4):
+    /// SpellForce 2's "Reflect-Refract" materials. SF1 has none.
+    Refractive(crate::refract::Refractive),
 }
 
 /// Which water a surface is (RENDER-01-13): the sea (`Ocean`), a lake (`Lake.Water`), or the
@@ -1305,6 +1318,7 @@ impl Material {
             sway: 0.0,
             swing: SwingKind::None,
             self_illum: [0.0; 3],
+            emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
@@ -1312,6 +1326,7 @@ impl Material {
             specular: None,
             normal_map: None,
             normal_strength: 1.0,
+            figure_fx: crate::figure_fx::FigureFx::None,
         }
     }
 
@@ -1349,6 +1364,7 @@ impl Material {
                 raw.get(0xA7).copied().unwrap_or(0) as f32 / 255.0,
                 raw.get(0xA6).copied().unwrap_or(0) as f32 / 255.0,
             ],
+            emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
@@ -1356,6 +1372,7 @@ impl Material {
             specular: None,
             normal_map: None,
             normal_strength: 1.0,
+            figure_fx: crate::figure_fx::FigureFx::None,
         }
     }
 
@@ -1368,6 +1385,7 @@ impl Material {
         self.shading = Reflective::of(material_class(weapon_material, mesh, texture))
             .map_or(Shading::Standard, Shading::Reflective);
         self.sway = foliage_sway(mesh, texture);
+        self.figure_fx = crate::figure_fx::of_names(mesh, texture);
         // The species asks the names too: the bare words win separately from the plant word.
         let names = [
             mesh.unwrap_or("").to_ascii_lowercase(),
@@ -1742,16 +1760,22 @@ impl TextureData {
     }
 
     /// A tangent-space normal map from a shipped **packed** picture ([`Material::normal_map`],
-    /// RENDER-01-R28-matlook-2): the two varying channels of the file are rearranged to the
-    /// layout the renderer samples — **x into red, y into green**, blue left at 0 (z is
-    /// reconstructed in the shader), alpha opaque.
+    /// RENDER-01-R28-matlook-2 and RENDER-01-R28-normbc5-1): the two varying channels of the file
+    /// are rearranged to the layout the renderer samples — **x into red, y into green** (z is
+    /// reconstructed in the shader, nothing else is read) — and the result is kept **compressed**:
+    /// BC5 (two channels, one byte per texel) when the picture's sides are whole 4×4 blocks, which
+    /// is the form every shipped normal map has, so a 512² map is 262,144 bytes instead of the
+    /// 1,048,576 an RGBA8 upload held. A non-block-aligned picture (a tiny test map) falls back to
+    /// RGBA8 with the same x/red, y/green layout: a BC5 block cannot be written for a side that is
+    /// not a block, and the upload path decodes it the same way.
     ///
     /// `x_channel` and `y_channel` name the byte each axis sits in (0 red, 1 green, 2 blue, 3
     /// alpha), so the same helper reads SpellForce 2's `<stem>_n.dds` (x alpha, y green —
     /// `packed_normal_map(name, image, 3, 1)`) and a conventional `+X +Y +Z` RGB map (x red, y
-    /// green — `(0, 1)`) without a second rule. Alpha is opaque so the texture is not a cut-out
-    /// and the cut-out colour bleed leaves the vector texels alone; the renderer binds a
-    /// non-sRGB view of it (a vector, not a colour).
+    /// green — `(0, 1)`) without a second rule. Alpha is not carried (a vector map has none) and
+    /// the blocks are marked fully opaque, so the texture is not a cut-out: the renderer's cut-out
+    /// colour bleed and mip rules leave a vector map's texels alone. BC5 has no sRGB form, so the
+    /// renderer binds its one view (a vector, not a colour).
     ///
     /// # Errors
     ///
@@ -1775,23 +1799,69 @@ impl TextureData {
                 ),
             ));
         }
-        let mut pixels = Vec::with_capacity(want);
+        let name = name.into();
+        // The two axes in the renderer's layout, the channel swap applied once: R = x, G = y,
+        // B and A unused. Every BC5 block below is read from this buffer.
+        let mut layout = Vec::with_capacity(want);
         for texel in image.pixels.as_chunks::<4>().0 {
             let px = |c: usize| texel.get(c).copied().unwrap_or(128);
-            let x = px(x_channel);
-            let y = px(y_channel);
-            // R and G carry the two axes, B is unused (z is reconstructed) and alpha stays
-            // opaque, so the texture is not a cut-out: the renderer's cut-out colour bleed and
-            // its alpha-weighted mip chain leave a vector map's texels alone.
-            pixels.extend_from_slice(&[x, y, 0, 255]);
+            layout.extend_from_slice(&[px(x_channel), px(y_channel), 0, 255]);
+        }
+        if image.width.is_multiple_of(4) && image.height.is_multiple_of(4) {
+            return Ok(TextureData::normal_map_blocks(
+                name,
+                image.width,
+                image.height,
+                &layout,
+            ));
         }
         Ok(TextureData {
-            name: name.into(),
+            name,
             width: image.width,
             height: image.height,
-            pixels: TexturePixels::rgba(pixels),
+            pixels: TexturePixels::rgba(layout),
             verdicts: None,
         })
+    }
+
+    /// The BC5 form of a packed normal map in the renderer's layout (x in red, y in green): the
+    /// curated two-channel encoder over mip 0 and each halving level (`sf_assets::bc_encode`),
+    /// cut at the last level with a whole 4×4 block, exactly as the generated `<stem>_n.ktx2`
+    /// maps (`sf_convert::normal`) and the ground's neutral slices are built. The alpha class is
+    /// opaque, so the texture reads as fully opaque (not a cut-out) without a decode.
+    fn normal_map_blocks(name: String, width: u32, height: u32, layout: &[u8]) -> TextureData {
+        let mut levels = vec![BlockSurface {
+            width,
+            height,
+            data: sf_assets::bc_encode::encode_bc5(layout, width, height),
+        }];
+        for (w, h, px) in crate::texprep::mip_chain_plain(layout, width, height) {
+            if w < 4 || h < 4 {
+                break;
+            }
+            levels.push(BlockSurface {
+                width: w,
+                height: h,
+                data: sf_assets::bc_encode::encode_bc5(&px, w, h),
+            });
+        }
+        TextureData {
+            name,
+            width,
+            height,
+            pixels: TexturePixels::blocks(BlockImage {
+                format: PixelFormat::Bc5,
+                width,
+                height,
+                levels,
+                alpha: sf_image::AlphaCoverage {
+                    holes: false,
+                    opaque: true,
+                    partial: false,
+                },
+            }),
+            verdicts: None,
+        }
     }
 
     pub fn from_decoded(name: impl Into<String>, image: &DecodedImage) -> R<TextureData> {
@@ -2235,6 +2305,11 @@ pub struct Scene {
     /// renderer afresh for this scene instead of growing the running one, so the game a warm
     /// reset built draws its first frame from the state a fresh process' first frame has.
     pub cold_reset: bool,
+    /// A Texture quality switch in play (texswap36): the textures of this scene are the old
+    /// scene's at another size, so the renderer shares few or none of them. The old renderer
+    /// still draws through the rebuild (the world never shows a missing texture), at the price of
+    /// both tiers' textures resident until the swap.
+    pub tier_switch: bool,
     /// The nodes [`Scene::set_visible`] hid, by index (`true` = hidden). A node past the end - or
     /// one a caller pushed straight onto [`Scene::nodes`] - is visible, so a grown scene needs no
     /// second list kept in step with the first. The renderer skips a hidden node in every pass
@@ -2273,6 +2348,7 @@ impl Scene {
             draped: self.draped.clone(),
             delta_base: Some((base_meshes, base_textures)),
             cold_reset: false,
+            tier_switch: false,
             hidden: self.hidden.clone(),
         }
     }
@@ -2409,6 +2485,7 @@ impl Scene {
             draped: std::collections::BTreeMap::new(),
             delta_base: None,
             cold_reset: false,
+            tier_switch: false,
             hidden: Vec::new(),
         }
     }
@@ -2428,6 +2505,9 @@ impl Scene {
             material.texture = material.texture.map(|t| t + texture_base);
             // A generated normal map is a scene texture of its own (RENDER-01-R26-visnorm31-2).
             material.normal_map = material.normal_map.map(|t| t + texture_base);
+            if let Shading::Refractive(r) = &mut material.shading {
+                r.tint_blur = r.tint_blur.map(|t| t + texture_base);
+            }
             self.materials.push(material);
         }
         for sm in &mut mesh.submeshes {
@@ -2587,6 +2667,7 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
             sway: 0.0,
             swing: SwingKind::None,
             self_illum: [0.0; 3],
+            emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
@@ -2594,6 +2675,7 @@ pub fn build_scene(world: &World, options: &SceneBuildOptions) -> R<Scene> {
             specular: None,
             normal_map: None,
             normal_strength: 1.0,
+            figure_fx: crate::figure_fx::FigureFx::None,
         };
         let mesh_index = scene.add_model(mesh, vec![material], textures);
         scene.push_node(Node {
@@ -2919,6 +3001,7 @@ fn load_msb(path: &Path, texture: Option<&Path>, texture_root: Option<&Path>) ->
             sway: 0.0,
             swing: SwingKind::None,
             self_illum: [0.0; 3],
+            emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
@@ -2926,6 +3009,7 @@ fn load_msb(path: &Path, texture: Option<&Path>, texture_root: Option<&Path>) ->
             specular: None,
             normal_map: None,
             normal_strength: 1.0,
+            figure_fx: crate::figure_fx::FigureFx::None,
         };
         // A standalone mesh has no item column: its name is the label, the texture the last
         // resort (RENDER-01-24).
@@ -3016,6 +3100,7 @@ fn load_msh(path: &Path, texture_root: Option<&Path>) -> R<LoadedModel> {
             sway: 0.0,
             swing: SwingKind::None,
             self_illum: [0.0; 3],
+            emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
@@ -3023,6 +3108,7 @@ fn load_msh(path: &Path, texture_root: Option<&Path>) -> R<LoadedModel> {
             specular: None,
             normal_map: None,
             normal_strength: 1.0,
+            figure_fx: crate::figure_fx::FigureFx::None,
         };
         // The `.msh` path labels by the file stem and the diffuse map, like the `.msb` path
         // (RENDER-01-24).
@@ -3203,6 +3289,7 @@ fn figure_textures(
             sway: 0.0,
             swing: SwingKind::None,
             self_illum: [0.0; 3],
+            emission: [0.0; 3],
             unlit: false,
             coverage_sheet: false,
             lake_anim: [0.0; 2],
@@ -3210,6 +3297,7 @@ fn figure_textures(
             specular: None,
             normal_map: None,
             normal_strength: 1.0,
+            figure_fx: crate::figure_fx::FigureFx::None,
         };
         built.classify(0, Some(mesh), sm.material_texture_name().as_deref());
         materials.push(built);

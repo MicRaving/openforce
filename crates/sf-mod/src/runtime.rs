@@ -554,7 +554,7 @@ impl ModSet {
         // An absent list is not a note: it is the plain game (the plan says so in its own note,
         // and a run without mods prints nothing). Everything else the plan noticed — a disabled
         // entry, a folder with no manifest — is worth showing.
-        if plan.list_path.is_some() {
+        if plan.list_path.is_some() || !plan.mods.is_empty() {
             notes.extend(plan.notes.iter().cloned());
         }
         let mut mods: Vec<LoadedMod> = Vec::with_capacity(plan.mods.len());

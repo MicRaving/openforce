@@ -747,6 +747,35 @@ impl Skin {
         smooth: bool,
         tint: [u8; 3],
     ) -> Option<Vec<[u8; 4]>> {
+        self.quad_texels_filtered(quad, cols, rows, smooth, tint, true)
+    }
+
+    /// [`Skin::quad_texels`] for a small sprite (the minimap's dots): a scaled box is one
+    /// bilinear tap, not the area tap. The area tap spreads each texel over two, which is right for
+    /// the container fills' alpha dithers but eats a dot whose coloured core is two texels wide:
+    /// the core shrank to one pixel and its edge pixels, blended over the black outline, read as
+    /// a dark seam (minimap40). Premultiplied, so the transparent texels' black does not bleed
+    /// into the colour.
+    pub fn sprite_texels(
+        &self,
+        quad: usize,
+        cols: i32,
+        rows: i32,
+        smooth: bool,
+        tint: [u8; 3],
+    ) -> Option<Vec<[u8; 4]>> {
+        self.quad_texels_filtered(quad, cols, rows, smooth, tint, false)
+    }
+
+    fn quad_texels_filtered(
+        &self,
+        quad: usize,
+        cols: i32,
+        rows: i32,
+        smooth: bool,
+        tint: [u8; 3],
+        area: bool,
+    ) -> Option<Vec<[u8; 4]>> {
         let q = self.quads.get(quad)?;
         let tex = q.texture.as_deref()?;
         let smooth = smooth || tex.is_upscale();
@@ -761,10 +790,12 @@ impl Skin {
             for col in 0..cols {
                 let t_u = (col as f32 + 0.5) / cols as f32;
                 let u = q.u0 + (q.u1 - q.u0) * t_u;
-                let mut texel = if smooth {
+                let mut texel = if smooth && area {
                     // The same area tap as the scaled draw: a bilinear tap keeps the art's
                     // one-texel alpha dithers as a dot grid (`crate::assets::Texture::sample_area`).
                     tex.sample_area(u, v)
+                } else if smooth {
+                    tex.sample_linear(u, v)
                 } else {
                     tex.sample(u, v)
                 };
@@ -1213,6 +1244,54 @@ mod tests {
             v1: 0.0,
             texture_stem: String::new(),
             texture: None,
+        }
+    }
+
+    /// minimap40: a dot sheet (shipped or an HD upscale) whose transparent texels are black and
+    /// whose coloured core has a soft alpha edge. The sprite cut keeps the tint on every covered
+    /// texel (premultiplied, no dark bleed) and the core reaches full coverage, at 1:1 and scaled;
+    /// the area tap shrinks the same core.
+    #[test]
+    fn a_dot_sheet_with_black_transparent_texels_has_no_dark_ring() {
+        let mut rgba = vec![0u8; 8 * 8 * 4];
+        for y in 0..8usize {
+            for x in 0..8usize {
+                let at = (y * 8 + x) * 4;
+                let inner = (2..6).contains(&x) && (2..6).contains(&y);
+                let ring = (1..7).contains(&x) && (1..7).contains(&y) && !inner;
+                if inner {
+                    rgba[at..at + 4].copy_from_slice(&[255, 255, 255, 255]);
+                } else if ring {
+                    rgba[at..at + 4].copy_from_slice(&[255, 255, 255, 128]);
+                }
+            }
+        }
+        let tex = Texture::from_rgba(8, 8, rgba).unwrap().upscaled(2);
+        let mut q = quad(0.0, 0.0, 4.0, 4.0);
+        q.texture = Some(Arc::new(tex));
+        let skin = Skin {
+            name: "hd_dot".into(),
+            quads: vec![q],
+        };
+        let tint = [75, 149, 192];
+        for (cols, rows) in [(4, 4), (5, 5), (8, 8), (11, 11)] {
+            let texels = skin.sprite_texels(0, cols, rows, true, tint).unwrap();
+            let mut full = 0;
+            for t in &texels {
+                if t[3] > 0 {
+                    for (c, want) in t.iter().zip(tint) {
+                        assert!(
+                            (i32::from(*c) - i32::from(want)).abs() <= 1,
+                            "{cols}x{rows}: {t:?} is not the tint (dark bleed)"
+                        );
+                    }
+                }
+                full += usize::from(t[3] == 255);
+            }
+            assert!(
+                full >= 1,
+                "{cols}x{rows}: the core never reaches full coverage"
+            );
         }
     }
 

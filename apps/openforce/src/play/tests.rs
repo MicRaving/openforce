@@ -13,19 +13,20 @@ use sf_render::build_live_scene;
 
 #[test]
 fn the_fixed_step_runs_whole_ticks_and_keeps_the_rest() {
+    // At speed 1 (`advance_scaled`): the process-wide speeds are other tests' to set.
     let mut f = FixedStep::new(TICK, MAX_LAG);
-    assert_eq!(f.advance(Duration::from_millis(60)), 0);
+    assert_eq!(f.advance_scaled(Duration::from_millis(60), 1.0, 1.0), 0);
     assert!((f.alpha() - 0.6).abs() < 1e-4);
-    assert_eq!(f.advance(Duration::from_millis(60)), 1);
+    assert_eq!(f.advance_scaled(Duration::from_millis(60), 1.0, 1.0), 1);
     assert!((f.alpha() - 0.2).abs() < 1e-4);
-    assert_eq!(f.advance(Duration::from_millis(200)), 2);
+    assert_eq!(f.advance_scaled(Duration::from_millis(200), 1.0, 1.0), 2);
     assert!((f.alpha() - 0.2).abs() < 1e-4, "{}", f.alpha());
 }
 
 #[test]
 fn a_stall_is_clamped_to_the_lag_limit() {
     let mut f = FixedStep::new(TICK, MAX_LAG);
-    assert_eq!(f.advance(Duration::from_secs(30)), 2);
+    assert_eq!(f.advance_scaled(Duration::from_secs(30), 1.0, 1.0), 2);
     assert!(f.alpha() < 1.0);
 }
 
@@ -1044,6 +1045,9 @@ fn the_close_up_walk_never_stops_on_a_held_key() {
     }
     assert!(game.camera.third_person, "the wheel hands over");
     game.camera.yaw = -0.4;
+    // The frames draw between two ticks, at a fixed point (the test clock stands): a frame at a
+    // tick's very start draws the first tick of a step where the last one ended.
+    draw_at_phase(&mut game, 0.5);
     let (sin, cos) = game.camera.yaw.sin_cos();
     let dir = [-sin, cos];
     send(
@@ -1136,6 +1140,9 @@ fn the_close_up_walks_drawn_pace_is_the_walks_own() {
     // Yaw 0.4: a line no cell step draws straight, so the sim's path is a staircase and the line
     // projection has something to do.
     let mut game = close_up_walker(1024, Cell::new(512, 512), 0.4, &[]);
+    // The frames draw half way between two ticks (the test clock stands: no real time moves
+    // the point, and none adds a tick).
+    draw_at_phase(&mut game, 0.5);
     forward(&mut game, true);
     let mut last = game.drawn_point(1, game.motion_of(1).unwrap().position());
     let mut last_curve = last;
@@ -1358,6 +1365,41 @@ fn close_up_walker(side: u16, cell: Cell, yaw: f32, others: &[(u16, Cell, u16)])
     game.camera.yaw = yaw;
     game.frame(VIEWPORT);
     game
+}
+
+/// Put the frames' interpolation point at `phase` of a tick: the frames of a test add no real
+/// time (the test clock stands, `play::set_frame_time`), so the point stays where this puts it.
+/// It stood at 0 then, the start of every tick; a test that judges the drawing between two ticks
+/// picks a phase instead of taking whatever fraction a frame's real time left (which moved with
+/// the machine's load).
+fn draw_at_phase(game: &mut Game, phase: f32) {
+    game.fixed.acc = TICK.mul_f32(phase.clamp(0.0, 0.999));
+}
+
+/// The test clock (flake48): a frame of this binary's tests adds no tick from the real time it
+/// took, however long that was, until a test runs the clock itself (`play::set_frame_time`).
+#[test]
+fn the_test_clock_stands_unless_a_test_runs_it() {
+    let mut game = close_up_walker(64, Cell::new(32, 32), 0.0, &[]);
+    let start = game.sim_tick();
+    // Longer than the lag limit: on the wall clock this frame would run two ticks.
+    std::thread::sleep(Duration::from_millis(300));
+    game.frame(VIEWPORT);
+    assert_eq!(
+        game.sim_tick(),
+        start,
+        "a slow frame added a tick of its own"
+    );
+    let before = super::set_frame_time(Some(TICK));
+    game.frame(VIEWPORT);
+    super::set_frame_time(before);
+    assert_eq!(
+        game.sim_tick(),
+        start + 1,
+        "a frame one tick long runs one tick"
+    );
+    game.frame(VIEWPORT);
+    assert_eq!(game.sim_tick(), start + 1, "the clock stands again");
 }
 
 fn forward(game: &mut Game, pressed: bool) {
@@ -1695,6 +1737,11 @@ fn a_detour_to_a_clicked_target_stands_on_its_curve() {
 /// no frame of the cut jumps; the held walk resumes when the fight ends.
 #[test]
 fn a_fight_interrupting_a_held_walk_is_not_drawn_on_the_walk_line() {
+    // This test counts sim ticks (`step_once`) and holds each frame's drawn step to one tick of
+    // walk, so a frame must add no tick of its own from the real time it took. On a loaded
+    // machine one did (the CI run of 86a0b5e4e: the curve moved 0.55 cells, two ticks of run, in
+    // "tick 0" of the fight, and the drawn step crossed the 0.6-cell cap); the test clock now
+    // stands for every test of this binary (`play::FRAME_TIME`).
     let mut game = close_up_walker(
         256,
         Cell::new(100, 100),
@@ -3105,6 +3152,47 @@ fn the_difficulty_row_sets_the_campaign_worlds_byte() {
     s.set("UserInterface", "GameMode", 1);
     game.apply_settings(&s, &sf_game::Rules::default());
     assert_eq!(game.world.difficulty, 2);
+}
+
+/// texswap36: Texture quality acts in play. The first settings of a game only note the tier the
+/// scene was made for; a later change of the level (High, Medium, Low) marks the scene for a
+/// re-shape and a whole-scene hand-over, and a repeated apply of the same level does not.
+#[test]
+fn a_texture_quality_change_marks_the_scene_for_a_re_shape() {
+    let mut game = drill();
+    let rules = sf_game::Rules::default();
+    let base = game.settings.clone();
+    let level = |value: i32| {
+        let mut s = base.clone();
+        s.set("Graphic", "TextureLevel", value);
+        s
+    };
+    // The first apply only records the tier.
+    game.apply_settings(&level(2), &rules);
+    assert!(!game.retier_due, "the first settings re-shape nothing");
+    game.apply_settings(&level(2), &rules);
+    assert!(!game.retier_due, "the same level changes nothing");
+    // Medium: HD off, Low: HD off and the top mip dropped.
+    game.apply_settings(&level(1), &rules);
+    assert!(game.retier_due, "High -> Medium changes the files");
+    game.retier_due = false;
+    game.apply_settings(&level(0), &rules);
+    assert!(game.retier_due, "Medium -> Low changes the sampler");
+    game.retier_due = false;
+    game.apply_settings(&level(2), &rules);
+    assert!(game.retier_due, "Low -> High changes both");
+    // The switch is handed over as a whole scene the old renderer draws through, and ends when
+    // its upload is reported (a game without art has only the sampler to change).
+    assert!(game.retier_busy());
+    let scene = game.take_scene_growth().expect("a scene for the switch");
+    assert!(scene.tier_switch && scene.delta_base.is_none());
+    assert!(game.retier_busy(), "the batch is on its way to the GPU");
+    sf_render::LiveApp::scene_uploaded(&mut game, scene.textures.len());
+    assert!(!game.retier_busy(), "the upload ended the switch");
+    assert!(
+        game.take_scene_growth().is_none(),
+        "nothing more to hand over"
+    );
 }
 
 /// The order-stagger row is world state, so it travels as a command like every other world write

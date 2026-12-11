@@ -1,0 +1,79 @@
+# icefire39_review (lane icefire39; RENDER-01-R39-icefire39-1..3; ours, owner 2026-12-09): the ice
+# golem as mild SF2-style glass and the fire bodies' ember pulse, Lighting High against Extreme,
+# borderless at the monitor's resolution, each state 20 s, ending with `handover`. Run it with
+# `--realtime`.
+#   1/2  noon, the ice golem, High / Extreme;
+#   3/4  night, the ice golem, High / Extreme;
+#   5/6  night, the fire elemental and the lava golem, High / Extreme.
+# The High states run on the window opened for Extreme (a linear picture). After the states the
+# window is yours, at Extreme, at night: watch the embers pulse.
+set covers render
+set retired a live review for the eye
+set lighting extreme
+set windowmode borderless
+set autostart on
+set hour 12
+set hero_spells 6
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+setup hero_level 8
+
+# The three bodies on the open path south of the camp: ice golem 591, lava golem 22, fire
+# elemental 590.
+setup hero_at 70 246
+setup spawn 591 66 238 1 1
+setup spawn 22 71 238 1 1
+setup spawn 590 75 238 1 1
+wait 5s
+
+# 1/2: noon, the ice golem close.
+pan_to cell 66 238
+wheel 10
+wait 4s
+xlight off
+wait 20sw
+capture 01_ice_noon_high
+xlight on
+wait 20sw
+capture 02_ice_noon_extreme
+
+# 3/4: night, the ice golem.
+hour 23
+wait 6s
+xlight off
+wait 20sw
+capture 03_ice_night_high
+xlight on
+wait 20sw
+capture 04_ice_night_extreme
+
+# 5/6: night, the lava golem and the fire elemental.
+pan_to cell 73 238
+wheel 12
+wait 4s
+xlight off
+wait 20sw
+capture 05_fire_night_high
+xlight on
+wait 20sw
+capture 06_fire_night_extreme
+wait 1s
+capture 06b_fire_night_extreme_later
+
+# Back to the ice golem; the window is yours, at Extreme.
+pan_to cell 70 238
+wheel -6
+wait 3s
+handover

@@ -249,6 +249,53 @@ fn the_later_mod_wins_the_shared_key() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A folder mod in `mods/` with no list entry loads by itself: discovered, mounted after the
+/// base (its script shadows the base copy), and one source per id when a package of the same id
+/// sits beside it (the folder wins).
+#[test]
+fn an_unlisted_folder_mod_loads_and_shadows_the_base_once() {
+    let root = scratch("auto");
+    let base = root.join("base");
+    write(&base, "script/conuserinit.lua", b"base init");
+    manifest(&root, "mods/edit-copy", "shared", "2");
+    write(
+        &root,
+        "mods/edit-copy/script/conuserinit.lua",
+        b"folder init",
+    );
+    // A package of the same id, with its own copy: it must not be mounted at all.
+    let packed = root.join("mods/shared.ofpak");
+    let bytes = sf_mod::package::build(
+        "shared",
+        "1",
+        None,
+        vec![
+            (
+                "sfmod.json".to_string(),
+                br#"{"id":"shared","version":"1"}"#.to_vec(),
+            ),
+            (
+                "script/conuserinit.lua".to_string(),
+                b"packed init".to_vec(),
+            ),
+        ],
+    )
+    .unwrap();
+    std::fs::write(&packed, bytes).unwrap();
+
+    let set = ModSet::resolve(&root);
+    assert_eq!(set.ids(), vec!["shared".to_string()], "one source");
+    let mut vfs = Vfs::new();
+    vfs.add_directory("", &base).unwrap();
+    set.mount(&mut vfs);
+    assert_eq!(
+        vfs.read_virtual("script/conuserinit.lua").unwrap(),
+        b"folder init",
+        "the folder's copy is mounted, not the package's"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// `mods_root` is the install unless `OPENFORCE_MODS_ROOT` names another root (the rule the
 /// tuning layer reads at `apps/openforce/src/shell/settings.rs`). The environment is
 /// process-wide, so this test sets it and restores what it found.

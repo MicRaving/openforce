@@ -183,6 +183,7 @@ mod tests {
                 crate::modspage::EMPTY_TEXT,
                 crate::options::PRESS_A_KEY,
                 crate::options::NO_KEY,
+                crate::options_levels::LOADING_TEXTURES,
             ]
             .map(str::to_string),
         );

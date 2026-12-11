@@ -461,6 +461,7 @@ checked before the new file takes the old one's name. `"plan": true` only report
 Each entry of `textures_hd/manifest.json` says where its picture comes from: `origin` `hrt` or `set`
 for the set, `own` for the HD pack.
 
-**Sharing.** The HRT download comes with no licence and no permission to redistribute its art (its
-readme only credits two other mods it builds on), and the combined pack also holds pictures made
-from the game's own art. Build it for your own computer and do not pass it on.
+**Sharing.** HRT is an upscale of the game's own textures made by OpenForce's maintainer, so a
+combined pack may be shared like the HD pack itself; it needs no separate credit. Like every HD
+pack it holds pictures made from the game's art, so it only works with a player's own copy of the
+game.

@@ -1,0 +1,120 @@
+# xlight35_review (lane xlight35; RENDER-01-R35-xlight35-1..5; ours, owner 2026-12-08): Lighting
+# High against Extreme (light quality), Shadows High, borderless at the monitor's resolution,
+# each state 20 s, ending with `handover`. Run it with `--realtime`.
+#   1/2  night, the camp: High, then Extreme. The campfire hangs at its flame's top and lights
+#        the camp; figures, stone and leaves take its light and shadows;
+#   3/4  night, the lantern town: High, then Extreme. Lit ground warms what stands beside it,
+#        corners and the feet of the houses are darker; the night stays night;
+#   5/6  night, the cave's entrance: High, then Extreme (the eye opens a little in the dark);
+#   7/8  noon, the town: High, then Extreme (highlights roll off, contact shadows).
+# The High states run on the window opened for Extreme (a linear picture), so they may differ
+# very slightly from a game started at High. After the states the window is yours, at Extreme.
+set covers render
+set retired a live review for the eye
+set lighting extreme
+set windowmode borderless
+set autostart on
+set hour 23
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+
+# The town (the same as xlight34_review).
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 87 214 298 complete for 2
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup building 3 214 308 complete for 1
+setup building 2 224 308 complete for 2
+setup building 32 234 308 complete for 2
+setup building 2 204 278 complete for 2
+wait 5s
+
+# The camp on the gravel path, with a stone beside the fire.
+setup hero_at 72 261
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
+setup deposit 256 70 257 50
+setup spawn 783 67 258 1 1
+setup spawn 783 69 260 1 1
+setup spawn 783 68 256 1 1
+wait 3s
+pan_to cell 69 258
+wheel 11
+wait 3s
+# 1: camp, High.
+xlight off
+wait 20sw
+capture 01_camp_high
+# 2: camp, Extreme.
+xlight on
+wait 20sw
+capture 02_camp_extreme
+print render.xlight
+expect render.xlight.shadowed > 0
+
+# 3/4: the town.
+xlight off
+pan_to cell 218 290
+wheel -3
+wait 3s
+wait 20sw
+capture 03_town_high
+xlight on
+wait 20sw
+capture 04_town_extreme
+print render.xlight
+
+# 5/6: the cave's entrance.
+xlight off
+setup hero_at 168 228
+pan_to cell 163 223
+wheel 3
+wait 3s
+wait 20sw
+capture 05_cave_high
+xlight on
+wait 20sw
+capture 06_cave_extreme
+print render.xlight
+
+# 7/8: noon, the town.
+xlight off
+hour 12
+pan_to cell 218 290
+wheel -3
+wait 3s
+wait 20sw
+capture 07_noon_high
+xlight on
+wait 20sw
+capture 08_noon_extreme
+print render.xlight
+expect render.xlight.exposure < 1.0
+
+# Back to the night camp, Extreme, and the window is yours.
+hour 23
+setup hero_at 72 261
+pan_to cell 69 258
+wheel 11
+wait 3s
+handover

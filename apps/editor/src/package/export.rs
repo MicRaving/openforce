@@ -169,11 +169,54 @@ fn walk_into(dir: &Path, prefix: &str, depth: usize, out: &mut Walked) -> Result
     Ok(())
 }
 
-/// Export the mod a project file describes into `out_dir`. The check runs first; an error in it
-/// stops the export and the message lists the errors.
+/// Export the mod a project file describes into `out_dir` as `<id>-<version>.ofpak`. The check
+/// runs first; an error in it stops the export and the message lists the errors.
 pub fn export(
     project_file: &Path,
     out_dir: &Path,
+    mods_root: Option<&Path>,
+) -> Result<Exported, String> {
+    export_as(project_file, out_dir, None, mods_root)
+}
+
+/// The package a publish writes: `<mods_dir>\<the manifest's id>.ofpak`. It is the id the game
+/// knows the mod by (`sfmod.json`), never one derived from the folder the mod sits in, so an
+/// editable folder `mods\<name>\` and its published package are one mod.
+pub fn publish_target(project_file: &Path, mods_dir: &Path) -> Result<PathBuf, String> {
+    let dir = project_dir(project_file);
+    let manifest = sf_mod::ModManifest::load(&dir)?
+        .ok_or_else(|| format!("{} has no {}", dir.display(), sf_mod::MANIFEST_NAME))?;
+    let file_name = sf_mod::package::file_name_for(&manifest.id);
+    if !sf_mod::package::is_plain_path(&file_name) {
+        return Err(format!(
+            "the manifest's id \"{}\" is not a plain mod id: it cannot name a package",
+            manifest.id
+        ));
+    }
+    Ok(mods_dir.join(file_name))
+}
+
+/// Publish the project's package into the game's mods folder as `<manifest id>.ofpak`, replacing
+/// the mod's own previous package. Other files in the folder are never touched.
+pub fn publish(
+    project_file: &Path,
+    mods_dir: &Path,
+    mods_root: Option<&Path>,
+) -> Result<Exported, String> {
+    let target = publish_target(project_file, mods_dir)?;
+    let name = target
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| format!("{} is not a file name", target.display()))?;
+    export_as(project_file, mods_dir, Some(name), mods_root)
+}
+
+/// [`export`], with the package's name given (`name` is the file stem; `None` is
+/// `<id>-<version>`).
+pub fn export_as(
+    project_file: &Path,
+    out_dir: &Path,
+    name: Option<&str>,
     mods_root: Option<&Path>,
 ) -> Result<Exported, String> {
     let report = validate(project_file, mods_root);
@@ -233,12 +276,11 @@ pub fn export(
 
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
-    let name = format!(
-        "{}-{}.{}",
-        project.mod_id,
-        project.version,
-        sf_mod::package::PACKAGE_EXTENSION
-    );
+    let name = match name {
+        Some(name) => name.to_string(),
+        None => format!("{}-{}", project.mod_id, project.version),
+    };
+    let name = format!("{name}.{}", sf_mod::package::PACKAGE_EXTENSION);
     let path = out_dir.join(&name);
     let staging = out_dir.join(format!("{name}.tmp"));
     std::fs::write(&staging, &bytes)
@@ -346,6 +388,47 @@ mod tests {
             std::fs::read(&done.path).expect("read"),
             "the installed package is the exported one, byte for byte"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The package is named by the manifest's id, never by the folder the mod sits in, and a
+    /// publish leaves nothing but that one package in the mods folder.
+    #[test]
+    fn publish_writes_the_manifest_id_and_nothing_else() {
+        let root = fresh("ofpak-publish");
+        let project_file = sample_mod(&root);
+        // Move the mod out of "src": the folder is now named like another mod entirely.
+        let src = project_file.parent().expect("parent");
+        let moved = root.join("a-folder-name");
+        std::fs::rename(src, &moved).expect("move");
+        let project_file = moved.join("demo.sfedit");
+        assert_eq!(
+            publish_target(&project_file, &root).expect("target"),
+            root.join("demo.ofpak")
+        );
+
+        let mods = root.join("install").join("mods");
+        let done = publish(&project_file, &mods, None).expect("publish");
+        assert_eq!(done.path, mods.join("demo.ofpak"));
+        let mut names: Vec<String> = std::fs::read_dir(&mods)
+            .expect("mods")
+            .flatten()
+            .map(|e| e.file_name().into_string().expect("a name"))
+            .collect();
+        names.sort();
+        assert_eq!(names, ["demo.ofpak"], "nothing else is written");
+        assert_eq!(
+            sf_mod::package::open(&done.path)
+                .expect("open")
+                .index
+                .mod_id,
+            "demo"
+        );
+
+        // A second publish replaces the mod's own package in place.
+        let again = publish(&project_file, &mods, None).expect("replace");
+        assert_eq!(again.path, done.path);
+        assert_eq!(std::fs::read_dir(&mods).expect("mods").count(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

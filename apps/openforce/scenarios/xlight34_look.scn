@@ -1,0 +1,102 @@
+# xlight34_look (lane xlight34; RENDER-01-R34-xlight34-1..5; ours, owner 2026-12-08): Lighting
+# Extreme against High in a 1080p window - a camp on the hero monument's floor (a script
+# `Campfire`, as the campaign's camps light them, with figures round it), a few lanterns, a town
+# of about a hundred lanterns (the grid's overflow, look for seams), and the camp at noon.
+# Run the game exe itself with OPENFORCE_PROFILE=1 and OPENFORCE_GPU_PROFILE=1 for each state's
+# GPU passes (a profile line every two seconds; each capture closes a state).
+set covers render
+set retired a measuring rig, run by name
+set lighting modern
+set window 1920 1080
+set autostart on
+set hour 23
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+
+# The camp.
+setup hero_at 72 263
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 266}
+setup spawn 783 67 267 1 1
+setup spawn 783 71 267 1 1
+setup spawn 783 69 269 1 1
+wait 3s
+pan_to cell 69 267
+wheel 9
+wait 3s
+clock 40
+wait 6sw
+capture 01_camp_high
+xlight on
+wait 6sw
+capture 02_camp_extreme
+print render.xlight
+expect render.xlight.on == true
+expect render.xlight.shadowed > 0
+
+# A few lanterns: two buildings.
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 5s
+pan_to cell 202 290
+wheel -3
+wait 3s
+clock 40
+wait 6sw
+capture 03_few_extreme
+print render.xlight
+xlight off
+wait 6sw
+capture 04_few_high
+
+# A town of about a hundred lanterns.
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 87 214 298 complete for 2
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup building 3 214 308 complete for 1
+setup building 2 224 308 complete for 2
+setup building 32 234 308 complete for 2
+setup building 2 204 278 complete for 2
+wait 8s
+pan_to cell 220 292
+wait 3s
+clock 40
+wait 6sw
+capture 05_town_high
+xlight on
+wait 6sw
+capture 06_town_extreme
+print render.xlight
+print render.effects.light_summary
+
+# The camp at noon.
+hour 12
+setup hero_at 72 263
+pan_to cell 69 267
+wheel 3
+wait 4s
+clock 40
+wait 6sw
+capture 07_noon_extreme
+print render.xlight
+xlight off
+wait 6sw
+capture 08_noon_high

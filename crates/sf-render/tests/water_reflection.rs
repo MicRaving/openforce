@@ -25,6 +25,17 @@ const WIDTH: u32 = 320;
 const HEIGHT: u32 = 240;
 const WATER_LEVEL: f32 = 0.55;
 
+/// The renderer's veil statistics (`fogveil::stats`) and its process-wide switches are shared by
+/// every test in this binary; a test that renders takes this lock so another test's frame cannot
+/// overwrite what it reads (the veil test failed under load when a neighbour drew in between).
+static RENDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn render_lock() -> std::sync::MutexGuard<'static, ()> {
+    RENDER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn vertex(position: [f32; 3], normal: [f32; 3], uv: [f32; 2]) -> Vertex {
     Vertex {
         position,
@@ -223,6 +234,7 @@ fn red_gain(on: &Frame, off: &Frame, at: (i32, i32), radius: i32) -> (i32, i32, 
 
 #[test]
 fn a_red_box_over_the_lake_is_mirrored_in_it() {
+    let _render = render_lock();
     let scene = scene();
     let Some(context) = GpuContext::create().unwrap() else {
         println!("skipped: no wgpu adapter on this machine");
@@ -324,6 +336,7 @@ fn a_red_box_over_the_lake_is_mirrored_in_it() {
 /// so it never saw it.
 #[test]
 fn a_tall_pillar_is_mirrored_over_its_whole_height_at_every_pitch() {
+    let _render = render_lock();
     let Some(context) = GpuContext::create().unwrap() else {
         println!("skipped: no wgpu adapter on this machine");
         return;
@@ -408,6 +421,7 @@ fn a_tall_pillar_is_mirrored_over_its_whole_height_at_every_pitch() {
 /// map, seen everywhere, so the picture is the lake's own: the box must still be mirrored in it.
 #[test]
 fn a_lake_keeps_its_mirror_under_the_veil() {
+    let _render = render_lock();
     let scene = scene();
     let Some(context) = GpuContext::create().unwrap() else {
         println!("skipped: no wgpu adapter on this machine");

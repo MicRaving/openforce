@@ -1,0 +1,96 @@
+# surf53_review: the owner's live review of the "Surface relief" row (Graphic.NormalMaps; ours,
+# RENDER-01-R26-visnorm31-2 and RENDER-01-83), from the owner's 2026-12-10 report "I do not see
+# differences in the surface graphics setting". Borderless at the monitor's size, 20 s per state.
+#
+# HD textures on: the generated normal maps live in the HD tier (textures_hd/<stem>_n.ktx2).
+# The run BOOTS with the row at High, so the scene is built with the maps bound and the ground's
+# array carries them; the `normalmaps` steps then switch the row live, exactly as accepting the
+# options dialog does. What is live and what is not is part of what this reviews: the ground's
+# term reads the row every frame, an object's normal map is chosen when its scene is built, so
+# the buildings keep the map they were built with until the next map.
+#
+# What to look for on the sawmill and the headquarters: joints, planks and stones catching the
+# light with the sun (relief leans with the face, not an outline), Off the picture without it.
+# On the plaza: the ground's relief following the row at once, Off the flat picture.
+set covers render
+set windowmode borderless
+set map map/campaign/000_Greyfell.map
+set autostart on
+set speed 12
+set timeout 1800s
+set hdtextures on
+set normalmaps high
+set hour 8
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+weather clear
+hour 8
+setup reveal all
+setup follow on
+clock 30
+
+# 1. The sawmill (an animated body) and a headquarters, close up, at a low sun.
+setup scenery_building 5 184 287
+setup scenery_building 2 168 262
+setup hero_at 184 291
+wait 4s
+wheel 6
+wait 6s
+capture 01_sawmill_high
+normalmaps medium
+wait 20s
+capture 02_sawmill_medium
+normalmaps low
+wait 20s
+capture 03_sawmill_low
+normalmaps off
+wait 20s
+capture 04_sawmill_off_live
+normalmaps high
+wait 20s
+capture 05_sawmill_high_again
+setup hero_at 168 268
+wait 4s
+wait 6s
+capture 06_hq_high
+normalmaps off
+wait 20s
+capture 07_hq_off_live
+normalmaps high
+wait 20s
+capture 08_hq_high_again
+
+# 2. The plaza: the ground's term, which follows the row at once. The camera is free
+# (follow off), zoomed out, over the open ground; each toggle is also captured one tick
+# apart, so the pair differs by the row and not by the scene's animation.
+setup follow off
+wheel -6
+pan_to cell 69 267
+hour 17
+wait 4s
+normalmaps high
+wait 20s
+capture 09_plaza_high
+normalmaps off
+wait 1t
+capture 10_plaza_off_pair
+wait 20s
+capture 11_plaza_off
+normalmaps low
+wait 1t
+capture 12_plaza_low_pair
+wait 20s
+capture 13_plaza_low
+normalmaps high
+wait 1t
+capture 14_plaza_high_pair
+wait 20s
+capture 15_plaza_high_again
+
+handover

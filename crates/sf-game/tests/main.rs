@@ -65,6 +65,10 @@ mod loot_scroll_drops;
 mod loot_t001;
 #[path = "map_objects.rs"]
 mod map_objects;
+#[path = "march46_move_orders.rs"]
+mod march46_move_orders;
+#[path = "melee_contact_m44.rs"]
+mod melee_contact_m44;
 #[path = "midnight_r25.rs"]
 mod midnight_r25;
 #[path = "monster_t001.rs"]

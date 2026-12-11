@@ -417,17 +417,29 @@ impl crate::world::World {
         None
     }
 
+    /// The solid cells of a building (the walls: Blocked on the grid), anchor included when the
+    /// footprint is unknown. Empty for an unknown building.
+    pub fn building_solid_cells(&self, building: u16) -> Vec<Cell> {
+        let Some(r) = self.rts.records.get(&building) else {
+            return Vec::new();
+        };
+        self.building_cells(r.kind, r.angle)
+            .into_iter()
+            .filter(|(_, _, bits)| *bits & crate::footprint::mask_bits::SOLID != 0)
+            .filter_map(|(dx, dy, _)| cell_offset(r.cell, dx, dy))
+            .collect()
+    }
+
     /// A free standing cell beside a building's footprint for an attacker coming from `from`
     /// (the access cell the order writes into job 141's walk_to; ours: the free neighbour of
     /// the footprint nearest `from` by the engine's distance — the engine recomputed it per
     /// order, T-001 ticks 8567/8863 wrote different cells). `None`: no walkable neighbour.
     pub fn building_access(&self, building: u16, from: Cell) -> Option<Cell> {
-        let r = self.rts.records.get(&building)?;
-        let footprint: Vec<Cell> = self
-            .building_cells(r.kind, r.angle)
-            .into_iter()
-            .filter_map(|(dx, dy, _)| cell_offset(r.cell, dx, dy))
-            .collect();
+        self.rts.records.get(&building)?;
+        // The solid outline: the engine's entry cells are the ring just outside it
+        // (0x006D7380, `Mask::building_entries`); the field margin around the walls is open
+        // ground a figure stands on (melee44).
+        let footprint = self.building_solid_cells(building);
         let mut best: Option<(u16, Cell)> = None;
         for edge in &footprint {
             for d in 0..8u8 {

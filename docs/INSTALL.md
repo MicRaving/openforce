@@ -162,8 +162,10 @@ One window, top to bottom (it scrolls, and works from 800 x 600 up):
 * At the bottom, **one progress area** (the overall bar, the stage list, and the converting mod's own
   bar) and **one primary button**: **Install** on a fresh install, **Apply changes** when the install
   is current, **Stop** while it runs. **Install / Apply changes** runs the game content above and then
-  any pending mod work - there is no separate **Import mods** button. Beside it, **Play** (when the
-  install is ready) and **Close**.
+  any pending mod work - there is no separate **Import mods** button. A stage whose choices did not
+  change since the last run is marked **up to date** and is not run again: a mod change (switching a
+  mod on or off, or a new folder in `mods\`) runs only the mods step, which registers the set in
+  `mods.json` and records it. Beside the button, **Play** (when the install is ready) and **Close**.
 
 `openforce-setup --mods` and `--downloads` open the same window scrolled to the Mods and the
 Assets section.

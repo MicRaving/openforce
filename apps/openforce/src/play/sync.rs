@@ -116,6 +116,9 @@ pub(super) struct WorldSync {
     /// The map-object table's signature after the last tick, with the table itself, so a script's
     /// `ChangeObject` reaches the picture (SCRIPT-02 open item 3; RENDER-01-31).
     objects: Option<(u64, ObjectTable)>,
+    /// The standing buildings' and the scene's signature the foliage was last hidden for
+    /// (RENDER-01-R26-xgi57-2).
+    foliage: Option<u64>,
     /// The chests that have been seen **holding** something (SCRIPT-02-13). A chest's lid opens
     /// when the chest the player opened is emptied; a chest whose table rolled nothing at load was
     /// never seen with loot, so it stays shut (its lid only opens on the open event).
@@ -216,6 +219,7 @@ impl Game {
         crate::perf_probe::lap("s_sync_splashes");
         self.sync_object_nodes();
         crate::perf_probe::lap("s_sync_object_nodes");
+        self.sync_foliage_under_buildings();
         self.sync_chest_lids();
         crate::perf_probe::lap("s_sync_chest_lids");
         self.sync_monument_banners();
@@ -279,6 +283,60 @@ impl Game {
         for cell in previous.keys() {
             if !table.contains_key(cell) {
                 self.sync_object_node(*cell, None, 0);
+            }
+        }
+    }
+
+    /// Foliage under a building is not drawn (ours, owner 2026-12-11, RENDER-01-R26-xgi57-2): a
+    /// decorative plant (`scene::foliage_sway`) whose cell a standing building covers (anchor or
+    /// footprint) is hidden, and shown again when the building falls. Only the picture changes;
+    /// the world keeps the object. Re-checked only when the buildings or the scene's nodes change.
+    fn sync_foliage_under_buildings(&mut self) {
+        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+        let standing = || self.world.rts.records.iter().filter(|(_, r)| r.health > 0);
+        let mut signature = FNV_OFFSET ^ self.live.scene.nodes.len() as u64;
+        for (index, r) in standing() {
+            for v in [
+                u64::from(*index),
+                u64::from(r.cell.x) << 16 | u64::from(r.cell.y),
+                u64::from(r.kind) << 16 | u64::from(r.angle),
+            ] {
+                signature = (signature ^ v).wrapping_mul(FNV_PRIME);
+            }
+        }
+        if self.sync.foliage == Some(signature) {
+            return;
+        }
+        self.sync.foliage = Some(signature);
+        let mut covered = std::collections::HashSet::new();
+        for (_, r) in standing() {
+            covered.insert(r.cell);
+            for (dx, dy, _) in self.world.building_cells(r.kind, r.angle) {
+                let x = u16::try_from(i32::from(r.cell.x) + dx);
+                let y = u16::try_from(i32::from(r.cell.y) + dy);
+                if let (Ok(x), Ok(y)) = (x, y) {
+                    covered.insert(Cell::new(x, y));
+                }
+            }
+        }
+        let scene = &mut self.live.scene;
+        for i in 0..scene.nodes.len() {
+            let Some(node) = scene.nodes.get(i) else {
+                continue;
+            };
+            let Some((_, cell)) = sf_render::objects::parse_object_label(&node.label) else {
+                continue;
+            };
+            let plant = scene
+                .mesh(node.mesh)
+                .is_some_and(|m| sf_render::scene::foliage_sway(Some(&m.name), None) > 0.0);
+            if !plant {
+                continue;
+            }
+            let show = !covered.contains(&cell);
+            if scene.is_visible(i) != show {
+                scene.set_visible(i, show);
             }
         }
     }

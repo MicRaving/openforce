@@ -663,6 +663,8 @@ impl World {
         // app loads a map). r66: the crews used to be made inside init_rts before its records
         // existed, so no map tower had one.
         self.crew_map_towers();
+        // And the same completion pass starts a map mindbreaker's eye (EFFECT-02-10).
+        self.start_standing_effects();
         placed
     }
 }

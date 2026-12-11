@@ -793,9 +793,11 @@ impl World {
         job.walk_to = next.walk_to;
         job.pathing_mode = match next.id {
             JobId::GOTO | JobId::WARRIOR_NOTHING => 1,
-            JobId::MANUAL_WALK_TO_TARGET
-            | JobId::WALK_TO_ATTACK_BUILDING
-            | JobId::WALK_TO_ATTACK_MONUMENT => 2,
+            // A building blow walks to its entry cell itself, the ring just outside the walls
+            // (0x006E4240): a plain walk, not an approach ring around the entry that would stop
+            // a cell short of it (COMBAT-01-14, melee44).
+            JobId::WALK_TO_ATTACK_BUILDING | JobId::WALK_TO_ATTACK_MONUMENT => 1,
+            JobId::MANUAL_WALK_TO_TARGET => 2,
             JobId::WALK_TO_NPC => 3,
             // The portal walk is a plain walk to the object's cell (INPUT-01-07, CAMPAIGN-01-05).
             crate::campaign::WALK_TO_PORTAL => 1,
@@ -1497,15 +1499,11 @@ impl World {
             return false;
         }
         let at = Cell::new(f.job.walk_to.0, f.job.walk_to.1);
-        let d2 = distance_squared(f.cell, at);
-        // The blow starts at the access cell, or within the melee weapon's own band of it
-        // (0x006E4240 walks to the claimed entry and job 40 blows from there; COMBAT-01-14).
-        // The figure's range fields are the last job's (a cast's, a shot's) and say nothing
-        // about a building blow: a stale band made an avatar start its melee blows ~10 m away
-        // (the owner's "some buildings have a far too large hit radius").
-        let (blow_min, blow_max) = crate::battle::blow_reach(&f);
-        let in_reach = f.cell == at
-            || (blow_max > 0 && crate::battle::out_of_reach(d2, blow_min, blow_max) == 0);
+        // The blow starts on the entry cell and nowhere else: the walk's arrival (0x007693A0's
+        // job 141 -> 40 switch) is the figure standing on its walk goal, the entry cell it
+        // claimed (0x006DEA40: 0x006D9EC0 picks, 0x006C84C0 claims, 0x006E3660 walks there). The
+        // engine reads no weapon band here (COMBAT-01-R37-melee44-1).
+        let in_reach = f.cell == at;
         if in_reach {
             if let Some(f) = self.figure_mut(index) {
                 face(f, at);
@@ -1535,10 +1533,9 @@ impl World {
             return false;
         }
         let at = Cell::new(f.job.walk_to.0, f.job.walk_to.1);
-        let d2 = distance_squared(f.cell, at);
-        let (blow_min, blow_max) = crate::battle::blow_reach(&f);
-        let in_reach = f.cell == at
-            || (blow_max > 0 && crate::battle::out_of_reach(d2, blow_min, blow_max) == 0);
+        // The blow starts on the slot cell and nowhere else (0x006DEB30 walks the figure to the
+        // slot it took; the arrival switch 0x007693A0 is job 8 -> 40; COMBAT-01-R37-melee44-2).
+        let in_reach = f.cell == at;
         if in_reach {
             if let Some(f) = self.figure_mut(index) {
                 face(f, at);

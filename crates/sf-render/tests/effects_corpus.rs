@@ -1529,3 +1529,246 @@ fn the_bindstones_light_is_the_datas_purple_step_light() {
         "the step light's disc band: {c:?}"
     );
 }
+
+/// The listing behind RENDER-01-R36-xlight36-1: every effect that carries no light of its own
+/// and adds enough to the picture to give one at Lighting Extreme, with the derived values.
+#[test]
+fn glow_listing() {
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    let lib = library(&art);
+    let fx = EffectArt::load(&art, &lib);
+    let mut names = lib.saved_names();
+    for kind in 1..=30u32 {
+        for line in 0..=300u32 {
+            if let Some(o) = lib.lookup(kind, line) {
+                names
+                    .entry(o)
+                    .or_insert_with(|| format!("kind{kind}.line{line}"));
+            }
+        }
+    }
+    let floor = |_: f32, _: f32| 5.0;
+    let mut derived = std::collections::BTreeMap::new();
+    for (object, name) in names {
+        let mut sum = [0.0f32; 3];
+        let (mut z, mut peak, mut n, mut w) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut lit = false;
+        let mut area = 0.0f32;
+        for step in 0..40 {
+            let mut inst = instance(object, figure(), 4.0);
+            inst.source = Some(Placement::Figure(Box::new(Anchor::standing(
+                Frame::turned([104.0, 100.0, 5.0], 0.0),
+                1.9,
+            ))));
+            let mut out = Emitted::default();
+            evaluate(&lib, &inst, 0.05 + step as f32 * 0.1, &floor, &mut out);
+            lit |= !out.lights.is_empty();
+            let e = fx.emission(&out.draws);
+            let p = e.power();
+            area += e.area;
+            for (s, v) in sum.iter_mut().zip(e.rgb) {
+                *s += v;
+            }
+            if p > 0.0 {
+                z += (e.centre[2] - 5.0) * p;
+                w += p;
+                n += 1.0;
+            }
+            peak = peak.max(p);
+        }
+        if n == 0.0 {
+            continue;
+        }
+        let e = sf_render::effects::glow::Emission {
+            rgb: sum.map(|v| v / n),
+            centre: [0.0; 3],
+            area: area / n,
+            stretch: 1.0,
+        };
+        let l = e.light([0.0; 3]);
+        derived.insert(name.clone(), (lit, l));
+        eprintln!(
+            "GLOW {name} | lit={lit} | area={:.1} surf={:.3} mean={:.2} peak={peak:.2} z={:.2} | {}",
+            e.area,
+            e.power() / e.area.max(1e-3),
+            e.power(),
+            z / w.max(1e-6),
+            l.map_or("-".into(), |l| format!(
+                "rgb {:.2} {:.2} {:.2} reach {:.1}",
+                l.colour[0], l.colour[1], l.colour[2], l.range
+            ))
+        );
+    }
+
+    // The hues the data's own pictures give, and who gets nothing.
+    let light = |name: &str| derived.get(name).and_then(|(lit, l)| l.filter(|_| !lit));
+    let blue = light("HumanMonumentActive").unwrap().colour;
+    assert!(blue[2] > blue[1] && blue[1] > blue[0], "{blue:?}");
+    for fire in ["BuildingFire", "GateTorch", "LavaFire"] {
+        let c = light(fire).unwrap().colour;
+        assert!(c[0] > c[1] && c[1] > c[2], "{fire} {c:?}");
+    }
+    for glows in [
+        "AriaFountain",
+        "DragonStone",
+        "PortalTime",
+        "Portal",
+        "Loot",
+        "MonumentBind",
+    ] {
+        assert!(light(glows).is_some(), "{glows}");
+    }
+    for dim in ["Dialog", "DialogImportant", "LevelA"] {
+        assert!(light(dim).is_none(), "{dim}");
+    }
+    // A campfire and a torch carry the data's light: nothing is derived for them.
+    for own in ["Campfire", "Torch"] {
+        assert!(lib.tree_has_light(lib.named(own).unwrap(), 0), "{own}");
+    }
+}
+
+/// RENDER-01-R36-xlight36-3: a gate's torches take one flame each; a campfire takes one that
+/// stands from near its root to near the top of its own movie's flame.
+#[test]
+fn flames_are_found_one_per_torch() {
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    let lib = library(&art);
+    let fx = EffectArt::load(&art, &lib);
+    let profile =
+        |name: &str| sf_render::effects::glow::profile(&lib, &fx, lib.named(name).unwrap());
+    for (name, torches) in [
+        ("Campfire", 1),
+        ("Torch", 1),
+        ("SmallGateTorch", 4),
+        ("BuildingFire", 1),
+    ] {
+        let p = profile(name);
+        eprintln!("flames {name} {:?}", p.flames);
+        assert_eq!(p.flames.len(), torches, "{name}");
+    }
+    let camp = profile("Campfire").flames[0];
+    assert!(
+        camp.foot[2] < 0.4 && camp.foot[2] + 2.0 * camp.half_height > 0.8,
+        "{camp:?}"
+    );
+}
+
+/// lightsrc54 census (a tool, not a gate): every saved effect and every registered
+/// (kind, line) object, whether its element tree ships a light atom (or a `Radiosity` halo),
+/// and what it actually emits over its first seconds - the lights that reach the frame's
+/// list, their reach, brightness and ground-pool share. Writes
+/// `target/effects-lights54/census.tsv` under the workspace's target dir.
+#[test]
+#[ignore = "survey: every effect's light, ~1 min"]
+fn survey_effect_lights() {
+    let Some(art) = art() else {
+        eprintln!("skipped: no install");
+        return;
+    };
+    let lib = library(&art);
+    let fx = EffectArt::load(&art, &lib);
+    let floor = |_: f32, _: f32| 5.0;
+    let mut names = lib.saved_names();
+    for kind in 1..=30u32 {
+        for line in 0..=300u32 {
+            if let Some(o) = lib.lookup(kind, line) {
+                names
+                    .entry(o)
+                    .or_insert_with(|| format!("kind{kind}.line{line}"));
+            }
+        }
+    }
+    let mut rows = String::from(
+        "name\tlight_atoms\thalos\tmax_lights\tmax_reach\tmax_lum\tmax_pool\tfirst_at\tadding\n",
+    );
+    let (mut with_atom, mut with_atom_lit, mut no_atom_adding, mut no_atom_adding_derived) =
+        (0usize, 0usize, 0usize, 0usize);
+    let mut dead: Vec<String> = Vec::new();
+    for (object, name) in names {
+        // The light atoms and the `Radiosity` halos anywhere in the tree (bounded like the
+        // library's own search).
+        let (mut atoms, mut halos) = (0usize, 0usize);
+        let mut stack = vec![(object, 0u32)];
+        while let Some((o, depth)) = stack.pop() {
+            if depth > 8 {
+                continue;
+            }
+            let Some(obj) = lib.objects.get(o) else {
+                continue;
+            };
+            for e in &obj.elements {
+                match e {
+                    sf_render::effects::Element::Light(_) => atoms += 1,
+                    sf_render::effects::Element::Sub(sub) => {
+                        if lib.is_light_halo(o, *sub) {
+                            halos += 1;
+                        }
+                        stack.push((*sub, depth + 1));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let (mut lights, mut reach, mut lum, mut pool, mut first) =
+            (0usize, 0.0f32, 0.0f32, 0usize, f32::NAN);
+        let mut adding = false;
+        for step in 0..40 {
+            let t = 0.05 + step as f32 * 0.1;
+            let mut out = Emitted::default();
+            evaluate(&lib, &instance(object, figure(), 4.0), t, &floor, &mut out);
+            lights = lights.max(out.lights.len());
+            pool = pool.max(out.lights.iter().filter(|l| l.colour[3] > 1.5).count());
+            for l in &out.lights {
+                reach = reach.max(l.range);
+                lum = lum.max(0.2126 * l.colour[0] + 0.7152 * l.colour[1] + 0.0722 * l.colour[2]);
+                if first.is_nan() && l.range > 0.0 {
+                    first = t;
+                }
+            }
+            for d in &out.draws {
+                if let Draw::Billboard { mesh, .. } = d {
+                    adding |= fx.adds(mesh);
+                }
+            }
+        }
+        if atoms > 0 {
+            with_atom += 1;
+            if lights > 0 {
+                with_atom_lit += 1;
+            } else {
+                dead.push(name.clone());
+            }
+        } else if adding {
+            no_atom_adding += 1;
+            let mut derived = 0.0f32;
+            for step in 0..40 {
+                let t = 0.05 + step as f32 * 0.1;
+                let mut out = Emitted::default();
+                evaluate(&lib, &instance(object, figure(), 4.0), t, &floor, &mut out);
+                let emission = fx.emission(&out.draws);
+                derived = derived.max(emission.light(emission.centre).map_or(0.0, |l| l.range));
+            }
+            if derived > 0.0 {
+                no_atom_adding_derived += 1;
+            }
+        }
+        rows += &format!(
+            "{name}\t{atoms}\t{halos}\t{lights}\t{reach:.2}\t{lum:.2}\t{pool}\t{first:.2}\t{adding}\n"
+        );
+    }
+    eprintln!(
+        "effects with a light atom: {with_atom}, of them emitting: {with_atom_lit}; \
+         adding effects without an atom: {no_atom_adding}, of them with a derivable light: \
+         {no_atom_adding_derived}"
+    );
+    eprintln!("light atoms that never emit: {}", dead.join(", "));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/effects-lights54");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("census.tsv"), rows).unwrap();
+}

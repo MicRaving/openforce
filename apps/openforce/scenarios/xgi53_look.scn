@@ -1,0 +1,178 @@
+# xgi53_look (lane xgi53; owner 2026-12-10: Extreme too dark at unlit night, blown out by day,
+# glow with Bloom off). The measurement pairs for the report: Lighting High against Extreme at
+# the same camera, on the fixed clock so two runs give the same pictures, 1280 x 720.
+#   01/02 night, open ground away from every light (the hillside north of the start valley);
+#   03/04 night, the town of lanterns and lit windows;
+#   05/06 noon, the same town;
+#   07/08 noon, Extreme: the wide bloom's row off, then the Bloom setting on;
+#   09    noon, Extreme: the global illumination off;
+# The tuning sweep (Extreme, Bloom off so one row at a time shows):
+#   d1..d4 noon, town: xgi.key_day 0.15, 0.12, xgi.adapt 0.2, xgi.contrast 1.0;
+#   n1..n4 night, open ground: xgi.night_ambient 1.5; 1.2 with xgi.contrast 1.0; 1.5 with
+#          contrast 1.0; 1.2 with xgi.key_night 0.06;
+#   n5/n6 night, town: xgi.night_ambient 1.5; 1.2 with xgi.contrast 1.0.
+# print render.xlight after each state gives the eye's exposure and the picture's luminance.
+set covers render
+set retired a lane's measurement pairs for the eye
+set lighting extreme
+set window 1280 720
+set autostart on
+set hour 23
+set speed 6
+set timeout 2400
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+setup hero_level 8
+
+# The town (placed first, so nothing is built while the states run).
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup claim 1721 for 1
+setup building 26 244 288 complete for 2
+setup building 31 244 298 complete for 2
+setup building 52 214 320 complete for 2
+setup building 72 254 288 complete for 2
+setup building 99 224 320 complete for 2
+setup building 102 234 320 complete for 2
+wait 3s
+
+# 01/02: open ground at night, away from every light.
+setup hero_at 75 249
+pan_to cell 78 236
+wheel 3
+wait 4s
+xlight off
+wait 6s
+capture 01_open_night_high
+xlight on
+wait 6s
+capture 02_open_night_extreme
+print render.xlight
+
+# 03/04: the town at night.
+setup hero_at 199 292
+pan_to cell 222 292
+wheel -4
+move canvas 300 640
+wait 4s
+xlight off
+wait 6s
+capture 03_town_night_high
+xlight on
+wait 6s
+capture 04_town_night_extreme
+print render.xlight
+
+# 05/06: noon, the same town.
+hour 12
+wait 4s
+xlight off
+wait 6s
+capture 05_town_noon_high
+xlight on
+wait 6s
+capture 06_town_noon_extreme
+print render.xlight
+
+# 07/08: noon, Extreme: the wide bloom's row off, then the Bloom setting on (the wide bloom too).
+xtune xgi.bloom 0
+wait 4s
+capture 07_noon_no_wide_bloom
+xtune xgi.bloom 0.1
+bloom on
+wait 4s
+capture 08_noon_bloom_setting_on
+bloom off
+print render.xlight
+
+# 09: noon, Extreme: no global illumination.
+xtune xgi.gi 0
+wait 4s
+capture 09_noon_no_gi
+xtune xgi.gi 1
+
+# d1..d4: the day's sweep (Extreme, Bloom off like the default).
+xtune xgi.key_day 0.15
+wait 4s
+capture d1_noon_key_015
+print render.xlight
+xtune xgi.key_day 0.12
+wait 4s
+capture d2_noon_key_012
+print render.xlight
+xtune xgi.key_day 0.18
+xtune xgi.adapt 0.2
+wait 4s
+capture d3_noon_adapt_02
+print render.xlight
+xtune xgi.adapt 0.4
+xtune xgi.contrast 1.0
+wait 4s
+capture d4_noon_contrast_10
+print render.xlight
+xtune xgi.contrast 1.12
+
+# n1..n4: the night's sweep on the open ground (Extreme, Bloom off).
+hour 23
+setup hero_at 75 249
+pan_to cell 78 236
+wheel 3
+wait 6s
+xtune xgi.night_ambient 1.5
+wait 4s
+capture n1_night_ambient_150
+print render.xlight
+xtune xgi.night_ambient 1.2
+xtune xgi.contrast 1.0
+wait 4s
+capture n2_night_ambient_120_contrast_10
+print render.xlight
+xtune xgi.night_ambient 1.5
+wait 4s
+capture n3_night_ambient_150_contrast_10
+print render.xlight
+xtune xgi.contrast 1.12
+xtune xgi.night_ambient 1.2
+xtune xgi.key_night 0.06
+wait 4s
+capture n4_night_ambient_120_key_006
+print render.xlight
+xtune reset
+
+# n5/n6: the same night in the town, at the two best candidates.
+setup hero_at 199 292
+pan_to cell 222 292
+wheel -4
+move canvas 300 640
+wait 6s
+xtune xgi.night_ambient 1.5
+wait 4s
+capture n5_town_night_ambient_150
+print render.xlight
+xtune xgi.night_ambient 1.2
+xtune xgi.contrast 1.0
+wait 4s
+capture n6_town_night_ambient_120_contrast_10
+print render.xlight
+xtune reset

@@ -33,7 +33,7 @@ pub(crate) fn enabled(settings: &sf_ui::Settings) -> bool {
 static UI: AtomicBool = AtomicBool::new(false);
 
 /// Tell the UI's art loaders what `settings` ask for.
-pub(super) fn note(settings: &sf_ui::Settings) {
+pub(crate) fn note(settings: &sf_ui::Settings) {
     UI.store(enabled(settings), Ordering::Relaxed);
 }
 

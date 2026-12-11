@@ -30,12 +30,54 @@ pub(super) fn install_offers_mod_options(install: &std::path::Path) -> bool {
         .any(|m| mod_manifest(&m.directory).is_some_and(|man| !man.options.is_empty()))
 }
 
+/// The name the Mods page shows for a planned mod. When the mods folder holds another copy of
+/// the same id (the editor's folder beside the published `.ofpak`), exactly one is mounted
+/// (`sf_mod::Inventory`) and the title says which copy is not used.
+fn mod_title(inventory: &sf_mod::Inventory, m: &sf_mod::PlannedMod) -> String {
+    let shadowed = inventory
+        .get(&m.id)
+        .map(|e| e.shadowed.as_slice())
+        .unwrap_or_default();
+    match shadowed.first() {
+        Some(other) => format!(
+            "{} ({} is not used)",
+            m.name,
+            other
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| other.display().to_string())
+        ),
+        None => m.name.clone(),
+    }
+}
+
 /// The page: its widget tree keeps the drawn picture (UI-TREE-12).
 pub(super) struct ModsUi {
     pub(super) panel: ModsPanel,
 }
 
 impl Shell {
+    /// The mounted mod sources, for the scenario probe: `(id, path under the mods root, is a
+    /// package)` in load order. The merge (`sf_mod::Inventory`) already dropped every second
+    /// copy of an id, so the list has exactly one entry per mod id.
+    pub(crate) fn mod_sources_probe(&self) -> Vec<(String, String, bool)> {
+        let root = sf_mod::mods_root(&self.options.install);
+        let inventory = sf_mod::Inventory::read(&root).unwrap_or_default();
+        inventory
+            .entries
+            .iter()
+            .map(|e| {
+                let path = e
+                    .path
+                    .strip_prefix(&root)
+                    .unwrap_or(&e.path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                (e.id.clone(), path, e.package)
+            })
+            .collect()
+    }
+
     /// The active mods as the settings' Mods tab shows them: one section per mod, in load order,
     /// with its name, version and one option per row (a one-line label and the description its
     /// tooltip shows; MOD-OPT-01).
@@ -44,11 +86,12 @@ impl Shell {
         let Ok(Ok(plan)) = sf_mod::LoadPlan::build(&root) else {
             return Vec::new();
         };
+        let inventory = sf_mod::Inventory::read(&root).unwrap_or_default();
         plan.mods
             .iter()
             .map(|m| SectionSpec {
                 id: m.id.clone(),
-                name: m.name.clone(),
+                name: mod_title(&inventory, m),
                 version: m.version.to_string(),
                 options: mod_manifest(&m.directory)
                     .map(|man| man.options)
@@ -78,11 +121,12 @@ impl Shell {
     }
 
     /// The active mods with their options and the values now stored, in load order.
-    pub(super) fn mod_entries(&self) -> Vec<ModsEntry> {
+    pub(crate) fn mod_entries(&self) -> Vec<ModsEntry> {
         let root = sf_mod::mods_root(&self.options.install);
         let Ok(Ok(plan)) = sf_mod::LoadPlan::build(&root) else {
             return Vec::new();
         };
+        let inventory = sf_mod::Inventory::read(&root).unwrap_or_default();
         plan.mods
             .iter()
             .map(|m| {
@@ -113,7 +157,7 @@ impl Shell {
                     .collect();
                 ModsEntry {
                     id: m.id.clone(),
-                    name: m.name.clone(),
+                    name: mod_title(&inventory, m),
                     version: m.version.to_string(),
                     options,
                 }
@@ -204,5 +248,86 @@ impl Shell {
         }
         self.mods_ui = None;
         self.enter(self.mods_return);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// Generate the scenario fixture (`modload50.scn` points OPENFORCE_MODS_ROOT at it). The
+    /// editable folder and the published package carry one id; neither is in the list. Run
+    /// before the scenario: `cargo test -p openforce --bin openforce generate_modload50_fixture
+    /// -- --ignored`.
+    #[test]
+    #[ignore = "generator: writes target/modload50/modroot for the scenario"]
+    fn generate_modload50_fixture() {
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/modload50/modroot");
+        let _ = std::fs::remove_dir_all(&out);
+        // The editable folder: version 2, one bool option, a text correction of the main
+        // menu's label.
+        let folder = out.join("mods").join("editor-mod");
+        std::fs::create_dir_all(folder.join("ui/text")).unwrap();
+        std::fs::create_dir_all(folder.join("data")).unwrap();
+        std::fs::write(folder.join("data/2002.json"), br#"{ "rows": [] }"#).unwrap();
+        std::fs::write(
+            folder.join("sfmod.json"),
+            br#"{ "id": "modload50", "name": "Modload test", "version": "2.0",
+                  "options": [ { "key": "folder-copy", "label": "Folder copy", "kind": "bool" } ] }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("ui/text/own_text.json"),
+            br#"{ "format": 1, "texts": { "Custom Campaigns": { "eng": "Custom Campaigns (mod)" } } }"#,
+        )
+        .unwrap();
+        // The published package of the same id: version 1, another option, another correction.
+        // It must not be mounted (the folder wins) and not load twice.
+        let packed = out.join("mods").join("modload50.ofpak");
+        let bytes = sf_mod::package::build(
+            "modload50",
+            "1.0",
+            None,
+            vec![
+                (
+                    "sfmod.json".to_string(),
+                    br#"{ "id": "modload50", "name": "Modload test", "version": "1.0",
+                          "options": [ { "key": "packed-copy", "label": "Packed copy", "kind": "bool" } ] }"#
+                        .to_vec(),
+                ),
+                (
+                    "ui/text/own_text.json".to_string(),
+                    br#"{ "format": 1, "texts": { "Custom Campaigns": { "eng": "Custom Campaigns (pack)" } } }"#
+                        .to_vec(),
+                ),
+            ],
+        )
+        .unwrap();
+        std::fs::write(&packed, bytes).unwrap();
+        // Neither is listed: the folder loads by itself and the package stays unmounted.
+        std::fs::write(out.join("mods.json"), br#"{ "mods": [] }"#).unwrap();
+        println!("wrote {}", out.display());
+    }
+
+    /// The Mods button (the page) is offered exactly when an active mod has options - an
+    /// unpacked folder mod included.
+    #[test]
+    fn a_folder_mod_with_options_offers_the_mods_button() {
+        let root = std::env::temp_dir().join(format!("openforce-modsbtn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plain = root.join("mods").join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join("sfmod.json"), br#"{ "id": "plain" }"#).unwrap();
+        assert!(!install_offers_mod_options(&root), "no options, no button");
+        let with = root.join("mods").join("editor-mod");
+        std::fs::create_dir_all(&with).unwrap();
+        std::fs::write(
+            with.join("sfmod.json"),
+            br#"{ "id": "with", "options": [ { "key": "a", "label": "A" } ] }"#,
+        )
+        .unwrap();
+        assert!(install_offers_mod_options(&root), "the folder's options");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

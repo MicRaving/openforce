@@ -25,7 +25,7 @@ Visual rows (presentation only, the sim never reads them):
 
 | row | effect |
 |---|---|
-| Time of day | draws the light, sky, HUD clock at this hour; `auto` follows the game clock. The sim's own time of day (battle-AI sight, scripts) is **not** changed |
+| Time of day | draws the light, sky, HUD clock at this hour; `auto` follows the game clock. The sim's own time of day (battle-AI sight, scripts) is **not** changed. In a scenario run the row stands over the script's `set hour` pin: using it (or a `handover` of a `--devtweak` run) hands the light to the frame's day, which is the row's hour, or the game clock on `auto` |
 | Sun / Moon / Ambient / Shadow intensity | scale the sun (day) or moon (night) light, the sky/cloud colours and the ambient light; 1.00 = the tables' value. Defaults (2026-11-27): sun 1.00, moon 1.30, ambient 0.80 by day and by night, faded over the dusk/dawn ramps; an Ambient value moved off its default sets day and night alike. Shadow strength multiplies the light's shadow depth (1.00 = the light's own, 2.00 = a full shadow) |
 | Wind direction, strength, gustiness | the render wind override (water, clouds, foliage sway); strength `auto` gives the weather back |
 | Weather | clear, overcast, rain, storm, snow, fog: the environment director's top priority, over a script's forced kind and the map's machine; `auto` hands it back (a script's hold that still runs takes over) |
@@ -56,6 +56,36 @@ inserted above another cannot move the selection out from under it. The panel is
 lines now and scrolls at 1080p (the layout test checks a 4K window for "every row, no scroll bar").
 | Script flag, Set flag | sets a global script variable (listed from the variables the scripts have set so far) to 1; use it to reach a script-triggered cutscene |
 | Map, Travel there | the campaign's own bind-point travel to a platform; **Map** lists only the campaign platforms whose `.map` the install has, with their names, and the arrival is the map's **first start point** (chunk 0x37), not a chosen cell (campaign games only) |
+
+## Lighting lab
+A section of the same panel for judging Lighting Extreme live.
+Start the game with `--devtweak` (a scenario: `set devtweak on`) and press **F11**: the panel opens on
+the **Lighting lab page**, F11 again closes it. Ctrl+Insert opens the cheat menu as always. The lab's
+rows (its own table and the tuning registry's) are a page of their own: the cheat menu
+shows one row, `> Lighting lab page`, in their place, and the lab page's first row, `> Back to the
+cheat menu`, returns. The **Time of day** row stands on both pages. A player-facing subset of the same
+numbers is the Graphics > Expert page.
+
+Rows: Lighting level (High / Extreme), Shadows level, Pause the clock, Sky intensity, GTAO strength and
+radius, Bounce strength, Eye adaptation on/off with the fixed exposure and the adaptation's min / max,
+Tone curve on/off, Saturation, Contrast, Bloom strength and threshold, Fire-light luminance and
+height, Lantern luminance, Effect-light gain and clamp, Light-grid reach, Shadow softness, Volumetric
+beam and shaft gain, Fog density; the sun, moon, ambient and shadow rows and the time of day are
+the visual rows above. Each lab row shows its **default** (dim, beside the label) and its value turns
+yellow when it is off the default. Step with Left/Right (Shift x10, Ctrl x100) or the mouse; **Del
+resets the chosen row**; `> Reset all lab rows`; `> Print values` writes every lab value (and its
+default) to the game log and to `lighting-lab-values.txt` in the log folder, to send back;
+`> Save as defaults` writes `lighting-lab-defaults.txt` there (never the settings), which a
+`--devtweak` game reads when the lab first opens.
+
+The rows are process-wide render overrides (`sf_render::devtweak::Lab`); a row at its default leaves the
+frame as shipped, and the sim never reads one. The Bloom rows act only while the cautious bloom is on
+(`Graphic.Bloom`; `set bloom on` in a scenario). Parts of the renderer can add rows without editing
+the panel: a `&[devtweak::Param]` (name, default, range, get, set) listed in `devtweak::REGISTRIES` is
+shown after the lab's own rows.
+
+Scenario: the lighting lab review scenario (night, Extreme, Shadows High, the review's places within a short pan of each
+other, then `handover`).
 
 ## Separation from the sim
 

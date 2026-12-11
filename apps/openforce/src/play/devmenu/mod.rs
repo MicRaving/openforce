@@ -30,6 +30,7 @@
 
 mod catalogue;
 mod commands;
+mod lab;
 mod layout;
 #[cfg(test)]
 mod tests;
@@ -57,6 +58,39 @@ enum Id {
     Rain,
     Snow,
     Speed,
+    // The lighting lab (`lab.rs`): the Extreme light's numbers, live.
+    LabOpen,
+    LabHead,
+    LabBack,
+    LabLighting,
+    LabShadows,
+    LabPause,
+    LSky,
+    LAo,
+    LAoRadius,
+    LBounce,
+    LEyeAdapt,
+    LExposure,
+    LExpMin,
+    LExpMax,
+    LTone,
+    LSat,
+    LContrast,
+    LBloom,
+    LBloomThr,
+    LFire,
+    LFireHeight,
+    LLantern,
+    LGlowGain,
+    LGlowClamp,
+    LReach,
+    LSoft,
+    LBeam,
+    LShaft,
+    LFog,
+    LabResetAll,
+    LabPrint,
+    LabSave,
     FogHead,
     Fog,
     UnitHead,
@@ -93,8 +127,43 @@ enum Id {
     GoldDo,
     FastBuild,
     IgnoreReq,
+    // The registry rows (`sf_render::devtweak::REGISTRIES`), shown after the lab's own.
+    X0,
+    X1,
+    X2,
+    X3,
+    X4,
+    X5,
+    X6,
+    X7,
+    X8,
+    X9,
+    X10,
+    X11,
+    X12,
+    X13,
+    X14,
+    X15,
+    X16,
+    X17,
+    X18,
+    X19,
+    X20,
+    X21,
+    X22,
+    X23,
+    X24,
+    X25,
+    X26,
+    X27,
+    X28,
+    X29,
+    X30,
+    X31,
+    End,
 }
 
+#[derive(Clone, Copy)]
 enum Kind {
     Head,
     Num {
@@ -115,6 +184,24 @@ const SPEED_SCALES: [f32; 6] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
 /// The choice the speed row opens on: `1x`.
 const SPEED_DEFAULT: f32 = 2.0;
 
+const LIGHTING_LABELS: &[&str] = &["High", "Extreme"];
+const SHADOW_LABELS: &[&str] = &["Simple", "Normal", "High"];
+
+/// A lab row from the renderer's table (label, range and default are its own).
+#[allow(clippy::indexing_slicing)] // a constant index, checked when the table is built
+const fn lab_row(id: Id, index: usize) -> (Id, &'static str, Kind) {
+    let r = &sf_render::devtweak::LAB_ROWS[index];
+    (
+        id,
+        r.label,
+        if r.toggle {
+            Kind::Toggle
+        } else {
+            num(r.min, r.max, r.step, r.def)
+        },
+    )
+}
+
 const fn num(min: f32, max: f32, step: f32, def: f32) -> Kind {
     Kind::Num {
         min,
@@ -124,8 +211,46 @@ const fn num(min: f32, max: f32, step: f32, def: f32) -> Kind {
     }
 }
 
-/// The rows, in `Id` order.
-const ROWS: &[(Id, &str, Kind)] = &[
+/// The registry rows' ids, in order.
+const EXTRA_IDS: [Id; 32] = [
+    Id::X0,
+    Id::X1,
+    Id::X2,
+    Id::X3,
+    Id::X4,
+    Id::X5,
+    Id::X6,
+    Id::X7,
+    Id::X8,
+    Id::X9,
+    Id::X10,
+    Id::X11,
+    Id::X12,
+    Id::X13,
+    Id::X14,
+    Id::X15,
+    Id::X16,
+    Id::X17,
+    Id::X18,
+    Id::X19,
+    Id::X20,
+    Id::X21,
+    Id::X22,
+    Id::X23,
+    Id::X24,
+    Id::X25,
+    Id::X26,
+    Id::X27,
+    Id::X28,
+    Id::X29,
+    Id::X30,
+    Id::X31,
+];
+
+type Row = (Id, &'static str, Kind);
+
+/// The rows the menu is made of, before the registry's.
+const BASE_ROWS: &[Row] = &[
     (Id::VisualHead, "VISUAL (presentation only)", Kind::Head),
     (Id::Hour, "Time of day", num(-0.25, 23.75, 0.25, -0.25)),
     (Id::Sun, "Sun intensity", num(0.0, 4.0, 0.1, 1.0)),
@@ -159,6 +284,50 @@ const ROWS: &[(Id, &str, Kind)] = &[
     (Id::Rain, "Rain intensity", num(-0.1, 1.0, 0.1, -0.1)),
     (Id::Snow, "Snow intensity", num(-0.1, 1.0, 0.1, -0.1)),
     (Id::Speed, "Game speed", Kind::Choice(SPEED_LABELS)),
+    (
+        Id::LabOpen,
+        "> Lighting lab page (the raw tuning rows)",
+        Kind::Action,
+    ),
+    (
+        Id::LabHead,
+        "LIGHTING LAB (F11 with --devtweak; Del resets a row)",
+        Kind::Head,
+    ),
+    (Id::LabBack, "> Back to the cheat menu", Kind::Action),
+    (
+        Id::LabLighting,
+        "Lighting level",
+        Kind::Choice(LIGHTING_LABELS),
+    ),
+    (Id::LabShadows, "Shadows level", Kind::Choice(SHADOW_LABELS)),
+    (Id::LabPause, "Pause the clock", Kind::Toggle),
+    lab_row(Id::LSky, 0),
+    lab_row(Id::LAo, 1),
+    lab_row(Id::LAoRadius, 2),
+    lab_row(Id::LBounce, 3),
+    lab_row(Id::LEyeAdapt, 4),
+    lab_row(Id::LExposure, 5),
+    lab_row(Id::LExpMin, 6),
+    lab_row(Id::LExpMax, 7),
+    lab_row(Id::LTone, 8),
+    lab_row(Id::LSat, 9),
+    lab_row(Id::LContrast, 10),
+    lab_row(Id::LBloom, 11),
+    lab_row(Id::LBloomThr, 12),
+    lab_row(Id::LFire, 13),
+    lab_row(Id::LFireHeight, 14),
+    lab_row(Id::LLantern, 15),
+    lab_row(Id::LGlowGain, 16),
+    lab_row(Id::LGlowClamp, 17),
+    lab_row(Id::LReach, 18),
+    lab_row(Id::LSoft, 19),
+    lab_row(Id::LBeam, 20),
+    lab_row(Id::LShaft, 21),
+    lab_row(Id::LFog, 22),
+    (Id::LabResetAll, "> Reset all lab rows", Kind::Action),
+    (Id::LabPrint, "> Print values (log + file)", Kind::Action),
+    (Id::LabSave, "> Save as defaults (dev file)", Kind::Action),
     (Id::FogHead, "FOG (sim command)", Kind::Head),
     (Id::Fog, "Fog of war (off = reveal all)", Kind::Toggle),
     (Id::UnitHead, "SPAWN (sim command)", Kind::Head),
@@ -225,6 +394,107 @@ const ROWS: &[(Id, &str, Kind)] = &[
     (Id::IgnoreReq, "Ignore requirements", Kind::Toggle),
 ];
 
+/// Every row: [`BASE_ROWS`] with the registry's parameters listed after the lab's own, before the
+/// fog rows. Built once. The menu shows one of two **pages** of it ([`rows`]): the cheat menu, and
+/// the Lighting lab with the raw tuning rows (owner 2026-12-09: "the visual tuning takes most of
+/// the cheat menu's space").
+static ALL_ROWS: std::sync::LazyLock<Vec<Row>> = std::sync::LazyLock::new(|| {
+    let mut rows = BASE_ROWS.to_vec();
+    let at = rows
+        .iter()
+        .position(|r| r.0 == Id::FogHead)
+        .unwrap_or(rows.len());
+    let extra: Vec<Row> = sf_render::devtweak::params()
+        .iter()
+        .zip(EXTRA_IDS)
+        .map(|(p, id)| {
+            let kind = if p.toggle {
+                Kind::Toggle
+            } else {
+                num(p.min, p.max, p.step, p.def)
+            };
+            (id, p.name, kind)
+        })
+        .collect();
+    rows.splice(at..at, extra);
+    rows
+});
+
+/// Whether a row belongs to the Lighting lab page: the lab's own rows and the registry's.
+fn in_lab_page(id: Id) -> bool {
+    let at = id as usize;
+    (Id::LabHead as usize..=Id::LabSave as usize).contains(&at)
+        || (Id::X0 as usize..=Id::X31 as usize).contains(&at)
+}
+
+/// The cheat menu's rows: everything but the lab's page (and its Back button).
+static MAIN_ROWS: std::sync::LazyLock<Vec<Row>> = std::sync::LazyLock::new(|| {
+    ALL_ROWS
+        .iter()
+        .filter(|r| !in_lab_page(r.0))
+        .copied()
+        .collect()
+});
+
+/// The Lighting lab page's rows: the lab's own rows and the registry's, led by its Back button.
+static LAB_ROWS_PAGE: std::sync::LazyLock<Vec<Row>> = std::sync::LazyLock::new(|| {
+    let mut rows: Vec<Row> = ALL_ROWS
+        .iter()
+        .filter(|r| in_lab_page(r.0))
+        .copied()
+        .collect();
+    // The Time-of-day row stands on both pages (one value): the lab judges a light by day and by
+    // night, so it must not need the other page.
+    if let Some(hour) = ALL_ROWS.iter().find(|r| r.0 == Id::Hour).copied() {
+        let after_back = rows
+            .iter()
+            .position(|r| r.0 == Id::LabBack)
+            .map_or(0, |at| at + 1);
+        rows.insert(after_back, hour);
+    }
+    rows
+});
+
+/// Whether the menu shows the Lighting lab page.
+#[cfg(not(test))]
+static LAB_PAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// The unit tests keep the page per test thread (the game has one window thread): a test that left
+// the lab page shown made a parallel test's cheat-row lookup fail (flake48).
+#[cfg(test)]
+thread_local! {
+    static LAB_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the Lighting lab page is the one shown.
+#[cfg(not(test))]
+fn lab_page() -> bool {
+    LAB_PAGE.load(Ordering::Relaxed)
+}
+
+/// Whether the Lighting lab page is the one shown (this test thread's).
+#[cfg(test)]
+fn lab_page() -> bool {
+    LAB_PAGE.with(std::cell::Cell::get)
+}
+
+/// The rows of the page the menu shows.
+fn rows() -> &'static [Row] {
+    if lab_page() {
+        &LAB_ROWS_PAGE
+    } else {
+        &MAIN_ROWS
+    }
+}
+
+/// Show the Lighting lab page (`true`) or the cheat menu (`false`).
+fn set_lab_page(on: bool) {
+    #[cfg(not(test))]
+    LAB_PAGE.store(on, Ordering::Relaxed);
+    #[cfg(test)]
+    LAB_PAGE.with(|p| p.set(on));
+}
+
 /// What "fill all goods" sets every good of the stock to (at least; richer stocks stay).
 const FILL_GOODS: u32 = 99_999;
 /// Copper in one gold (100 copper = 1 silver, 100 silver = 1 gold; `loot::split_copper`).
@@ -281,6 +551,12 @@ pub(super) struct DevMenu {
     /// The panel's last picture for the layer above the HUD, with the key it was painted under
     /// (`DevMenu::picture_key`): an unchanged panel is not painted again (uiperf-r45).
     picture: Option<(u64, sf_render::ui_window::MarksLayer)>,
+    /// The lab's clock pause is in force (the hour row holds the frozen hour).
+    pause_applied: bool,
+    /// The hour the last frame was drawn at, `0..24` (what a pause freezes).
+    hour_now: f32,
+    /// The saved lab defaults were read this run.
+    defaults_loaded: bool,
 }
 
 /// The index of a mouse button in [`DevMenu::swallow`].
@@ -290,6 +566,16 @@ fn button_slot(button: LiveButton) -> usize {
         LiveButton::Middle => 1,
         LiveButton::Right => 2,
     }
+}
+
+/// Allow the lighting lab's F11 key (`--devtweak`).
+pub(super) fn set_lab_enabled(on: bool) {
+    lab::set_enabled(on);
+}
+
+/// Whether the lighting lab is allowed (`--devtweak`, or a scenario's `set devtweak on`).
+pub(super) fn lab_enabled() -> bool {
+    lab::enabled()
 }
 
 /// What a held left button is dragging.
@@ -311,16 +597,24 @@ pub(super) struct Picks {
 
 impl Default for DevMenu {
     fn default() -> Self {
-        let vals = ROWS
-            .iter()
-            .map(|(id, _, k)| match k {
+        // One value per id (the rows may stand in another order than the ids: the registry's
+        // come before the fog rows).
+        let mut vals = vec![0.0f32; Id::End as usize];
+        for (id, _, k) in ALL_ROWS.iter() {
+            let v = match k {
                 Kind::Num { def, .. } => *def,
                 Kind::Toggle if *id == Id::Fog => 1.0,
+                Kind::Toggle => lab::toggle_default(*id),
                 Kind::Choice(_) if *id == Id::Speed => SPEED_DEFAULT,
+                Kind::Choice(_) if *id == Id::LabLighting => 1.0,
+                Kind::Choice(_) if *id == Id::LabShadows => 2.0,
                 _ => 0.0,
-            })
-            .collect();
-        let sel = ROWS
+            };
+            if let Some(slot) = vals.get_mut(*id as usize) {
+                *slot = v;
+            }
+        }
+        let sel = rows()
             .iter()
             .position(|(_, _, k)| !matches!(k, Kind::Head))
             .unwrap_or(0);
@@ -345,6 +639,9 @@ impl Default for DevMenu {
             drag: None,
             swallow: [false; 3],
             picture: None,
+            pause_applied: false,
+            hour_now: 12.0,
+            defaults_loaded: false,
         }
     }
 }
@@ -383,6 +680,8 @@ impl DevMenu {
         cursor: Option<(i32, i32)>,
     ) {
         self.open = true;
+        set_lab_page(false);
+        self.scroll = 0;
         self.typing.clear();
         self.cursor = cursor;
         self.over = false;
@@ -390,7 +689,7 @@ impl DevMenu {
         // The panel opens on its first row every time, so a scenario (or the owner) reaches a row
         // by Down presses; a scenario names the row it wants (`devmenu row TEXT`) rather than
         // counting, because an inserted row moves every count below it.
-        self.sel = ROWS
+        self.sel = rows()
             .iter()
             .position(|(_, _, k)| !matches!(k, Kind::Head))
             .unwrap_or(0);
@@ -435,25 +734,39 @@ impl DevMenu {
         }
     }
 
+    /// Switch to the Lighting lab page (`true`) or back to the cheat menu; the first row of the
+    /// page is chosen and the list is scrolled to its top.
+    fn show_page(&mut self, lab: bool) {
+        set_lab_page(lab);
+        self.scroll = 0;
+        self.typing.clear();
+        self.sel = rows()
+            .iter()
+            .position(|(_, _, k)| !matches!(k, Kind::Head))
+            .unwrap_or(0);
+        self.visuals_dirty = true;
+    }
+
     fn is_action(&self, index: usize) -> bool {
-        matches!(ROWS.get(index), Some((_, _, Kind::Action)))
+        matches!(rows().get(index), Some((_, _, Kind::Action)))
     }
 
     fn step_selection(&mut self, dir: i32) {
-        let n = ROWS.len() as i32;
+        let n = rows().len() as i32;
         let mut i = self.sel as i32;
         loop {
             i = (i + dir).rem_euclid(n);
-            if !matches!(ROWS.get(i as usize), Some((_, _, Kind::Head))) {
+            if !matches!(rows().get(i as usize), Some((_, _, Kind::Head))) {
                 break;
             }
         }
         self.sel = i as usize;
         self.typing.clear();
+        self.condition_note();
     }
 
     fn adjust(&mut self, dir: f32, mult: f32) {
-        let Some((id, _, kind)) = ROWS.get(self.sel) else {
+        let Some((id, _, kind)) = rows().get(self.sel) else {
             return;
         };
         let id = *id;
@@ -500,23 +813,24 @@ impl DevMenu {
 
     /// Note that a row changed: a visual row asks for the overrides to be written again.
     fn touch(&mut self, id: Id) {
-        if (id as usize) <= Id::Speed as usize {
+        if (id as usize) <= Id::LabSave as usize || (id as usize) >= Id::X0 as usize {
             self.visuals_dirty = true;
         }
     }
 
     /// Choose a row (a header cannot be chosen).
     fn select(&mut self, index: usize) {
-        if !matches!(ROWS.get(index), Some((_, _, Kind::Head)) | None) {
+        if !matches!(rows().get(index), Some((_, _, Kind::Head)) | None) {
             self.sel = index;
             self.typing.clear();
+            self.condition_note();
         }
     }
 
     /// Put a number row where a slider fraction `0..1` points, on its step grid (a pick row lands
     /// on a valid entry).
     fn set_from_frac(&mut self, row: usize, frac: f32) {
-        let Some((id, _, Kind::Num { min, max, step, .. })) = ROWS.get(row) else {
+        let Some((id, _, Kind::Num { min, max, step, .. })) = rows().get(row) else {
             return;
         };
         let id = *id;
@@ -544,7 +858,7 @@ impl DevMenu {
             }
             Hit::Outside | Hit::Panel | Hit::Scroll => return,
         };
-        if matches!(ROWS.get(row), Some((_, _, Kind::Head)) | None) {
+        if matches!(rows().get(row), Some((_, _, Kind::Head)) | None) {
             return;
         }
         self.select(row);
@@ -556,7 +870,7 @@ impl DevMenu {
             Hit::Dec(_) => self.adjust(-1.0, mult),
             Hit::Inc(_) => self.adjust(1.0, mult),
             Hit::Value { frac, .. } => {
-                if matches!(ROWS.get(row), Some((_, _, Kind::Num { .. }))) {
+                if matches!(rows().get(row), Some((_, _, Kind::Num { .. }))) {
                     self.set_from_frac(row, frac);
                     self.drag = Some(Drag::Slider(row));
                 } else {
@@ -609,7 +923,7 @@ impl DevMenu {
         if !self.open {
             return;
         }
-        let Some((id, _, Kind::Num { .. })) = ROWS.get(self.sel) else {
+        let Some((id, _, Kind::Num { .. })) = rows().get(self.sel) else {
             return;
         };
         let searchable = self.pick_list(*id).is_some();
@@ -624,7 +938,7 @@ impl DevMenu {
     }
 
     fn commit_typing(&mut self) {
-        let Some((id, _, Kind::Num { min, max, .. })) = ROWS.get(self.sel) else {
+        let Some((id, _, Kind::Num { min, max, .. })) = rows().get(self.sel) else {
             return;
         };
         let (id, min, max) = (*id, *min, *max);
@@ -640,7 +954,7 @@ impl DevMenu {
 
     /// Queue what an action row asks for.
     fn activate(&mut self) {
-        let Some((id, _, _)) = ROWS.get(self.sel) else {
+        let Some((id, _, _)) = rows().get(self.sel) else {
             return;
         };
         let to_u16 = |v: f32| v.clamp(0.0, 65535.0) as u16;
@@ -676,6 +990,26 @@ impl DevMenu {
             Id::PlatformDo => DevCommand::Travel {
                 platform: self.v(Id::Platform) as u32,
             },
+            Id::LabOpen => {
+                self.show_page(true);
+                return;
+            }
+            Id::LabBack => {
+                self.show_page(false);
+                return;
+            }
+            Id::LabResetAll => {
+                self.reset_lab_rows();
+                return;
+            }
+            Id::LabPrint => {
+                self.print_values();
+                return;
+            }
+            Id::LabSave => {
+                self.save_defaults();
+                return;
+            }
             _ => return,
         };
         self.note = format!("queued: {command:?}");
@@ -692,6 +1026,7 @@ impl DevMenu {
             LiveKey::Down => self.step_selection(1),
             LiveKey::Left => self.adjust(-1.0, mult),
             LiveKey::Right => self.adjust(1.0, mult),
+            LiveKey::Delete => self.reset_selected(),
             LiveKey::Backspace => {
                 self.typing.pop();
                 if self.typing.is_empty() {
@@ -712,7 +1047,7 @@ impl DevMenu {
 
     /// The text of a row's value.
     fn value_text(&self, index: usize) -> String {
-        let Some((id, _, kind)) = ROWS.get(index) else {
+        let Some((id, _, kind)) = rows().get(index) else {
             return String::new();
         };
         let v = self.v(*id);
@@ -731,6 +1066,7 @@ impl DevMenu {
             (_, Id::SpellNumber) => catalogue::label(&self.spells, v as u32),
             (_, Id::GoodKind) if v == 0.0 => "0 (all goods)".to_string(),
             (_, Id::GoodKind) => catalogue::label(&self.goods, v as u32),
+            (_, id) if lab::is_managed(*id) => lab::format_value(v),
             (_, Id::Hour) if v < 0.0 => "auto".to_string(),
             (_, Id::Hour) => format!("{:02}:{:02}", v as u32, (v.fract() * 60.0).round() as u32),
             (_, Id::WindSpeed | Id::Rain | Id::Snow) if v < 0.0 => "auto".to_string(),
@@ -749,12 +1085,20 @@ impl DevMenu {
         self.visuals_dirty = false;
         let hour = self.v(Id::Hour);
         crate::scenario::set_dev_hour((hour >= 0.0).then_some(hour));
+        // The Time-of-day row must reach the light in a scenario run too: a scenario's `set hour`
+        // pin (the renderer's day override) would otherwise stand over the dev hour for good
+        // ("it is always night", owner 2026-12-09). With the row in use, or in the lab, the
+        // light follows the frame's day, which is the dev hour when set and the game clock on auto.
+        if hour >= 0.0 || lab::enabled() {
+            sf_render::live_window::follow_game_day(true);
+        }
         sf_render::devtweak::set_light_scales(
             self.v(Id::Sun),
             self.v(Id::Moon),
             self.v(Id::Ambient),
         );
         sf_render::devtweak::set_shadow_scale(self.v(Id::Shadow));
+        self.apply_lab();
         let speed = self.v(Id::WindSpeed);
         if speed < 0.0 {
             sf_render::wind_reset();
@@ -792,7 +1136,11 @@ impl DevMenu {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         viewport.hash(&mut h);
-        (self.sel, self.scroll, self.over, self.cursor).hash(&mut h);
+        // The pointer matters to the picture only while it is over the panel (the hover); a
+        // pointer moving over the game must not repaint a window-sized panel (xlab36).
+        let pointer = if self.over { self.cursor } else { None };
+        (self.sel, self.scroll, self.over, pointer).hash(&mut h);
+        lab_page().hash(&mut h);
         self.drag.hash(&mut h);
         self.typing.hash(&mut h);
         self.note.hash(&mut h);
@@ -800,7 +1148,7 @@ impl DevMenu {
         for v in &self.vals {
             v.to_bits().hash(&mut h);
         }
-        for index in 0..ROWS.len() {
+        for index in 0..rows().len() {
             self.value_text(index).hash(&mut h);
         }
         h.finish()
@@ -810,7 +1158,7 @@ impl DevMenu {
     pub(super) fn draw(&self, overlay: &mut Overlay, face: &sf_render::hud::FontAtlas) {
         let m = Metrics::of(face);
         let size = (overlay.width() as i32, overlay.height() as i32);
-        let l = Layout::new(size, &m, ROWS.len(), self.scroll);
+        let l = Layout::new(size, &m, rows().len(), self.scroll);
         let hit = match self.cursor {
             Some((x, y)) if self.over => l.hit(x, y),
             _ => Hit::Outside,
@@ -875,7 +1223,7 @@ impl DevMenu {
         let hint_w = p.w - 2 * PAD;
         for (n, text) in [
             "Click a row, +/- or drag a value, wheel scrolls",
-            "Keys: arrows (Shift x10, Ctrl x100), Enter, Esc",
+            "Keys: arrows (Shift x10, Ctrl x100), Del resets, Enter, Esc",
         ]
         .into_iter()
         .enumerate()
@@ -891,7 +1239,7 @@ impl DevMenu {
         }
         for slot in 0..l.shown {
             let index = l.first + slot;
-            let Some((id, label, kind)) = ROWS.get(index) else {
+            let Some((id, label, kind)) = rows().get(index) else {
                 break;
             };
             let r = l.row_rect(slot);
@@ -919,7 +1267,22 @@ impl DevMenu {
                     } else if hot {
                         overlay.fill_rect(r.x, r.y, r.w, r.h, [30, 40, 72], 255);
                     }
-                    ink(overlay, &label_text, l.label_x, mid, [235, 235, 235]);
+                    // A lab row shows its default, dim, at the label's right edge.
+                    let default = lab::default_text(index);
+                    if default.is_empty() {
+                        ink(overlay, &label_text, l.label_x, mid, [235, 235, 235]);
+                    } else {
+                        let dw = face.text_width(&default) as i32;
+                        let label_text = fit(face, label, l.label_w - dw - 6);
+                        ink(overlay, &label_text, l.label_x, mid, [235, 235, 235]);
+                        ink(
+                            overlay,
+                            &default,
+                            l.label_x + l.label_w - dw,
+                            mid,
+                            [130, 140, 165],
+                        );
+                    }
                     let pair = match kind {
                         Kind::Num { .. } => ("-", "+"),
                         _ => ("<", ">"),
@@ -960,7 +1323,11 @@ impl DevMenu {
                         &value,
                         val.x + (val.w - tw) / 2,
                         mid,
-                        [255, 255, 255],
+                        if self.off_default(index) {
+                            [255, 220, 120]
+                        } else {
+                            [255, 255, 255]
+                        },
                     );
                 }
             }
@@ -1022,14 +1389,15 @@ struct Metrics {
 
 impl Metrics {
     fn of(face: &sf_render::hud::FontAtlas) -> Self {
-        let label_w = ROWS
+        let label_w = rows()
             .iter()
             .map(|(_, l, _)| face.text_width(l))
             .max()
             .unwrap_or(0) as i32;
         Self {
             line: i32::from(face.table().line_height()) + 4,
-            label_w,
+            // Room for the lab rows' dim default beside the label.
+            label_w: label_w + face.text_width("  def 00.00") as i32,
             value_w: face.text_width("(none yet) mmmmmm") as i32,
         }
     }
@@ -1061,6 +1429,17 @@ impl Game {
         let fog_on = self.world.visibility.is_enabled();
         let cursor = self.cursor.map(|(x, y)| (x as i32, y as i32));
         self.devmenu.open_at(avatar, flags, picks, fog_on, cursor);
+        self.devmenu.sync_registry();
+        // The lab's two level rows show the renderer's real state.
+        self.devmenu.set(
+            Id::LabLighting,
+            f32::from(u8::from(sf_render::quality::extreme_lights())),
+        );
+        self.devmenu.set(
+            Id::LabShadows,
+            f32::from(sf_render::quality::shadows() as u8),
+        );
+        self.dev_note_hour();
         // The economy switches show the world's real state (they live in the world, not here).
         if let Some(owner) = self.world.figure(self.hero).map(|f| f.owner) {
             let fast = self.world.rts.dev_fast_build.contains(&owner);
@@ -1160,9 +1539,38 @@ impl Game {
         Some(Layout::new(
             (width as i32, height as i32),
             &Metrics::of(face),
-            ROWS.len(),
+            rows().len(),
             scroll,
         ))
+    }
+
+    /// Note the hour the frame is drawn at (the lab's clock pause freezes it).
+    fn dev_note_hour(&mut self) {
+        if !self.devmenu.pause_applied {
+            let day = crate::scenario::frame_day_fraction(self.sim_tick(), 0.0);
+            self.devmenu.hour_now = day * 24.0;
+        }
+    }
+
+    /// F11 (a `--devtweak` game): open the menu on the lighting lab, or close it.
+    fn dev_lab_toggle(&mut self) {
+        if self.devmenu.open {
+            self.devmenu.close();
+            return;
+        }
+        self.dev_menu_toggle();
+        if !self.devmenu.open {
+            return;
+        }
+        self.devmenu.load_defaults_once();
+        // F11 opens the Lighting lab page, on its Lighting row.
+        self.devmenu.show_page(true);
+        if let Some(row) = rows().iter().position(|r| r.0 == Id::LabLighting) {
+            self.devmenu.select(row);
+        }
+        self.devmenu.visuals_dirty = true;
+        self.devmenu.apply_visuals();
+        self.dev_menu_follow();
     }
 
     /// Scroll the panel so the chosen row is in view.
@@ -1178,6 +1586,7 @@ impl Game {
         if !self.devmenu.open {
             return None;
         }
+        self.dev_note_hour();
         let face = self
             .ui
             .as_mut()
@@ -1215,7 +1624,7 @@ impl Game {
     /// The dev menu's state for the scenario probes: whether it is open, the chosen row's label
     /// and value, and the queued command count.
     pub(crate) fn devmenu_probe(&self) -> serde_json::Value {
-        let row = ROWS.get(self.devmenu.sel).map_or("", |(_, l, _)| *l);
+        let row = rows().get(self.devmenu.sel).map_or("", |(_, l, _)| *l);
         serde_json::json!({
             "open": self.devmenu.open,
             "row": row,
@@ -1228,6 +1637,13 @@ impl Game {
     /// goes on with (the pointer entering the panel reaches the game as leaving the window).
     pub(super) fn dev_menu_event(&mut self, event: LiveEvent) -> Option<LiveEvent> {
         match event {
+            LiveEvent::Key {
+                key: LiveKey::F11,
+                pressed: true,
+            } if lab::enabled() => {
+                self.dev_lab_toggle();
+                None
+            }
             LiveEvent::Key {
                 key: LiveKey::Insert,
                 pressed: true,

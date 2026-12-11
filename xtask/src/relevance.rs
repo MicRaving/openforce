@@ -25,6 +25,9 @@ pub struct Meta {
     pub retired: Option<String>,
     /// `set windowmode borderless` / `set fullscreen on`: covers the monitor, a review scenario.
     pub review: bool,
+    /// `set wallclock on`: the renderer's wind/water/cloud clock runs on the wall clock by design,
+    /// so two runs differ on purpose and the determinism check (`--twice`) leaves it out.
+    pub wallclock: bool,
     /// `set covers a,b`.
     pub covers: BTreeSet<String>,
 }
@@ -40,6 +43,8 @@ pub fn meta_of(text: &str) -> Meta {
         let rest = rest.trim();
         if let Some(why) = rest.strip_prefix("retired") {
             meta.retired = Some(why.trim().to_string());
+        } else if rest == "wallclock on" {
+            meta.wallclock = true;
         } else if let Some(list) = rest.strip_prefix("covers ") {
             meta.covers
                 .extend(list.split(',').map(|a| a.trim().to_string()));
@@ -812,6 +817,8 @@ mod tests {
         assert!(std.covers.contains("ui") && std.covers.contains("input"));
         assert_eq!(meta_of("set windowmode borderless\n").tier(), Tier::Review);
         assert_eq!(meta_of("set fullscreen on\n").tier(), Tier::Review);
+        assert!(meta_of("set wallclock on\n").wallclock);
+        assert!(!meta_of("set wallclock off\n").wallclock);
         let r = meta_of("set windowmode borderless\nset retired covered by weather_kinds\n");
         assert_eq!(r.tier(), Tier::Retired);
         assert_eq!(r.retired.as_deref(), Some("covered by weather_kinds"));

@@ -875,4 +875,33 @@ mod tests {
         // The alpha-weighted chain would have dropped the zero-alpha colour.
         assert_eq!(mip_chain(&px, 2, 2)[0].2[..3], [0, 0, 0]);
     }
+
+    /// A normal map's chain goes up as BC5 (RENDER-01-R28-normbc5-1): the upload path decodes a
+    /// BC5 level to RGBA8 first (`sf_image::BlockImage::decode_mip0`), which marks the texel fully
+    /// opaque, so the alpha-weighted [`mip_chain`] halves the two channels instead of zeroing them.
+    #[test]
+    fn a_bc5_normal_map_keeps_its_two_channels_through_the_mip_chain() {
+        let image = sf_image::DecodedImage {
+            format: sf_image::PixelFormat::Masked { bits: 32 },
+            width: 16,
+            height: 16,
+            mip_levels: 1,
+            faces: 1,
+            pixels: (0..16 * 16).flat_map(|_| [128u8, 200, 0, 255]).collect(),
+            raw: Vec::new(),
+        };
+        let map = crate::scene::TextureData::packed_normal_map("n", &image, 0, 1).unwrap();
+        // The decoded mip 0 is opaque, and the alpha-weighted chain keeps the two channels.
+        let texels = map.texels().unwrap();
+        for px in texels.as_chunks::<4>().0 {
+            assert_eq!(px[3], 255, "a decoded BC5 texel must be opaque");
+        }
+        let chain = mip_chain(&texels, 16, 16);
+        for (_, _, level) in &chain {
+            for px in level.as_chunks::<4>().0 {
+                assert_eq!(px[0], 128, "the red channel was zeroed in a mip");
+                assert_eq!(px[1], 200, "the green channel was zeroed in a mip");
+            }
+        }
+    }
 }

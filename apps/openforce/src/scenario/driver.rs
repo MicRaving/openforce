@@ -1108,6 +1108,27 @@ impl<'a> Driver<'a> {
                     level.name()
                 ));
             }
+            Op::XLight(on) => {
+                sf_render::quality::set_extreme_lights(*on);
+                self.notes.push(format!(
+                    "line {}: Lighting Extreme {}",
+                    step.line,
+                    if *on { "on" } else { "off" }
+                ));
+            }
+            Op::XTune(row) => {
+                let note = match row {
+                    Some((name, value)) => {
+                        let took = sf_render::xtune::set(name, *value).unwrap_or(f32::NAN);
+                        format!("{name} = {took}")
+                    }
+                    None => {
+                        sf_render::xtune::reset_all();
+                        "every row at its default".to_string()
+                    }
+                };
+                self.notes.push(format!("line {}: xtune {note}", step.line));
+            }
             Op::HourRun(hour) => {
                 // The game's own day reaches the renderer again, from `hour` on.
                 sf_render::live_window::follow_game_day(true);

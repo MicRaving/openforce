@@ -206,22 +206,6 @@
    "rus": "Свечение",
    "pol": "Poświata"
   },
-  "Wind-blown leaves and dust": {
-   "ger": "Vom Wind getriebene Blätter und Staub",
-   "fra": "Feuilles et poussière portées par le vent",
-   "spa": "Hojas y polvo arrastrados por el viento",
-   "ita": "Foglie e polvere portate dal vento",
-   "rus": "Листья и пыль, гонимые ветром",
-   "pol": "Liście i pył niesione wiatrem"
-  },
-  "Leaves drifting from the trees that sway, dust in the open air and embers over a fire, all carried by the map's wind. Off keeps the original's calm air.": {
-   "ger": "Von schwankenden Bäumen wehende Blätter, Staub im Freien und Glut über einem Feuer, alles vom Wind der Karte getragen. Aus lässt die Luft ruhig wie im Original.",
-   "fra": "Des feuilles détachées des arbres qui ondulent, de la poussière en plein air et des braises au-dessus d'un feu, tous portés par le vent de la carte. Désactivé garde l'air calme de l'original.",
-   "spa": "Hojas que se desprenden de los árboles que se mecen, polvo al aire libre y brasas sobre un fuego, todo llevado por el viento del mapa. Desactivado mantiene el aire calmado del original.",
-   "ita": "Foglie che si staccano dagli alberi che ondeggiano, polvere all'aperto e braci sopra un fuoco, tutto portato dal vento della mappa. Disattivato mantiene l'aria calma dell'originale.",
-   "rus": "Листья, срывающиеся с качающихся деревьев, пыль на открытом воздухе и искры над костром - всё несёт ветер карты. Выкл. оставляет воздух спокойным, как в оригинале.",
-   "pol": "Liście spadające z kołyszących się drzew, pył na otwartym powietrzu i żar nad ogniskiem - wszystko niesie wiatr mapy. Wył. zostawia powietrze spokojne jak w oryginale."
-  },
   "Smooths the stair-stepped edges of the picture with a cheap post-process pass after the scene. Off draws the original's edges.": {
    "ger": "Glättet die Treppeneffekte des Bildes mit einem günstigen Nachbearbeitungsschritt nach der Szene. Aus zeichnet die Kanten des Originals.",
    "fra": "Lisse les bords en escalier de l'image avec un passage de post-traitement léger après la scène. Désactivé dessine les bords de l'original.",
@@ -245,6 +229,22 @@
    "ita": "Un oscuramento morbido negli angoli in cui gli oggetti toccano il suolo e tra loro, solo sulla luce ambientale.",
    "rus": "Мягкое затемнение в углах, где предметы касаются земли и друг друга, только на окружающем свете.",
    "pol": "Miękkie przyciemnienie w narożnikach, gdzie obiekty stykają się z ziemią i ze sobą, tylko na świetle otoczenia."
+  },
+  "Loading textures...": {
+   "ger": "Texturen werden geladen ...",
+   "fra": "Chargement des textures ...",
+   "spa": "Cargando texturas ...",
+   "ita": "Caricamento delle texture ...",
+   "rus": "Загрузка текстур ...",
+   "pol": "Ładowanie tekstur ..."
+  },
+  "Low drops the top detail level of every texture, Medium draws the shipped textures, High the HD textures. Takes effect at once; the new textures load while the game goes on.": {
+   "ger": "Niedrig lässt die feinste Detailstufe jeder Textur weg, Mittel zeigt die mitgelieferten Texturen, Hoch die HD-Texturen. Wirkt sofort; die neuen Texturen laden, während das Spiel weiterläuft.",
+   "fra": "Bas supprime le niveau de détail le plus fin de chaque texture, Moyen affiche les textures d'origine, Haut les textures HD. Prend effet immédiatement ; les nouvelles textures se chargent pendant la partie.",
+   "spa": "Bajo omite el nivel de detalle más fino de cada textura, Medio muestra las texturas originales, Alto las texturas HD. Surte efecto al instante; las texturas nuevas se cargan mientras el juego continúa.",
+   "ita": "Basso toglie il livello di dettaglio più fine di ogni texture, Medio mostra le texture originali, Alto le texture HD. Ha effetto subito; le nuove texture si caricano mentre il gioco continua.",
+   "rus": "Низкое убирает самый мелкий уровень детализации каждой текстуры, среднее показывает исходные текстуры, высокое - HD-текстуры. Действует сразу; новые текстуры загружаются, пока игра идёт.",
+   "pol": "Niska pomija najdrobniejszy poziom szczegółów każdej tekstury, średnia pokazuje oryginalne tekstury, wysoka tekstury HD. Działa od razu; nowe tekstury ładują się w trakcie gry."
   },
   "The light well above white - a spell, a fire, the sun's glare - spreads as a soft glow. Takes effect at the next start.": {
    "ger": "Das Licht deutlich über Weiß - ein Zauber, ein Feuer, der Sonnenglanz - breitet sich als weicher Schein aus. Wirkt beim nächsten Start.",
@@ -1982,13 +1982,277 @@
    "rus": "Рельеф поверхностей",
    "pol": "Rzeźba powierzchni"
   },
-  "Relief on building walls and roofs from normal maps generated from their own pictures: joints, planks and stones catch the light. Takes effect on the next map.": {
-   "ger": "Relief auf Gebäudewänden und Dächern aus Normal-Maps, die aus ihren eigenen Bildern erzeugt werden: Fugen, Bretter und Steine fangen das Licht. Wirkt ab der nächsten Karte.",
-   "fra": "Du relief sur les murs et les toits des bâtiments grâce à des normal maps générées à partir de leurs propres images : joints, planches et pierres captent la lumière. Prend effet à la carte suivante.",
-   "spa": "Relieve en muros y tejados de los edificios a partir de mapas normales generados desde sus propias imágenes: juntas, tablones y piedras captan la luz. Se aplica en el siguiente mapa.",
-   "ita": "Rilievo su muri e tetti degli edifici da normal map generate dalle loro stesse immagini: giunti, assi e pietre catturano la luce. Ha effetto dalla mappa successiva.",
-   "rus": "Рельеф на стенах и крышах зданий по картам нормалей, созданным из их собственных текстур: швы, доски и камни ловят свет. Действует со следующей карты.",
-   "pol": "Rzeźba na ścianach i dachach budynków z map normalnych wygenerowanych z ich własnych obrazów: spoiny, deski i kamienie łapią światło. Działa od następnej mapy."
+  "Relief from normal maps generated from the pictures themselves: ground and building walls catch the light along joints, planks and stones. Needs the HD textures; the ground follows at once, buildings at the next map.": {
+   "ger": "Relief aus Normal-Maps, die aus den Bildern selbst erzeugt werden: Boden und Gebäudewände fangen das Licht an Fugen, Brettern und Steinen. Braucht die HD-Texturen; der Boden folgt sofort, Gebäude ab der nächsten Karte.",
+   "fra": "Relief obtenu à partir de normal maps générées depuis les images elles-mêmes : le sol et les murs des bâtiments captent la lumière sur les joints, les planches et les pierres. Nécessite les textures HD ; le sol s'applique aussitôt, les bâtiments à la carte suivante.",
+   "spa": "Relieve a partir de mapas normales generados desde las propias imágenes: el suelo y los muros de los edificios captan la luz en juntas, tablones y piedras. Necesita las texturas HD; el suelo se aplica al instante, los edificios en el siguiente mapa.",
+   "ita": "Rilievo da normal map generate dalle immagini stesse: il terreno e le pareti degli edifici catturano la luce su giunti, assi e pietre. Richiede le texture HD; il terreno si applica subito, gli edifici dalla mappa successiva.",
+   "rus": "Рельеф по картам нормалей, созданным из самих изображений: земля и стены зданий ловят свет на швах, досках и камнях. Нужны HD-текстуры; земля применяется сразу, здания со следующей карты.",
+   "pol": "Rzeźba z map normalnych wygenerowanych z samych obrazów: ziemia i ściany budynków łapią światło na spoinach, deskach i kamieniach. Wymaga tekstur HD; ziemia działa od razu, budynki od następnej mapy."
+  },
+  "Extreme": {
+   "ger": "Extrem",
+   "fra": "Extrême",
+   "spa": "Extremo",
+   "ita": "Estrema",
+   "rus": "Экстрем.",
+   "pol": "Ekstremalne"
+  },
+  "Extreme: every lantern and fire lights the ground and walls, campfires and torches cast shadows, the sun and moon cast crisp near shadows, lit ground warms what stands beside it, glowing magic and burning houses give light of their own colour, strong lights show in the air, flames flicker and the exposure adapts like an eye. The shadows need Shadows at High; the bounced light and the exposure start with the next game start. Costs more graphics power.": {
+   "ger": "Extrem: Jede Laterne und jedes Feuer beleuchtet Boden und Wände, Lagerfeuer und Fackeln werfen Schatten, Sonne und Mond werfen scharfe Schatten in der Nähe, beleuchteter Boden wärmt, was daneben steht, leuchtende Magie und brennende Häuser geben Licht in ihrer Farbe, starke Lichter sind in der Luft sichtbar, Flammen flackern und die Belichtung passt sich an wie ein Auge. Die Schatten brauchen „Schatten: Hoch“; das reflektierte Licht und die Belichtung wirken ab dem nächsten Spielstart. Kostet mehr Grafikleistung.",
+   "fra": "Extrême : chaque lanterne et chaque feu éclaire le sol et les murs, les feux de camp et les torches projettent des ombres, le soleil et la lune des ombres nettes à proximité, le sol éclairé réchauffe ce qui l'entoure, la magie lumineuse et les maisons en feu éclairent de leur propre couleur, les lumières fortes se voient dans l'air, les flammes vacillent et l'exposition s'adapte comme un œil. Les ombres demandent « Ombres : élevées » ; la lumière renvoyée et l'exposition prennent effet au prochain lancement. Plus exigeant pour la carte graphique.",
+   "spa": "Extremo: cada farol y cada fuego ilumina el suelo y las paredes, las hogueras y antorchas proyectan sombras, el sol y la luna sombras nítidas de cerca, el suelo iluminado templa lo que tiene al lado, la magia brillante y las casas en llamas dan luz de su propio color, las luces fuertes se ven en el aire, las llamas titilan y la exposición se adapta como un ojo. Las sombras requieren «Sombras: Alto»; la luz rebotada y la exposición empiezan al volver a abrir el juego. Exige más a la tarjeta gráfica.",
+   "ita": "Estrema: ogni lanterna e ogni fuoco illumina il terreno e i muri, falò e torce proiettano ombre, sole e luna ombre nitide da vicino, il terreno illuminato scalda ciò che gli sta accanto, la magia luminosa e le case in fiamme danno luce del proprio colore, le luci forti si vedono nell'aria, le fiamme tremolano e l'esposizione si adatta come un occhio. Le ombre richiedono «Ombre: Elevate»; la luce riflessa e l'esposizione partono dal prossimo avvio del gioco. Richiede più potenza grafica.",
+   "rus": "Экстрим.: каждый фонарь и огонь освещает землю и стены, костры и факелы отбрасывают тени, солнце и луна — чёткие тени вблизи, освещённая земля подсвечивает то, что рядом, светящаяся магия и горящие дома дают свет своего цвета, яркие огни видны в воздухе, пламя мерцает, а экспозиция привыкает, как глаз. Для теней нужны «Тени: Высокие»; отражённый свет и экспозиция включаются при следующем запуске игры. Сильнее нагружает видеокарту.",
+   "pol": "Ekstremalne: każda latarnia i ogień oświetla ziemię i ściany, ogniska i pochodnie rzucają cienie, a słońce i księżyc ostre cienie w pobliżu, oświetlona ziemia ogrzewa to, co stoi obok, świecąca magia i płonące domy dają światło własnej barwy, silne światła widać w powietrzu, płomienie migoczą, a ekspozycja dostosowuje się jak oko. Cienie wymagają ustawienia „Cienie: Wysokie”; światło odbite i ekspozycja działają od następnego uruchomienia gry. Bardziej obciąża kartę graficzną."
+  },
+  "Expert...": {
+   "ger": "Experte...",
+   "fra": "Expert...",
+   "spa": "Experto...",
+   "ita": "Esperto...",
+   "rus": "Эксперт...",
+   "pol": "Ekspert..."
+  },
+  "Expert lighting": {
+   "ger": "Experten-Beleuchtung",
+   "fra": "Éclairage expert",
+   "spa": "Iluminación experta",
+   "ita": "Illuminazione esperta",
+   "rus": "Освещение: эксперт",
+   "pol": "Oświetlenie: ekspert"
+  },
+  "Back to Graphics": {
+   "ger": "Zurück zur Grafik",
+   "fra": "Retour aux graphismes",
+   "spa": "Volver a Gráficos",
+   "ita": "Torna a Grafica",
+   "rus": "Назад к графике",
+   "pol": "Wróć do grafiki"
+  },
+  "Reset expert settings": {
+   "ger": "Experten-Werte zurücksetzen",
+   "fra": "Réinitialiser l'expert",
+   "spa": "Restablecer experto",
+   "ita": "Ripristina esperto",
+   "rus": "Сбросить настройки",
+   "pol": "Przywróć ustawienia"
+  },
+  "Most of these act at Lighting Extreme only; every slider starts at its default.": {
+   "ger": "Die meisten wirken nur bei Beleuchtung Extrem; jeder Regler beginnt bei seinem Standardwert.",
+   "fra": "La plupart n'agissent qu'à l'éclairage Extrême ; chaque curseur démarre à sa valeur par défaut.",
+   "spa": "La mayoría solo actúan con iluminación Extrema; cada control parte de su valor por defecto.",
+   "ita": "La maggior parte agisce solo con illuminazione Estrema; ogni cursore parte dal suo valore predefinito.",
+   "rus": "Большинство действует только при освещении «Экстрем.»; ползунки стоят на значениях по умолчанию.",
+   "pol": "Większość działa tylko przy oświetleniu Ekstremalnym; każdy suwak zaczyna od wartości domyślnej."
+  },
+  "Fine-tune the Extreme light: exposure, contrast, colour, bloom, bounce light, fire and night brightness, fog, shadows and occlusion. Most rows act at Lighting Extreme only.": {
+   "ger": "Das Extrem-Licht feinabstimmen: Belichtung, Kontrast, Farbe, Bloom, Streulicht, Feuer- und Nachthelligkeit, Nebel, Schatten und Verdeckung. Die meisten Regler wirken nur bei Beleuchtung Extrem.",
+   "fra": "Régler finement l'éclairage Extrême : exposition, contraste, couleur, bloom, lumière rebondie, luminosité du feu et de la nuit, brouillard, ombres et occlusion. La plupart n'agissent qu'à l'éclairage Extrême.",
+   "spa": "Ajusta la luz Extrema: exposición, contraste, color, resplandor, luz rebotada, brillo del fuego y de la noche, niebla, sombras y oclusión. La mayoría solo actúan con iluminación Extrema.",
+   "ita": "Regola con precisione la luce Estrema: esposizione, contrasto, colore, bloom, luce di rimbalzo, luminosità di fuoco e notte, nebbia, ombre e occlusione. La maggior parte agisce solo con illuminazione Estrema.",
+   "rus": "Тонкая настройка экстремального освещения: экспозиция, контраст, цвет, свечение, отраженный свет, яркость огня и ночи, туман, тени и затенение. Большинство работает только при освещении «Экстрем.».",
+   "pol": "Dokładne ustawienia światła Ekstremalnego: ekspozycja, kontrast, kolor, poświata, światło odbite, jasność ognia i nocy, mgła, cienie i okluzja. Większość działa tylko przy oświetleniu Ekstremalnym."
+  },
+  "Puts every slider of this page back to its default.": {
+   "ger": "Setzt jeden Regler dieser Seite auf den Standardwert zurück.",
+   "fra": "Remet chaque curseur de cette page à sa valeur par défaut.",
+   "spa": "Devuelve cada control de esta página a su valor por defecto.",
+   "ita": "Riporta ogni cursore di questa pagina al valore predefinito.",
+   "rus": "Возвращает все ползунки этой страницы к значениям по умолчанию.",
+   "pol": "Przywraca wszystkie suwaki tej strony do wartości domyślnych."
+  },
+  "Eye adaptation": {
+   "ger": "Augenanpassung",
+   "fra": "Adaptation de l'œil",
+   "spa": "Adaptación del ojo",
+   "ita": "Adattamento dell'occhio",
+   "rus": "Адаптация глаза",
+   "pol": "Adaptacja oka"
+  },
+  "How far the exposure follows the brightness of the picture: 0 keeps it fixed, higher lets it brighten in the dark and dim in the glare. Lighting Extreme only.": {
+   "ger": "Wie stark die Belichtung der Bildhelligkeit folgt: 0 hält sie fest, höher hellt das Bild im Dunkeln auf und dunkelt es im Gleißen ab. Nur bei Beleuchtung Extrem.",
+   "fra": "Dans quelle mesure l'exposition suit la luminosité de l'image : 0 la fige, plus haut éclaircit dans le noir et assombrit dans l'éblouissement. Éclairage Extrême uniquement.",
+   "spa": "Cuánto sigue la exposición el brillo de la imagen: 0 la deja fija, más alto aclara en la oscuridad y oscurece con el deslumbramiento. Solo iluminación Extrema.",
+   "ita": "Quanto l'esposizione segue la luminosità dell'immagine: 0 la blocca, più alto schiarisce al buio e scurisce nell'abbagliamento. Solo illuminazione Estrema.",
+   "rus": "Насколько экспозиция следует за яркостью картинки: 0 фиксирует ее, больше — светлее в темноте и темнее при слепящем свете. Только при освещении «Экстрем.».",
+   "pol": "Jak mocno ekspozycja podąża za jasnością obrazu: 0 ją ustala, więcej rozjaśnia w ciemności i przyciemnia w blasku. Tylko oświetlenie Ekstremalne."
+  },
+  "Contrast": {
+   "ger": "Kontrast",
+   "fra": "Contraste",
+   "spa": "Contraste",
+   "ita": "Contrasto",
+   "rus": "Контраст",
+   "pol": "Kontrast"
+  },
+  "The depth of the blacks and the punch of the lights. Lighting Extreme only.": {
+   "ger": "Die Tiefe der Schwarztöne und die Wucht der Lichter. Nur bei Beleuchtung Extrem.",
+   "fra": "La profondeur des noirs et l'éclat des lumières. Éclairage Extrême uniquement.",
+   "spa": "La profundidad de los negros y la fuerza de las luces. Solo iluminación Extrema.",
+   "ita": "La profondità dei neri e la forza delle luci. Solo illuminazione Estrema.",
+   "rus": "Глубина черного и сила света. Только при освещении «Экстрем.».",
+   "pol": "Głębia czerni i moc świateł. Tylko oświetlenie Ekstremalne."
+  },
+  "Saturation": {
+   "ger": "Sättigung",
+   "fra": "Saturation",
+   "spa": "Saturación",
+   "ita": "Saturazione",
+   "rus": "Насыщенность",
+   "pol": "Nasycenie"
+  },
+  "How strong the colours are. Lighting Extreme only.": {
+   "ger": "Wie kräftig die Farben sind. Nur bei Beleuchtung Extrem.",
+   "fra": "L'intensité des couleurs. Éclairage Extrême uniquement.",
+   "spa": "Cuán intensos son los colores. Solo iluminación Extrema.",
+   "ita": "Quanto sono intensi i colori. Solo illuminazione Estrema.",
+   "rus": "Насколько насыщены цвета. Только при освещении «Экстрем.».",
+   "pol": "Jak intensywne są kolory. Tylko oświetlenie Ekstremalne."
+  },
+  "Bloom strength": {
+   "ger": "Bloom-Stärke",
+   "fra": "Force du bloom",
+   "spa": "Intensidad del resplandor",
+   "ita": "Intensità del bloom",
+   "rus": "Сила свечения",
+   "pol": "Siła poświaty"
+  },
+  "How much bright lights glow into their surroundings. Lighting Extreme only.": {
+   "ger": "Wie stark helle Lichter in ihre Umgebung ausstrahlen. Nur bei Beleuchtung Extrem.",
+   "fra": "À quel point les lumières vives rayonnent sur leur entourage. Éclairage Extrême uniquement.",
+   "spa": "Cuánto se expanden las luces brillantes hacia su entorno. Solo iluminación Extrema.",
+   "ita": "Quanto le luci intense si diffondono nei dintorni. Solo illuminazione Estrema.",
+   "rus": "Насколько яркие источники света растекаются по окрестностям. Только при освещении «Экстрем.».",
+   "pol": "Jak mocno jasne światła rozlewają się na otoczenie. Tylko oświetlenie Ekstremalne."
+  },
+  "Bounce light": {
+   "ger": "Streulicht",
+   "fra": "Lumière rebondie",
+   "spa": "Luz rebotada",
+   "ita": "Luce di rimbalzo",
+   "rus": "Отраженный свет",
+   "pol": "Światło odbite"
+  },
+  "How much light bounces off lit surfaces onto their neighbours. Lighting Extreme only.": {
+   "ger": "Wie viel Licht von beleuchteten Flächen auf ihre Nachbarn zurückgeworfen wird. Nur bei Beleuchtung Extrem.",
+   "fra": "La quantité de lumière renvoyée par les surfaces éclairées sur leurs voisines. Éclairage Extrême uniquement.",
+   "spa": "Cuánta luz rebota de las superficies iluminadas a las vecinas. Solo iluminación Extrema.",
+   "ita": "Quanta luce rimbalza dalle superfici illuminate su quelle vicine. Solo illuminazione Estrema.",
+   "rus": "Сколько света отражается от освещенных поверхностей на соседние. Только при освещении «Экстрем.».",
+   "pol": "Ile światła odbija się od oświetlonych powierzchni na sąsiednie. Tylko oświetlenie Ekstremalne."
+  },
+  "Fire and lantern light": {
+   "ger": "Feuer- und Laternenlicht",
+   "fra": "Lumière feux et lanternes",
+   "spa": "Luz de fuegos y faroles",
+   "ita": "Luce di fuochi e lanterne",
+   "rus": "Свет огней и фонарей",
+   "pol": "Światło ognisk i latarni"
+  },
+  "The brightness of fires, lanterns and glowing magic on the ground. Lighting Extreme only.": {
+   "ger": "Die Helligkeit von Feuern, Laternen und leuchtender Magie auf dem Boden. Nur bei Beleuchtung Extrem.",
+   "fra": "La luminosité des feux, des lanternes et de la magie lumineuse sur le sol. Éclairage Extrême uniquement.",
+   "spa": "El brillo de fuegos, faroles y magia luminosa sobre el suelo. Solo iluminación Extrema.",
+   "ita": "La luminosità di fuochi, lanterne e magia luminosa sul terreno. Solo illuminazione Estrema.",
+   "rus": "Яркость огней, фонарей и светящейся магии на земле. Только при освещении «Экстрем.».",
+   "pol": "Jasność ognisk, latarni i świecącej magii na ziemi. Tylko oświetlenie Ekstremalne."
+  },
+  "Night brightness": {
+   "ger": "Nachthelligkeit",
+   "fra": "Luminosité de la nuit",
+   "spa": "Brillo de la noche",
+   "ita": "Luminosità notturna",
+   "rus": "Яркость ночи",
+   "pol": "Jasność nocy"
+  },
+  "How bright the moonlit night is: low is dark, high is almost day. Lighting Extreme only.": {
+   "ger": "Wie hell die mondbeschienene Nacht ist: niedrig ist dunkel, hoch fast wie Tag. Nur bei Beleuchtung Extrem.",
+   "fra": "La clarté de la nuit au clair de lune : bas est sombre, haut presque comme le jour. Éclairage Extrême uniquement.",
+   "spa": "Cuán clara es la noche a la luz de la luna: bajo es oscuro, alto casi como de día. Solo iluminación Extrema.",
+   "ita": "Quanto è chiara la notte al chiaro di luna: basso è buio, alto quasi come di giorno. Solo illuminazione Estrema.",
+   "rus": "Насколько светла лунная ночь: низко — темно, высоко — почти день. Только при освещении «Экстрем.».",
+   "pol": "Jak jasna jest noc w świetle księżyca: nisko to ciemno, wysoko prawie jak dzień. Tylko oświetlenie Ekstremalne."
+  },
+  "Fog density": {
+   "ger": "Nebeldichte",
+   "fra": "Densité du brouillard",
+   "spa": "Densidad de la niebla",
+   "ita": "Densità della nebbia",
+   "rus": "Плотность тумана",
+   "pol": "Gęstość mgły"
+  },
+  "The thickness of the fog and haze. Lighting Extreme only.": {
+   "ger": "Die Dichte von Nebel und Dunst. Nur bei Beleuchtung Extrem.",
+   "fra": "L'épaisseur du brouillard et de la brume. Éclairage Extrême uniquement.",
+   "spa": "El espesor de la niebla y la bruma. Solo iluminación Extrema.",
+   "ita": "Lo spessore di nebbia e foschia. Solo illuminazione Estrema.",
+   "rus": "Густота тумана и дымки. Только при освещении «Экстрем.».",
+   "pol": "Gęstość mgły i zamglenia. Tylko oświetlenie Ekstremalne."
+  },
+  "Shadow softness": {
+   "ger": "Schattenweichheit",
+   "fra": "Douceur des ombres",
+   "spa": "Suavidad de sombras",
+   "ita": "Morbidezza ombre",
+   "rus": "Мягкость теней",
+   "pol": "Miękkość cieni"
+  },
+  "How soft the edges of the sun's and moon's shadows are. Lighting Extreme only.": {
+   "ger": "Wie weich die Ränder der Sonnen- und Mondschatten sind. Nur bei Beleuchtung Extrem.",
+   "fra": "La douceur des bords des ombres du soleil et de la lune. Éclairage Extrême uniquement.",
+   "spa": "Cuán suaves son los bordes de las sombras del sol y la luna. Solo iluminación Extrema.",
+   "ita": "Quanto sono morbidi i bordi delle ombre del sole e della luna. Solo illuminazione Estrema.",
+   "rus": "Насколько мягки края теней от солнца и луны. Только при освещении «Экстрем.».",
+   "pol": "Jak miękkie są krawędzie cieni słońca i księżyca. Tylko oświetlenie Ekstremalne."
+  },
+  "Occlusion strength": {
+   "ger": "Verdeckungsstärke",
+   "fra": "Force de l'occlusion",
+   "spa": "Intensidad de oclusión",
+   "ita": "Intensità occlusione",
+   "rus": "Сила затенения",
+   "pol": "Siła okluzji"
+  },
+  "How dark the corners and creases get where surfaces meet. Lighting Extreme only.": {
+   "ger": "Wie dunkel Ecken und Fugen dort werden, wo Flächen zusammentreffen. Nur bei Beleuchtung Extrem.",
+   "fra": "L'obscurité des coins et des creux là où les surfaces se rejoignent. Éclairage Extrême uniquement.",
+   "spa": "Cuán oscuros se vuelven los rincones y pliegues donde se unen las superficies. Solo iluminación Extrema.",
+   "ita": "Quanto diventano scuri gli angoli e le fessure dove le superfici si incontrano. Solo illuminazione Estrema.",
+   "rus": "Насколько темнеют углы и складки на стыках поверхностей. Только при освещении «Экстрем.».",
+   "pol": "Jak ciemne stają się rogi i szczeliny na styku powierzchni. Tylko oświetlenie Ekstremalne."
+  },
+  "Glow in the air": {
+   "ger": "Leuchten in der Luft",
+   "fra": "Lueur dans l'air",
+   "spa": "Brillo en el aire",
+   "ita": "Alone nell'aria",
+   "rus": "Свечение в воздухе",
+   "pol": "Poświata w powietrzu"
+  },
+  "The glow of lanterns and fires in the night air. Lighting Extreme only.": {
+   "ger": "Das Leuchten von Laternen und Feuern in der Nachtluft. Nur bei Beleuchtung Extrem.",
+   "fra": "La lueur des lanternes et des feux dans l'air nocturne. Éclairage Extrême uniquement.",
+   "spa": "El brillo de faroles y fuegos en el aire de la noche. Solo iluminación Extrema.",
+   "ita": "Il bagliore di lanterne e fuochi nell'aria notturna. Solo illuminazione Estrema.",
+   "rus": "Свечение фонарей и огней в ночном воздухе. Только при освещении «Экстрем.».",
+   "pol": "Poświata latarni i ognisk w nocnym powietrzu. Tylko oświetlenie Ekstremalne."
+  },
+  "Lit windows": {
+   "ger": "Beleuchtete Fenster",
+   "fra": "Fenêtres éclairées",
+   "spa": "Ventanas iluminadas",
+   "ita": "Finestre illuminate",
+   "rus": "Освещенные окна",
+   "pol": "Oświetlone okna"
+  },
+  "How brightly the windows glow at night. Lighting Extreme only.": {
+   "ger": "Wie hell die Fenster nachts leuchten. Nur bei Beleuchtung Extrem.",
+   "fra": "L'éclat des fenêtres la nuit. Éclairage Extrême uniquement.",
+   "spa": "Cuán brillantes lucen las ventanas de noche. Solo iluminación Extrema.",
+   "ita": "Quanto brillano le finestre di notte. Solo illuminazione Estrema.",
+   "rus": "Насколько ярко светятся окна ночью. Только при освещении «Экстрем.».",
+   "pol": "Jak jasno świecą okna w nocy. Tylko oświetlenie Ekstremalne."
   }
  }
 }

@@ -1,0 +1,137 @@
+# texswap36_live (lane texswap36, owner 2026-12-09): Texture quality changes in a running game.
+# The game starts at High (the default: the HD textures), then the real options dialog switches
+# High -> Medium -> High -> Low -> Medium without leaving the map. Each switch is judged on its
+# capture of the same view: High and Medium differ in the detail of walls and ground, Low is the
+# sharp textures one mip down, and none shows black, grey or missing textures at any step (the old
+# renderer draws until the new one is whole). The `retier` probe says how many textures changed
+# file shape and how long the CPU side took; `render.textures` counts the HD loads.
+# The pack never ships with the fixtures, so name a converted game folder that holds one:
+#   $env:OPENFORCE_GOLDEN_GAMEDATA = "<folder with textures.ofpak and textures_hd.ofpak>"
+#   cargo xtask scenarios --only texswap36_live --profile dev
+set gamedata needed
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 1500
+# A wall-clock run (det52): the tier switch hands its work to a worker and uploads the scene in
+# slices, so the frame it lands on varies with the machine's load. Two runs of this script have
+# the same sim tick at every step and the same final texture set (the retier probe's counts and
+# bytes are equal) but 04_high_2 differed by one level in a few hundred pixels - the renderer's
+# per-frame state since the hand-over, which a capture cannot reproduce. This is a live review
+# of texture quality, not a pixel comparison, so the run declares a wall clock: xtask's
+# determinism set (twice_set) leaves such a scenario out instead of comparing a picture that
+# cannot repeat.
+set wallclock on
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+weather clear
+hour 8
+setup reveal all
+setup follow on
+setup scenery_building 5 184 287
+setup hero_at 184 291
+wait 4s
+wheel 6
+wait 6s
+expect settings_game.hd_textures_setting == true
+capture high_start
+print settings_game.scene_textures_max_side
+
+# High -> Medium (HD textures off): the scene's textures and the ground are made again, smaller.
+key escape
+wait 5f
+expect options.open == true
+click options menu 0
+wait 3f
+click options mode 1
+wait 3f
+click options row 5
+wait 3f
+click options entry 1
+wait 3f
+expect options.value.Graphic.TextureLevel == 1
+click options accept
+wait 5f
+expect options.open == false
+# The swap takes a few seconds: the old textures stay on screen and the HUD says what is going on.
+wait 1s
+capture medium_loading
+wait 20s
+expect settings_game.hd_textures_setting == false
+expect settings_game.retier_busy == false
+print settings_game.retier
+print settings_game.scene_textures_max_side
+capture medium_1
+
+# Medium -> High (HD textures on again).
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 1
+wait 3f
+click options row 5
+wait 3f
+click options entry 2
+wait 3f
+expect options.value.Graphic.TextureLevel == 2
+click options accept
+wait 5f
+wait 25s
+expect settings_game.hd_textures_setting == true
+expect settings_game.retier_busy == false
+print settings_game.retier
+print settings_game.scene_textures_max_side
+capture high_2
+
+# High -> Low (the shipped textures with the top mip dropped).
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 1
+wait 3f
+click options row 5
+wait 3f
+click options entry 0
+wait 3f
+expect options.value.Graphic.TextureLevel == 0
+click options accept
+wait 5f
+wait 20s
+expect settings_game.hd_textures_setting == false
+expect settings_game.texture_low == true
+expect settings_game.retier_busy == false
+print settings_game.retier
+print settings_game.scene_textures_max_side
+capture low
+
+# Low -> Medium (the sampler back to the full mip chain, no file read again).
+key escape
+wait 5f
+click options menu 0
+wait 3f
+click options mode 1
+wait 3f
+click options row 5
+wait 3f
+click options entry 1
+wait 3f
+expect options.value.Graphic.TextureLevel == 1
+click options accept
+wait 5f
+wait 15s
+expect settings_game.texture_low == false
+expect settings_game.retier_busy == false
+print settings_game.retier
+print settings_game.scene_textures_max_side
+capture medium_2
+print render.textures

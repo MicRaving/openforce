@@ -66,6 +66,13 @@ pub struct Settings {
     /// Draw the Modern light (`set lighting modern`) instead of the calibrated one the harness
     /// pins.
     pub modern_light: bool,
+    /// Open the window at Lighting Extreme (`set lighting extreme`): its bounced light and
+    /// exposure need the linear picture the window chooses when it opens.
+    pub extreme_light: bool,
+    /// Allow the lighting lab's F11 key (`set devtweak on`, ours, RENDER-01-R37-xlab36-1).
+    pub devtweak: bool,
+    /// Draw the cautious bloom (`set bloom on`): the window opens on the linear picture.
+    pub bloom: bool,
     /// The hour of day (0..24) the run draws the world's light at; `None` uses the golden hour
     /// (10) unless `OPENFORCE_HOUR` says otherwise (`set hour 22`). `M-A L4 vis-l7`.
     pub hour: Option<u8>,
@@ -128,6 +135,9 @@ impl Default for Settings {
             daylight: false,
             hud_verify: false,
             modern_light: false,
+            extreme_light: false,
+            devtweak: false,
+            bloom: false,
             hour: None,
             wallclock: false,
             campaigns: None,
@@ -330,6 +340,10 @@ pub enum Setup {
     /// Set a figure's retreat counter (`retreat_counter T N`, record +17, AI-01-20): the number
     /// of friends that fell back beside it. A scenario can thus force the `RetreatFollow` rolls.
     RetreatCounter(Target, u8),
+    /// `rng A B C`: the world's one random stream goes to the state (a, b, c) (CORE-01-11). A
+    /// scenario whose picture depends on draws (a map entered again lets cut trees grow back at
+    /// random, RTS-01-16) pins them here, so a change elsewhere in the sim cannot move the picture.
+    Rng(u16, u16, u16),
     /// Give the hero mana for several casts.
     Mana(i32),
     /// Give the figure `T` mana for several casts (`mana_for T N`, the spells_r62 hero).
@@ -452,6 +466,10 @@ pub enum Setup {
     /// army unit's goods need before it can be produced (the walk stands buildings up without
     /// staffing them). A harness fixture.
     Producers(u8),
+    /// `learn_upgrade ID`: the hero's player holds the building upgrade as learned (list flag 1,
+    /// `World::has_upgrade`), as if its research had finished; units ordered afterwards are the
+    /// upgraded ones (RTS-01-37 r46). A harness fixture.
+    LearnUpgrade(u16),
     /// `object X Y KIND [ANGLE]`: the map object on the cell becomes `KIND`, as the script
     /// action `ChangeObject` does (SCRIPT-02-06): the footprint, the path bits and the sectors
     /// are restamped and the drawn node follows. A gate's own column of the table is what the
@@ -546,6 +564,8 @@ pub enum Setup {
     /// Select the player's hero (the harness's stand-in for the click a player makes before
     /// giving the avatar an order; the game itself starts with nothing selected, INPUT-01-22).
     SelectHero,
+    /// Jump the camera onto the hero at once (no pan: nothing the player does can stop it).
+    CentreCamera,
     /// `setup memorise SPELL...`: the avatar's memory holds a spell item of each listed spell, in
     /// slot order (a fixture for the spell bars' per-target lists, QUICKSPELL-01).
     Memorise(Vec<u16>),
@@ -730,6 +750,12 @@ pub enum Op {
     PostAa(sf_render::post_aa::Preset),
     /// The contrast-adaptive sharpening after it: `sharpness off|low|high`. Presentation only.
     Sharpness(sf_render::post_aa::Sharpness),
+    /// Lighting Extreme on or off mid-run: `xlight on|off` (presentation only; on top of
+    /// `set lighting modern`).
+    XLight(bool),
+    /// A row of Lighting Extreme's tuning registry (`sf_render::xtune`): `xtune <name> <value>`,
+    /// `xtune reset` (every row back to its default). Presentation only.
+    XTune(Option<(String, f32)>),
     /// Pin the day hour mid-run (`hour H`, 0..24): the light, fog and sky jump to it and
     /// hold; `hour off` gives the boot pin's or the game clock's hour back.
     Hour(Option<f32>),
@@ -1196,13 +1222,16 @@ fn setting(settings: &mut Settings, t: &[&str]) -> Result<(), String> {
             settings.figure_segments = Some(num::<u32>(t.get(1), "figuresegments")?)
         }
         "daylight" => settings.daylight = flag(need()?)?,
+        "devtweak" => settings.devtweak = flag(need()?)?,
+        "bloom" => settings.bloom = flag(need()?)?,
         "hud_verify" => settings.hud_verify = flag(need()?)?,
         // `set lighting modern`: this run draws the Modern light (the player's Moderate level)
         // although the harness pins the calibrated one for every other scenario.
         "lighting" => {
-            settings.modern_light = match need()? {
-                "modern" => true,
-                other => return Err(format!("lighting modern, not '{other}'")),
+            (settings.modern_light, settings.extreme_light) = match need()? {
+                "modern" => (true, false),
+                "extreme" => (true, true),
+                other => return Err(format!("lighting modern|extreme, not '{other}'")),
             }
         }
         "hour" => {
@@ -1522,6 +1551,28 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
             };
             Op::PostAa(preset)
         }
+        "xlight" => match rest.first().copied() {
+            Some("on") => Op::XLight(true),
+            Some("off") => Op::XLight(false),
+            _ => return Err("xlight is on|off".into()),
+        },
+        "xtune" => match rest {
+            ["reset"] => Op::XTune(None),
+            [name, value] => {
+                let Some(knob) = sf_render::xtune::find(name) else {
+                    return Err(format!("xtune: no row {name}"));
+                };
+                let value = match *value {
+                    "on" => 1.0,
+                    "off" => 0.0,
+                    v => v
+                        .parse::<f32>()
+                        .map_err(|_| format!("xtune {name}: not a number: {v}"))?,
+                };
+                Op::XTune(Some((knob.name.to_string(), value)))
+            }
+            _ => return Err("xtune is <name> <value> | reset".into()),
+        },
         "sharpness" => {
             let word = rest.first().copied().ok_or("sharpness is off|low|high")?;
             Op::Sharpness(
@@ -1664,6 +1715,11 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                     let (tg, used) = target(args)?;
                     Setup::RetreatCounter(tg, num(args.get(used), "retreat counter")?)
                 }
+                "rng" => Setup::Rng(
+                    num(args.first(), "a")?,
+                    num(args.get(1), "b")?,
+                    num(args.get(2), "c")?,
+                ),
                 "mana" => Setup::Mana(num(args.first(), "mana")?),
                 "mana_for" => {
                     let (tg, used) = target(args)?;
@@ -1721,6 +1777,7 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                 "equip" => Setup::Equip(num(args.first(), "slot")?, num(args.get(1), "item")?),
                 "select_own" => Setup::SelectOwn,
                 "select_hero" => Setup::SelectHero,
+                "centre_camera" => Setup::CentreCamera,
                 "memorise" => Setup::Memorise(
                     args.iter()
                         .map(|a| num(Some(a), "spell"))
@@ -2011,6 +2068,7 @@ fn parse_one(settings: &mut Settings, text: &str) -> Result<Option<Op>, String> 
                         .map(|a| num(Some(a), "item"))
                         .collect::<Result<_, _>>()?,
                 ),
+                "learn_upgrade" => Setup::LearnUpgrade(num(args.first(), "upgrade")?),
                 "producers" => Setup::Producers(num(args.first(), "workers")?),
                 "queue_unit" => Setup::QueueUnit(
                     num(args.first(), "object")?,
@@ -2228,6 +2286,17 @@ mod tests {
                 Some(sf_render::devtweak::NormalMaps::High),
             ]
         );
+        // `xtune` (lane xgi38): a registry row by full or short name, on/off, or reset.
+        let tune =
+            Scenario::parse("t", "xtune xgi.gi off\nxtune bloom 0.2\nxtune reset\n").unwrap();
+        let ops: Vec<_> = tune.steps.iter().map(|s| &s.op).collect();
+        assert!(matches!(ops.first(), Some(Op::XTune(Some((n, v)))) if n == "xgi.gi" && *v == 0.0));
+        assert!(
+            matches!(ops.get(1), Some(Op::XTune(Some((n, v)))) if n == "xgi.bloom" && (*v - 0.2).abs() < 1e-6)
+        );
+        assert!(matches!(ops.get(2), Some(Op::XTune(None))));
+        assert!(Scenario::parse("t", "xtune nothing 1\n").is_err());
+        assert!(Scenario::parse("t", "xtune xgi.gi lots\n").is_err());
         assert!(Scenario::parse("t", "normalmaps brighter\n").is_err());
         assert!(Scenario::parse("t", "normalmaps\n").is_err());
         // `set normalmaps` is still the boot setting (it is not a step), and the plain word is

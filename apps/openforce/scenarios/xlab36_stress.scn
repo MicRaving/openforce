@@ -1,0 +1,94 @@
+# xlab36_stress (the 4K proof of xlab36; lane xlab36; RENDER-01-R37-xlab36-1; ours, owner 2026-12-09): the lighting lab. Night,
+# Lighting Extreme, Shadows High, borderless at the monitor's resolution. The review's places sit
+# within a short pan of each other: a town of lanterns with the buildings of every race, a camp
+# with our flame and two figures, a monument with its beams, a bindstone, a burning house and the
+# crystal obelisk with a loot shimmer. Then `handover` at once (no timed state): the window is
+# yours. F11 opens the lighting lab (the developer menu on its lighting rows: values and
+# defaults, Del resets a row, "Print values" writes lighting-lab-values.txt beside the log);
+# Ctrl+Insert opens the whole developer menu. Bloom is on so its rows act.
+# Run it with `--realtime` (docs/DEVMENU.md, "Lighting lab").
+set covers render
+set retired a live lab for the eye
+set lighting extreme
+set bloom on
+set devtweak on
+set windowmode borderless
+set autostart on
+set hour 23
+set hero_spells 6
+set speed 6
+set timeout 1800
+
+wait_until cutscene == true within 600s
+speed 12
+wait_until cutscene == false within 600s
+setup select_hero
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+setup hero_level 8
+
+# The 4K proof (xlab36_stress): the panel opens now, during the opening, and the level goes
+# Extreme -> High -> Extreme -> High -> Extreme while the town is placed.
+key f11
+wait 1s
+key right
+wait 2s
+key right
+wait 2s
+key right
+wait 2s
+key right
+wait 2s
+
+# The town, every race's buildings (placed first, so nothing is built while you look).
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 87 214 298 complete for 2
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup building 3 214 308 complete for 1
+setup building 2 224 308 complete for 2
+setup building 32 234 308 complete for 2
+setup building 2 204 278 complete for 2
+setup claim 1721 for 1
+
+# The monument and its bindstone stand west of the town; the camp, the crystal obelisk and a loot
+# shimmer are set down between them, two figures at the fire.
+setup spawn 783 190 299 1 1
+setup spawn 783 194 299 1 1
+setup building_damage 2 70
+setup hero_at 194 296
+wait 5s
+
+# The map's own fires follow the SIM clock (EFFECT-02-15: the scripts light at `TimeNightExtended`,
+# 19:00-05:00 of the sim's day, tick 0 = 07:00), not the light's pinned hour: run the sim on to
+# 22:00 (tick 9000) so they burn. `set hour 23` only pins the light until the hand-over.
+speed 12
+wait_until tick >= 9000 within 900s
+speed 1
+wait 2s
+
+# The view, with no step that needs the game's input: the hero stands at the viewpoint and the
+# camera jumps to it at once (no pan, so opening the lab panel or changing a level during the
+# opening cannot stop the run), then the window is yours. Press F11 for the lab.
+setup hero_at 192 293
+setup select_hero
+setup centre_camera
+wheel 1
+capture 01_panel_after_toggles
+key f11
+handover

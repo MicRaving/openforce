@@ -2890,6 +2890,8 @@ mod tests {
     /// result as too bright. The night now keeps weather 0's own chroma and drops its level.
     #[test]
     fn the_night_is_dimmer_than_day_and_keeps_the_tables_colour() {
+        // `at_day_fraction` reads the process-wide lighting override: keep its setters apart.
+        let _switches = crate::capture::switches_lock();
         assert_eq!(night_gain(90.0), 1.0);
         assert_eq!(night_gain(180.0), 1.0);
         assert!((night_gain(270.0) - NIGHT_GAIN).abs() < 1e-6);

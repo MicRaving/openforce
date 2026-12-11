@@ -4430,6 +4430,9 @@ fn the_install_shows_lost_state_on_the_hud() {
 /// window with no mixer.
 #[test]
 fn the_files_graphics_rows_reach_the_renderer() {
+    // The renderer's switches are process-wide: the dev-menu tests and a scenario run's pins
+    // write them too (`test_locks::render_settings`).
+    let _settings = crate::test_locks::render_settings();
     let dir = scratch_dir("settings-start");
     let config = dir.join("openforce.cfg");
     std::fs::write(

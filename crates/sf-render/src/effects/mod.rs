@@ -12,18 +12,20 @@
 //! Rendering only reads: the instances come from the sim's effect records and the scripts'
 //! effect table, timed by the sim tick plus the frame's interpolation.
 
+pub mod beam;
 pub mod consts;
 pub mod draw;
 pub mod eval;
+pub mod glow;
 pub mod library;
 pub mod movie;
 pub mod ring;
 
 pub use draw::{EffectArt, EffectBatch, EffectLight, EffectRenderer, MAX_EFFECT_LIGHTS};
 pub use eval::{
-    billboard_palette, evaluate, evaluate_for, evaluate_with, pool_light, stamped_alpha,
-    standing_palette, Anchor, Draw, EffectInstance, Emitted, LightDraw, Placement, Trails,
-    BONE_COUNT, BONE_SHOOT, DISC_LIGHT, FLAME_GAIN, FLAME_RANGE, FLIGHT_CAP,
+    billboard_palette, evaluate, evaluate_for, evaluate_with, flame_top, pool_light, stamped_alpha,
+    standing_palette, Anchor, Draw, EffectInstance, Emitted, LightClass, LightDraw, Placement,
+    Trails, BONE_COUNT, BONE_SHOOT, DISC_LIGHT, FLAME_GAIN, FLAME_RANGE, FLIGHT_CAP,
 };
 pub use library::{EffectLibrary, EffectObject, Element, LightElement, ObjectId};
 pub use ring::GroundRing;

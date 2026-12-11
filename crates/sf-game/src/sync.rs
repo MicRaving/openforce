@@ -741,6 +741,7 @@ impl World {
             // re-read; it is not part of the saved world, so a save/load compare must not see it.
             avatar_chase: _avatar_chase,
             avatar_chase_base: _avatar_chase_base,
+            avatar_chase_owner: _avatar_chase_owner,
             // Sim state (O5-27): where a chasing player figure walks back to. Ordered map.
             hunt_origin,
             bind_points,

@@ -1,0 +1,44 @@
+set covers sim
+# melee44_contact (lane melee44, COMBAT-01-14; ours, owner 2026-12-09): "figures are attacking many
+# buildings still from far away instead of actually making contact with the building on hit".
+# The cause: the order's access cell was found outside the building's field margin (3 cells from
+# the wall), and the walk stopped a cell short of it. Now the melee figures walk to the ring just
+# outside the walls and the band is measured to the wall. Five goblins of the player's side
+# (unit 783) attack a large building of another clan on Greyfell's open ground; the captures are
+# a close-up of the blows (the figures stand at the wall) and a wide view.
+set window 1280 720
+set autostart on
+set speed 6
+set timeout 600
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 6
+setup hero_at 190 297
+key space
+setup reveal all
+setup building 87 204 282 complete for 2
+wait 1s
+setup spawn 783 192 284 1 8
+wait 1s
+pan_to cell 203 284
+capture before
+
+let a = nearest ally
+setup select_own
+rclick building_body 87
+wait 1s
+print figure.$a.job
+print figure.$a.cell
+speed 12
+wait 40s
+speed 6
+print figure.$a.job
+print figure.$a.cell
+expect figure.$a.job == 40
+pan_to cell 203 284
+capture blows
+wait 3s
+capture blows_later

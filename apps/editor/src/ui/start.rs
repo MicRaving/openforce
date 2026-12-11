@@ -363,6 +363,12 @@ fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R
 pub struct NewProjectState {
     pub name: String,
     pub folder: String,
+    /// The mods folder the default location is under: while [`Self::follows_name`] holds (the
+    /// folder was not typed or picked), a rename of the mod moves the proposed folder.
+    pub base: Option<PathBuf>,
+    /// Whether the folder field is the one this dialog proposed (a name change follows) rather
+    /// than one the user typed or picked.
+    pub follows_name: bool,
     pub template: Template,
     pub problem: Option<String>,
 }
@@ -373,9 +379,37 @@ impl NewProjectState {
         Self {
             name: String::new(),
             folder: folder.display().to_string(),
+            base: None,
+            follows_name: false,
             template,
             problem: None,
         }
+    }
+
+    /// A dialog for a new mod of the install: the folder starts at the mods folder and follows
+    /// the name (`<mods>\<mod id>`) until the user types or picks one.
+    pub fn under_mods(mods: PathBuf, template: Template) -> Self {
+        let mut state = Self::new(mods.clone(), template);
+        state.base = Some(mods);
+        state.follows_name = true;
+        state
+    }
+
+    /// The name changed: a folder this dialog proposed becomes the name's own again
+    /// (`<mods>\<mod id>`; the mods folder itself while the name is empty).
+    pub fn follow_name(&mut self) {
+        if !self.follows_name {
+            return;
+        }
+        let Some(base) = self.base.as_ref() else {
+            return;
+        };
+        let id = mod_id(&self.name);
+        self.folder = if id.is_empty() {
+            base.display().to_string()
+        } else {
+            base.join(&id).display().to_string()
+        };
     }
 
     /// The project this dialog describes, or the sentence that says what is missing. Never writes
@@ -430,6 +464,19 @@ impl NewProjectState {
                     folder.display(),
                     crate::project::EXTENSION
                 ));
+            }
+            // The folder this dialog proposed from the name: a folder already there under that
+            // name is another mod's (or a leftover), not a place to write a second one into.
+            if self.follows_name {
+                let occupied = std::fs::read_dir(&folder)
+                    .map(|mut entries| entries.next().is_some())
+                    .unwrap_or(false);
+                if occupied {
+                    return Err(format!(
+                        "{} already exists; type another name or choose another folder.",
+                        folder.display()
+                    ));
+                }
             }
         }
         let path = folder.join(format!("{id}.{}", crate::project::EXTENSION));
@@ -523,20 +570,27 @@ pub fn dialog(ctx: &egui::Context, state: &mut NewProjectState) -> Option<Dialog
                 .spacing([style::SPACE_3, style::SPACE_1])
                 .show(ui, |ui| {
                     ui.label("Name");
-                    ui.add(
+                    let named = ui.add(
                         crate::ui::widgets::line_edit(&mut state.name)
                             .desired_width(360.0)
                             .hint_text("e.g. My first mod"),
                     );
+                    if named.changed() {
+                        // The proposed folder is the name's: a rename before Create moves it.
+                        state.follow_name();
+                    }
                     ui.end_row();
                     ui.label("Folder");
-                    crate::ui::dialog::path_row(
+                    let folder = crate::ui::dialog::path_row(
                         ui,
                         &mut state.folder,
                         "the folder your mod lives in (created when missing)",
                         360.0,
                         crate::ui::dialog::Pick::Folder,
                     );
+                    if folder.edited || folder.picked {
+                        state.follows_name = false;
+                    }
                     ui.end_row();
                 });
             let id = mod_id(&state.name);
@@ -733,5 +787,37 @@ mod tests {
         }
         assert_eq!(page_action, None);
         assert!(dialog_action.is_none());
+    }
+
+    /// A new mod's folder is the mods folder plus the mod's id: it follows a rename until the
+    /// user types a folder, and a folder already there is refused as a clash.
+    #[test]
+    fn a_new_mods_folder_follows_the_name_under_the_mods_folder() {
+        let mods = scratch("mods");
+        std::fs::create_dir_all(&mods).expect("mods");
+        let mut state = NewProjectState::under_mods(mods.clone(), Template::Blank);
+        assert_eq!(state.folder, mods.display().to_string());
+        state.name = "My first mod".to_string();
+        state.follow_name();
+        assert_eq!(
+            state.folder,
+            mods.join("my-first-mod").display().to_string()
+        );
+        // Once the folder is typed (or picked), a rename leaves it alone.
+        state.folder = mods.join("elsewhere").display().to_string();
+        state.follows_name = false;
+        state.name = "Renamed".to_string();
+        state.follow_name();
+        assert_eq!(state.folder, mods.join("elsewhere").display().to_string());
+        // A folder the name points at, already holding something: a clash, refused.
+        std::fs::create_dir_all(mods.join("taken")).expect("taken");
+        std::fs::write(mods.join("taken/notes.txt"), b"x").expect("notes");
+        state.follows_name = true;
+        state.name = "Taken".to_string();
+        state.follow_name();
+        assert!(state
+            .check()
+            .is_err_and(|why| why.contains("already exists")));
+        let _ = std::fs::remove_dir_all(&mods);
     }
 }

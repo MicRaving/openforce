@@ -2257,6 +2257,9 @@ impl DrawableCache {
                             .and_then(|t| texture(scene, cache, t));
                         material.normal_map =
                             material.normal_map.and_then(|t| texture(scene, cache, t));
+                        if let crate::scene::Shading::Refractive(r) = &mut material.shading {
+                            r.tint_blur = r.tint_blur.and_then(|t| texture(scene, cache, t));
+                        }
                         scene.materials.push(material);
                         let at = scene.materials.len() - 1;
                         material_at.insert(sm.material, at);

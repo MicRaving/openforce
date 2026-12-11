@@ -40,6 +40,7 @@ mod plan_ghosts;
 mod plan_warm;
 pub(crate) mod pool;
 mod queue_row;
+mod retier;
 mod rts_place;
 mod rts_upgrades;
 mod rtsplay;
@@ -198,7 +199,16 @@ pub enum QuickAction {
 }
 
 thread_local! {
-    static WALL_CLOCK_STOPPED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The real time this thread's game frames take into their fixed-step accumulator: `None`,
+    /// the wall clock; `Some(d)`, exactly `d` a frame, whatever the frame took.
+    ///
+    /// The unit tests of this binary start with the wall clock stopped (`Some(ZERO)`): they drive
+    /// the world with their own `step_once`/`tick` calls, and a frame that ran slow on a loaded
+    /// machine added a tick of its own (flake48: three CI runs failed on three different walk
+    /// tests that way). A test that wants time to pass sets it with [`set_frame_time`].
+    static FRAME_TIME: std::cell::Cell<Option<Duration>> = const {
+        std::cell::Cell::new(if cfg!(test) { Some(Duration::ZERO) } else { None })
+    };
 }
 
 /// Stop this thread's games taking real time into their frames: a smoke run advances the world by
@@ -206,11 +216,22 @@ thread_local! {
 /// screen add no tick of their own, however long they took (a loaded machine added one and the
 /// save-and-reload comparisons failed).
 pub(crate) fn stop_wall_clock() {
-    WALL_CLOCK_STOPPED.with(|c| c.set(true));
+    FRAME_TIME.with(|c| c.set(Some(Duration::ZERO)));
 }
 
-fn wall_clock_stopped() -> bool {
-    WALL_CLOCK_STOPPED.with(std::cell::Cell::get)
+/// Test seam: the real time every frame of this thread's games takes (`None`: the wall clock).
+/// Returns the previous setting, for a guard to put back.
+#[cfg(test)]
+pub(crate) fn set_frame_time(time: Option<Duration>) -> Option<Duration> {
+    FRAME_TIME.with(|c| c.replace(time))
+}
+
+/// The real time a frame takes into the accumulator: the wall clock since `last`, or this
+/// thread's fixed frame time.
+fn frame_real_time(now: Instant, last: Instant) -> Duration {
+    FRAME_TIME
+        .with(std::cell::Cell::get)
+        .unwrap_or_else(|| now.saturating_duration_since(last))
 }
 
 /// The fixed-step accumulator of `docs/PLAN.md` B.5.
@@ -246,12 +267,25 @@ impl FixedStep {
                 fixed
             };
         }
+        // The scenario's speed and the dev menu's game speed (ours): real time runs that many
+        // times faster or slower, so more or fewer ticks fall in a frame; the sim's own tick is
+        // unchanged.
+        self.advance_scaled(
+            elapsed,
+            crate::scenario::time_scale(),
+            devmenu::speed_scale(),
+        )
+    }
+
+    /// [`FixedStep::advance`] on the real-time clock, `elapsed` (clamped to the lag limit) running
+    /// `scenario_speed` and then `game_speed` times as fast. The process-wide speeds are read by
+    /// `advance` alone, so the unit tests of the step pass their own and no other test's speed
+    /// reaches them.
+    fn advance_scaled(&mut self, elapsed: Duration, scenario_speed: f32, game_speed: f32) -> u32 {
         self.acc += elapsed
             .min(self.max_lag)
-            .mul_f32(crate::scenario::time_scale())
-            // The dev menu's game speed (ours): real time runs that many times faster or slower,
-            // so more or fewer ticks fall in a frame; the sim's own tick is unchanged.
-            .mul_f32(devmenu::speed_scale());
+            .mul_f32(scenario_speed)
+            .mul_f32(game_speed);
         let mut steps = 0;
         while self.acc >= self.tick && steps < MAX_STEPS_PER_FRAME {
             self.acc -= self.tick;
@@ -494,6 +528,21 @@ pub struct Game {
     figure_art: Option<(Art, sf_render::HeroLook)>,
     /// The tick a figure last got a new node; the renderer is rebuilt once the spawns settle.
     scene_changed: Option<u64>,
+    /// The Texture quality the scene's textures were last made for: `(HD tier, Low)`. `None`
+    /// until the first [`Game::apply_settings`]; a later change sets [`Game::retier_due`]
+    /// (texswap36).
+    texture_tier: Option<(bool, bool)>,
+    /// The Texture quality changed in play: the next scene hand-over first makes the scene's
+    /// streamed textures and ground follow the new tier ([`Game::retier_scene`]).
+    retier_due: bool,
+    /// The switch moved the HD tier, so the ground layers are other files too.
+    retier_ground: bool,
+    /// The worker that resolves the scene's textures and builds the ground at the new tier, and
+    /// the batches it found, while a switch is under way (`play/retier.rs`).
+    retier_job: Option<retier::RetierJobRx>,
+    retier_work: Option<retier::RetierWork>,
+    /// What the last in-play tier switch changed (the probes read it).
+    last_retier: Option<sf_render::RetierReport>,
     /// What the renderer's own copy of the scene holds, after the last hand-over: a later change
     /// hands over only its growth (PERF-01-SCENE-61). `None`: the next hand-over is a whole scene.
     handed: Option<Handed>,
@@ -785,6 +834,12 @@ impl Game {
             production_portraits: std::cell::RefCell::new(BTreeMap::new()),
             hero_slot_portraits: std::cell::RefCell::new(BTreeMap::new()),
             scene_changed: None,
+            texture_tier: None,
+            retier_due: false,
+            retier_ground: false,
+            retier_job: None,
+            retier_work: None,
+            last_retier: None,
             handed: None,
             terrain_patches: Vec::new(),
             armed: None,
@@ -1227,7 +1282,14 @@ impl Game {
     /// uploaded: the renderer keeps what it has ([`Game::scene_extended`] resets them when it
     /// was rebuilt).
     pub fn take_scene_growth(&mut self) -> Option<sf_render::Scene> {
-        self.settle_scene_change()?;
+        // A Texture quality switch: the worker's result goes into the scene, a batch at a time
+        // (`play/retier.rs`); the scene handed over then is a whole one.
+        let retiered = self.drive_retier();
+        if retiered {
+            self.scene_changed = None;
+        } else {
+            self.settle_scene_change()?;
+        }
         self.hide_replaced_bases();
         let scene = &self.live.scene;
         let growth = self.handed.as_ref().and_then(|h| {
@@ -1241,7 +1303,7 @@ impl Game {
             same.then(|| scene.growth_since(h.shapes.len(), h.textures))
         });
         let started = std::time::Instant::now();
-        let out = match growth {
+        let mut out = match growth {
             Some(growth) => growth,
             None => {
                 for state in self.poses.values_mut() {
@@ -1250,6 +1312,9 @@ impl Game {
                 self.live.scene.clone()
             }
         };
+        // A Texture quality switch hands over a whole scene (`retier_scene` forgot what was
+        // handed) that the old renderer draws through (texswap36).
+        out.tier_switch = retiered;
         let whole = out.delta_base.is_none();
         let handed = Handed {
             shapes: self
@@ -2463,11 +2528,7 @@ impl LiveApp for Game {
     fn frame(&mut self, viewport: (u32, u32)) -> LiveFrame {
         self.viewport = viewport;
         let now = Instant::now();
-        let real = if wall_clock_stopped() {
-            Duration::ZERO
-        } else {
-            now.saturating_duration_since(self.last)
-        };
+        let real = frame_real_time(now, self.last);
         self.last = now;
         if let Some(probe) = self.longrun.as_mut() {
             probe.hook();
@@ -2631,6 +2692,7 @@ impl LiveApp for Game {
         // The renderer holds the cloned scene's pixels now; the live scene beside it only needs
         // the identities of those textures (RENDER-01-22). Textures appended since the clone
         // keep their pixels until they are uploaded.
+        self.retier_uploaded();
         let freed = self.live.scene.release_texture_pixels_upto(textures);
         if std::env::var_os("OPENFORCE_RAM_DEBUG").is_some() {
             eprintln!("ram: live scene textures released: {freed} bytes");
@@ -3232,6 +3294,16 @@ pub fn parse_cell(text: &str, flag: &str) -> R<Cell> {
         x.trim().parse().map_err(|_| bad())?,
         y.trim().parse().map_err(|_| bad())?,
     ))
+}
+
+/// Whether the lighting lab's F11 key is allowed (`--devtweak`, or a scenario's `set devtweak on`).
+pub fn devtweak_enabled() -> bool {
+    devmenu::lab_enabled()
+}
+
+/// Allow the lighting lab's F11 key (`--devtweak`, or a scenario's `set devtweak on`).
+pub fn set_devtweak(on: bool) {
+    devmenu::set_lab_enabled(on);
 }
 
 /// Whether the arguments ask for the old bounded capture path rather than the live view.

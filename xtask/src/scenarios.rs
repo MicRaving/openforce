@@ -2784,6 +2784,12 @@ pub fn twice_set(
     let mut names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     for name in &impact.direct {
         if dir.join(format!("{name}.scn")).is_file() {
+            // A retired rig (run by name, a live review or a measuring rig) and a `set wallclock
+            // on` scenario declare that two runs differ; the check is for the standard suite.
+            let meta = read_meta(&dir, name);
+            if meta.retired.is_some() || meta.wallclock {
+                continue;
+            }
             names.insert(name.clone());
         } else {
             println!("[gate] the determinism set names {name}, which has no .scn any more");
@@ -2795,7 +2801,10 @@ pub fn twice_set(
     if impact.areas.contains("render") || impact.all {
         for name in scenario_names(&dir) {
             let meta = read_meta(&dir, &name);
-            if meta.tier() == relevance::Tier::Standard && meta.covers.contains("render") {
+            if meta.tier() == relevance::Tier::Standard
+                && !meta.wallclock
+                && meta.covers.contains("render")
+            {
                 names.insert(name);
             }
         }

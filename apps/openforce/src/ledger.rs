@@ -94,10 +94,24 @@ impl Ledger {
     }
 }
 
+#[cfg(not(test))]
 static LEDGER: Mutex<Ledger> = Mutex::new(Ledger::new());
 
+#[cfg(not(test))]
 fn with<T>(f: impl FnOnce(&mut Ledger) -> T) -> Option<T> {
     LEDGER.lock().ok().map(|mut l| f(&mut l))
+}
+
+// The unit tests keep one ledger per test thread: the process-wide one counted every parallel
+// test's dev-menu cheats and Lua faults into the ledger tests' exact counts (flake48).
+#[cfg(test)]
+thread_local! {
+    static LEDGER: std::cell::RefCell<Ledger> = const { std::cell::RefCell::new(Ledger::new()) };
+}
+
+#[cfg(test)]
+fn with<T>(f: impl FnOnce(&mut Ledger) -> T) -> Option<T> {
+    LEDGER.with(|l| l.try_borrow_mut().ok().map(|mut l| f(&mut l)))
 }
 
 /// The run's folder: `errors.jsonl` and `panic.txt` go there.
@@ -259,13 +273,24 @@ pub fn gpu_error(text: &str) {
 /// A panic (the hook below): recorded, and written to `panic.txt`.
 fn panic_seen(text: &str) {
     // `try_lock`: a panic raised while the ledger is locked must not deadlock the hook.
+    #[cfg(not(test))]
     if let Ok(mut l) = LEDGER.try_lock() {
-        let tick = l.tick;
-        l.panics
-            .push((tick, text.lines().next().unwrap_or("").to_string()));
-        let first = text.lines().next().unwrap_or("");
-        l.line(&json!({"kind": "panic", "tick": tick, "text": first}));
+        record_panic(&mut l, text);
     }
+    #[cfg(test)]
+    LEDGER.with(|l| {
+        if let Ok(mut l) = l.try_borrow_mut() {
+            record_panic(&mut l, text);
+        }
+    });
+}
+
+fn record_panic(l: &mut Ledger, text: &str) {
+    let tick = l.tick;
+    l.panics
+        .push((tick, text.lines().next().unwrap_or("").to_string()));
+    let first = text.lines().next().unwrap_or("");
+    l.line(&json!({"kind": "panic", "tick": tick, "text": first}));
 }
 
 /// The `errors` probe root key.
@@ -478,7 +503,8 @@ pub fn install_panic_hook(run_dir: &Path) {
 mod tests {
     use super::*;
 
-    /// The ledger is process-wide: the tests that use it take this lock.
+    /// The tests that reset the ledger take this lock. (Under test the ledger is per thread, so
+    /// no other test's entries reach them; the lock is kept for the run dir's files.)
     static SERIAL: Mutex<()> = Mutex::new(());
 
     fn temp(name: &str) -> PathBuf {

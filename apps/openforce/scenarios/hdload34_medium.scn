@@ -1,0 +1,35 @@
+# hdload34_medium (lane hdload34): hdload34_relief's views at texture quality Medium (HD textures
+# off) and surface relief off; see there.
+set gamedata needed
+set hdtextures off
+set normalmaps off
+set covers render
+set map map/campaign/000_Greyfell.map
+set window 1280 720
+set autostart on
+set speed 12
+set timeout 900
+
+wait_until phase == InGame within 600s
+wait_until cutscene == true within 400s
+speed 12
+wait_until cutscene == false within 400s
+speed 1
+wait 2s
+setup peace
+weather clear
+hour 8
+setup reveal all
+setup follow on
+setup scenery_building 5 184 287
+setup scenery_building 2 168 262
+setup hero_at 184 291
+wait 4s
+wheel 6
+wait 6s
+capture sawmill
+setup hero_at 168 268
+wait 4s
+wait 6s
+capture hq
+print render.textures

@@ -902,6 +902,8 @@ struct Material {
     // owner's levels 0.6 / 1.0 / 1.5, RENDER-01-R26-visnorm31-2), yzw unused. Zero for a material
     // with no map.
     normal: vec4<f32>,
+    // xyz: a flat emission colour added after the texture modulation (ours; zero for SF1).
+    emission: vec4<f32>,
 };
 
 @group(1) @binding(0) var t_diffuse: texture_2d<f32>;
@@ -1465,6 +1467,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Self-illuminated texels (RENDER-01-03's 0xA6 word) glow on their own, so windows,
     // lanterns and fire meshes read at night even outside a spell's light.
     lit = lit + c.rgb * material.sway.yzw;
+    // A flat emission (ours): not modulated by the texel; zero for every SF1 material.
+    // Its w marks a glow that follows the texel's brightness (the lava golem's veins, ours).
+    var glow = material.emission.xyz;
+    if (material.emission.w > 0.5) {
+        glow = glow * smoothstep(0.30, 0.70, dot(c.rgb, vec3<f32>(0.299, 0.587, 0.114)));
+    }
+    lit = lit + glow;
     // The weather on the surface (RENDER-09-02): a wet face darkens and takes the water film's
     // sheen; snow settles on the faces that look up (not on the figures, who walk through it).
     if (frame.wind_gust.w > 0.5) {
@@ -3165,36 +3174,127 @@ pub fn water_source() -> String {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
 
-    /// The frame uniform is positional: every WGSL copy of its `Frame` struct must declare the
-    /// effect-light arrays at their real length, or each later row (the precipitation's and the
-    /// sun shafts' switches) is read from inside the light array. Round 31's merge grew the slots
-    /// to 64 (lights31) and left the rain and the glare reading 16 (golden31 found it).
-    #[test]
-    fn every_frame_copy_declares_the_real_light_slot_count() {
-        // Built at run time so this test's own lines do not match the search.
-        let key = ["light_pos: array<", "vec4<f32>,"].concat();
-        let want = format!("{key} {}>", crate::effects::draw::MAX_EFFECT_LIGHTS);
-        for (file, src) in [
-            ("shaders.rs", include_str!("shaders.rs")),
-            ("precip.rs", include_str!("precip.rs")),
-            ("shafts.rs", include_str!("shafts.rs")),
-        ] {
-            let found: Vec<&str> = src.lines().filter(|l| l.contains(&key)).collect();
-            assert!(!found.is_empty(), "{file}: no Frame copy found");
-            for line in found {
-                assert!(
-                    line.contains(&want),
-                    "{file}: `{}` - want `{want}`",
-                    line.trim()
-                );
+    /// The fields of the first `struct <name> {...}` at `at`, as `(name, type)` in order.
+    fn struct_fields(body: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for line in body.lines().skip(1) {
+            let line = line.trim();
+            if line.starts_with('}') {
+                break;
+            }
+            if line.starts_with("//") || line.starts_with('#') || line.is_empty() {
+                continue;
+            }
+            if let Some((name, ty)) = line.split_once(':') {
+                let ty = ty.trim().trim_end_matches(',');
+                out.push((name.trim().to_string(), ty.to_string()));
+            }
+        }
+        out
+    }
+
+    /// The bytes a field of the frame uniform takes, from its WGSL or its Rust type.
+    fn field_bytes(ty: &str) -> usize {
+        let count = |from: &str| -> usize {
+            from.trim_end_matches(['>', ']'])
+                .rsplit([',', ';'])
+                .next()
+                .and_then(|n| n.trim().parse().ok())
+                .expect("an array length")
+        };
+        match ty {
+            "mat4x4<f32>" => 64,
+            "vec4<f32>" | "[f32; 4]" => 16,
+            t if t.starts_with("array<vec4<f32>,") || t.starts_with("[[f32; 4];") => 16 * count(t),
+            other => panic!("a frame field of type `{other}`"),
+        }
+    }
+
+    /// The `.rs` files under `dir`.
+    fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir)
+            .expect("the crate's sources")
+            .flatten()
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
             }
         }
     }
 
+    /// The frame uniform is positional: every WGSL copy of its `Frame` struct must declare the
+    /// uniform's own fields - names, order and sizes - up to the last one it reads. A row that is
+    /// missing, moved or of another length makes the pass read its switches from another row
+    /// (round 31's 64 light slots left the rain and the glare reading 16).
+    #[test]
+    fn every_frame_copy_matches_the_frame_uniform_field_by_field() {
+        let gpu = include_str!("gpu.rs");
+        let at = gpu.find("struct FrameUniform {").expect("the uniform");
+        let uniform: Vec<(String, usize)> = struct_fields(&gpu[at..])
+            .into_iter()
+            .map(|(n, t)| (n, field_bytes(&t)))
+            .collect();
+        assert_eq!(
+            uniform.iter().map(|(_, b)| b).sum::<usize>(),
+            2800,
+            "the parse covers the whole uniform (its size is asserted in gpu.rs)"
+        );
+        // Built at run time so this test's own lines do not match the search.
+        let key = ["struct ", "Frame {\n"].concat();
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let mut copies = Vec::new();
+        for file in files {
+            let src = std::fs::read_to_string(&file).expect("a source file");
+            let src = src.replace("\r\n", "\n");
+            for (at, _) in src.match_indices(&key) {
+                let fields = struct_fields(&src[at..]);
+                // The Rust structs that happen to be named `Frame` start otherwise.
+                if fields.first().is_none_or(|(_, t)| t != "mat4x4<f32>") {
+                    continue;
+                }
+                let name = file
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let copy: Vec<(String, usize)> = fields
+                    .into_iter()
+                    .map(|(n, t)| (n, field_bytes(&t)))
+                    .collect();
+                assert_eq!(
+                    copy.as_slice(),
+                    uniform.get(..copy.len()).unwrap_or(&[]),
+                    "{name}: its Frame is not a prefix of FrameUniform"
+                );
+                copies.push(name);
+            }
+        }
+        for known in [
+            "shaders.rs",
+            "precip.rs",
+            "shafts.rs",
+            "ambient.rs",
+            "ao.rs",
+        ] {
+            assert!(
+                copies.iter().any(|c| c == known),
+                "{known}: its Frame copy was not found: {copies:?}"
+            );
+        }
+        // The main shader declares every row.
+        let main = struct_fields(&COMMON_WGSL[COMMON_WGSL.find(key.trim_end()).expect("Frame")..]);
+        assert_eq!(main.len(), uniform.len(), "COMMON_WGSL declares every row");
+    }
     /// Round 39 (I7): the deck, its shadows and the sky's layers travel WITH the wind: the
     /// phase the director integrates from the wind is subtracted from the lookup (a feature
     /// at `q0` stands at `q0 + drift`). The old `q + drift` carried them against it.
@@ -3621,5 +3721,66 @@ mod tests {
             "world shader modules failed: {}",
             failures.join("; ")
         );
+    }
+
+    /// Every sampler that reads a **normal map** reads the **two-channel** layout
+    /// (RENDER-01-R28-normbc5-1): x in red, y in green, z rebuilt from them, nothing else. The
+    /// uploaded map is BC5 now (two channels), so a shader that read a third or fourth channel —
+    /// or `xyz` of a conventional RGB map — would sample channels that are not there. The object
+    /// shader's `perturb_normal` and the terrain's `ground_normal_xy` are the two that read a
+    /// tangent-space normal map; `fluid`'s `tangent_normal` reads a full `xyz` height map of its
+    /// own (a different texture family, not a material's map) and is out of this rule's scope.
+    #[test]
+    fn every_normal_map_sampler_reads_two_channels() {
+        // The needles are built at run time so this test's own lines do not read as a
+        // literal-driven rule of their own (the evidence scan's convention).
+        let object_sample = ["textureSample(t_", "normal"].concat();
+        let ground_fetch = ["ground_fetch(", "ground_normal"].concat();
+        // The two-channel read: `…).rg` ending the expression (a `;` or a `,` after it).
+        let rg = [").", "rg"].concat();
+        // The object shader's material normal map: `.rg`, never `.rgb`/`.xyz`/`.rgba`.
+        let object = object_source();
+        let sample = object
+            .split("fn perturb_normal(")
+            .nth(1)
+            .and_then(|s| s.split('\n').find(|l| l.contains(&object_sample)))
+            .unwrap_or("");
+        assert!(
+            sample.contains(&rg),
+            "the object's normal map is read as `{}`, not its two channels",
+            sample.trim()
+        );
+        assert!(
+            !sample.contains(&format!("{rg}b")) && !sample.contains(&format!("{rg}ba")),
+            "the object's normal map is read as more than two channels: `{}`",
+            sample.trim()
+        );
+        // And the z rebuild is the two-channel form.
+        let rebuild = ["let z = sqrt(max(1.0 - dot(", "xy, xy), 0.0));"].concat();
+        assert!(
+            object.contains(&rebuild),
+            "the object shader does not rebuild z from x and y"
+        );
+        // The terrain's ground normal bundle: the same `.rg` and the same z rebuild.
+        let terrain = terrain_source();
+        assert!(
+            terrain.contains(&ground_fetch),
+            "the ground's normal slice is not read"
+        );
+        let rebuild_ground = ["sample.", "rg * vec2<f32>(2.0) - vec2<f32>(1.0)"].concat();
+        assert!(
+            terrain.contains(&rebuild_ground),
+            "the ground's normal slice is not read as two channels"
+        );
+        // No sample in any world module reads more than two channels.
+        for (name, src) in [("object", object.clone()), ("terrain", terrain)] {
+            for line in src.lines().filter(|l| l.contains(&object_sample)) {
+                assert!(
+                    line.contains(&rg),
+                    "{name}: a normal map is read as `{}`, not two channels",
+                    line.trim()
+                );
+            }
+        }
     }
 }

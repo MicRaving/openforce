@@ -118,8 +118,25 @@ pub fn shadows() -> Shadows {
     match SHADOWS.load(Ordering::Relaxed) {
         0 => Shadows::Simple,
         1 => Shadows::Normal,
+
         _ => Shadows::High,
     }
+}
+
+/// Lighting Extreme (ours, owner 2026-12-08, `crate::xlight`): the world light grid, shadows of
+/// fires and torches, and the sun's and moon's near cascade (the shadow parts only while the
+/// Shadows level is High). Off by default; it acts only with the Modern light and its point
+/// lights.
+static EXTREME_LIGHTS: AtomicBool = AtomicBool::new(false);
+
+/// Choose Lighting Extreme.
+pub fn set_extreme_lights(on: bool) {
+    EXTREME_LIGHTS.store(on, Ordering::Relaxed);
+}
+
+/// See [`set_extreme_lights`].
+pub fn extreme_lights() -> bool {
+    EXTREME_LIGHTS.load(Ordering::Relaxed)
 }
 
 /// The shadow level the kept map of the still casters was last drawn for.
@@ -297,12 +314,13 @@ mod tests {
     fn the_switches_default_to_the_shipped_look_and_report_a_level_change_once() {
         // The switches are process-wide and the device tests of `post_aa` set the two
         // post-process ones: the crate's lock keeps the owners of the switches apart.
-        let _switches = crate::capture::gpu_lock();
+        let _switches = crate::capture::switches_lock();
         assert_eq!(shadows(), Shadows::High);
         assert!(!mirror_off());
         assert_eq!(texture_min_lod(), 0.0);
         assert_eq!(light_override(), None);
         assert!(modern_point_lights());
+        assert!(!extreme_lights(), "Extreme is opt-in");
         assert!(!foliage_backlight(), "the V-04 term is off by default");
         assert!(!object_snow_detail(), "the V-05 look is off by default");
         assert_eq!(ground_sharpness_scale(), 1.0);

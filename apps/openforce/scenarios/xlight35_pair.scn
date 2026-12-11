@@ -1,0 +1,144 @@
+# xlight35_pair (lane xlight35; RENDER-01-R35-xlight35-5): the camp's effects at High and at
+# Extreme, switched from one frame to the next, at moments through the pink aura's cycle: High,
+# Extreme one frame on, High one frame on again. The effects' clock runs on while the game is
+# paused, so only neighbouring frames compare. The aura's arcs and its pink pulse stand the same
+# at both levels: no Extreme pass spreads a blended effect.
+set retired a pair for the eye, run by name
+set covers render
+set retired a measuring rig, run by name
+set lighting extreme
+set window 1920 1080
+set autostart on
+set hour 23
+set speed 6
+set timeout 900
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 300s
+speed 1
+wait 2s
+setup peace
+setup reveal all
+weather clear
+key space
+wait 1s
+
+# The town (the same as xlight34_review).
+setup hero_at 199 292
+setup building 2 200 288 complete for 2
+wait 10f
+setup building 1 200 288 complete for 2
+wait 10f
+setup building 2 214 288 complete for 2
+setup building 1 224 288 complete for 2
+setup building 32 234 288 complete for 2
+setup building 4 214 278 complete for 2
+setup building 3 224 278 complete for 1
+setup building 22 234 278 complete for 1
+setup building 87 214 298 complete for 2
+setup building 2 224 298 complete for 1
+setup building 1 234 298 complete for 2
+setup building 3 214 308 complete for 1
+setup building 2 224 308 complete for 2
+setup building 32 234 308 complete for 2
+setup building 2 204 278 complete for 2
+wait 5s
+
+# The camp on the gravel path, with a stone beside the fire.
+setup hero_at 72 261
+setup script_action SetEffect{Effect = "Campfire", X = 69, Y = 258}
+setup deposit 256 70 257 50
+setup spawn 783 67 258 1 1
+setup spawn 783 69 260 1 1
+setup spawn 783 68 256 1 1
+wait 3s
+pan_to cell 69 258
+wheel 11
+wait 3s
+wait 6sw
+xlight on
+wait 3sw
+xlight off
+wait 2sw
+print render.effects
+wait 150ms
+capture t01_1high
+xlight on
+wait 1f
+capture t01_2extreme
+xlight off
+wait 1f
+capture t01_3high
+wait 330ms
+capture t02_1high
+xlight on
+wait 1f
+capture t02_2extreme
+xlight off
+wait 1f
+capture t02_3high
+wait 470ms
+capture t03_1high
+xlight on
+wait 1f
+capture t03_2extreme
+xlight off
+wait 1f
+capture t03_3high
+wait 290ms
+capture t04_1high
+xlight on
+wait 1f
+capture t04_2extreme
+xlight off
+wait 1f
+capture t04_3high
+wait 610ms
+capture t05_1high
+xlight on
+wait 1f
+capture t05_2extreme
+xlight off
+wait 1f
+capture t05_3high
+wait 230ms
+capture t06_1high
+xlight on
+wait 1f
+capture t06_2extreme
+xlight off
+wait 1f
+capture t06_3high
+wait 410ms
+capture t07_1high
+xlight on
+wait 1f
+capture t07_2extreme
+xlight off
+wait 1f
+capture t07_3high
+wait 530ms
+capture t08_1high
+xlight on
+wait 1f
+capture t08_2extreme
+xlight off
+wait 1f
+capture t08_3high
+wait 370ms
+capture t09_1high
+xlight on
+wait 1f
+capture t09_2extreme
+xlight off
+wait 1f
+capture t09_3high
+wait 190ms
+capture t10_1high
+xlight on
+wait 1f
+capture t10_2extreme
+xlight off
+wait 1f
+capture t10_3high

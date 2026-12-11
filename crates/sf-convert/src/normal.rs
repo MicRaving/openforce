@@ -4,16 +4,25 @@
 //!
 //! SF1 has no normal maps: its material image names none, its second texture stage is a detail
 //! atlas (RENDER-01-R26-visnorm31-1). A modern look can still take a **generated** tangent-space
-//! normal map from a colour texture: the picture's luminance becomes a height field, a box blur
-//! removes the noise, a Sobel gradient becomes the slope, and the slope is folded into a
-//! low-strength tangent-space normal (`x` into red, `y` into green, `z` rebuilt in the shader).
-//! The result is written beside the HD textures as `<stem>_n.ktx2` (BC5), the tier the renderer
-//! already reads (`Art::normal_texture`).
+//! normal map from a colour texture: the picture's luminance becomes a **multi-scale height
+//! field** (a small Laplacian pyramid, [`BAND_WEIGHTS`]), a Sobel gradient becomes the slope, and
+//! the slope is folded into a tangent-space normal (`x` into red, `y` into green, `z` rebuilt in
+//! the shader). The result is written beside the HD textures as `<stem>_n.ktx2` (BC5), the tier
+//! the renderer already reads (`Art::normal_texture`).
 //!
-//! **Which textures.** Only a **ground** (`landscape_island_*`, the terrain's own pictures) and a
-//! **building** (`building_*`, without a decal) — never a figure, a face, a decal, a UI picture, an
-//! effect or cut-out foliage: those either carry a painted face or a cut-out that a height field
-//! would invent relief into. [`eligible`] is the name rule.
+//! **Why a pyramid** (ours, `RENDER-01-R36-relief56-1`): a single blur of the luminance keeps one
+//! band only, so a painted brick's mortar line (a few texels at 2048) arrived as a slope of a few
+//! levels - the owner saw no difference at all in the setting (2026-12-10). The pyramid sums one
+//! band per octave: the mid octaves (the width of a brick, a plank, a stone) carry most of the
+//! relief, the finest is damped (compression and upscaler grain - the owner disliked that grain),
+//! and the coarsest is damped too (painted light and shade, which the map must not shade twice).
+//!
+//! **Which textures.** A **ground** (`landscape_island_*`, the terrain's own pictures), a
+//! **building** (`building_*`, without a decal) and a **worn equipment piece** (`equipment_*`
+//! that a figure wears: weapons and shields, helmets, armour attachments) — never a figure, a
+//! face, a carried good, a decal, a UI picture, an effect or cut-out foliage: those either carry
+//! a painted face, a soft shape or a cut-out that a height field would invent relief into.
+//! [`eligible`] is the name rule.
 //!
 //! **Painted lighting (ours).** A picture whose luminance varies strongly at a large scale has its
 //! light and shade painted into the colour (a dark wall side, a bright roof); a normal map from it
@@ -32,10 +41,12 @@ use sf_image::{BlockImage, BlockSurface, PixelFormat};
 /// The ZSTD level the converter writes its HD files with (`assets.convert`'s `ZSTD_LEVEL`).
 pub const ZSTD_LEVEL: i32 = 3;
 
-/// How strongly the slope bends the normal, baked into the map. Ours: **1.0**, the full relief, so
-/// the renderer's levels (0.6 / 1.0 / 1.5, `devtweak::NormalMaps`) can scale it at draw time
-/// without regenerating a map (owner decision 2026-12-06).
-pub const DEFAULT_STRENGTH: f32 = 1.0;
+/// How strongly the slope bends the normal, baked into the map. Ours: **4.0**, so a typical HD
+/// building or ground picture carries a tangent RMS near 0.28 (the measurement is in
+/// `RENDER-01-R36-relief56-1`) - the previous single-scale height gave 0.05, which the owner
+/// could not see (2026-12-10). The renderer's levels (0.6 / 1.0 / 1.5, `devtweak::NormalMaps`)
+/// scale it at draw time without regenerating a map (owner decision 2026-12-06).
+pub const DEFAULT_STRENGTH: f32 = 4.0;
 
 /// A picture whose low-pass luminance spreads wider than this (in 0..=1) has its light painted
 /// into it and is skipped. Ours, measured over Greyfell's grounds and buildings: the flats and
@@ -92,8 +103,9 @@ impl Report {
     }
 }
 
-/// Whether `stem` belongs to the ground or the building family a generated normal map is made
-/// for. Never a figure, a face, a decal, a UI picture, an effect or cut-out foliage.
+/// Whether `stem` belongs to the ground, building or worn-equipment family a generated normal
+/// map is made for. Never a figure, a face, a carried good, a decal, a UI picture, an effect or
+/// cut-out foliage.
 pub fn eligible(stem: &str) -> bool {
     let name = stem.to_ascii_lowercase();
     if name.ends_with("_n") {
@@ -109,6 +121,12 @@ pub fn eligible(stem: &str) -> bool {
             || name.contains("buildplan")
             || name.contains("icon")
             || name.contains("frame"));
+    }
+    if name.starts_with("equipment_") {
+        // A rigid piece a figure wears - a weapon (a shield is one), a helmet, an armour
+        // attachment. A carried good (a basket, a log, meat, a vial) is held, not worn: many are
+        // soft or round, and its little mesh is not the surface the close view sees.
+        return !name.starts_with("equipment_good_");
     }
     false
 }
@@ -181,11 +199,44 @@ fn blur(field: &[f32], w: usize, h: usize, radius: usize) -> Vec<f32> {
     out
 }
 
-/// The blur radius a picture of `side` texels takes: a 1/512 of the side, at least one texel
-/// (the compression noise, not the pattern's own shape: at a building's 2048 px a 1/128 blur
-/// erased the planks and the effect vanished).
-fn blur_radius(side: usize) -> usize {
+/// The blur radius of the finest band: the picture's longer side over this, at least one texel.
+/// Ours: at 2048 px the finest band is 4 texels wide, under the upscaler's grain.
+fn band_start(side: usize) -> usize {
     (side / 512).max(1)
+}
+
+/// The per-octave weights of the height field, finest first. Ours: the finest octave is damped
+/// (compression and upscaler grain), the middle octaves carry the structure (bricks, planks,
+/// stones, cloth folds), the coarsest is damped again (painted light and shade).
+pub const BAND_WEIGHTS: [f32; 5] = [0.35, 1.0, 1.0, 0.7, 0.45];
+
+/// The height field of a luminance picture: the weighted sum of one band per octave,
+/// `blur(r) - blur(2r)` with `r` from [`band_start`] doubling, up to five bands inside the
+/// picture (`RENDER-01-R36-relief56-1`). A blur is computed once per octave and shared by the two
+/// bands it touches.
+fn height_field(luma: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let mut height = vec![0.0f32; w.saturating_mul(h)];
+    if w == 0 || h == 0 {
+        return height;
+    }
+    let side = w.max(h);
+    let mut r = band_start(side);
+    // The coarsest band ends at side/16 (the band below is painted lighting); a picture smaller
+    // than that still gets its one band.
+    let stop = (side / 16).max(r.saturating_mul(2));
+    let mut low = blur(luma, w, h, r);
+    for &weight in &BAND_WEIGHTS {
+        if r >= stop {
+            break;
+        }
+        let high = blur(luma, w, h, r.saturating_mul(2));
+        for (out, (a, b)) in height.iter_mut().zip(low.iter().zip(high.iter())) {
+            *out += weight * (a - b);
+        }
+        low = high;
+        r = r.saturating_mul(2);
+    }
+    height
 }
 
 /// The mean and the standard deviation of `field`.
@@ -212,16 +263,16 @@ pub fn painted_lighting(rgba: &[u8], w: u32, h: u32) -> bool {
     sd > PAINTED_LOW_SD
 }
 
-/// Whether the picture has no relief to find (see [`FLAT_DETAIL_SD`]).
+/// Whether the picture has no relief to find (see [`FLAT_DETAIL_SD`]): the height field spreads
+/// less than the threshold, so a map from it would only sharpen the compression.
 pub fn flat_texture(rgba: &[u8], w: u32, h: u32) -> bool {
     let (w, h) = (w as usize, h as usize);
     if w == 0 || h == 0 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
         return true;
     }
     let luma = luminance(rgba);
-    let low = blur(&luma, w, h, blur_radius(w.max(h)));
-    let detail: Vec<f32> = luma.iter().zip(low.iter()).map(|(a, b)| a - b).collect();
-    let (_, sd) = mean_sd(&detail);
+    let height = height_field(&luma, w, h);
+    let (_, sd) = mean_sd(&height);
     sd < FLAT_DETAIL_SD
 }
 
@@ -240,6 +291,12 @@ fn texel_normal(field: &[f32], w: usize, h: usize, x: usize, y: usize, strength:
     [-gx * 0.25 * strength, -gy * 0.25 * strength]
 }
 
+/// The picture side the slope is stated for (ours, `RENDER-01-R34-hdload34-1`): a level larger
+/// than this has its per-texel Sobel slope scaled by `side / SLOPE_SIDE`, so the same relief on the
+/// surface tilts the same at every size. Without it a 2048 px building map was a quarter as steep
+/// as the 512 px level of the same picture, which is what a close view samples.
+pub const SLOPE_SIDE: u32 = 512;
+
 /// The normal map of one RGBA8 level: `x` into red, `y` into green (`128` = no tilt), blue 0 and
 /// alpha opaque (the shader rebuilds `z`).
 pub fn normal_rgba(rgba: &[u8], w: u32, h: u32, settings: Settings) -> Vec<u8> {
@@ -249,11 +306,12 @@ pub fn normal_rgba(rgba: &[u8], w: u32, h: u32, settings: Settings) -> Vec<u8> {
         return out;
     }
     let luma = luminance(rgba);
-    let height = blur(&luma, w, h, blur_radius(w.max(h)));
+    let height = height_field(&luma, w, h);
     let encode = |v: f32| -> u8 { ((v.clamp(-1.0, 1.0) * 0.5 + 0.5) * 255.0).round() as u8 };
+    let strength = settings.strength * (w.max(h) as f32 / SLOPE_SIDE as f32).max(1.0);
     for y in 0..h {
         for x in 0..w {
-            let [nx, ny] = texel_normal(&height, w, h, x, y, settings.strength);
+            let [nx, ny] = texel_normal(&height, w, h, x, y, strength);
             out.extend_from_slice(&[encode(nx), encode(ny), 0, 255]);
         }
     }
@@ -469,26 +527,38 @@ mod tests {
         out
     }
 
-    /// A picture with fine noise (a plausible detail texture, not painted light).
+    /// A picture with structure at the relief scales and fine noise on top (a plausible detail
+    /// texture, not painted light).
     fn noisy(w: u32, h: u32) -> Vec<u8> {
         rgba(w, h, |x, y| {
-            let v = 90u8.wrapping_add(((x * 37 + y * 71) % 23) as u8);
+            let block = ((x / 8 + y / 8) % 2) * 40;
+            let grain = ((x * 37 + y * 71) % 23) as u8;
+            let v = 90u8.wrapping_add(block as u8).wrapping_add(grain);
             [v, v.saturating_sub(4), v / 2, 255]
         })
     }
 
     #[test]
-    fn only_grounds_and_buildings_are_eligible() {
+    fn only_grounds_buildings_and_worn_equipment_are_eligible() {
         assert!(eligible("landscape_island_002_grass"));
         assert!(eligible("landscape_island_002_grassD"));
         assert!(eligible("building_human_house_id1"));
         assert!(!eligible("building_human_house_decal"));
         assert!(!eligible("building_human_house_frame"));
+        // A worn equipment piece: a weapon (a shield too), a helmet, an armour attachment.
+        assert!(eligible("equipment_weapon_human_shield_upgrade"));
+        assert!(eligible("equipment_weapon_dwarfs_shield"));
+        assert!(eligible("equipment_helmet_male_knight_gold"));
+        assert!(eligible("equipment_attachment_skerg_arm_metal"));
+        // A carried good is held, not worn.
+        assert!(!eligible("equipment_good_log"));
+        assert!(!eligible("equipment_good_meat"));
         assert!(!eligible("figure_orc_worker_id1"));
         assert!(!eligible("ui_mainmenu41"));
         assert!(!eligible("effect_flame"));
         assert!(!eligible("nature_prop_bush1"));
         assert!(!eligible("landscape_island_002_grass_n"));
+        assert!(!eligible("equipment_helmet_male_knight_gold_n"));
         assert!(!eligible("face_human_male1"));
     }
 
@@ -509,9 +579,8 @@ mod tests {
     }
 
     #[test]
-    fn a_height_rising_along_plus_u_tilts_the_normal_against_the_slope() {
-        // A flat height: the neutral map, (128, 128, 0, 255) everywhere (a rounding of the blur's
-        // edge window may move one channel by a level, which is a 0.004 tilt).
+    fn a_wave_rising_along_plus_u_tilts_the_normal_against_the_slope() {
+        // A flat height: the neutral map, (128, 128, 0, 255) everywhere.
         let flat = rgba(32, 32, |_, _| [128, 128, 128, 255]);
         let map = normal_rgba(&flat, 32, 32, Settings::default());
         assert!(
@@ -524,20 +593,86 @@ mod tests {
                     && t[3] == 255),
             "a flat picture is not the neutral map"
         );
-        // A height that rises with x: the normal leans against +u (red below 128), y neutral.
-        let rising = rgba(32, 32, |x, _| {
-            let v = (x * 8) as u8;
+        // Two waves along x, one period per 24 texels: rising at x = 3, falling at x = 12. A
+        // height rising with x leans the normal against +u (red below 128); falling leans with it.
+        let wave = rgba(48, 48, |x, _| {
+            let v = (128.0 + 120.0 * (std::f32::consts::TAU * x as f32 / 24.0).sin()).round() as u8;
             [v, v, v, 255]
         });
-        let map = normal_rgba(&rising, 32, 32, Settings::default());
-        let mid = ((16 * 32 + 16) * 4) as usize;
+        let map = normal_rgba(&wave, 48, 48, Settings::default());
+        let at = |x: usize| (24 * 48 + x) * 4;
+        let rising = map[at(3)];
+        let falling = map[at(12)];
+        assert!(rising < 128, "x is not against the rising u: {rising}");
+        assert!(falling > 128, "x is not with the falling u: {falling}");
+        assert_eq!(map[at(3) + 1], 128, "the flat v axis stays neutral");
+        assert_eq!(map[at(3) + 3], 255);
+    }
+
+    /// `RENDER-01-R36-relief56-1`: a step edge carries a strong slope at the edge and nothing
+    /// away from it; the edge itself is neutral along its length.
+    #[test]
+    fn a_step_edge_becomes_a_ridge() {
+        let step = rgba(64, 64, |x, _| {
+            let v = if x < 32 { 40 } else { 200 };
+            [v, v, v, 255]
+        });
+        let map = normal_rgba(&step, 64, 64, Settings::default());
+        let red = |x: usize, y: usize| map[(y * 64 + x) * 4];
+        // The edge is a slope: the normal leans across it, hardest on the line itself.
+        let edge = red(32, 32).max(255 - red(32, 32));
+        assert!(edge > 32, "no tilt at the edge: {}", red(32, 32));
+        // The two sides of the edge lean opposite ways: the band-pass makes the edge a ridge, so
+        // the surface rises into it and falls away on the other side.
         assert!(
-            map[mid] < 128,
-            "x is not against the rising u: {}",
-            map[mid]
+            red(30, 32) < 120 && red(34, 32) > 136,
+            "the two sides do not lean away from the edge: {} vs {}",
+            red(30, 32),
+            red(34, 32)
         );
-        assert_eq!(map[mid + 1], 128, "the flat v axis stays neutral");
-        assert_eq!(map[mid + 3], 255);
+        assert!(red(4, 32).abs_diff(128) <= 1, "the far field is not flat");
+        // Along the edge the normal is neutral in y: the edge runs down v, so no y tilt.
+        assert_eq!(map[(32 * 64 + 32) * 4 + 1], 128);
+    }
+
+    #[test]
+    fn the_generator_is_deterministic() {
+        let picture = noisy(96, 64);
+        let first = normal_rgba(&picture, 96, 64, Settings::default());
+        let second = normal_rgba(&picture, 96, 64, Settings::default());
+        assert_eq!(first, second);
+        let a = normal_ktx2(&picture, 96, 64, Settings::default()).unwrap();
+        let b = normal_ktx2(&picture, 96, 64, Settings::default()).unwrap();
+        assert_eq!(a, b);
+    }
+
+    /// `RENDER-01-R34-hdload34-1`: one relief, drawn at 512 and at 2048 px, tilts the same.
+    #[test]
+    fn the_same_relief_tilts_the_same_at_every_size() {
+        // 16 smooth waves across the picture, whatever its size.
+        let waves = |side: u32| {
+            rgba(side, side, |x, _| {
+                let phase = f64::from(x) / f64::from(side) * 16.0 * std::f64::consts::TAU;
+                let v = (128.0 + 100.0 * phase.sin()).round() as u8;
+                [v, v, v, 255]
+            })
+        };
+        let tilt = |side: u32| {
+            let map = normal_rgba(&waves(side), side, side, Settings::default());
+            let sum: f64 = map
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|t| (f64::from(t[0]) / 127.5 - 1.0).powi(2))
+                .sum();
+            (sum / f64::from(side * side)).sqrt()
+        };
+        let (small, large) = (tilt(512), tilt(2048));
+        assert!(small > 0.05, "the waves have no relief: {small}");
+        assert!(
+            (large / small - 1.0).abs() < 0.1,
+            "512 px tilts {small}, 2048 px tilts {large}"
+        );
     }
 
     #[test]

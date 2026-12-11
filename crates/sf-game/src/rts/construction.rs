@@ -962,18 +962,45 @@ impl World {
         });
         // A tower gets its shooter (RTS-01-13, rts/tower.rs).
         let _ = self.crew_tower(building);
-        // The mindbreaker (0x67) starts its standing orb: 0x006D8DE0's case 0x67 fires
-        // `kGdEffectMentalTowerIdle` (0x20) from the building to itself with **no length**, and
-        // keeps the record's id in the building's x-data key 0x16 (0x006DACA0), so it plays
-        // while the tower stands (EFFECT-02-10). Ours stops it in the teardown pass by its cell.
-        if kind == MENTAL_TOWER {
-            self.add_visual_effect(
-                effect_kind::TOWER_MENTAL_IDLE,
-                0,
-                EffectAt::Cell(cell),
-                EffectAt::Cell(cell),
-                0,
-            );
+        self.start_standing_effect(kind, cell);
+    }
+
+    /// The effect a finished building of `kind` plays while it stands. The mindbreaker (0x67)
+    /// starts its standing orb: 0x006D8DE0's case 0x67 fires `kGdEffectMentalTowerIdle` (0x20)
+    /// from the building to itself with **no length**, and keeps the record's id in the
+    /// building's x-data key 0x16 (0x006DACA0), so it plays while the tower stands
+    /// (EFFECT-02-10). Ours stops it in the teardown pass by its cell. A building that already
+    /// holds its running record gets no second one.
+    fn start_standing_effect(&mut self, kind: u8, cell: Cell) {
+        let here = EffectAt::Cell(cell);
+        if kind != MENTAL_TOWER
+            || self.visual_effects.iter().any(|(_, r)| {
+                r.kind == effect_kind::TOWER_MENTAL_IDLE && r.target == here && r.stopped.is_none()
+            })
+        {
+            return;
+        }
+        self.add_visual_effect(effect_kind::TOWER_MENTAL_IDLE, 0, here, here, 0);
+    }
+
+    /// Give every finished building that stands its standing effect (EFFECT-02-10). The engine
+    /// runs the completion pass for a building added complete too (0x006D6A80 -> 0x006D8DE0, the
+    /// map loader 0x006DA6E0), so a map's own mindbreakers have their eyes from the start. A load
+    /// calls it as well: a save of ours may hold a finished tower without the record (ours).
+    pub fn start_standing_effects(&mut self) {
+        let standing: Vec<(u8, Cell)> = self
+            .rts
+            .records
+            .iter()
+            .filter(|(i, r)| {
+                r.flags & building_flags::COMPLETE != 0
+                    && r.health > 0
+                    && !self.rts.falling.contains_key(i)
+            })
+            .map(|(_, r)| (r.kind, r.cell))
+            .collect();
+        for (kind, cell) in standing {
+            self.start_standing_effect(kind, cell);
         }
     }
 
@@ -1200,6 +1227,44 @@ mod tests {
                 .any(|(_, r)| r.kind == effect_kind::TOWER_MENTAL_IDLE && r.stopped.is_none()),
             "and its orb stays stopped from the fall (the record fades out with the ruin)"
         );
+    }
+
+    /// EFFECT-02-10: a mindbreaker that stands complete without having been built in play (a
+    /// map's own, or one of a save written before) gets its orb record, once.
+    #[test]
+    fn a_standing_mindbreaker_gets_its_orb_once() {
+        let mut w = World::new(
+            crate::map::MapGrid::flat(32),
+            crate::job::JobTable::from_millis(&[]),
+        );
+        let cell = Cell::new(12, 12);
+        let record = |kind, cell, flags| BuildingRecord {
+            owner: 1,
+            kind,
+            cell,
+            flags,
+            health: 10,
+            ..BuildingRecord::default()
+        };
+        w.rts
+            .records
+            .insert(1, record(MENTAL_TOWER, cell, building_flags::COMPLETE));
+        // A site and another tower have none.
+        w.rts
+            .records
+            .insert(2, record(MENTAL_TOWER, Cell::new(20, 20), 0));
+        w.rts
+            .records
+            .insert(3, record(0x0D, Cell::new(24, 24), building_flags::COMPLETE));
+        w.start_standing_effects();
+        w.start_standing_effects();
+        let orbs: Vec<_> = w
+            .visual_effects
+            .iter()
+            .filter(|(_, r)| r.kind == effect_kind::TOWER_MENTAL_IDLE)
+            .map(|(_, r)| r.target)
+            .collect();
+        assert_eq!(orbs, [EffectAt::Cell(cell)]);
     }
 
     /// RTS-01-129: the footprint test reads each cell's path bits (0x006D7D30, byte

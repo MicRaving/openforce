@@ -1,0 +1,78 @@
+# march46_walk_past: a plain move order is not abandoned when an enemy comes in range (owner
+# 2026-12-09: "hero/avatar auto-attack interrupts direct march orders, walking past the
+# soulforger"; cfg Game.AvatarAutoAttack = 2, the owner's own row).
+#
+# The original's rule (INPUT-01-R46-march46-1): the player's ground click is the walk job (38) in
+# walking mode 1, which carries no battle check, so the figure walks on until it arrives; only
+# then does the idle check answer an enemy. Two archers (unit 1997) stand beside the road past the
+# Soulforger's fountain (186,300); the avatar is ordered with a right click on the ground beyond
+# them and must stay in job 38 the whole way and arrive. A second leg: a fight the avatar began
+# on its own (the archer beside it), then a move order elsewhere - the walk must end at the
+# click, not back at the cell the fight began on.
+set covers sim
+set window 1280 720
+set autostart on
+set speed 3
+set timeout 600
+set config apps/openforce/scenarios/fixtures/settingsload20/owner.cfg.txt
+
+wait_until cutscene == true within 120s
+speed 12
+wait_until cutscene == false within 240s
+setup select_hero
+speed 3
+wait 1s
+key space
+wait 1s
+expect hero.exists == true
+expect settings_game.avatar_auto_attack == 2
+
+setup hero_level 14
+# Leg 1: walk past two archers.
+setup hero_at 180 297
+setup clear cell 184 297
+wait 1s
+setup spawn 1997 185 298 0
+setup spawn 1997 186 296 0
+key space
+wait 1s
+capture 01_before_the_walk
+rclick cell 192 297
+wait 1s
+expect hero.job == 38
+capture 02_walking
+wait 3s
+expect hero.job == 38
+capture 03_walking_past
+watch 100 hero.job hero.cell
+wait_until hero.job != 38 within 60s
+capture 04_arrived
+print hero
+
+# Leg 2: the avatar fights on its own, then is sent elsewhere.
+setup clear cell 192 297
+wait 1s
+setup spawn 1997 193 298 0
+key space
+wait_until hero.job == 40 within 60s
+capture 05_fighting
+# The enemy falls in the fight: only a stale post of the fight can pull the avatar back now.
+let m = nearest hostile
+setup damage figure $m 30000
+wait 2s
+keep fightcell hero.cell
+print hero.cell
+rclick cell 184 298
+wait 1s
+expect hero.job == 38
+capture 06_ordered_away
+wait_until hero.job != 38 within 60s
+keep arrived hero.cell
+print hero.cell
+capture 07_arrived_where_sent
+# The idle check at the arrival must not walk it back to the cell the fight began on.
+wait 8s
+print hero.cell
+expect hero.cell == %arrived
+capture 08_still_where_sent
+handover

@@ -33,6 +33,8 @@ mod hud_press;
 mod inventory_capture;
 #[path = "main_menu_capture.rs"]
 mod main_menu_capture;
+#[path = "minimap_dot_edge.rs"]
+mod minimap_dot_edge;
 #[path = "options_capture.rs"]
 mod options_capture;
 #[path = "options_mods.rs"]

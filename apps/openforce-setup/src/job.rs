@@ -47,6 +47,7 @@ use std::time::Instant;
 use serde_json::json;
 use sf_core::error::{Error, ErrorKind, R};
 use sf_io::vfs::Vfs;
+use sf_mod::loadorder::LoadList;
 use sfkit::jobs::{Progress, Stage, Watcher};
 
 use crate::hdassets;
@@ -273,7 +274,7 @@ impl Plan {
         if self.grounds_only {
             return vec![StageId::HdTextures];
         }
-        let mut out = vec![StageId::Install];
+        let mut out = vec![StageId::Install, StageId::Mods];
         // The editor's `resources\` (script text and maps): the first stage after the copy, so a
         // player who stops the long conversions still has a readable game folder for the editor.
         out.push(StageId::Resources);
@@ -401,10 +402,485 @@ pub fn hd_folder_in(location: &Path) -> bool {
                 .is_file())
 }
 
+impl Plan {
+    /// Every field of the plan as `(name, text)`, the input of [`Plan::stage_signature`]. A new
+    /// field must be added here: a field left out would never make a stage stale, so the
+    /// signature would skip work the change asked for.
+    fn field_text(&self) -> Vec<(&'static str, String)> {
+        fn flag(out: &mut Vec<(&'static str, String)>, name: &'static str, value: bool) {
+            out.push((name, u8::from(value).to_string()));
+        }
+        fn number(out: &mut Vec<(&'static str, String)>, name: &'static str, value: u64) {
+            out.push((name, value.to_string()));
+        }
+        fn path(
+            out: &mut Vec<(&'static str, String)>,
+            name: &'static str,
+            value: &Option<PathBuf>,
+        ) {
+            out.push((
+                name,
+                value
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default(),
+            ));
+        }
+        let mut out: Vec<(&'static str, String)> = Vec::new();
+        flag(&mut out, "textures", self.textures);
+        out.push((
+            "upscale",
+            self.upscale.map(Upscale::key).unwrap_or("-").to_string(),
+        ));
+        flag(&mut out, "allow_cpu_upscale", self.allow_cpu_upscale);
+        flag(&mut out, "strict_upscale", self.strict_upscale);
+        path(&mut out, "texture_pack", &self.texture_pack);
+        path(&mut out, "texture_pack_2", &self.texture_pack_2);
+        out.push((
+            "placed",
+            self.placed
+                .iter()
+                .map(|p| format!("{}:{}", p.kind.label(), p.origin.describe()))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ));
+        flag(&mut out, "recreate_hd_sources", self.recreate_hd_sources);
+        flag(&mut out, "keep_hd_sources", self.keep_hd_sources);
+        flag(&mut out, "models", self.models);
+        path(&mut out, "model_pack", &self.model_pack);
+        number(&mut out, "figure_segments", u64::from(self.figure_segments));
+        flag(&mut out, "videos", self.videos);
+        out.push((
+            "cutscenes",
+            self.cutscenes
+                .as_ref()
+                .map(|c| c.join(", "))
+                .unwrap_or_default(),
+        ));
+        flag(&mut out, "audio", self.audio);
+        path(&mut out, "music_pack", &self.music_pack);
+        path(&mut out, "hd_textures", &self.hd_textures);
+        flag(&mut out, "remove_hrt_patches", self.remove_hrt_patches);
+        path(&mut out, "soundtrack", &self.soundtrack);
+        flag(&mut out, "pack", self.pack);
+        flag(&mut out, "faces", self.faces);
+        out.push((
+            "face_limit",
+            self.face_limit.map(|n| n.to_string()).unwrap_or_default(),
+        ));
+        out.push(("speech", self.speech.unwrap_or("-").to_string()));
+        path(&mut out, "speech_source", &self.speech_source);
+        flag(&mut out, "speech_only", self.speech_only);
+        flag(&mut out, "resources_only", self.resources_only);
+        flag(&mut out, "grounds_only", self.grounds_only);
+        out.push((
+            "speech_limit",
+            self.speech_limit.map(|n| n.to_string()).unwrap_or_default(),
+        ));
+        out.push(("location", self.location.display().to_string()));
+        out
+    }
+
+    /// What identifies this setup program: the running program's size and write time (a setup
+    /// update reruns every stage once, so a converter fix is never skipped), or its version
+    /// when the file cannot be read.
+    fn setup_identity() -> String {
+        match std::env::current_exe().and_then(std::fs::metadata) {
+            Ok(meta) => {
+                let time = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                format!("{} {time}", meta.len())
+            }
+            Err(_) => crate::manifest::SETUP_VERSION.to_string(),
+        }
+    }
+
+    /// The signature of one stage for this plan: a hash over the plan fields the stage reads
+    /// (every field [`irrelevant_to`] does not name) and the setup's own identity. A stage whose
+    /// recorded signature is unchanged, whose outputs are all served and whose install did not
+    /// change is up to date and is not run.
+    pub fn stage_signature(&self, id: StageId) -> String {
+        let irrelevant = irrelevant_to(id);
+        let mut text = Self::setup_identity();
+        text.push('\n');
+        for (name, value) in self.field_text() {
+            if irrelevant.contains(&name) {
+                continue;
+            }
+            text.push_str(name);
+            text.push('=');
+            text.push_str(&value);
+            text.push('\n');
+        }
+        format!("{:016x}", sf_core::hash::fnv1a64(text.as_bytes()))
+    }
+}
+
+/// The stages of `plan` that are up to date: their signature is the one they last ran for, the
+/// original game did not change ([`Manifest::install_fingerprint`]) and what they wrote is still
+/// served. The mods stage is never up to date by this check - it always runs, and says itself
+/// whether the set changed.
+pub fn current_stages(
+    plan: &Plan,
+    previous: &Manifest,
+    location: &Path,
+    install_unchanged: bool,
+) -> Vec<StageId> {
+    if !install_unchanged {
+        return Vec::new();
+    }
+    plan.stages()
+        .into_iter()
+        .filter(|id| *id != StageId::Mods)
+        .filter(|id| {
+            let signature = plan.stage_signature(*id);
+            if previous.plan_signature(id.key()) != Some(signature.as_str()) {
+                return false;
+            }
+            match id {
+                // The copy has no output record; the location being an install is its evidence.
+                StageId::Install => sf_install::is_install(location),
+                _ => previous.stage_outputs_present(location, id.key()),
+            }
+        })
+        .collect()
+}
+
+/// The plan fields a stage does not read (the ones whose change must not rerun it). Everything
+/// not named is the stage's input: a field wrongly left out here only makes a stage run again,
+/// which is the safe direction. [`Plan::field_text`] is the complete list of names.
+fn irrelevant_to(id: StageId) -> &'static [&'static str] {
+    match id {
+        // The copy reads the original's files and the videos flag; the conversions are other
+        // stages'. The mode flags stay relevant: they change what the run is.
+        StageId::Install => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "placed",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "audio",
+            "music_pack",
+            "hd_textures",
+            "remove_hrt_patches",
+            "soundtrack",
+            "pack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+        ],
+        // The mods' own record is the set, not the asset plan; it always runs.
+        StageId::Mods => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "placed",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "videos",
+            "cutscenes",
+            "audio",
+            "music_pack",
+            "hd_textures",
+            "remove_hrt_patches",
+            "soundtrack",
+            "pack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+            "location",
+        ],
+        // The editor resources come from the original and the location; no asset choice.
+        StageId::Resources => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "videos",
+            "cutscenes",
+            "audio",
+            "music_pack",
+            "hd_textures",
+            "remove_hrt_patches",
+            "soundtrack",
+            "pack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+        ],
+        StageId::Packs => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "videos",
+            "cutscenes",
+            "audio",
+            "music_pack",
+            "hd_textures",
+            "remove_hrt_patches",
+            "soundtrack",
+            "pack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+        ],
+        StageId::Textures => &[
+            "placed",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "videos",
+            "cutscenes",
+            "audio",
+            "music_pack",
+            "soundtrack",
+            "pack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+        ],
+        // The HD set and the install's textures both write textures_hd: each one's
+        // conversion choices stay relevant to the other.
+        StageId::HdTextures => &[
+            "placed",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "videos",
+            "cutscenes",
+            "audio",
+            "music_pack",
+            "soundtrack",
+            "pack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+        ],
+        StageId::Models => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "placed",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "videos",
+            "cutscenes",
+            "audio",
+            "music_pack",
+            "hd_textures",
+            "remove_hrt_patches",
+            "soundtrack",
+            "pack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+        ],
+        // The faces are fitted onto the HD models and read the speech tracks: the figure
+        // segments and the models flag stay relevant.
+        StageId::Faces => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "placed",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "videos",
+            "cutscenes",
+            "audio",
+            "music_pack",
+            "hd_textures",
+            "remove_hrt_patches",
+            "soundtrack",
+            "pack",
+            "speech_source",
+        ],
+        StageId::Speech => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "placed",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "videos",
+            "cutscenes",
+            "audio",
+            "music_pack",
+            "hd_textures",
+            "remove_hrt_patches",
+            "soundtrack",
+            "pack",
+            "faces",
+            "face_limit",
+        ],
+        // Audio and Soundtrack are the same output folder (one or the other is planned):
+        // each keeps the other's choices relevant.
+        StageId::Audio => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "placed",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "videos",
+            "cutscenes",
+            "hd_textures",
+            "remove_hrt_patches",
+            "pack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+        ],
+        StageId::Soundtrack => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "placed",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "videos",
+            "cutscenes",
+            "hd_textures",
+            "remove_hrt_patches",
+            "pack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+        ],
+        StageId::Videos => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "placed",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "audio",
+            "music_pack",
+            "hd_textures",
+            "remove_hrt_patches",
+            "soundtrack",
+            "pack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+        ],
+        StageId::Pack => &[
+            "textures",
+            "upscale",
+            "allow_cpu_upscale",
+            "strict_upscale",
+            "texture_pack",
+            "texture_pack_2",
+            "placed",
+            "recreate_hd_sources",
+            "keep_hd_sources",
+            "models",
+            "model_pack",
+            "figure_segments",
+            "videos",
+            "cutscenes",
+            "audio",
+            "music_pack",
+            "hd_textures",
+            "remove_hrt_patches",
+            "soundtrack",
+            "faces",
+            "face_limit",
+            "speech",
+            "speech_source",
+            "speech_limit",
+        ],
+    }
+}
+
 /// One stage of a run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StageId {
     Install,
+    /// The mods: the included mod, the mods folder's registration in `mods.json` and the
+    /// manifest's record of the set (`crate::mods`). It runs on every Apply (it is cheap), and
+    /// reports "up to date" when the set did not change.
+    Mods,
     /// The editor's `resources\` folder: the readable Lua text and the original maps (crate::resources_stage).
     Resources,
     /// The downloaded OpenForce packs, placed as they are (crate::packs).
@@ -428,6 +904,7 @@ impl StageId {
     pub fn key(self) -> &'static str {
         match self {
             StageId::Install => "install",
+            StageId::Mods => "mods",
             StageId::Resources => "resources",
             StageId::Packs => "packs",
             StageId::Textures => "textures",
@@ -446,6 +923,7 @@ impl StageId {
     pub fn label(self) -> &'static str {
         match self {
             StageId::Install => "Copying the game",
+            StageId::Mods => "Mods",
             StageId::Resources => "Editor resources (scripts, maps)",
             StageId::Packs => "Placing the downloaded packs",
             StageId::Textures => "Textures",
@@ -472,6 +950,8 @@ impl StageId {
     pub fn default_seconds(self) -> f64 {
         match self {
             StageId::Install => 55.0,
+            // A mod-list reconciliation: a few folder reads and one small JSON write.
+            StageId::Mods => 2.0,
             // 10.5k small .lua files and the 166 maps, 97.5 MB written once: a bare copy (30 s);
             // the shared machine of 2026-11-25 took 291 s (SETUP-01-17).
             StageId::Resources => 30.0,
@@ -1056,8 +1536,10 @@ impl Reporter {
 /// The CPU workers' queue of a real run, the copy first: a stage that converts from the copy waits
 /// for it. Every planned stage that is not on the textures lane and is not the closing `Pack` must
 /// be here, or a real run leaves it waiting while the dry run (which walks the plan) does it.
-const CPU_QUEUE: [StageId; 9] = [
+const CPU_QUEUE: [StageId; 10] = [
     StageId::Install,
+    // The mods: the included one and the mods folder's registration in the load list.
+    StageId::Mods,
     // Cheap and independent of the copy's source (the original's `modding\` and `map\`).
     StageId::Resources,
     // The downloaded packs are copied in as they are; the faces' hosts may come from them.
@@ -1166,6 +1648,23 @@ fn run(
     }
     let stages = settings.plan.stages();
     let dry = settings.dry_run;
+    // Which stages are already up to date: the plan is the one they last ran for (a stage's
+    // signature covers the fields it reads), the original game did not change, and what they
+    // wrote is still served. The mods stage always runs: it is cheap, and its work is the mod
+    // set the player just changed.
+    let install_unchanged = !previous.install_fingerprint.is_empty()
+        && previous.install_fingerprint == manifest.install_fingerprint;
+    let current = current_stages(
+        &settings.plan,
+        &previous,
+        &settings.location,
+        install_unchanged,
+    );
+    let to_run: Vec<StageId> = stages
+        .iter()
+        .copied()
+        .filter(|id| !current.contains(id))
+        .collect();
     let shared = Arc::new(Shared::new(
         settings,
         tx.clone(),
@@ -1173,16 +1672,35 @@ fn run(
         manifest,
         previous,
     ));
+    // A stage waiting for the copy goes on when the copy is skipped as current.
+    if current.contains(&StageId::Install) {
+        shared.mark_install(true);
+    }
     for id in &stages {
         Reporter::new(*id, tx).state(StageState::Waiting, 0.0, "waiting".to_string(), None);
     }
+    for id in &current {
+        Reporter::new(*id, tx).state(StageState::Done, 1.0, "up to date".to_string(), None);
+    }
     say(format!(
-        "stages: {} (textures on their own lane, {} CPU worker(s) for the rest)",
-        stages
+        "stages: {}{} (textures on their own lane, {} CPU worker(s) for the rest)",
+        to_run
             .iter()
             .map(|s| s.key())
             .collect::<Vec<_>>()
             .join(", "),
+        if current.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; up to date: {}",
+                current
+                    .iter()
+                    .map(|s| s.key())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        },
         workers
     ));
     if dry {
@@ -1191,7 +1709,7 @@ fn run(
 
     if dry {
         // One stage after another, in the plan's order, so the log reads as the plan of a run.
-        for id in &stages {
+        for id in &to_run {
             run_stage(&shared, *id);
         }
     } else {
@@ -1199,7 +1717,7 @@ fn run(
         // The texture lane: the install's textures, then the HD set (both write textures_hd, so one at a time).
         let lane: Vec<StageId> = [StageId::Textures, StageId::HdTextures]
             .into_iter()
-            .filter(|s| stages.contains(s))
+            .filter(|s| to_run.contains(s))
             .collect();
         if !lane.is_empty() {
             let shared = Arc::clone(&shared);
@@ -1213,7 +1731,7 @@ fn run(
         let queue: Arc<Mutex<VecDeque<StageId>>> = Arc::new(Mutex::new(
             CPU_QUEUE
                 .into_iter()
-                .filter(|s| stages.contains(s))
+                .filter(|s| to_run.contains(s))
                 .collect(),
         ));
         for _ in 0..workers {
@@ -1234,7 +1752,7 @@ fn run(
         }
 
         // The packs come last: every folder is complete (or a stage failed and nothing is sealed).
-        if stages.contains(&StageId::Pack) {
+        if to_run.contains(&StageId::Pack) {
             run_stage(&shared, StageId::Pack);
         }
     }
@@ -1295,10 +1813,42 @@ fn run(
         }
     }
     if !dry {
-        if let Ok(manifest) = shared.manifest.lock() {
-            if let Err(e) = manifest.save(&gamedata) {
-                shared.fail(format!("manifest: {e}"));
+        let clean = !cancel.load(Ordering::Relaxed)
+            && shared
+                .outcome
+                .lock()
+                .map(|o| o.failures.is_empty())
+                .unwrap_or(false);
+        let saved = match shared.manifest.lock() {
+            Ok(mut manifest) => {
+                if clean {
+                    // Every stage of this plan is current now: the next run skips the ones
+                    // whose signature it does not change (the mods stage always runs).
+                    for id in &stages {
+                        let signature = if *id == StageId::Mods {
+                            manifest
+                                .stage(StageId::Mods.key())
+                                .map(|r| r.settings.clone())
+                                .unwrap_or_default()
+                        } else {
+                            shared.settings.plan.stage_signature(*id)
+                        };
+                        manifest.stage_plan.insert(id.key().to_string(), signature);
+                    }
+                    // A stage this plan no longer has drops its signature.
+                    manifest
+                        .stage_plan
+                        .retain(|key, _| stages.iter().any(|id| id.key() == key));
+                } else {
+                    // An interrupted or failed run leaves no claim that its stages are current.
+                    manifest.stage_plan.clear();
+                }
+                manifest.save(&gamedata)
             }
+            Err(_) => Ok(()),
+        };
+        if let Err(e) = saved {
+            shared.fail(format!("manifest: {e}"));
         }
         // The timing record: only the stages that finished (a stopped stage's time means nothing).
         let mut timings = crate::timing::Timings::load(&settings.location);
@@ -1340,6 +1890,7 @@ fn run_stage_inner(shared: &Arc<Shared>, id: StageId) {
     let started = Instant::now();
     let result = match id {
         StageId::Install => install(shared, &reporter),
+        StageId::Mods => mods_stage(shared, &reporter),
         StageId::Resources => resources(shared, &reporter),
         StageId::Packs => place_packs(shared, &reporter),
         StageId::Textures => textures(shared, &reporter),
@@ -1573,6 +2124,84 @@ fn install(shared: &Shared, rep: &Reporter) -> R<Ended> {
         )));
     }
     Ok(Ended::Finished(format!("{line}{base_line}")))
+}
+
+/// The mods stage's tool tag: the rule it writes (one source per mod id).
+const MODS_TOOL: &str = "mods/1";
+
+/// The mods: the mods folder registered in `mods.json` (one entry per id, the folder winning
+/// over a package of the same id - `sf_mod::Inventory`) and the setup manifest's record of the
+/// set. The included mod is added before the manifest is read (`crate::included`), so its entry
+/// is part of what this stage sees. It always runs; when the set did not change it says so.
+fn mods_stage(shared: &Shared, rep: &Reporter) -> R<Ended> {
+    let root = shared.settings.gamedata();
+    if shared.dry() {
+        return Ok(Ended::Finished(
+            "(dry run) the mods folder would be registered in mods.json and recorded".to_string(),
+        ));
+    }
+    let inventory = sf_mod::Inventory::read(&root)
+        .map_err(|e| Error::new(ErrorKind::Schema).context(format!("mods: {e}")))?;
+    let mut lines: Vec<String> = inventory.notes.clone();
+    let mut wanted = inventory.to_list();
+    // The install's own list writes its mods relative to the install (as the setup's import
+    // does); an absolute path is only kept when it cannot be made relative.
+    for entry in &mut wanted.entries {
+        if let Ok(relative) = Path::new(&entry.path).strip_prefix(&root) {
+            entry.path = relative.to_string_lossy().replace('\\', "/");
+        }
+    }
+    let on_disk = LoadList::load(&root)
+        .map_err(|e| Error::new(ErrorKind::Schema).context(format!("mods: {e}")))?
+        .unwrap_or_default();
+    if wanted != on_disk {
+        wanted
+            .save(&root)
+            .map_err(|e| Error::new(ErrorKind::Io).context(format!("mods: {e}")))?;
+        lines.push(format!(
+            "mods.json written: {} mod(s), one entry per id",
+            wanted.entries.len()
+        ));
+    }
+    let fingerprint = mods_fingerprint(&inventory, &wanted);
+    let recorded = shared
+        .previous
+        .stage(StageId::Mods.key())
+        .map(|r| r.settings.clone())
+        .unwrap_or_default();
+    shared.record(StageId::Mods.key(), MODS_TOOL, &fingerprint, "", Vec::new());
+    rep.progress(1.0, "the mod set is registered".to_string());
+    let line = if recorded == fingerprint {
+        "up to date".to_string()
+    } else {
+        format!(
+            "{} mod source(s) registered (set {})",
+            wanted.entries.len(),
+            fingerprint.get(..8).unwrap_or(&fingerprint)
+        )
+    };
+    Ok(Ended::Finished(if lines.is_empty() {
+        line
+    } else {
+        format!("{line}: {}", lines.join("; "))
+    }))
+}
+
+/// The identity of a mod set: the list that loads and, per source, its id, switch, shape and
+/// version. An edit inside a mod's files is not part of it (the game reads those files
+/// directly); adding, removing, switching or repointing one is.
+fn mods_fingerprint(inventory: &sf_mod::Inventory, list: &LoadList) -> String {
+    let mut text = list.to_json();
+    for entry in &inventory.entries {
+        text.push_str(&format!(
+            "{}\0{}\0{}\0{}\n",
+            entry.id,
+            entry.enabled,
+            entry.package,
+            entry.version()
+        ));
+    }
+    format!("{:016x}", sf_core::hash::fnv1a64(text.as_bytes()))
 }
 
 /// The `pack-info.json` text a folder's pack carries (`None`: the folder has no pack of ours to
@@ -2140,6 +2769,9 @@ fn textures(shared: &Shared, rep: &Reporter) -> R<Ended> {
             "hd": upscale.is_some(),
             "hd_upscale": upscale.map_or(0, Upscale::factor),
             "hd_downscale": upscale.map_or(1, Upscale::downscale),
+            // The owner's pick for the HD look (2026-12-11, ASSETS-02 texgentle58 route D): the
+            // model's fine detail kept at 60 %, damped where the original is flat.
+            "hd_detail": if upscale.is_some() { 60 } else { 0 },
             // The sources kept outside the install count as present: a real run links them back
             // first (`seed_hd_sources`), so a dry run must plan against them too or its answer is
             // not the real run's.
@@ -4287,6 +4919,7 @@ mod tests {
         // starts it (the CPU queue, the textures lane, or the closing pack).
         let all = [
             StageId::Install,
+            StageId::Mods,
             StageId::Resources,
             StageId::Packs,
             StageId::Textures,
@@ -4303,6 +4936,7 @@ mod tests {
             let on_cpu_queue = match id {
                 StageId::Textures | StageId::HdTextures | StageId::Pack => false,
                 StageId::Install
+                | StageId::Mods
                 | StageId::Resources
                 | StageId::Packs
                 | StageId::Models
@@ -4316,6 +4950,156 @@ mod tests {
             assert_eq!(queued, usize::from(on_cpu_queue), "{id:?}");
         }
         assert_eq!(CPU_QUEUE.first(), Some(&StageId::Install));
+    }
+
+    fn installed_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "openforce-setup-current-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("pak")).unwrap();
+        root
+    }
+
+    /// The manifest a clean run of `plan` leaves: every stage's signature and an output record.
+    fn after_a_run(plan: &Plan) -> Manifest {
+        let mut manifest = Manifest {
+            install_fingerprint: "the install".to_string(),
+            ..Manifest::default()
+        };
+        for id in plan.stages() {
+            manifest
+                .stage_plan
+                .insert(id.key().to_string(), plan.stage_signature(id));
+            manifest.stages.insert(
+                id.key().to_string(),
+                crate::manifest::StageRecord::default(),
+            );
+        }
+        manifest
+    }
+
+    /// The owner's rule: a mod-only change (the asset plan is the one that ran) runs the mods
+    /// step and nothing else; every other stage reports up to date.
+    #[test]
+    fn a_mod_only_change_runs_only_the_mods_step() {
+        let root = installed_root("mods-only");
+        let plan = Plan::default();
+        let previous = after_a_run(&plan);
+        let current = current_stages(&plan, &previous, &root, true);
+        let to_run: Vec<StageId> = plan
+            .stages()
+            .into_iter()
+            .filter(|id| !current.contains(id))
+            .collect();
+        assert_eq!(to_run, vec![StageId::Mods], "{current:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Another changed choice runs its own stage only: a new upscale factor reruns the
+    /// textures, not the audio, the models or the copy.
+    #[test]
+    fn a_changed_choice_reruns_only_its_stage() {
+        let root = installed_root("one-choice");
+        let plan = Plan::default();
+        let previous = after_a_run(&plan);
+        let changed = Plan {
+            upscale: Some(Upscale::X4),
+            ..Plan::default()
+        };
+        let current = current_stages(&changed, &previous, &root, true);
+        let to_run: Vec<StageId> = changed
+            .stages()
+            .into_iter()
+            .filter(|id| !current.contains(id))
+            .collect();
+        assert!(to_run.contains(&StageId::Textures), "{to_run:?}");
+        assert!(to_run.contains(&StageId::Mods), "{to_run:?}");
+        for other in [
+            StageId::Install,
+            StageId::Resources,
+            StageId::Models,
+            StageId::Faces,
+            StageId::Audio,
+            StageId::Videos,
+            StageId::Pack,
+        ] {
+            assert!(!to_run.contains(&other), "{other:?} in {to_run:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A changed original game, a missing output or a manifest with no signatures runs the
+    /// stages again.
+    #[test]
+    fn a_changed_install_a_missing_output_or_no_record_is_not_current() {
+        let root = installed_root("not-current");
+        let plan = Plan::default();
+        let previous = after_a_run(&plan);
+        assert!(current_stages(&plan, &previous, &root, false).is_empty());
+        // One recorded output that is gone makes its stage run.
+        let mut missing = previous.clone();
+        missing.stages.insert(
+            StageId::Textures.key().to_string(),
+            crate::manifest::StageRecord {
+                outputs: vec!["textures/gone.ktx2".to_string()],
+                ..crate::manifest::StageRecord::default()
+            },
+        );
+        let current = current_stages(&plan, &missing, &root, true);
+        assert!(!current.contains(&StageId::Textures));
+        assert!(current.contains(&StageId::Audio), "{current:?}");
+        // An interrupted run cleared them: nothing is current.
+        let cleared = Manifest {
+            install_fingerprint: "the install".to_string(),
+            ..Manifest::default()
+        };
+        assert!(current_stages(&plan, &cleared, &root, true).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A stage's signature covers every field: two plans with one field changed differ in at
+    /// least one stage (the conservative direction), and the mods stage's signature is the same.
+    #[test]
+    fn every_plan_field_reaches_a_signature() {
+        let plan = Plan::default();
+        let fields = plan.field_text();
+        // Every irrelevant name is a real field (a typo would silently mean "relevant").
+        let names: Vec<&str> = fields.iter().map(|(n, _)| *n).collect();
+        for id in plan.stages() {
+            for irrelevant in irrelevant_to(id) {
+                assert!(names.contains(irrelevant), "{id:?}: {irrelevant}");
+            }
+        }
+        assert_eq!(
+            plan.stage_signature(StageId::Mods),
+            Plan::default().stage_signature(StageId::Mods)
+        );
+        let changed = Plan {
+            upscale: Some(Upscale::X8),
+            ..Plan::default()
+        };
+        assert_ne!(
+            plan.stage_signature(StageId::Textures),
+            changed.stage_signature(StageId::Textures)
+        );
+        assert_eq!(
+            plan.stage_signature(StageId::Audio),
+            changed.stage_signature(StageId::Audio),
+            "the upscale is not the audio's input"
+        );
+        let other_location = Plan {
+            location: PathBuf::from("D:/another"),
+            ..Plan::default()
+        };
+        for id in plan.stages().into_iter().filter(|id| *id != StageId::Mods) {
+            assert_ne!(
+                plan.stage_signature(id),
+                other_location.stage_signature(id),
+                "{id:?}: the location is every stage's"
+            );
+        }
     }
 
     #[test]
@@ -4335,6 +5119,7 @@ mod tests {
             plan.stages(),
             vec![
                 StageId::Install,
+                StageId::Mods,
                 StageId::Resources,
                 StageId::HdTextures,
                 StageId::Soundtrack
@@ -4586,6 +5371,78 @@ mod tests {
         dir
     }
 
+    /// The mods stage registers the mods folder in the load list (the folder wins over the
+    /// package of the same id), records the set in the manifest, and a second run with the same
+    /// set says "up to date" and writes nothing.
+    #[test]
+    fn the_mods_stage_registers_the_set_once_then_is_up_to_date() {
+        let location = scratch_dir("mods-stage");
+        let mods = location.join("mods");
+        std::fs::create_dir_all(mods.join("editor-mod")).unwrap();
+        std::fs::write(
+            mods.join("editor-mod/sfmod.json"),
+            br#"{ "id": "edited", "options": [ { "key": "a" } ] }"#,
+        )
+        .unwrap();
+        let bytes = sf_mod::package::build(
+            "edited",
+            "1",
+            None,
+            vec![(
+                "sfmod.json".to_string(),
+                br#"{ "id": "edited", "version": "1" }"#.to_vec(),
+            )],
+        )
+        .unwrap();
+        std::fs::write(mods.join("edited.ofpak"), bytes).unwrap();
+        std::fs::write(
+            location.join("mods.json"),
+            br#"{ "mods": [ { "id": "edited", "path": "mods/edited.ofpak", "enabled": true } ] }"#,
+        )
+        .unwrap();
+        let settings = || Settings {
+            original: PathBuf::from("orig"),
+            location: location.clone(),
+            plan: Plan::default(),
+            record_settings: false,
+            dry_run: false,
+            config: None,
+        };
+        let shared_run = |previous: Manifest| {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            Shared::new(
+                settings(),
+                tx,
+                Arc::new(AtomicBool::new(false)),
+                Manifest::load(&location),
+                previous,
+            )
+        };
+        let shared = shared_run(Manifest::default());
+        let done = mods_stage(&shared, &Reporter::new(StageId::Mods, &shared.tx)).unwrap();
+        let Ended::Finished(line) = done else {
+            panic!("the mods stage finishes");
+        };
+        assert!(!line.contains("up to date"), "{line}");
+        let list = LoadList::load(&location).unwrap().unwrap();
+        assert_eq!(list.entries.len(), 1, "one entry per id");
+        assert_eq!(
+            list.entries[0].path.replace('\\', "/"),
+            "mods/editor-mod",
+            "the folder is registered"
+        );
+        assert!(list.entries[0].enabled);
+        let written = Manifest::load(&location);
+        assert!(written.stage(StageId::Mods.key()).is_some());
+        let shared = shared_run(written);
+        let done = mods_stage(&shared, &Reporter::new(StageId::Mods, &shared.tx)).unwrap();
+        let Ended::Finished(line) = done else {
+            panic!("the mods stage finishes");
+        };
+        assert!(line.contains("up to date"), "{line}");
+        let _ = std::fs::remove_dir_all(&location);
+    }
+
     /// The packaged Real-ESRGAN build is placed where the converter looks for it, on the first run
     /// (a fresh copy) and not again while it is current; a newer source replaces the old copy.
     #[test]
@@ -4776,7 +5633,12 @@ mod tests {
         };
         assert_eq!(
             plan.stages(),
-            vec![StageId::Install, StageId::Resources, StageId::Textures]
+            vec![
+                StageId::Install,
+                StageId::Mods,
+                StageId::Resources,
+                StageId::Textures
+            ]
         );
         let plan = Plan {
             textures: false,
@@ -4788,6 +5650,7 @@ mod tests {
             plan.stages(),
             vec![
                 StageId::Install,
+                StageId::Mods,
                 StageId::Resources,
                 StageId::Models,
                 StageId::Faces,

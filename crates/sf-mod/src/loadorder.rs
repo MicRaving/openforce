@@ -27,9 +27,10 @@
 //! * `mods[].enabled` — optional, default `true`. A disabled entry keeps its place in the file
 //!   but loads nothing; its dependencies are not required.
 //!
-//! **An absent list means no mods**: the game data (install, corpus, curated gamedata) is the
-//! base and nothing overrides it. A present list with `"mods": []` means the same thing and
-//! says so.
+//! **An absent list means no mods from the list**: the game data (install, corpus, curated
+//! gamedata) is the base and nothing overrides it - except the mods the `mods/` folder holds,
+//! which load switched on without a list ([`crate::inventory`]). A present list with
+//! `"mods": []` says the same for the list, and a mod in `mods/` still loads.
 //!
 //! # The rules
 //!
@@ -358,9 +359,10 @@ pub struct LoadPlan {
 }
 
 /// The rule string carried on every plan.
-pub const LOAD_RULE: &str = "the load list is mods.json at the mount root; the order in the file is the load order \
-and later mods override earlier ones; the game data (install, corpus, curated gamedata) is the base; an absent list \
-means no mods";
+pub const LOAD_RULE: &str = "the load list is mods.json at the mount root; the mods folder is merged with it, one \
+source per mod id (a folder beats a package); the order in the file is the load order and later mods override \
+earlier ones; a mod not in the list loads switched on; the game data (install, corpus, curated gamedata) is the \
+base";
 
 impl LoadPlan {
     /// Build the plan for a mount root. `Ok(Ok(plan))` when the order is valid, `Ok(Err(errors))`
@@ -369,21 +371,27 @@ impl LoadPlan {
     #[allow(clippy::type_complexity)]
     pub fn build(root: &Path) -> Result<Result<LoadPlan, Vec<LoadError>>, String> {
         let list_path = LoadList::path_for(root);
-        let Some(list) = LoadList::load(root)? else {
-            return Ok(Ok(LoadPlan {
-                mods: Vec::new(),
-                list_path: None,
-                notes: vec![format!(
-                    "{} is absent; no mods are enabled (the plain game)",
-                    list_path.display()
-                )],
-                rule: LOAD_RULE,
-            }));
-        };
-        let list_dir = list_path.parent().unwrap_or(root).to_path_buf();
-        Self::from_list(list, &list_dir).map(|r| {
+        let present = list_path.is_file();
+        // The installation's mods, not only the list's: the mods folder is merged in with one
+        // source per id (`crate::inventory`), so a freshly published `.ofpak` loads and a folder
+        // beside its own package is mounted once.
+        let inventory = crate::inventory::Inventory::read(root)?;
+        Self::from_list(inventory.to_list(), root).map(|r| {
             r.map(|mut plan| {
-                plan.list_path = Some(list_path);
+                plan.list_path = present.then(|| list_path.clone());
+                let mut notes: Vec<String> = inventory.notes;
+                if !present {
+                    notes.insert(
+                        0,
+                        format!(
+                            "{} is absent; mods found in mods/ still load (the plain game when \
+                             there are none)",
+                            list_path.display()
+                        ),
+                    );
+                }
+                notes.extend(plan.notes);
+                plan.notes = notes;
                 plan
             })
         })

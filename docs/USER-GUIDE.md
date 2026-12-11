@@ -142,11 +142,10 @@ levels need the converted HD art (the setup's textures and HD-model stages).
 ### Graphics effects (the Graphics page's third column)
 
 OpenForce's own look settings, with the full text of each on hover; all of them are off in the
-shipped look:
+shipped look (the **Expert...** button in the column's first place opens the lighting sliders, below):
 
 | setting | key | choices |
 |---|---|---|
-| Ambient particles | `Graphic.AmbientParticles` | off* / low / high (leaves drifting from the trees that sway, dust in the open air and embers over a fire, carried by the map's wind) |
 | Anti-aliasing | `Graphic.PostAA` | off* (the original's stair-stepped edges) / FXAA (smooth edges; the HUD is never blurred) |
 | Sharpness | `Graphic.Sharpness` | off* / low / high (contrast-adaptive, gives back the crispness the anti-aliasing takes) |
 | Ambient occlusion | `Graphic.Ao` | off* / on (a small contact darkening where objects meet the ground and each other) |
@@ -158,6 +157,16 @@ The optional bloom is a separate, cautious glow that only shows on light well ab
 ambient occlusion adds a thin contact darkening where an object meets the ground, in a
 building's inner corners and under its eaves, on the ambient light only — neither is on in the
 shipped look.
+
+#### Expert lighting (Graphics > Expert...)
+
+The **Expert...** button opens twelve sliders that fine-tune Lighting Extreme: eye adaptation,
+contrast, saturation, bloom strength, bounce light, fire and lantern light, night brightness, fog
+density, shadow softness, occlusion strength, glow in the air and lit windows. Each shows its value
+and a gold mark where its default stands, has a hover text, and `Reset expert settings` puts all of
+them back. They are stored as `Expert.<Key>` in hundredths (for example `Expert.Contrast = 112`) and
+act at once. **Most of them act at Lighting Extreme only** (the page says so); the two glow rows act
+at night. The wind-blown leaves-and-dust setting that stood in this column is gone.
 
 ### Game
 
@@ -275,7 +284,6 @@ All 55 option rows, read from `SPECS` in `crates/sf-ui/src/options.rs`. The Mods
 | Graphics | 13 | `Graphic.ClassicWater` | checkbox | 0 | at once |
 | Graphics | 14 | `Graphic.ClassicSky` | checkbox | 0 | at once |
 | Graphics | 15 | `Graphic.BuildingCollapse` | checkbox | 1 | at once |
-| Graphics | 16 | `Graphic.AmbientParticles` | choice (Ambient) | 0 | at once |
 | Graphics | 17 | `Graphic.PostAA` | choice (PostAa) | 0 | at once |
 | Graphics | 18 | `Graphic.Sharpness` | choice (Sharpness) | 0 | at once |
 | Graphics | 19 | `Graphic.Ao` | checkbox | 0 | at once |
