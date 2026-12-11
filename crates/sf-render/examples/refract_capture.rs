@@ -181,8 +181,8 @@ fn scene() -> Scene {
     // The models are floor (material 0), four pillars (1..=4), balls (5..=9), the pane (10).
     scene.materials[0].texture = Some(0);
     scene.materials[0].uv_scale = [2.0, 2.0];
-    for m in 1..=4 {
-        scene.materials[m].texture = Some(4);
+    for material in scene.materials.iter_mut().skip(1).take(4) {
+        material.texture = Some(4);
     }
     let set = |scene: &mut Scene, m: usize, tint: Option<usize>, decal: Option<usize>| {
         scene.materials[m].texture = decal;
