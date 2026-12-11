@@ -69,7 +69,8 @@ mod tests {
             graphics("Graphic.NormalMaps=9\n").normal_maps,
             NormalMaps::Off
         );
-        assert_eq!(NormalMaps::Low.strength(), 0.6);
+        // Low 0.4 since relief56 (RENDER-01-R36-relief56-1).
+        assert_eq!(NormalMaps::Low.strength(), 0.4);
         assert_eq!(NormalMaps::Medium.strength(), 1.0);
         assert_eq!(NormalMaps::High.strength(), 1.5);
         assert_eq!(NormalMaps::from_name("on"), Some(NormalMaps::Medium));

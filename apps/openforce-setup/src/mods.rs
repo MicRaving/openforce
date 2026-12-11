@@ -715,6 +715,9 @@ mod tests {
     #[test]
     fn a_listed_path_with_dotdot_cannot_leave_the_mods_folder() {
         let root = scratch("escape");
+        // A real install has its mods folder; Linux resolves `mods/..` only through an existing
+        // `mods` (Windows does it by text), so the path names the file on both.
+        std::fs::create_dir_all(root.join("mods")).unwrap();
         let outside = root.join("outside.txt");
         std::fs::write(&outside, b"keep me").unwrap();
         let row = ModRow {
